@@ -47,3 +47,6 @@ membulk-exec_memory_fill =
           take (s.len - s.i) (drop (s.dst + s.i) s.mem-initial.old) ++
           drop (s.dst + s.len) s.mem-initial.old
   }
+
+abbrev pub AtBulk : List ℕ → ℕ → ℕ → Type 0
+AtBulk mem dst len = dst + len ≤ length mem
