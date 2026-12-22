@@ -1,0 +1,122 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Relocation {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+
+from Prim.Native.Nat use zero, suc, ◌%◌
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.specs.Relocation use PatchedBranchExecutesToTargetOnX86Model
+use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LE
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmJitProofs.RelativeJump use relocated_jump
+from VerifiedWasmSpec.Semantics use write_bytes_at
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌
+use X86.Base.Bits
+from X86.Init use
+    Bool, List, Nat, [], addNat, false, refl, subNat, true,
+    ◌#◌, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+use X86.Std.List
+use X86.Std.Nat
+use X86.Std.BitVec
+from native.List use length, set
+from std.Path use ap, sym, ◌∙◌
+
+abbrev pub allowed : Nat → Nat → Bool
+allowed p dst = (p + 4 <ᵇ 2 ^ 31) && (dst <ᵇ 2 ^ 31)
+
+pub mapped_size : (xs : List Nat) → List.length (as_bytes xs) ≡ length xs
+mapped_size [] = refl
+mapped_size (x ∷ xs) = ap suc (mapped_size xs)
+
+-- Set at an in-range index commutes with the byte view.
+pub mapped_set : (xs : List Nat) (i b : Nat) → i < length xs →
+    as_bytes (set xs i b) ≡ List.set (as_bytes xs) i (b # 8)
+mapped_set [] i b hit = absurd (omega only hit)
+mapped_set (x ∷ xs) zero b hit = refl
+mapped_set (x ∷ xs) (suc i) b hit =
+    ap (λ ys. (x # 8) ∷ ys) (mapped_set xs i b (omega only hit))
+
+pub set_size : (xs : List Nat) (i b : Nat) → i < length xs →
+    length (set xs i b) ≡ length xs
+set_size [] i b hit = absurd (omega only hit)
+set_size (x ∷ xs) zero b hit = refl
+set_size (x ∷ xs) (suc i) b hit = ap suc (set_size xs i b (omega only hit))
+
+abbrev pub store : List Nat → Nat → List Nat → List Nat
+store xs i [] = xs
+store xs i (b ∷ bytes) = store (set xs i b) (suc i) bytes
+
+pub stored : (xs : List Nat) (i : Nat) (bytes : List Nat) → i + length bytes ≤ length xs →
+    as_bytes (store xs i bytes) ≡ write_bytes_at (as_bytes xs) i (as_bytes bytes)
+unfolding write_bytes_at
+stored xs i [] room = refl
+stored xs i (b ∷ bytes) room =
+    let hit : i < length xs = omega only room in
+    let step = stored (set xs i b) (suc i) bytes (omega only (room, set_size xs i b hit)) in
+    step ∙ ap (λ ys. write_bytes_at ys (suc i) (as_bytes bytes)) (mapped_set xs i b hit)
+
+pub reject : (xs : List Nat) (p dst : Nat) → allowed p dst ≡ false →
+    PatchedBranchExecutesToTargetOnX86Model xs p dst xs false
+reject xs p dst no =
+    (rw no refl, λ sb pre tail a b c d ok. absurd (cc only ok))
+
+pub reject_slot : (xs : List Nat) (p dst : Nat) → 2 ^ 31 ≤ p + 4 →
+    PatchedBranchExecutesToTargetOnX86Model xs p dst xs false
+reject_slot xs p dst wide =
+    reject xs p dst (rw (Start.not_ble (suc (p + 4)) (2 ^ 31) (omega only wide)) refl)
+
+pub reject_target : (xs : List Nat) (p dst : Nat) → p + 4 < 2 ^ 31 → 2 ^ 31 ≤ dst →
+    PatchedBranchExecutesToTargetOnX86Model xs p dst xs false
+reject_target xs p dst fit wide =
+    reject xs p dst (rw (Nat.ble_of_le (suc (p + 4)) (2 ^ 31) fit,
+                          Start.not_ble (suc dst) (2 ^ 31) (omega only wide)) refl)
+
+pub pass : (xs ys : List Nat) (p dst : Nat) →
+    p + 4 < 2 ^ 31 → dst < 2 ^ 31 → dst ≤ length xs →
+    as_bytes ys ≡ write_bytes_at (as_bytes xs) p
+        (Bits.toBytes (Bits.ofNat 32 (dst + 2 ^ 32 - (p + 4)))) →
+    PatchedBranchExecutesToTargetOnX86Model xs p dst ys true
+pass xs ys p dst hs hd bound image =
+    let yes : allowed p dst ≡ true =
+        rw (Nat.ble_of_le (suc (p + 4)) (2 ^ 31) hs, Nat.ble_of_le (suc dst) (2 ^ 31) hd) refl in
+    let fits : dst ≤ List.length (as_bytes xs) = omega only (bound, mapped_size xs) in
+    (rw yes (ap (λ bs. (bs, true)) image),
+     λ sb pre tail a b c d ok shape pos distinct.
+       relocated_jump sb (as_bytes xs) (as_bytes ys) pre tail a b c d p dst
+         shape pos hs hd fits distinct image)
+
+-- The wrapping subtraction produces the low 32 bits of the mathematical residue.
+pub residue : (dst after w : Nat) → w ≡ (dst + 2 ^ 32 - after) % 2 ^ 32 →
+    (w # 32) ≡ Bits.ofNat 32 (dst + 2 ^ 32 - after)
+unfolding BitVec.ofNat BitVec.toNat
+residue dst after w eq = rw eq (BitVec.ext _ _ (grind_qf))
+
+pub finish : (xs : List Nat) (p dst w : Nat) →
+    p + 4 ≤ length xs → dst ≤ length xs → p + 4 < 2 ^ 31 → dst < 2 ^ 31 →
+    (w # 32) ≡ Bits.ofNat 32 (dst + 2 ^ 32 - (p + 4)) →
+    PatchedBranchExecutesToTargetOnX86Model xs p dst (store xs p (LE.le32_bytes w)) true
+finish xs p dst w slot bound hs hd word =
+    let encoded = LE.le32_is_toBytes w ∙ ap Bits.toBytes word in
+    let write = stored xs p (LE.le32_bytes w) (omega only slot) in
+    pass xs (store xs p (LE.le32_bytes w)) p dst hs hd bound
+      (write ∙ ap (write_bytes_at (as_bytes xs) p) encoded)
+
+pub x86_enc-patch_rel32-returns : needs.x86_enc-patch_rel32-returns-goal
+x86_enc-patch_rel32-returns known =
+    let word : (known.wrapping_sub-word.result # 32)
+            ≡ Bits.ofNat 32 (known.args.target_pos + 2 ^ 32 - (known.args.patch_pos + 4)) =
+        residue known.args.target_pos (known.args.patch_pos + 4)
+            known.wrapping_sub-word.result
+            (grind (known.wrapping_sub-word.ensures.value, known.after.is)) in
+    let image : known.args.code.new
+            ≡ store known.args.code.old known.args.patch_pos
+                (LE.le32_bytes known.wrapping_sub-word.result) =
+        grind (known.end-code, known.element-field.is, known.element-field-2.is,
+            known.element-field-3.is, known.element-field-4.is,
+            known.to_le_bytes-field.ensures.value) in
+    rw image (finish known.args.code.old known.args.patch_pos known.args.target_pos
+        known.wrapping_sub-word.result
+        known.requires.0 known.requires.1
+        (omega only (known.if-after-gt2147483647.is, known.after.is))
+        (omega only known.if-target_pos-gt2147483647.is)
+        word)
