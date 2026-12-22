@@ -83,23 +83,33 @@ jobs:
       # cargo registry+git ~0.5 GB, cargo target ~2-4 GB.
       - name: Cache Rattle SDK
         id: cache-rattle
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: /opt/rattle
           key: vw-rattle-sdk-${{ env.RATTLE_SDK_SHA256 }}
 
       - name: Cache Bazel repository cache
         id: cache-bazel-repo
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/bazel-repo-cache
           key: vw-bazel-repo-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}
           restore-keys: |
             vw-bazel-repo-
 
+      - name: Cache Bazel disk cache
+        id: cache-bazel-disk
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/bazel-disk-cache
+          key: vw-bazel-disk-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            vw-bazel-disk-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}-
+            vw-bazel-disk-
+
       - name: Cache Cargo registry and git
         id: cache-cargo-registry
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -110,7 +120,7 @@ jobs:
 
       - name: Cache Cargo target
         id: cache-cargo-target
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: target
           key: vw-cargo-target-${{ hashFiles('Cargo.lock') }}-${{ inputs.brick }}
@@ -166,7 +176,7 @@ jobs:
       - name: Bazel build (disk cache in RUNNER_TEMP, pruned)
         run: |
           set -euo pipefail
-          export VERIFIED_WASM_BAZEL_DISK_CACHE="${RUNNER_TEMP}/vwasm-bazel-disk-cache"
+          export VERIFIED_WASM_BAZEL_DISK_CACHE="$HOME/.cache/bazel-disk-cache"
           mkdir -p "$VERIFIED_WASM_BAZEL_DISK_CACHE"
           echo "VERIFIED_WASM_BAZEL_DISK_CACHE=$VERIFIED_WASM_BAZEL_DISK_CACHE" >> "$GITHUB_ENV"
           bazel build --jobs=4 --local_resources=memory=HOST_RAM*.65 \
@@ -180,8 +190,8 @@ jobs:
           cp -f bazel-bin/crates/verified_wasm_ffi/libverified_wasm.so lib/libverified_wasm.so
           chmod +x bin/verified_wasm_verdict
           du -sh "$VERIFIED_WASM_BAZEL_DISK_CACHE" "$HOME/.cache/bazel-repo-cache" || true
-          # Cap disk cache: it is scratch (not Actions-cached), drop it before cargo.
-          rm -rf "$VERIFIED_WASM_BAZEL_DISK_CACHE"
+          # Cap disk cache size for Actions cache budget (<10 GB total).
+          du -sh "$VERIFIED_WASM_BAZEL_DISK_CACHE" || true
           df -h / | tail -1
 
       - name: Cargo build harness binaries
@@ -196,7 +206,7 @@ jobs:
         run: |
           set -uo pipefail
           SALT="0x$(printf '%s' "${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${{ inputs.brick }}" | sha256sum | cut -c1-16)"
-          export VERIFIED_WASM_BAZEL_DISK_CACHE="${RUNNER_TEMP}/vwasm-bazel-disk-cache"
+          export VERIFIED_WASM_BAZEL_DISK_CACHE="$HOME/.cache/bazel-disk-cache"
           mkdir -p "$VERIFIED_WASM_BAZEL_DISK_CACHE"
           START=$(date +%s)
           python3 verifier/verify_submission.py \
@@ -210,7 +220,6 @@ jobs:
           RC=$?
           echo "VW_VERIFIER_SECONDS=$(( $(date +%s) - START ))" >> "$GITHUB_ENV"
           echo "VW_VERIFIER_RC=$RC" >> "$GITHUB_ENV"
-          rm -rf "$VERIFIED_WASM_BAZEL_DISK_CACHE"
           if [[ $RC -ne 0 ]]; then
             echo "verifier rc=$RC; log tail:"
             tail -40 "${RUNNER_TEMP}/verifier.log" || true
@@ -222,6 +231,7 @@ jobs:
         env:
           CACHE_RATTLE: ${{ steps.cache-rattle.outputs.cache-hit }}
           CACHE_BAZEL_REPO: ${{ steps.cache-bazel-repo.outputs.cache-hit }}
+          CACHE_BAZEL_DISK: ${{ steps.cache-bazel-disk.outputs.cache-hit }}
           CACHE_CARGO_REGISTRY: ${{ steps.cache-cargo-registry.outputs.cache-hit }}
           CACHE_CARGO_TARGET: ${{ steps.cache-cargo-target.outputs.cache-hit }}
           INPUT_REF: ${{ inputs.ref }}
@@ -267,11 +277,48 @@ jobs:
           print(f"- job_seconds_so_far: {int(time.time()) - start}")
           for name, gate in gates.items():
               print(f"- gate {name}: {'PASS' if gate.get('passed') else 'FAIL'}")
-          print(f"- cache-hit rattle={os.environ.get('CACHE_RATTLE') or 'false'} bazel-repo={os.environ.get('CACHE_BAZEL_REPO') or 'false'} cargo-registry={os.environ.get('CACHE_CARGO_REGISTRY') or 'false'} cargo-target={os.environ.get('CACHE_CARGO_TARGET') or 'false'}")
-          print(f"- sizes: /opt/rattle={du('/opt/rattle')} bazel-repo-cache={du('~/.cache/bazel-repo-cache')} cargo-registry={du('~/.cargo/registry')} target={du('target')}")
+          print(f"- cache-hit rattle={os.environ.get('CACHE_RATTLE') or 'false'} bazel-repo={os.environ.get('CACHE_BAZEL_REPO') or 'false'} bazel-disk={os.environ.get('CACHE_BAZEL_DISK') or 'false'} cargo-registry={os.environ.get('CACHE_CARGO_REGISTRY') or 'false'} cargo-target={os.environ.get('CACHE_CARGO_TARGET') or 'false'}")
+          print(f"- sizes: /opt/rattle={du('/opt/rattle')} bazel-repo-cache={du('~/.cache/bazel-repo-cache')} bazel-disk-cache={du('~/.cache/bazel-disk-cache')} cargo-registry={du('~/.cargo/registry')} target={du('target')}")
           print(f"- first_error: {first_error[:800] if first_error else 'none'}")
           PY
+
+      - name: Save Bazel disk cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/bazel-disk-cache
+          key: vw-bazel-disk-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}-${{ github.run_id }}
+
+      - name: Save Bazel repository cache
+        if: always() && steps.cache-bazel-repo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/bazel-repo-cache
+          key: vw-bazel-repo-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}
+
+      - name: Save Cargo registry cache
+        if: always() && steps.cache-cargo-registry.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: vw-cargo-registry-${{ hashFiles('Cargo.lock') }}
+
+      - name: Save Cargo target cache
+        if: always() && steps.cache-cargo-target.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: target
+          key: vw-cargo-target-${{ hashFiles('Cargo.lock') }}-${{ inputs.brick }}
 
       - name: Restore /opt/rattle ownership for cache save
         if: always() && steps.cache-rattle.outputs.cache-hit != 'true'
         run: sudo chown -R "$USER:$USER" /opt/rattle || true
+
+      - name: Save Rattle SDK cache
+        if: always() && steps.cache-rattle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /opt/rattle
+          key: vw-rattle-sdk-${{ env.RATTLE_SDK_SHA256 }}
