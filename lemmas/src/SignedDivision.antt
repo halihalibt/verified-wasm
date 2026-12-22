@@ -1,0 +1,383 @@
+-- Signed division: the frozen `wasm_sdiv` is `idiv_s` of W3C Core 2.0 §4.3.2, at every width.
+--
+-- The frozen specification divides magnitudes and then fixes the sign bit. The W3C text speaks of integers instead:
+-- let `j1` and `j2` be the signed readings of the two words. If `j2` is 0, the result is undefined. If `j1 / j2` is
+-- `2 ^ (N - 1)`, the result is undefined. Otherwise it is `j1 / j2` rounded toward zero. Here `N = suc m`, the signed
+-- reading is `Bits.toInt`, the rounded quotient is `trunc_div`, and "undefined" is a trap. The main theorems are
+--
+--   sdiv_ok        the result is the word `q`   iff  j2 is not 0 and q reads as trunc_div j1 j2
+--   sdiv_by_zero   the trap is DivByZero        iff  j2 is 0
+--   sdiv_overflow  the trap is IntegerOverflow  iff  trunc_div j1 j2 is 2 ^ m
+--   overflow_corner  that quotient is 2 ^ m     iff  j1 is the least value and j2 is -1
+--
+-- They hold for all words, so `i32.div_s` uses them at `m = 31` and `i64.div_s` can use them at `m = 63`.
+-- `signed` and `division` are the same facts as case analyses, which is the handy form inside a proof.
+from X86.Arith.Scalar use negateIf
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Init use
+    Bool, Nat, addNat, divNat, eqBits, eqBool, eqNat, false, inl, inr, modNat, mulNat, refl, subNat, suc,
+    true, zero, ◌!=◌, ◌#◌, ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌==◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+use X86.Std.BitVec
+use X86.Std.Int
+from X86.Std.Int use Int, negOfNat, negSucc, ofNat
+use X86.Std.Nat
+from Prim.Native.Nat use compare
+from VerifiedWasmSpec.Semantics use Result, Trap, abs_twos_comp, wasm_sdiv
+from native.Nat use
+    div-eq_of_lt, div-eq_of_lt-le, div-le_self, div-lt_self, div-one, div-zero, mod-eq_of_lt, mod_self,
+    one-le-pow, two-pow-succ, zero-div, zero-mod
+from std.Logic use ◌↔◌
+from std.Path use ap, sym, ◌∙◌
+
+-- The two's-complement reading of a word of `suc m` bits: `v` below `2 ^ m`, or `-(v + 1)`.
+pub data Signed (m : Nat) (x : Bits (suc m)) : Type 0 where
+  plus : (v : Nat) → v < 2 ^ m → BitVec.toNat x ≡ v → Bits.toInt x ≡ ofNat v → Bits.msb x ≡ false
+      → abs_twos_comp x ≡ v → Signed m x
+  minus : (v : Nat) → suc v ≤ 2 ^ m → BitVec.toNat x + suc v ≡ 2 ^ suc m → Bits.toInt x ≡ negSucc v
+      → Bits.msb x ≡ true → abs_twos_comp x ≡ suc v → Signed m x
+
+top_bit : (m v : Nat) → v < 2 ^ suc m → (v < 2 ^ m × (v / 2 ^ m ≡ 0)) ⊎ (2 ^ m ≤ v × (v / 2 ^ m ≡ 1))
+top_bit m v below =
+    let twice = two-pow-succ m in
+    let cases : (v < 2 ^ m) ⊎ (2 ^ m ≤ v) = omega only in
+    elim cases [
+      | inl low ↦ inl (low, div-eq_of_lt low)
+      | inr high ↦ inr (high, div-eq_of_lt-le (2 ^ m) (omega only high) (omega only (below, twice)))
+    ]
+
+one_bit : (b : Nat) → b < 2 → Nat.isEq (compare b 1) ≡ (b == 1)
+one_bit zero _ = refl
+one_bit (suc zero) _ = refl
+one_bit (suc (suc b)) small = absurd (omega only small)
+
+msb_is : (m : Nat) (x : Bits (suc m)) (b : Nat) → b < 2 → BitVec.toNat x / 2 ^ m ≡ b → Bits.msb x ≡ (b == 1)
+unfolding Bits.msb Bits.bit BitVec.getLsbD BitVec.◌>>>◌
+msb_is m x b small is =
+    let least : Nat.min m (suc m) ≡ m = omega only in
+    let one_most : 1 ≤ 2 ^ m = one-le-pow m 2 omega in
+    let whole : 2 ^ suc m ≡ 2 ^ m + 2 ^ m = two-pow-succ m in
+    let fits : b % 2 ^ suc m ≡ b = mod-eq_of_lt (omega only (small, one_most, whole)) in
+    let bit : b % 2 ≡ b = mod-eq_of_lt small in
+    let last : suc m - 1 ≡ m = omega only in
+    let shifted = BitVec.toNat_ofNat (suc m) (BitVec.toNat x / 2 ^ Nat.min m (suc m)) in
+    rw (last, shifted, least, is, fits, bit) (one_bit b small)
+
+not_blt : (a b : Nat) → b ≤ a → Nat.blt a b ≡ false
+not_blt a b above = go (Nat.blt a b) refl
+  where
+    go : (way : Bool) → Nat.blt a b ≡ way → Nat.blt a b ≡ false
+    go true is = absurd (omega (Nat.le_of_ble (suc a) b is, above))
+    go false is = is
+
+below_whole : (v c w : Nat) → w ≡ v + suc c → Int.add (ofNat v) (negOfNat w) ≡ negSucc c
+below_whole v c zero is = absurd (omega only is)
+below_whole v c (suc w) is =
+    let gap : suc w - v ≡ suc c = omega only is in
+    rw gap refl
+
+-- The two readings, from the unsigned value of the word.
+plus_int : (m : Nat) (x : Bits (suc m)) (v : Nat) → BitVec.toNat x ≡ v → v < 2 ^ m → Bits.toInt x ≡ ofNat v
+unfolding Bits.toInt BitVec.toInt
+plus_int m x v is low =
+    let twice = two-pow-succ m in
+    rw (is, Nat.ble_of_le (suc (2 * v)) (2 ^ suc m) (omega only (low, twice))) refl
+
+minus_int : (m : Nat) (x : Bits (suc m)) (c : Nat) → BitVec.toNat x + suc c ≡ 2 ^ suc m → suc c ≤ 2 ^ m
+    → Bits.toInt x ≡ negSucc c
+unfolding Bits.toInt BitVec.toInt
+minus_int m x c is high =
+    let twice = two-pow-succ m in
+    rw (not_blt (2 * BitVec.toNat x) (2 ^ suc m) (omega only (is, high, twice)))
+      (below_whole (BitVec.toNat x) c (2 ^ suc m) (omega only is))
+
+pub signed : (m : Nat) (x : Bits (suc m)) → Signed m x
+unfolding abs_twos_comp
+signed m x =
+    let v = BitVec.toNat x in
+    let below = BitVec.toNat_lt x in
+    let twice = two-pow-succ m in
+    elim (top_bit m v below) [
+      | inl (low, is) ↦
+          let top : Bits.msb x ≡ false = msb_is m x 0 omega is in
+          plus v low refl (plus_int m x v refl low) top (rw top refl)
+      | inr (high, is) ↦
+          let top : Bits.msb x ≡ true = msb_is m x 1 omega is in
+          let c = 2 ^ suc m - suc v in
+          let whole : v + suc c ≡ 2 ^ suc m = omega only below in
+          let least : suc c ≤ 2 ^ m = omega only (high, twice, below) in
+          minus c least whole (minus_int m x c whole least) top (rw top (omega only below))
+    ]
+
+-- The quotient of integers rounded toward zero: `trunc(i1 / i2)` of W3C Core §4.3.2.
+unfoldable pub trunc_div : Int → Int → Int
+trunc_div (ofNat m) (ofNat n) = ofNat (m / n)
+trunc_div (ofNat m) (negSucc n) = negOfNat (m / suc n)
+trunc_div (negSucc m) (ofNat n) = negOfNat (suc m / n)
+trunc_div (negSucc m) (negSucc n) = ofNat (suc m / suc n)
+
+-- The two words that the frozen `wasm_sdiv` takes as parameters, at every width.
+abbrev pub int_min : (m : Nat) → Bits (suc m)
+int_min m = (2 ^ m) # suc m
+abbrev pub neg_one : (m : Nat) → Bits (suc m)
+neg_one m = (2 ^ suc m - 1) # suc m
+
+pub same_sign : (m k : Nat) → k < 2 ^ m → Bits.toInt (negateIf false (Bits.ofNat (suc m) k)) ≡ ofNat k
+unfolding negateIf
+same_sign m k low =
+    let twice = two-pow-succ m in
+    plus_int m (Bits.ofNat (suc m) k) k
+      (BitVec.toNat_ofNat (suc m) k ∙ mod-eq_of_lt (omega only (low, twice))) low
+
+neg_nat : (n k r : Nat) → k < 2 ^ n → 2 ^ n - k ≡ r → BitVec.toNat (BitVec.neg (Bits.ofNat n k)) ≡ r % 2 ^ n
+unfolding BitVec.neg
+neg_nat n k r low is =
+    let outer = BitVec.toNat_ofNat n (2 ^ n - BitVec.toNat (Bits.ofNat n k)) in
+    rw (outer, BitVec.toNat_ofNat n k, mod-eq_of_lt low, is) refl
+
+pub opposite : (m k : Nat) → k ≤ 2 ^ m → Bits.toInt (negateIf true (Bits.ofNat (suc m) k)) ≡ negOfNat k
+unfolding negateIf
+opposite m zero low =
+    let some = one-le-pow m 2 omega in
+    let twice = two-pow-succ m in
+    plus_int m (BitVec.neg (Bits.ofNat (suc m) 0)) 0
+      (neg_nat (suc m) 0 (2 ^ suc m) (omega only (some, twice)) omega ∙ mod_self (2 ^ suc m)) (omega only some)
+opposite m (suc c) low =
+    let some = one-le-pow m 2 omega in
+    let twice = two-pow-succ m in
+    let r = 2 ^ suc m - suc c in
+    let value = neg_nat (suc m) (suc c) r (omega only (low, some, twice)) refl
+          ∙ mod-eq_of_lt (omega only (some, twice)) in
+    minus_int m (BitVec.neg (Bits.ofNat (suc m) (suc c))) c (omega only (value, low, twice)) low
+
+quotient_is : (m : Nat) (a b : Bits (suc m)) (s t : Bool) (p q : Nat)
+    → Bits.msb a ≡ s → Bits.msb b ≡ t → abs_twos_comp a ≡ p → abs_twos_comp b ≡ q → (b == 0 # suc m) ≡ false
+    → ((a == int_min m) && (b == neg_one m)) ≡ false
+    → wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.ok (negateIf (s != t) (Bits.ofNat (suc m) (p / q)))
+unfolding wasm_sdiv
+quotient_is m a b s t p q sa sb pa qb nonzero fits = rw (nonzero, fits, sa, sb, pa, qb) refl
+
+pub apart : {n : Nat} (x y : Bits n) (p q : Nat) → BitVec.toNat x ≡ p → BitVec.toNat y ≡ q → p ≢ q → (x == y) ≡ false
+apart x y p q is_p is_q other = go (x == y) refl
+  where
+    go : (way : Bool) → (x == y) ≡ way → (x == y) ≡ false
+    go true same = absurd (other (sym is_p ∙ Nat.eq_of_beq (BitVec.toNat x) (BitVec.toNat y) same ∙ is_q))
+    go false is = is
+
+pub alike : {n : Nat} (x y : Bits n) (p : Nat) → BitVec.toNat x ≡ p → BitVec.toNat y ≡ p → (x == y) ≡ true
+alike x y p is_x is_y = rw (is_x, is_y) (Nat.beq_self p)
+
+first_no : (x y : Bool) → x ≡ false → (x && y) ≡ false
+first_no x y is = rw is refl
+
+second_no : (x y : Bool) → y ≡ false → (x && y) ≡ false
+second_no true y is = is
+second_no false y is = refl
+
+pub nat_zero : (m : Nat) → BitVec.toNat (0 # suc m) ≡ 0
+nat_zero m = BitVec.toNat_ofNat (suc m) 0 ∙ zero-mod (2 ^ suc m)
+
+nat_int_min : (m : Nat) → BitVec.toNat (int_min m) ≡ 2 ^ m
+nat_int_min m =
+    let some = one-le-pow m 2 omega in
+    let twice = two-pow-succ m in
+    BitVec.toNat_ofNat (suc m) (2 ^ m) ∙ mod-eq_of_lt (omega only (some, twice))
+
+nat_neg_one : (m : Nat) → BitVec.toNat (neg_one m) ≡ 2 ^ suc m - 1
+nat_neg_one m =
+    let some = one-le-pow (suc m) 2 omega in
+    BitVec.toNat_ofNat (suc m) (2 ^ suc m - 1) ∙ mod-eq_of_lt (omega only some)
+
+pub not_zero : (x : Int) (k : Nat) → Int.natAbs x ≡ suc k → x ≢ ofNat 0
+not_zero x k is zero_is = absurd (omega only (sym is ∙ ap Int.natAbs zero_is))
+
+data Edge (m v w : Nat) : Type 0 where
+  corner : suc v ≡ 2 ^ m → w ≡ 0 → Edge m v w
+  low_top : suc v ≢ 2 ^ m → suc v / suc w < 2 ^ m → Edge m v w
+  low_bottom : w ≢ 0 → suc v / suc w < 2 ^ m → Edge m v w
+
+edge : (m v w : Nat) → suc v ≤ 2 ^ m → Edge m v w
+edge m v zero low =
+    let cases : (suc v ≡ 2 ^ m) ⊎ (suc v < 2 ^ m) = omega only low in
+    elim cases [
+      | inl is ↦ corner is refl
+      | inr small ↦ low_top (λ is. omega only (is, small)) (omega only (div-one (suc v), small))
+    ]
+edge m v (suc w) low =
+    let less : suc v / suc (suc w) < suc v = div-lt_self omega omega in
+    low_bottom omega (omega only (less, low))
+
+-- What the frozen signed division does on every pair of words, read as integers.
+pub data Division (m : Nat) (a b : Bits (suc m)) : Type 0 where
+  by_zero : Bits.toInt b ≡ ofNat 0
+      → wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.trap Trap.DivByZero → Division m a b
+  too_big : Bits.toInt a ≡ negOfNat (2 ^ m) → Bits.toInt b ≡ negSucc 0
+      → trunc_div (Bits.toInt a) (Bits.toInt b) ≡ ofNat (2 ^ m)
+      → wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.trap Trap.IntegerOverflow → Division m a b
+  value : (q : Bits (suc m)) → Bits.toInt b ≢ ofNat 0 → Bits.toInt q ≡ trunc_div (Bits.toInt a) (Bits.toInt b)
+      → wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.ok q → Division m a b
+
+pub division : (m : Nat) (a b : Bits (suc m)) → Division m a b
+unfolding wasm_sdiv trunc_div
+division m a b = go (signed m a) (signed m b)
+  where
+    some : 1 ≤ 2 ^ m
+    some = one-le-pow m 2 omega
+    twice : 2 ^ suc m ≡ 2 ^ m + 2 ^ m
+    twice = two-pow-succ m
+    go : Signed m a → Signed m b → Division m a b
+    go _ (plus zero _ nat_b int_b _ _) = by_zero int_b (rw (alike b (0 # suc m) 0 nat_b (nat_zero m)) refl)
+    go (plus v low nat_a int_a msb_a abs_a) (plus (suc w) below nat_b int_b msb_b abs_b) =
+        let small : v / suc w < 2 ^ m = omega only (div-le_self v (suc w), low) in
+        let nonzero = apart b (0 # suc m) (suc w) 0 nat_b (nat_zero m) omega in
+        let fits = second_no (a == int_min m) (b == neg_one m)
+              (apart b (neg_one m) (suc w) (2 ^ suc m - 1) nat_b (nat_neg_one m)
+                (λ is. omega only (is, below, twice))) in
+        value (negateIf false (Bits.ofNat (suc m) (v / suc w))) (not_zero (Bits.toInt b) w (ap Int.natAbs int_b))
+          (same_sign m (v / suc w) small ∙ sym (rw (int_a, int_b) refl))
+          (quotient_is m a b false false v (suc w) msb_a msb_b abs_a abs_b nonzero fits)
+    go (minus v low nat_a int_a msb_a abs_a) (plus (suc w) below nat_b int_b msb_b abs_b) =
+        let small : suc v / suc w ≤ 2 ^ m = omega only (div-le_self (suc v) (suc w), low) in
+        let nonzero = apart b (0 # suc m) (suc w) 0 nat_b (nat_zero m) omega in
+        let fits = second_no (a == int_min m) (b == neg_one m)
+              (apart b (neg_one m) (suc w) (2 ^ suc m - 1) nat_b (nat_neg_one m)
+                (λ is. omega only (is, below, twice))) in
+        value (negateIf true (Bits.ofNat (suc m) (suc v / suc w))) (not_zero (Bits.toInt b) w (ap Int.natAbs int_b))
+          (opposite m (suc v / suc w) small ∙ sym (rw (int_a, int_b) refl))
+          (quotient_is m a b true false (suc v) (suc w) msb_a msb_b abs_a abs_b nonzero fits)
+    go (plus v low nat_a int_a msb_a abs_a) (minus w below nat_b int_b msb_b abs_b) =
+        let small : v / suc w ≤ 2 ^ m = omega only (div-le_self v (suc w), low) in
+        let nonzero = apart b (0 # suc m) (BitVec.toNat b) 0 refl (nat_zero m)
+              (λ is. omega only (is, nat_b, below, twice, some)) in
+        let fits = first_no (a == int_min m) (b == neg_one m)
+              (apart a (int_min m) v (2 ^ m) nat_a (nat_int_min m) (λ is. omega only (is, low))) in
+        value (negateIf true (Bits.ofNat (suc m) (v / suc w))) (not_zero (Bits.toInt b) w (ap Int.natAbs int_b))
+          (opposite m (v / suc w) small ∙ sym (rw (int_a, int_b) refl))
+          (quotient_is m a b false true v (suc w) msb_a msb_b abs_a abs_b nonzero fits)
+    go (minus v low nat_a int_a msb_a abs_a) (minus w below nat_b int_b msb_b abs_b) = go_edge (edge m v w low)
+      where
+        nonzero : (b == 0 # suc m) ≡ false
+        nonzero = apart b (0 # suc m) (BitVec.toNat b) 0 refl (nat_zero m)
+              (λ is. omega only (is, nat_b, below, twice, some))
+        some_b : Bits.toInt b ≢ ofNat 0
+        some_b = not_zero (Bits.toInt b) w (ap Int.natAbs int_b)
+        fit : ((a == int_min m) && (b == neg_one m)) ≡ false → suc v / suc w < 2 ^ m → Division m a b
+        fit fits small =
+            value (negateIf false (Bits.ofNat (suc m) (suc v / suc w))) some_b
+              (same_sign m (suc v / suc w) small ∙ sym (rw (int_a, int_b) refl))
+              (quotient_is m a b true true (suc v) (suc w) msb_a msb_b abs_a abs_b nonzero fits)
+        go_edge : Edge m v w → Division m a b
+        go_edge (corner least one) =
+            let is_min = alike a (int_min m) (2 ^ m) (omega only (nat_a, least, twice)) (nat_int_min m) in
+            let is_neg = alike b (neg_one m) (2 ^ suc m - 1) (omega only (nat_b, one)) (nat_neg_one m) in
+            too_big (int_a ∙ ap negOfNat least) (int_b ∙ ap negSucc one)
+              (rw (int_a, int_b, one, least) (ap ofNat (div-one (2 ^ m)))) (rw (nonzero, is_min, is_neg) refl)
+        go_edge (low_top other small) =
+            fit (first_no (a == int_min m) (b == neg_one m)
+              (apart a (int_min m) (BitVec.toNat a) (2 ^ m) refl (nat_int_min m)
+                (λ is. omega only (is, nat_a, other, twice)))) small
+        go_edge (low_bottom other small) =
+            fit (second_no (a == int_min m) (b == neg_one m)
+              (apart b (neg_one m) (BitVec.toNat b) (2 ^ suc m - 1) refl (nat_neg_one m)
+                (λ is. omega only (is, nat_b, other, below, twice, some)))) small
+
+pub toInt_injective : (m : Nat) (x y : Bits (suc m)) → Bits.toInt x ≡ Bits.toInt y → x ≡ y
+toInt_injective m x y same = go (signed m x) (signed m y)
+  where
+    go : Signed m x → Signed m y → x ≡ y
+    go (plus v _ nat_x int_x _ _) (plus w _ nat_y int_y _ _) =
+        let equal : ofNat v ≡ ofNat w = sym int_x ∙ same ∙ int_y in
+        BitVec.ext x y (nat_x ∙ ap Int.natAbs equal ∙ sym nat_y)
+    go (plus v _ _ int_x _ _) (minus w _ _ int_y _ _) = absurd (cc (sym int_x ∙ same ∙ int_y))
+    go (minus v _ _ int_x _ _) (plus w _ _ int_y _ _) = absurd (cc (sym int_x ∙ same ∙ int_y))
+    go (minus v _ nat_x int_x _ _) (minus w _ nat_y int_y _ _) =
+        let equal : negSucc v ≡ negSucc w = sym int_x ∙ same ∙ int_y in
+        BitVec.ext x y (omega only (nat_x, nat_y, ap Int.natAbs equal))
+
+-- `2 ^ m` is one above the largest signed value of `suc m` bits.
+in_range : (m : Nat) (x : Bits (suc m)) → Bits.toInt x ≢ ofNat (2 ^ m)
+in_range m x is = go (signed m x)
+  where
+    go : Signed m x → ⊥
+    go (plus v low _ int_x _ _) = omega only (low, ap Int.natAbs (sym int_x ∙ is))
+    go (minus v _ _ int_x _ _) = cc (sym int_x ∙ is)
+
+by_zero_quotient : (m : Nat) (x y : Int) → y ≡ ofNat 0 → trunc_div x y ≢ ofNat (2 ^ m)
+unfolding trunc_div
+by_zero_quotient m x y zero_is big = go x (ap (trunc_div x) (sym zero_is) ∙ big)
+  where
+    some : 1 ≤ 2 ^ m
+    some = one-le-pow m 2 omega
+    go : (x : Int) → trunc_div x (ofNat 0) ≡ ofNat (2 ^ m) → ⊥
+    go (ofNat n) is = omega only (some, div-zero n, ap Int.natAbs is)
+    go (negSucc n) is = omega only (some, ap Int.natAbs (sym (ap negOfNat (div-zero (suc n))) ∙ is))
+
+-- W3C Core §4.3.2 `idiv_s`, case by case, at every width.
+pub sdiv_ok : (m : Nat) (a b q : Bits (suc m)) →
+    (wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.ok q)
+    ↔ ((Bits.toInt b ≢ ofNat 0) × (Bits.toInt q ≡ trunc_div (Bits.toInt a) (Bits.toInt b)))
+sdiv_ok m a b q = (λ is. forth is (division m a b), λ h. back h (division m a b))
+  where
+    forth : wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.ok q → Division m a b
+        → (Bits.toInt b ≢ ofNat 0) × (Bits.toInt q ≡ trunc_div (Bits.toInt a) (Bits.toInt b))
+    forth is (by_zero _ traps) = absurd (cc (sym is ∙ traps))
+    forth is (too_big _ _ _ traps) = absurd (cc (sym is ∙ traps))
+    forth is (value r some int_r gives) =
+        let same : q ≡ r = cc (sym is ∙ gives) in
+        (some, ap Bits.toInt same ∙ int_r)
+    back : (Bits.toInt b ≢ ofNat 0) × (Bits.toInt q ≡ trunc_div (Bits.toInt a) (Bits.toInt b)) → Division m a b
+        → wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.ok q
+    back (some, int_q) (by_zero none _) = absurd (some none)
+    back (some, int_q) (too_big _ _ big _) = absurd (in_range m q (int_q ∙ big))
+    back (some, int_q) (value r _ int_r gives) = gives ∙ ap Result.ok (toInt_injective m r q (int_r ∙ sym int_q))
+
+pub sdiv_by_zero : (m : Nat) (a b : Bits (suc m)) →
+    (wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.trap Trap.DivByZero) ↔ (Bits.toInt b ≡ ofNat 0)
+sdiv_by_zero m a b = (λ is. forth is (division m a b), λ h. back h (division m a b))
+  where
+    forth : wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.trap Trap.DivByZero → Division m a b
+        → Bits.toInt b ≡ ofNat 0
+    forth is (by_zero none _) = none
+    forth is (too_big _ _ _ traps) = absurd (cc (sym is ∙ traps))
+    forth is (value _ _ _ gives) = absurd (cc (sym is ∙ gives))
+    back : Bits.toInt b ≡ ofNat 0 → Division m a b
+        → wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.trap Trap.DivByZero
+    back none (by_zero _ traps) = traps
+    back none (too_big _ low _ _) = absurd (cc (sym none ∙ low))
+    back none (value _ some _ _) = absurd (some none)
+
+pub sdiv_overflow : (m : Nat) (a b : Bits (suc m)) →
+    (wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.trap Trap.IntegerOverflow)
+    ↔ (trunc_div (Bits.toInt a) (Bits.toInt b) ≡ ofNat (2 ^ m))
+sdiv_overflow m a b = (λ is. forth is (division m a b), λ h. back h (division m a b))
+  where
+    forth : wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.trap Trap.IntegerOverflow → Division m a b
+        → trunc_div (Bits.toInt a) (Bits.toInt b) ≡ ofNat (2 ^ m)
+    forth is (by_zero _ traps) = absurd (cc (sym is ∙ traps))
+    forth is (too_big _ _ big _) = big
+    forth is (value _ _ _ gives) = absurd (cc (sym is ∙ gives))
+    back : trunc_div (Bits.toInt a) (Bits.toInt b) ≡ ofNat (2 ^ m) → Division m a b
+        → wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.trap Trap.IntegerOverflow
+    back big (by_zero none _) = absurd (by_zero_quotient m (Bits.toInt a) (Bits.toInt b) none big)
+    back big (too_big _ _ _ traps) = traps
+    back big (value r _ int_r _) = absurd (in_range m r (int_r ∙ big))
+
+by_minus_one : (k : Nat) → trunc_div (negOfNat k) (negSucc 0) ≡ ofNat k
+unfolding trunc_div
+by_minus_one zero = ap negOfNat (zero-div 1)
+by_minus_one (suc k) = ap ofNat (div-one (suc k))
+
+-- The one overflow is the least value divided by -1.
+pub overflow_corner : (m : Nat) (a b : Bits (suc m)) →
+    (trunc_div (Bits.toInt a) (Bits.toInt b) ≡ ofNat (2 ^ m))
+    ↔ ((Bits.toInt a ≡ negOfNat (2 ^ m)) × (Bits.toInt b ≡ negSucc 0))
+overflow_corner m a b = (λ is. forth is (division m a b), back)
+  where
+    forth : trunc_div (Bits.toInt a) (Bits.toInt b) ≡ ofNat (2 ^ m) → Division m a b
+        → (Bits.toInt a ≡ negOfNat (2 ^ m)) × (Bits.toInt b ≡ negSucc 0)
+    forth big (by_zero none _) = absurd (by_zero_quotient m (Bits.toInt a) (Bits.toInt b) none big)
+    forth big (too_big least low _ _) = (least, low)
+    forth big (value r _ int_r _) = absurd (in_range m r (int_r ∙ big))
+    back : (Bits.toInt a ≡ negOfNat (2 ^ m)) × (Bits.toInt b ≡ negSucc 0)
+        → trunc_div (Bits.toInt a) (Bits.toInt b) ≡ ofNat (2 ^ m)
+    back (least, low) = rw (least, low) (by_minus_one (2 ^ m))

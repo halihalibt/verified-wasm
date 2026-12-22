@@ -12,6 +12,9 @@ use crate::types::{
     IntUnKind, MemLoadKind, MemStoreKind, ValType, VerifiedFunc, VerifiedModule, WasmOp,
 };
 
+ghost { from native.List use get_elem? };
+ghost { from Rattle.verified_wasm_core.types use types-FuncTypeDef as FuncTypeDef };
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CtrlKind {
     Func,
@@ -873,6 +876,31 @@ fn validate_one_func(
     })
 }
 
+/// W3C Core 2.0 §3.4.7: the start function `func_idx` exists and has type `[] -> []`.
+pub fn start_func_is_void(func_types: &[u32], defs: &[FuncTypeDef], func_idx: u32) -> bool
+    ensures exists {
+        result ≡ true → (ti : ℕ) × (def : FuncTypeDef)
+          × (get_elem? func_types.now func_idx ≡ Some ti) × (get_elem? defs.now ti ≡ Some def)
+          × (def.params ≡ []) × (def.results ≡ [])
+    }
+    ensures accepted {
+        (ti : ℕ) (def : FuncTypeDef)
+          → get_elem? func_types.now func_idx ≡ Some ti → get_elem? defs.now ti ≡ Some def
+          → def.params ≡ [] → def.results ≡ [] → result ≡ true
+    }
+{
+    let fi = func_idx as usize;
+    if fi >= func_types.len() {
+        return false;
+    }
+    let ti = func_types[fi] as usize;
+    if ti >= defs.len() {
+        return false;
+    }
+    let def = &defs[ti];
+    def.params.len() == 0 && def.results.len() == 0
+}
+
 pub fn decode_and_validate_module(
     bytes: &[u8],
     cfg: EngineConfig,
@@ -910,6 +938,12 @@ pub fn decode_and_validate_module(
         return Err(DecodeErr::UnknownIndex);
     }
 
+    if let Some(func_idx) = raw.start {
+        if !start_func_is_void(&raw.func_type_indices, &raw.types, func_idx) {
+            return Err(DecodeErr::TypeMismatch);
+        }
+    }
+
     let has_mem = raw.memory.is_some();
     let mut funcs = Vec::new();
     let mut fi: usize = 0;
@@ -937,5 +971,6 @@ pub fn decode_and_validate_module(
         globals: raw.globals,
         exports: raw.exports,
         datas: raw.datas,
+        start: raw.start,
     })
 }

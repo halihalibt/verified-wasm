@@ -1,0 +1,50 @@
+//! Section 3 contains a count and that many type indices in declaration order.
+use crate::prefix::uleb_prefix;
+use crate::leb128::decode_u32_leb128;
+use crate::types::DecodeErr;
+
+ghost { from Rattle.verified_wasm_core.specs.FuncSection use ExactFuncSection };
+
+/// A bounded section parse. Never reserve space from the untrusted count.
+pub fn decode_func_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<u32>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactFuncSection bytes.now start end result }
+{
+    let header = match uleb_prefix(bytes, start, end, 5, 32) {
+        None => return None,
+        Some(pair) => pair,
+    };
+    let mut cursor = header.1;
+    let mut left = header.0;
+    let mut out = Vec::new();
+    while left != 0 {
+        let item = match uleb_prefix(bytes, cursor, end, 5, 32) {
+            None => return None,
+            Some(pair) => pair,
+        };
+        out.push(item.0);
+        cursor = item.1;
+        left -= 1;
+    }
+    if cursor != end {
+        return None;
+    }
+    Some(out)
+}
+
+/// Replay only the rejected payload to preserve the decoder's first error.
+/// This pass cannot produce a vector or turn rejection into success.
+pub fn func_section_error(section: &[u8]) -> DecodeErr {
+    let (mut left, mut cursor) = match decode_u32_leb128(section, 0) {
+        Err(e) => return e,
+        Ok(pair) => pair,
+    };
+    while left != 0 {
+        cursor = match decode_u32_leb128(section, cursor) {
+            Err(e) => return e,
+            Ok(pair) => pair.1,
+        };
+        left -= 1;
+    }
+    DecodeErr::SectionOrderOrBounds
+}

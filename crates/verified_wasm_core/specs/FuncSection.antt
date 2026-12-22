@@ -1,0 +1,26 @@
+-- Each successful prefix passes its actual residual bytes to the next read.
+-- The model builds a list by cons, independently of the growing runtime Vec.
+from Prim.Native.Nat use zero, suc, ℕ, ◌-◌
+from RattleGenerated.Prelude use List, None, Option, Some, [], drop, take, ◌∷◌, ◌≡◌
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use none, some, ◌#◌
+from std.List use map
+
+abbrev pub ExactFuncSection : List ℕ → ℕ → ℕ → Option (List ℕ) → Type 0
+ExactFuncSection raw start end result =
+    let body = map (λ b. b # 8) (take (end - start) (drop start raw)) in
+    let read : (ℕ → List Byte → Option (List ℕ)) = elim [
+      | zero ↦ λ bs. elim bs [ [] ↦ Some [] | b ∷ tail ↦ None ]
+      | suc (k → rest) ↦ λ bs. elim (decode_uleb32 bs) [
+          | none ↦ None
+          | some (index, next) ↦ elim (rest next) [
+              | None ↦ None
+              | Some indices ↦ Some (index ∷ indices)
+            ]
+        ]
+    ] in
+    result ≡ elim (decode_uleb32 body) [
+      | none ↦ None
+      | some (count, payload) ↦ read count payload
+    ]

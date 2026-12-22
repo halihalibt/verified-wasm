@@ -295,6 +295,8 @@ pub struct VerifiedModule {
     pub globals: Vec<GlobalDef>,
     pub exports: Vec<ExportDef>,
     pub datas: Vec<DataSegmentDef>,
+    /// Section 8: a function of type `[] -> []` that instantiation runs once.
+    pub start: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
