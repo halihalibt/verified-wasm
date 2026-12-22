@@ -1,0 +1,76 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.given use
+    globalsection-decode_float_bits-given, globalsection-decode_global_section-given,
+    globalsection-decode_sleb-given
+from Rattle.verified_wasm_core.specs.GlobalSection use
+    ExactGlobalSection, float_value, rows_bytes, section_bytes, signed_bytes
+from Rattle.verified_wasm_core.types use types-GlobalDef as GlobalDef
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, ◌++◌, ◌∷◌
+from X86.Base.Bits use Byte
+from std.Path use ◌≡◌
+
+-- The whole section equals the emitted prefix followed by the exact
+-- parse of the remaining count at the current cursor.
+abbrev pub finish : List GlobalDef → Option (List GlobalDef) → Option (List GlobalDef)
+finish out None = None
+finish out (Some xs) = Some (out ++ xs)
+
+abbrev pub AtCursor : List ℕ → ℕ → ℕ → ℕ → ℕ → List GlobalDef → Type 0
+AtCursor raw start end cursor left out =
+    ExactGlobalSection raw start end (finish out (rows_bytes left (section_bytes raw cursor end)))
+
+-- The signed value still to come sits above the groups already read:
+-- the full parse is the low bits plus the remaining parse shifted up.
+abbrev pub sleb_combine : ℕ → ℕ → Option (ℕ × List Byte) → Option (ℕ × List Byte)
+sleb_combine bits group None = None
+sleb_combine bits group (Some (hi, rest)) = Some (bits + 2 ^ (7 * group) * hi, rest)
+
+abbrev pub SlebAt : List ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ → Bool → Type 0
+SlebAt raw start end narrow p bits group pending =
+    signed_bytes (cond narrow 5 10) (cond narrow 32 64) (section_bytes raw start end) ≡
+      cond pending
+        (sleb_combine bits group
+          (signed_bytes (cond narrow 5 10 - group) (cond narrow 32 64 - 7 * group)
+            (section_bytes raw p end)))
+        (Some (bits % 2 ^ cond narrow 32 64, section_bytes raw p end))
+
+-- The float value is the bytes already read plus the rest shifted up.
+abbrev pub FloatAtCursor : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+FloatAtCursor raw start end width p bits j =
+    float_value width (section_bytes raw start end) ≡
+      bits + 2 ^ (8 * j) * float_value (width - j) (section_bytes raw p end)
+
+abbrev pub globalsection-decode_sleb {𝓁} : globalsection-decode_sleb-given {𝓁, _}
+globalsection-decode_sleb = record {
+  loop-pending = λ now. record {
+    at : SlebAt now.args.bytes.now now.args.start now.args.end now.args.narrow
+           now.p now.bits now.group now.pending;
+    p_eq : now.p ≡ now.args.start + now.group;
+    p_le : now.p ≤ now.args.end;
+    bits_lt : cond now.pending (now.bits < 2 ^ (7 * now.group)) ⊤;
+    group_le : cond now.pending (now.group ≤ cond now.args.narrow 4 9) ⊤;
+  };
+}
+
+abbrev pub globalsection-decode_float_bits {𝓁} : globalsection-decode_float_bits-given {𝓁, _}
+globalsection-decode_float_bits = record {
+  loop-j = λ now. record {
+    at : FloatAtCursor now.args.bytes.now now.args.start now.args.end now.args.width
+           now.p now.bits now.j;
+    p_eq : now.p ≡ now.args.start + now.j;
+    bits_lt : now.bits < 2 ^ (8 * now.j);
+    j_le : now.j ≤ now.args.width;
+    width_le : now.args.width ≤ now.args.end - now.args.start;
+  };
+}
+
+abbrev pub globalsection-decode_global_section {𝓁} : globalsection-decode_global_section-given {𝓁, _}
+globalsection-decode_global_section = record {
+  loop-left = λ now. record {
+    at : AtCursor now.args.bytes.now now.args.start now.args.end now.p now.left now.out;
+    cursor_le : now.p ≤ now.args.end;
+  };
+}

@@ -1,6 +1,6 @@
 from Prim.Native.Nat use zero, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
 from Rattle.verified_wasm_core.types use types-GlobalDef as GlobalDef, types-ValType as LiveType
-from RattleGenerated.Prelude use List, None, Option, Some, [], drop, take, ◌∷◌, ◌≡◌
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], drop, take, ◌∷◌, ◌≡◌
 from VerifiedWasmSpec.Validation use decode_uleb32
 from VerifiedWasmSpec.Semantics use WasmVal
 from VerifiedWasmSpec.Syntax use ValType
@@ -13,96 +13,133 @@ from native.List use length
 from std.Bool use cond
 from std.List use map
 
--- Section body, without id or size. Parse the constant independently of the
--- declared type. Their agreement is the frozen value-typing judgment.
+-- Section 6 body, without id or size. The declared type and the constant
+-- expression are parsed independently; their agreement is the frozen
+-- value-typing judgment `val_has_type`, so equal payload bits under a
+-- mismatched declaration still reject.
+abbrev pub section_bytes : List ℕ → ℕ → ℕ → List Byte
+section_bytes raw start end = map (λ b. b # 8) (take (end - start) (drop start raw))
+
+-- A signed integer interpreted as a residue in the remaining width.
+-- A full terminal digit contributes b or b - 128. A partial one must
+-- have the correct sign padding before reduction modulo 2 ^ w.
+abbrev pub signed_bytes : ℕ → ℕ → List Byte → Option (ℕ × List Byte)
+signed_bytes zero w xs = None
+signed_bytes (suc k) w [] = None
+signed_bytes (suc k) w (digit ∷ tail) =
+    let b = Bits.toNat digit in
+    cond (leb 128 b)
+      (cond (leb 8 w)
+        (elim (signed_bytes k (w - 7) tail) [
+          | None ↦ None
+          | Some (hi, rest) ↦ Some (b % 128 + 128 * hi, rest)
+        ]) None)
+      (cond (leb 7 w)
+        (Some (cond (leb 64 b) (b + 2 ^ w - 128) b, tail))
+        (let half = 2 ^ (w - 1) in
+         let kept = Some (b % (2 ^ w), tail) in
+         cond (leb half b) (cond (leb (128 - half) b) kept None) kept))
+
+-- Little-endian float payload bits, read at the declared width so a
+-- payload byte equal to the expression end is never a terminator.
+abbrev pub float_value : ℕ → List Byte → ℕ
+float_value zero xs = 0
+float_value (suc k) [] = 0
+float_value (suc k) (b ∷ tail) = Bits.toNat b + 256 * float_value k tail
+
+abbrev pub literal_bytes : ℕ → List Byte → Option (WasmVal × List Byte)
+literal_bytes op xs =
+    cond (eqb op 65)
+      (elim (signed_bytes 5 32 xs) [
+        | None ↦ None
+        | Some (v, rest) ↦ Some (WasmVal.v32 (v # 32), rest)
+      ])
+    (cond (eqb op 66)
+      (elim (signed_bytes 10 64 xs) [
+        | None ↦ None
+        | Some (v, rest) ↦ Some (WasmVal.v64 (v # 64), rest)
+      ])
+    (cond (eqb op 67)
+      (cond (leb 4 (length xs))
+        (Some (WasmVal.vf32 (float_value 4 xs # 32), drop 4 xs)) None)
+    (cond (eqb op 68)
+      (cond (leb 8 (length xs))
+        (Some (WasmVal.vf64 (float_value 8 xs # 64), drop 8 xs)) None)
+      None)))
+
+abbrev pub decl_type : ℕ → Option (LiveType × ValType)
+decl_type t =
+    cond (eqb t 127) (Some (LiveType.I32, ValType.i32))
+    (cond (eqb t 126) (Some (LiveType.I64, ValType.i64))
+    (cond (eqb t 125) (Some (LiveType.F32, ValType.f32))
+    (cond (eqb t 124) (Some (LiveType.F64, ValType.f64)) None)))
+
+abbrev pub entry_bytes : List Byte → Option (GlobalDef × List Byte)
+entry_bytes [] = None
+entry_bytes (tag ∷ afterTag) = elim (decl_type (Bits.toNat tag)) [
+  | None ↦ None
+  | Some (live, expected) ↦ elim afterTag [
+    | [] ↦ None
+    | mut ∷ afterFlag ↦
+      let flag = Bits.toNat mut in
+      cond (leb flag 1) (elim afterFlag [
+        | [] ↦ None
+        | code ∷ payload ↦ elim (literal_bytes (Bits.toNat code) payload) [
+          | None ↦ None
+          | Some (v, rest) ↦ cond (val_has_type v expected)
+            (elim rest [
+              | [] ↦ None
+              | stop ∷ next ↦
+                let row : GlobalDef = record {
+                  val_type = live;
+                  mutable = eqb flag 1;
+                  init_bits = Bits.toNat (encode_wasm_val64 v)
+                } in
+                cond (eqb (Bits.toNat stop) 11) (Some (row, next)) None
+            ]) None
+        ]
+      ]) None
+  ]
+]
+
+abbrev pub rows_bytes : ℕ → List Byte → Option (List GlobalDef)
+rows_bytes zero xs = elim xs [ [] ↦ Some [] | b ∷ rest ↦ None ]
+rows_bytes (suc k) xs = elim (entry_bytes xs) [
+  | None ↦ None
+  | Some (item, tail) ↦ elim (rows_bytes k tail) [
+    | None ↦ None
+    | Some later ↦ Some (item ∷ later)
+  ]
+]
+
 abbrev pub ExactGlobalSection : List ℕ → ℕ → ℕ → Option (List GlobalDef) → Type 0
 ExactGlobalSection raw start end result =
-    result ≡ (
-      let input = map (λ b. b # 8) (take (end - start) (drop start raw)) in
-      -- A signed integer interpreted as a residue in the remaining width.
-      -- A full terminal digit contributes b or b-128. A partial one must
-      -- have the correct sign padding before reduction modulo 2^w.
-      let signed : (ℕ → ℕ → List Byte → Option (ℕ × List Byte)) = elim [
-        | zero ↦ λ w xs. None
-        | suc (k → more) ↦ λ w xs. elim xs [
-          | [] ↦ None
-          | digit ∷ tail ↦
-            let b = Bits.toNat digit in
-            cond (leb 128 b)
-              (cond (leb 8 w)
-                (elim (more (w - 7) tail) [
-                  | None ↦ None
-                  | Some (hi, rest) ↦ Some (b % 128 + 128 * hi, rest)
-                ]) None)
-              (cond (leb 7 w)
-                (Some (cond (leb 64 b) (b + 2 ^ w - 128) b, tail))
-                (let half = 2 ^ (w - 1) in
-                 let kept = Some (b % (2 ^ w), tail) in
-                 cond (leb half b) (cond (leb (128 - half) b) kept None) kept))
-        ]
-      ] in
-      let literal : (ℕ → List Byte → Option (WasmVal × List Byte)) = λ op xs.
-        cond (eqb op 65)
-          (elim (signed 5 32 xs) [
-            | None ↦ None
-            | Some (v, rest) ↦ Some (WasmVal.v32 (v # 32), rest)
-          ])
-        (cond (eqb op 66)
-          (elim (signed 10 64 xs) [
-            | None ↦ None
-            | Some (v, rest) ↦ Some (WasmVal.v64 (v # 64), rest)
-          ])
-        (cond (eqb op 67)
-          (cond (leb 4 (length xs))
-            (Some (WasmVal.vf32 (Bits.ofBytes 32 (take 4 xs)), drop 4 xs)) None)
-        (cond (eqb op 68)
-          (cond (leb 8 (length xs))
-            (Some (WasmVal.vf64 (Bits.ofBytes 64 (take 8 xs)), drop 8 xs)) None)
-          None))) in
-      let decl : (ℕ → Option (LiveType × ValType)) = λ t.
-        cond (eqb t 127) (Some (LiveType.I32, ValType.i32))
-        (cond (eqb t 126) (Some (LiveType.I64, ValType.i64))
-        (cond (eqb t 125) (Some (LiveType.F32, ValType.f32))
-        (cond (eqb t 124) (Some (LiveType.F64, ValType.f64)) None))) in
-      let entry : (List Byte → Option (GlobalDef × List Byte)) = λ xs. elim xs [
-        | [] ↦ None
-        | tag ∷ afterTag ↦ elim (decl (Bits.toNat tag)) [
-          | None ↦ None
-          | Some (live, expected) ↦ elim afterTag [
-            | [] ↦ None
-            | mut ∷ afterFlag ↦
-              let flag = Bits.toNat mut in
-              cond (leb flag 1) (elim afterFlag [
-                | [] ↦ None
-                | code ∷ payload ↦ elim (literal (Bits.toNat code) payload) [
-                  | None ↦ None
-                  | Some (v, rest) ↦ cond (val_has_type v expected)
-                    (elim rest [
-                      | [] ↦ None
-                      | stop ∷ next ↦
-                        let row : GlobalDef = record {
-                          val_type = live;
-                          mutable = eqb flag 1;
-                          init_bits = Bits.toNat (encode_wasm_val64 v)
-                        } in
-                        cond (eqb (Bits.toNat stop) 11) (Some (row, next)) None
-                    ]) None
-                ]
-              ]) None
-          ]
-        ]
-      ] in
-      let rows : (ℕ → List Byte → Option (List GlobalDef)) = elim [
-        | zero ↦ λ xs. elim xs [ [] ↦ Some [] | b ∷ rest ↦ None ]
-        | suc (k → more) ↦ λ xs. elim (entry xs) [
-          | None ↦ None
-          | Some (item, tail) ↦ elim (more tail) [
-            | None ↦ None
-            | Some later ↦ Some (item ∷ later)
-          ]
-        ]
-      ] in
-      elim (decode_uleb32 input) [
-        | none ↦ None
-        | some (count, body) ↦ rows count body
-      ])
+    result ≡ elim (decode_uleb32 (section_bytes raw start end)) [
+      | none ↦ None
+      | some (count, body) ↦ rows_bytes count body
+    ]
+
+-- Cursor forms of the same models, for the decoder's stages. Each says
+-- the reported cursor leaves exactly the model's unconsumed suffix.
+abbrev pub SignedAt : List ℕ → ℕ → ℕ → Bool → Option (ℕ × ℕ) → Type 0
+SignedAt raw p end narrow result =
+    elim result [
+      | None ↦ None
+      | Some (v, q) ↦ Some (v, section_bytes raw q end)
+    ] ≡ signed_bytes (cond narrow 5 10) (cond narrow 32 64) (section_bytes raw p end)
+
+abbrev pub FloatAt : List ℕ → ℕ → ℕ → ℕ → Option (ℕ × ℕ) → Type 0
+FloatAt raw p end width result =
+    elim result [
+      | None ↦ None
+      | Some (v, q) ↦ Some (v, section_bytes raw q end)
+    ] ≡ cond (leb width (end - p))
+          (Some (float_value width (section_bytes raw p end),
+                 drop width (section_bytes raw p end))) None
+
+abbrev pub EntryAt : List ℕ → ℕ → ℕ → Option (GlobalDef × ℕ) → Type 0
+EntryAt raw p end result =
+    elim result [
+      | None ↦ None
+      | Some (row, q) ↦ Some (row, section_bytes raw q end)
+    ] ≡ entry_bytes (section_bytes raw p end)

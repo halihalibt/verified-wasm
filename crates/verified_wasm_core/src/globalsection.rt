@@ -2,12 +2,122 @@
 use crate::prefix::uleb_prefix;
 use crate::types::{GlobalDef, ValType};
 
-ghost { from Rattle.verified_wasm_core.specs.GlobalSection use ExactGlobalSection };
+ghost { from Rattle.verified_wasm_core.specs.GlobalSection use EntryAt, ExactGlobalSection, FloatAt, SignedAt };
 
 pub type WasmGlobal = GlobalDef;
 
-/// The descriptor fixes the immediate grammar. Consume the expression end
-/// only after that grammar has determined the entire payload.
+/// One signed LEB128 constant at the declared width. A partial terminal
+/// group has only four or one usable bits, with sign padding checked.
+fn decode_sleb(bytes: &[u8], start: usize, end: usize, narrow: bool) -> Option<(u64, usize)>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures exact { SignedAt bytes.now start end narrow result }
+    ensures cursor { (v q : ℕ) → result ≡ Some (v, q) → (start < q) × (q ≤ end) }
+    ensures bounded { (v q : ℕ) → result ≡ Some (v, q) → v < cond narrow (2 ^ 32) (2 ^ 64) }
+{
+    let last = if narrow { 4u32 } else { 9u32 };
+    let mut p = start;
+    let mut bits = 0u64;
+    let mut group = 0u32;
+    let mut pending = true;
+    while pending {
+        if p >= end || group > last {
+            return None;
+        }
+        let b = bytes[p];
+        p += 1;
+        let shift = group * 7;
+        if group == last {
+            if narrow {
+                if b > 7 && (b < 0x78 || b > 0x7F) {
+                    return None;
+                }
+                bits |= ((b & 15) as u64).wrapping_shl(28);
+            } else {
+                if b != 0 && b != 0x7F {
+                    return None;
+                }
+                bits |= ((b & 1) as u64).wrapping_shl(63);
+            }
+            pending = false;
+        } else {
+            bits |= ((b & 0x7F) as u64).wrapping_shl(shift);
+            if b < 128 {
+                if b >= 64 {
+                    bits |= (!0u64).wrapping_shl(shift + 7);
+                }
+                pending = false;
+            }
+        }
+        group += 1;
+    }
+    if narrow {
+        bits &= 0xFFFF_FFFFu64;
+    }
+    Some((bits, p))
+}
+
+/// A fixed-width float payload, accumulated little-endian. All bits are
+/// preserved, including negative zero and NaN payloads.
+fn decode_float_bits(bytes: &[u8], start: usize, end: usize, width: u32) -> Option<(u64, usize)>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures exact { FloatAt bytes.now start end width result }
+    ensures cursor { (v q : ℕ) → result ≡ Some (v, q) → (start ≤ q) × (q ≤ end) }
+{
+    if (width as usize) > end - start {
+        return None;
+    }
+    let mut p = start;
+    let mut bits = 0u64;
+    let mut j = 0u32;
+    while j < width {
+        bits |= (bytes[p] as u64).wrapping_shl(8 * j);
+        p += 1;
+        j += 1;
+    }
+    Some((bits, p))
+}
+
+/// One declaration. The descriptor fixes the immediate grammar; the
+/// expression end is consumed only after that grammar has determined
+/// the entire payload, so payload bytes are never terminators.
+fn decode_one_global(bytes: &[u8], start: usize, end: usize) -> Option<(GlobalDef, usize)>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures exact { EntryAt bytes.now start end result }
+    ensures cursor { (row : GlobalDef) (q : ℕ) → result ≡ Some (row, q) → (start < q) × (q ≤ end) }
+{
+    if end - start < 3 {
+        return None;
+    }
+    let tag = bytes[start];
+    let flag = bytes[start + 1];
+    let op = bytes[start + 2];
+    if flag > 1 {
+        return None;
+    }
+    let ty = match (tag, op) {
+        (0x7F, 0x41) => ValType::I32,
+        (0x7E, 0x42) => ValType::I64,
+        (0x7D, 0x43) => ValType::F32,
+        (0x7C, 0x44) => ValType::F64,
+        _ => return None,
+    };
+    let payload = match op {
+        0x41 => decode_sleb(bytes, start + 3, end, true),
+        0x42 => decode_sleb(bytes, start + 3, end, false),
+        0x43 => decode_float_bits(bytes, start + 3, end, 4),
+        _ => decode_float_bits(bytes, start + 3, end, 8),
+    };
+    let (bits, p) = match payload {
+        Some(pair) => pair,
+        None => return None,
+    };
+    if p >= end || bytes[p] != 0x0B {
+        return None;
+    }
+    Some((GlobalDef { val_type: ty, mutable: flag == 1, init_bits: bits }, p + 1))
+}
+
+/// The counted section. Never reserve space from the untrusted count.
 pub fn decode_global_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<WasmGlobal>>
     requires { (start ≤ end) × (end ≤ length bytes.now) }
     ensures { ExactGlobalSection bytes.now start end result }
@@ -20,82 +130,12 @@ pub fn decode_global_section(bytes: &[u8], start: usize, end: usize) -> Option<V
     let mut p = count.1;
     let mut out = Vec::new();
     while left != 0 {
-        if end - p < 3 {
-            return None;
-        }
-        let tag = bytes[p];
-        let flag = bytes[p + 1];
-        let op = bytes[p + 2];
-        if flag > 1 {
-            return None;
-        }
-        let ty = match (tag, op) {
-            (0x7F, 0x41) => ValType::I32,
-            (0x7E, 0x42) => ValType::I64,
-            (0x7D, 0x43) => ValType::F32,
-            (0x7C, 0x44) => ValType::F64,
-            _ => return None,
+        let item = match decode_one_global(bytes, p, end) {
+            Some(pair) => pair,
+            None => return None,
         };
-        p += 3;
-        let mut bits = 0u64;
-        if op == 0x41 || op == 0x42 {
-            let narrow = op == 0x41;
-            let last = if narrow { 4u32 } else { 9u32 };
-            let mut group = 0u32;
-            let mut pending = true;
-            while pending {
-                if p >= end || group > last {
-                    return None;
-                }
-                let b = bytes[p];
-                p += 1;
-                let shift = group * 7;
-                if group == last {
-                    // A partial terminal group has only four or one usable bits.
-                    if narrow {
-                        if b > 7 && (b < 0x78 || b > 0x7F) {
-                            return None;
-                        }
-                        bits |= ((b & 15) as u64).wrapping_shl(28);
-                    } else {
-                        if b != 0 && b != 0x7F {
-                            return None;
-                        }
-                        bits |= ((b & 1) as u64).wrapping_shl(63);
-                    }
-                    pending = false;
-                } else {
-                    bits |= ((b & 0x7F) as u64).wrapping_shl(shift);
-                    if b < 128 {
-                        if b >= 64 {
-                            bits |= (!0u64).wrapping_shl(shift + 7);
-                        }
-                        pending = false;
-                    }
-                }
-                group += 1;
-            }
-            if narrow {
-                bits &= 0xFFFF_FFFFu64;
-            }
-        } else {
-            // Preserve all float bits, including negative zero and NaN payloads.
-            let width = if op == 0x43 { 4u32 } else { 8u32 };
-            if (width as usize) > end - p {
-                return None;
-            }
-            let mut j = 0u32;
-            while j < width {
-                bits |= (bytes[p] as u64).wrapping_shl(8 * j);
-                p += 1;
-                j += 1;
-            }
-        }
-        if p >= end || bytes[p] != 0x0B {
-            return None;
-        }
-        p += 1;
-        out.push(GlobalDef { val_type: ty, mutable: flag == 1, init_bits: bits });
+        out.push(item.0);
+        p = item.1;
         left -= 1;
     }
     if p != end {
