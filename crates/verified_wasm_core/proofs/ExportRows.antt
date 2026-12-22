@@ -129,7 +129,9 @@ exportsection-decode_export_section-loop-row-preserved it =
       at = grind (it.loop-row.invariant.at,
         drop_cons {𝓁} it.loop-left.out it.loop-row.row it.element-value.value
           (grind (it.deref.ensures.value, it.element-value.is)),
-        same_name_false _ _ (grind (it.eq.ensures.value, it.if-eq.is,
+        same_name_false (take (it.stop.result - it.in-Some-uleb_prefix.field-0.1)
+            (drop it.in-Some-uleb_prefix.field-0.1 it.args.bytes.now))
+          it.element-value.value (grind (it.eq.ensures.value, it.if-eq.is,
           it.as_slice.ensures.value, it.index.ensures.value)),
         it.row.is);
       row_le = omega only (it.loop-row-test.is, it.len-2.ensures.value, it.row.is);

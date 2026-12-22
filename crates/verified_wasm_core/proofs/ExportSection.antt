@@ -86,7 +86,8 @@ take_take_le (suc m) (suc n) (x ∷ xs) fits =
 
 pub drop_take : {A : Type 0} (m n : ℕ) (xs : List A)
     → drop m (take n xs) ≡ take (n - m) (drop m xs)
-drop_take zero n xs = refl
+drop_take zero n xs =
+    let z : n - 0 ≡ n = omega in rw z refl
 drop_take (suc m) zero xs = refl
 drop_take (suc m) (suc n) [] = refl
 drop_take (suc m) (suc n) (x ∷ xs) = drop_take m n xs
@@ -94,7 +95,8 @@ drop_take (suc m) (suc n) (x ∷ xs) = drop_take m n xs
 pub get_elem_drop : {A : Type 0} (xs : List A) (begin i : ℕ) (b : A)
     → get_elem? (drop begin xs) i ≡ Some b
     → get_elem? xs (begin + i) ≡ Some b
-get_elem_drop xs zero i b hit = hit
+get_elem_drop xs zero i b hit =
+    let z : 0 + i ≡ i = omega in rw z hit
 get_elem_drop [] (suc begin) i b hit = absurd (grind only hit)
 get_elem_drop (x ∷ xs) (suc begin) i b hit =
     let next : suc begin + i ≡ suc (begin + i) = omega in
@@ -112,9 +114,12 @@ get_elem_take (x ∷ xs) (suc n) (suc i) b hit = get_elem_take xs n i b hit
 pub section_length : (raw : List ℕ) (begin end : ℕ)
     → begin ≤ end → end ≤ length raw → length (section_bytes raw begin end) ≡ end - begin
 section_length raw begin end before bound =
-    grind (before, bound, length-map (take (end - begin) (drop begin raw)) (λ b. b # 8),
-      length-drop begin raw,
-      length-take_of_le (end - begin) (drop begin raw) (grind (before, bound, length-drop begin raw)))
+    let mapped : length (section_bytes raw begin end)
+        ≡ length (take (end - begin) (drop begin raw)) =
+          length-map (take (end - begin) (drop begin raw)) (λ b. b # 8) in
+    grind (before, bound, mapped, length-drop begin raw,
+      length-take_of_le (end - begin) (drop begin raw)
+        (grind (before, bound, length-drop begin raw)))
 
 pub take_section : (raw : List ℕ) (begin end size : ℕ)
     → size ≤ end - begin
@@ -330,6 +335,7 @@ pub none_of_entry_none : (raw : List ℕ) (start end p k : ℕ)
     → proofs.Invariants raw start end p (suc k) out
     → entry_of (section_bytes raw p end) ≡ None
     → ExactExportSection raw start end None
+unfolding proofs
 none_of_entry_none raw start end p k out inv entry =
     at_cursor_none raw start end p k out inv (rows_none_entry k out _ entry)
 
