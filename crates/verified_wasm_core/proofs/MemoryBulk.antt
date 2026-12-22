@@ -87,9 +87,9 @@ pub length_preservation : (before : List ℕ) (dst src count : ℕ) →
 length_preservation before dst src count src_ok dst_ok =
     grind (src_ok, dst_ok)
 
-pub memcopy-exec_memory_copy-returns :
-    needs.memcopy-exec_memory_copy-returns-goal
-memcopy-exec_memory_copy-returns known =
+pub membulk-exec_memory_copy-returns :
+    needs.membulk-exec_memory_copy-returns-goal
+membulk-exec_memory_copy-returns known =
     elim known.if-bounds.branch [
       | inl valid ↦
         let bounds : known.args.dst + known.args.len ≤
@@ -118,9 +118,9 @@ memcopy-exec_memory_copy-returns known =
            known.trap.ensures.value)
     ]
 
-pub memfill-exec_memory_fill-returns :
-    needs.memfill-exec_memory_fill-returns-goal
-memfill-exec_memory_fill-returns known =
+pub membulk-exec_memory_fill-returns :
+    needs.membulk-exec_memory_fill-returns-goal
+membulk-exec_memory_fill-returns known =
     elim known.if-bounds.branch [
       | inl valid ↦
         let bounds : known.args.dst + known.args.len ≤
