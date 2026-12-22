@@ -67,6 +67,7 @@ runs_of = elim [
             ]
         ]
     ]
+]
 
 abbrev pub body_finish :
     List LiveType → Option (List ValType × List Byte) → ℕ → Option Body
