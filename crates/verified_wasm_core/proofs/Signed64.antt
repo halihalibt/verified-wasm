@@ -1,0 +1,216 @@
+-- s2-i64-div-rem-s. Prove signed division and remainder against the frozen
+-- bit-vector semantics, then discharge the six interpreter return sites.
+from RattleGenerated.Prelude use ThisTarget
+mod Signed64 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+
+-- Convert the signed Rattle integer model to W3C two's-complement arithmetic.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from RattleIntegers.Integer use
+    difference, magnitude, modulo, negative, pos, ℤ, ◌%ℤ◌, ◌/ℤ◌
+from RattleIntegers.Proofs.Modulo use modulo-neg
+from RattleX86Words.Proofs.Bits use msb-eq-leb
+from RattleX86Words.Proofs.Words use
+    ofNat-mod, ofNat-toNat, toNat-ofNat_of_lt
+from VerifiedWasmSockets.Sockets use Stage2Alu64Socket
+from VerifiedWasmSpec.Semantics use
+    Result, Trap, abs_twos_comp, eval_i64_binop, wasm_sdiv, wasm_srem
+from VerifiedWasmSpec.Syntax use I64BinOp, U64
+from X86.Arith.Scalar use negateIf
+use X86.Base.Bits
+from X86.Init use eqBits, eqBool, ◌#◌, ◌!=◌, ◌==◌, ◌&&◌
+from X86.Proofs.Basics use by_cases
+use X86.Std.BitVec
+from native.Bool use eqb, leb, ltb
+from native.Nat use div-zero, zero-div, zero-mod
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
+
+pub msb64 : (x : ℕ) → x < 2 ^ 64 → Bits.msb (x # 64) ≡ leb (2 ^ 63) x
+msb64 x hx = rw (msb-eq-leb (x # 64), toNat-ofNat_of_lt 64 x hx)
+
+pub abs64 : (x : ℕ) → x < 2 ^ 64 →
+    abs_twos_comp (x # 64) ≡ cond (leb (2 ^ 63) x) (2 ^ 64 - x) x
+unfolding abs_twos_comp
+abs64 x hx = rw (msb64 x hx, toNat-ofNat_of_lt 64 x hx)
+
+pub ofNegMod : (n : ℕ) → (modulo (negative n) (2 ^ 64) # 64) ≡ negateIf true (n # 64)
+unfolding negateIf BitVec.neg
+ofNegMod n = rw (modulo-neg (2 ^ 64) omega (pos n), ofNat-mod 64 _, BitVec.toNat_ofNat 64 n)
+
+pub ofPosMod : (n : ℕ) → (modulo (pos n) (2 ^ 64) # 64) ≡ negateIf false (n # 64)
+unfolding negateIf
+ofPosMod n = ofNat-mod 64 n
+
+abbrev pub withSign : Bool → ℕ → ℤ
+withSign sign m = cond sign (negative m) (pos m)
+
+pub ofSignMod : (s : Bool) (n : ℕ) → (modulo (withSign s n) (2 ^ 64) # 64) ≡ negateIf s (n # 64)
+ofSignMod false n = ofPosMod n
+ofSignMod true n = ofNegMod n
+
+pub divmag : (sa sb : Bool) (a b : ℕ) →
+    withSign sa a /ℤ withSign sb b ≡ withSign (sa != sb) (a / b)
+divmag false false a b = refl
+divmag false true a zero = rw (div-zero a)
+divmag false true a (suc b) = refl
+divmag true false zero b = rw (zero-div b)
+divmag true false (suc a) b = refl
+divmag true true zero zero = refl
+divmag true true zero (suc b) = rw (zero-div (suc b))
+divmag true true (suc a) zero = rw (div-zero (suc a))
+divmag true true (suc a) (suc b) = refl
+
+pub withSign_mag : (s : Bool) (n : ℕ) → magnitude (withSign s n) ≡ n
+withSign_mag false n = refl
+withSign_mag true zero = refl
+withSign_mag true (suc n) = refl
+
+pub remmag : (sa sb : Bool) (a b : ℕ) →
+    withSign sa a %ℤ withSign sb b ≡ withSign sa (a % b)
+remmag false sb a b = rw (withSign_mag sb b)
+remmag true sb zero b = rw (withSign_mag sb b, zero-mod b)
+remmag true sb (suc a) b = rw (withSign_mag sb b)
+
+-- Bits supplied by the compiler for a cast_signed call.
+abbrev pub asSigned64 : ℕ → ℤ
+asSigned64 x = cond (ltb x (2 ^ 63)) (pos x) (difference x (2 ^ 64))
+
+-- Align the two constant comparisons with the actual u64 guards.
+pub testWord : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    ((x # 64) == (y # 64)) ≡ eqb x y
+testWord x y hx hy = rw (toNat-ofNat_of_lt 64 x hx, toNat-ofNat_of_lt 64 y hy)
+
+abbrev pub overflows : ℕ → ℕ → Bool
+overflows a b = (eqb a 0x8000000000000000) && (eqb b 0xFFFFFFFFFFFFFFFF)
+
+pub div_zero : (a : ℕ) →
+    eval_i64_binop I64BinOp.div_s (a # 64) (0 # 64) ≡ Result.trap Trap.DivByZero
+unfolding eval_i64_binop wasm_sdiv BitVec.toNat BitVec.ofNat
+div_zero a = refl
+
+pub rem_zero : (a : ℕ) →
+    eval_i64_binop I64BinOp.rem_s (a # 64) (0 # 64) ≡ Result.trap Trap.DivByZero
+unfolding eval_i64_binop wasm_srem BitVec.toNat BitVec.ofNat
+rem_zero a = refl
+
+pub div_overflow :
+    eval_i64_binop I64BinOp.div_s (0x8000000000000000 # 64) (0xFFFFFFFFFFFFFFFF # 64)
+    ≡ Result.trap Trap.IntegerOverflow
+unfolding eval_i64_binop wasm_sdiv BitVec.toNat BitVec.ofNat
+div_overflow = refl
+
+pub rem_min :
+    eval_i64_binop I64BinOp.rem_s (0x8000000000000000 # 64) (0xFFFFFFFFFFFFFFFF # 64)
+    ≡ Result.ok (0 # 64)
+unfolding eval_i64_binop wasm_srem abs_twos_comp negateIf Bits.msb Bits.bit BitVec.getLsbD BitVec.◌>>>◌ BitVec.neg BitVec.toNat BitVec.ofNat
+rem_min = refl
+
+abbrev pub mag64 : ℕ → ℕ
+mag64 x = cond (leb (2 ^ 63) x) (2 ^ 64 - x) x
+
+pub cast64 : (x : ℕ) → x < 2 ^ 64 →
+    asSigned64 x ≡ withSign (leb (2 ^ 63) x) (mag64 x)
+cast64 x bound =
+    by_cases (leb (2 ^ 63) x)
+      (λ hi.
+        let high : ltb x (2 ^ 63) ≡ false = grind_qf only hi in
+        let bounded : leb (2 ^ 64) x ≡ false = grind_qf only bound in
+        let diff : 2 ^ 64 - x ≡ suc (2 ^ 64 - suc x) = omega only bound in
+        rw (hi, high, bounded, diff))
+      (λ lo.
+        let low : ltb x (2 ^ 63) ≡ true = grind_qf only lo in
+        rw (lo, low))
+
+-- These equations capture the two different sign rules. The quotient uses
+-- both signs. Only the dividend determines the sign of the remainder.
+pub div_word : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    (modulo (asSigned64 a /ℤ asSigned64 b) (2 ^ 64) # 64)
+    ≡ negateIf (Bits.msb (a # 64) != Bits.msb (b # 64))
+        ((abs_twos_comp (a # 64) / abs_twos_comp (b # 64)) # 64)
+div_word a b ha hb =
+    rw (cast64 a ha, cast64 b hb, divmag, ofSignMod, msb64 a ha, msb64 b hb, abs64 a ha, abs64 b hb)
+
+pub rem_word : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    (modulo (asSigned64 a %ℤ asSigned64 b) (2 ^ 64) # 64)
+    ≡ negateIf (Bits.msb (a # 64))
+        ((abs_twos_comp (a # 64) % abs_twos_comp (b # 64)) # 64)
+rem_word a b ha hb =
+    rw (cast64 a ha, cast64 b hb, remmag, ofSignMod, msb64 a ha, abs64 a ha, abs64 b hb)
+
+-- A direct integer interpretation, with all cases of the machine instructions.
+abbrev pub signedDiv64 : ℕ → ℕ → Result U64
+signedDiv64 a b = cond (eqb b 0) (Result.trap Trap.DivByZero)
+    (cond (overflows a b) (Result.trap Trap.IntegerOverflow)
+        (Result.ok (modulo (asSigned64 a /ℤ asSigned64 b) (2 ^ 64) # 64)))
+
+abbrev pub signedRem64 : ℕ → ℕ → Result U64
+signedRem64 a b = cond (eqb b 0) (Result.trap Trap.DivByZero)
+    (Result.ok (modulo (asSigned64 a %ℤ asSigned64 b) (2 ^ 64) # 64))
+
+pub div_exact : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    eval_i64_binop I64BinOp.div_s (a # 64) (b # 64) ≡ signedDiv64 a b
+unfolding eval_i64_binop wasm_sdiv
+div_exact a b ha hb =
+    rw (testWord b 0 hb omega, testWord a 0x8000000000000000 ha omega,
+        testWord b 0xFFFFFFFFFFFFFFFF hb omega, div_word a b ha hb)
+
+pub rem_exact : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    eval_i64_binop I64BinOp.rem_s (a # 64) (b # 64) ≡ signedRem64 a b
+unfolding eval_i64_binop wasm_srem
+rem_exact a b ha hb = rw (testWord b 0 hb omega, rem_word a b ha hb)
+
+pub proved_socket_s2_i64_div_s : Stage2Alu64Socket I64BinOp.div_s
+proved_socket_s2_i64_div_s = record {
+  eval = λ a b. signedDiv64 (Bits.toNat a) (Bits.toNat b);
+  exact_w3c = λ a b. sym (div_exact _ _ (BitVec.toNat_lt a) (BitVec.toNat_lt b))
+    ∙ ap (λ x. eval_i64_binop I64BinOp.div_s x (Bits.toNat b # 64)) (ofNat-toNat a)
+    ∙ ap (eval_i64_binop I64BinOp.div_s a) (ofNat-toNat b)
+}
+
+pub proved_socket_s2_i64_rem_s : Stage2Alu64Socket I64BinOp.rem_s
+proved_socket_s2_i64_rem_s = record {
+  eval = λ a b. signedRem64 (Bits.toNat a) (Bits.toNat b);
+  exact_w3c = λ a b. sym (rem_exact _ _ (BitVec.toNat_lt a) (BitVec.toNat_lt b))
+    ∙ ap (λ x. eval_i64_binop I64BinOp.rem_s x (Bits.toNat b # 64)) (ofNat-toNat a)
+    ∙ ap (eval_i64_binop I64BinOp.rem_s a) (ofNat-toNat b)
+}
+
+-- Each return site is tied to the interpreter postcondition. For the ordinary
+-- cases we use the compiler's operand bounds and all three bit-cast contracts.
+pub interp-exec_i64_div_s-returns-then-b-eq0 :
+    needs.interp-exec_i64_div_s-returns-then-b-eq0-goal
+interp-exec_i64_div_s-returns-then-b-eq0 it = rw (it.if-b-eq0.is, div_zero it.args.a)
+
+pub interp-exec_i64_rem_s-returns-then-b-eq0 :
+    needs.interp-exec_i64_rem_s-returns-then-b-eq0-goal
+interp-exec_i64_rem_s-returns-then-b-eq0 it = rw (it.if-b-eq0.is, rem_zero it.args.a)
+
+pub interp-exec_i64_div_s-returns-then-b-eq18446744073709551615 :
+    needs.interp-exec_i64_div_s-returns-then-b-eq18446744073709551615-goal
+interp-exec_i64_div_s-returns-then-b-eq18446744073709551615 it =
+    rw (it.if-a-eq9223372036854775808.is, it.if-b-eq18446744073709551615.is, div_overflow)
+
+pub interp-exec_i64_rem_s-returns-then-b-eq18446744073709551615 :
+    needs.interp-exec_i64_rem_s-returns-then-b-eq18446744073709551615-goal
+interp-exec_i64_rem_s-returns-then-b-eq18446744073709551615 it =
+    rw (it.if-a-eq9223372036854775808.is, it.if-b-eq18446744073709551615.is, rem_min)
+
+pub interp-exec_i64_div_s-returns : needs.interp-exec_i64_div_s-returns-goal
+interp-exec_i64_div_s-returns it =
+    let nz : eqb it.args.b 0 ≡ false = grind_qf only it.if-b-eq0.is in
+    let safe : overflows it.args.a it.args.b ≡ false =
+      elim it.not-then-a-eq9223372036854775808.branch [
+        | inl way ↦ grind_qf only way.if-a-eq9223372036854775808.is
+        | inr way ↦ grind_qf only way.if-b-eq18446744073709551615.is
+      ] in
+    rw (it.cast_unsigned.ensures.value, it.cast_signed.ensures.value, it.cast_signed-2.ensures.value,
+        div_exact it.args.a it.args.b it.ranges.a it.ranges.b, nz, safe)
+
+pub interp-exec_i64_rem_s-returns : needs.interp-exec_i64_rem_s-returns-goal
+interp-exec_i64_rem_s-returns it =
+    let nz : eqb it.args.b 0 ≡ false = grind_qf only it.if-b-eq0.is in
+    rw (it.cast_unsigned.ensures.value, it.cast_signed.ensures.value, it.cast_signed-2.ensures.value,
+        rem_exact it.args.a it.args.b it.ranges.a it.ranges.b, nz)

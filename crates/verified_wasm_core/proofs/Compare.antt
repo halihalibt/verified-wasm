@@ -1,0 +1,154 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Compare {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.SignedCompare use slt32, sle32, slt64, sle64
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmSpec.Semantics use eval_i32_relop, eval_i64_relop
+use X86.Base.Bits
+from X86.Init use Bool, eqBits, false, true, ◌#◌, ◌==◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use cond
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Both relational families return an i32 with precisely one or zero.
+flag : (b : Bool) → Bits.ofBool 32 b ≡ (cond b 1 0 # 32)
+unfolding Bits.ofBool
+flag false = refl
+flag true = refl
+
+eq : (n a b : ℕ) → a < 2 ^ n → b < 2 ^ n → ((a # n) == (b # n)) ≡ eqb a b
+eq n a b ha hb = grind_qf only (toNat-ofNat_of_lt n a ha, toNat-ofNat_of_lt n b hb)
+
+lt : (n a b : ℕ) → a < 2 ^ n → b < 2 ^ n → Bits.ult (a # n) (b # n) ≡ ltb a b
+unfolding Bits.ult
+lt n a b ha hb = grind_qf only (toNat-ofNat_of_lt n a ha, toNat-ofNat_of_lt n b hb)
+
+le : (n a b : ℕ) → a < 2 ^ n → b < 2 ^ n → Bits.ule (a # n) (b # n) ≡ leb a b
+unfolding Bits.ule
+le n a b ha hb = grind_qf only (toNat-ofNat_of_lt n a ha, toNat-ofNat_of_lt n b hb)
+
+pub compare-i32_relop-returns-then-op-eq0 : needs.compare-i32_relop-returns-then-op-eq0-goal
+unfolding eval_i32_relop
+compare-i32_relop-returns-then-op-eq0 it =
+    rw (it.if-op-eq0.is,
+        eq 32 _ _ it.ranges.a it.ranges.b) (flag _)
+
+pub compare-i32_relop-returns-then-op-eq1 : needs.compare-i32_relop-returns-then-op-eq1-goal
+unfolding eval_i32_relop
+compare-i32_relop-returns-then-op-eq1 it =
+    rw (it.if-op-eq1.is,
+        eq 32 _ _ it.ranges.a it.ranges.b) (flag _)
+
+pub compare-i32_relop-returns-then-op-eq2 : needs.compare-i32_relop-returns-then-op-eq2-goal
+unfolding eval_i32_relop
+compare-i32_relop-returns-then-op-eq2 it =
+    rw (it.if-op-eq2.is, it.cast_signed-sa.ensures.value, it.cast_signed-sb.ensures.value,
+        slt32 _ _ it.ranges.a it.ranges.b) (flag _)
+
+pub compare-i32_relop-returns-then-op-eq3 : needs.compare-i32_relop-returns-then-op-eq3-goal
+unfolding eval_i32_relop
+compare-i32_relop-returns-then-op-eq3 it =
+    rw (it.if-op-eq3.is,
+        lt 32 _ _ it.ranges.a it.ranges.b) (flag _)
+
+pub compare-i32_relop-returns-then-op-eq4 : needs.compare-i32_relop-returns-then-op-eq4-goal
+unfolding eval_i32_relop
+compare-i32_relop-returns-then-op-eq4 it =
+    rw (it.if-op-eq4.is, it.cast_signed-sa.ensures.value, it.cast_signed-sb.ensures.value,
+        slt32 _ _ it.ranges.b it.ranges.a) (flag _)
+
+pub compare-i32_relop-returns-then-op-eq5 : needs.compare-i32_relop-returns-then-op-eq5-goal
+unfolding eval_i32_relop
+compare-i32_relop-returns-then-op-eq5 it =
+    rw (it.if-op-eq5.is,
+        lt 32 _ _ it.ranges.b it.ranges.a) (flag _)
+
+pub compare-i32_relop-returns-then-op-eq6 : needs.compare-i32_relop-returns-then-op-eq6-goal
+unfolding eval_i32_relop
+compare-i32_relop-returns-then-op-eq6 it =
+    rw (it.if-op-eq6.is, it.cast_signed-sa.ensures.value, it.cast_signed-sb.ensures.value,
+        sle32 _ _ it.ranges.a it.ranges.b) (flag _)
+
+pub compare-i32_relop-returns-then-op-eq7 : needs.compare-i32_relop-returns-then-op-eq7-goal
+unfolding eval_i32_relop
+compare-i32_relop-returns-then-op-eq7 it =
+    rw (it.if-op-eq7.is,
+        le 32 _ _ it.ranges.a it.ranges.b) (flag _)
+
+pub compare-i32_relop-returns-then-op-eq8 : needs.compare-i32_relop-returns-then-op-eq8-goal
+unfolding eval_i32_relop
+compare-i32_relop-returns-then-op-eq8 it =
+    rw (it.if-op-eq8.is, it.cast_signed-sa.ensures.value, it.cast_signed-sb.ensures.value,
+        sle32 _ _ it.ranges.b it.ranges.a) (flag _)
+
+pub compare-i32_relop-returns : needs.compare-i32_relop-returns-goal
+unfolding eval_i32_relop
+compare-i32_relop-returns it =
+    let last : it.args.op ≡ 9 = omega only (it.requires,
+        it.if-op-eq0.is, it.if-op-eq1.is, it.if-op-eq2.is, it.if-op-eq3.is, it.if-op-eq4.is, it.if-op-eq5.is, it.if-op-eq6.is, it.if-op-eq7.is, it.if-op-eq8.is) in
+    rw (last,
+        le 32 _ _ it.ranges.b it.ranges.a) (flag _)
+
+pub compare-i64_relop-returns-then-op-eq0 : needs.compare-i64_relop-returns-then-op-eq0-goal
+unfolding eval_i64_relop
+compare-i64_relop-returns-then-op-eq0 it =
+    rw (it.if-op-eq0.is,
+        eq 64 _ _ it.ranges.a it.ranges.b) (flag _)
+
+pub compare-i64_relop-returns-then-op-eq1 : needs.compare-i64_relop-returns-then-op-eq1-goal
+unfolding eval_i64_relop
+compare-i64_relop-returns-then-op-eq1 it =
+    rw (it.if-op-eq1.is,
+        eq 64 _ _ it.ranges.a it.ranges.b) (flag _)
+
+pub compare-i64_relop-returns-then-op-eq2 : needs.compare-i64_relop-returns-then-op-eq2-goal
+unfolding eval_i64_relop
+compare-i64_relop-returns-then-op-eq2 it =
+    rw (it.if-op-eq2.is, it.cast_signed-sa.ensures.value, it.cast_signed-sb.ensures.value,
+        slt64 _ _ it.ranges.a it.ranges.b) (flag _)
+
+pub compare-i64_relop-returns-then-op-eq3 : needs.compare-i64_relop-returns-then-op-eq3-goal
+unfolding eval_i64_relop
+compare-i64_relop-returns-then-op-eq3 it =
+    rw (it.if-op-eq3.is,
+        lt 64 _ _ it.ranges.a it.ranges.b) (flag _)
+
+pub compare-i64_relop-returns-then-op-eq4 : needs.compare-i64_relop-returns-then-op-eq4-goal
+unfolding eval_i64_relop
+compare-i64_relop-returns-then-op-eq4 it =
+    rw (it.if-op-eq4.is, it.cast_signed-sa.ensures.value, it.cast_signed-sb.ensures.value,
+        slt64 _ _ it.ranges.b it.ranges.a) (flag _)
+
+pub compare-i64_relop-returns-then-op-eq5 : needs.compare-i64_relop-returns-then-op-eq5-goal
+unfolding eval_i64_relop
+compare-i64_relop-returns-then-op-eq5 it =
+    rw (it.if-op-eq5.is,
+        lt 64 _ _ it.ranges.b it.ranges.a) (flag _)
+
+pub compare-i64_relop-returns-then-op-eq6 : needs.compare-i64_relop-returns-then-op-eq6-goal
+unfolding eval_i64_relop
+compare-i64_relop-returns-then-op-eq6 it =
+    rw (it.if-op-eq6.is, it.cast_signed-sa.ensures.value, it.cast_signed-sb.ensures.value,
+        sle64 _ _ it.ranges.a it.ranges.b) (flag _)
+
+pub compare-i64_relop-returns-then-op-eq7 : needs.compare-i64_relop-returns-then-op-eq7-goal
+unfolding eval_i64_relop
+compare-i64_relop-returns-then-op-eq7 it =
+    rw (it.if-op-eq7.is,
+        le 64 _ _ it.ranges.a it.ranges.b) (flag _)
+
+pub compare-i64_relop-returns-then-op-eq8 : needs.compare-i64_relop-returns-then-op-eq8-goal
+unfolding eval_i64_relop
+compare-i64_relop-returns-then-op-eq8 it =
+    rw (it.if-op-eq8.is, it.cast_signed-sa.ensures.value, it.cast_signed-sb.ensures.value,
+        sle64 _ _ it.ranges.b it.ranges.a) (flag _)
+
+pub compare-i64_relop-returns : needs.compare-i64_relop-returns-goal
+unfolding eval_i64_relop
+compare-i64_relop-returns it =
+    let last : it.args.op ≡ 9 = omega only (it.requires,
+        it.if-op-eq0.is, it.if-op-eq1.is, it.if-op-eq2.is, it.if-op-eq3.is, it.if-op-eq4.is, it.if-op-eq5.is, it.if-op-eq6.is, it.if-op-eq7.is, it.if-op-eq8.is) in
+    rw (last,
+        le 64 _ _ it.ranges.b it.ranges.a) (flag _)

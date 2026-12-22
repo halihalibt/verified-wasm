@@ -1,0 +1,55 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.verified_wasm_core.types use types-MemLimits as MemLimits
+from RattleGenerated.Prelude use List, None, Option, Some, [], drop, take, ◌-◌, ◌∷◌, ◌≡◌
+from VerifiedWasmSpec.Syntax use Limits
+from VerifiedWasmSpec.Validation use decode_uleb32, limits_valid
+from X86.Base.Bits use Byte
+from X86.Init use Option as SpecOption, none, some, ◌#◌
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use map
+
+-- Section 5 has zero or one memory in the frozen subset. A successful parse
+-- consumes the whole bounded section body. The engine's configurable cap is
+-- checked separately, since this section permits up to 65536 pages.
+abbrev pub ExactMemorySection : List ℕ → ℕ → ℕ → Option (List MemLimits) → Type 0
+ExactMemorySection raw start end result =
+    let section = take end raw in
+    let suffix = λ (i : ℕ). map (λ b. b # 8) (take (length section - i) (drop i section)) in
+    let complete : (List Byte → List MemLimits → Option (List MemLimits)) = λ (rest : List Byte) (mems : List MemLimits). elim rest [
+      | [] ↦ Some mems
+      | b ∷ tail ↦ None
+    ] in
+    result ≡ elim (decode_uleb32 (suffix start)) [
+      | none ↦ None
+      | some (count, body) ↦
+        cond (eqb count 0) (complete body []) (cond (eqb count 1)
+          (let pos = length section - length body in
+           -- The same frozen limits parse as in ValidSpecLimits, on a slice
+           -- truncated to the section end before reading the flag or LEBs.
+           let parsed : SpecOption (Limits × List Byte) = elim (get_elem? section pos) [
+             | none ↦ none
+             | some flag ↦ cond (leb flag 1)
+               (elim (decode_uleb32 (suffix (pos + 1))) [
+                 | none ↦ none
+                 | some (lo, tail) ↦
+                   let keep : SpecOption ℕ → List Byte → SpecOption (Limits × List Byte) =
+                     λ (high : SpecOption ℕ) (rest : List Byte).
+                       let lim : Limits = record { min = lo; max = high } in
+                       cond (limits_valid 65536 lim) (some (lim, rest)) none in
+                   cond (eqb flag 0) (keep none tail)
+                     (elim (decode_uleb32 tail) [
+                       | none ↦ none
+                       | some (hi, rest) ↦ keep (some hi) rest
+                     ])
+               ]) none
+           ] in
+           elim parsed [
+             | none ↦ None
+             | some (lim, rest) ↦
+               let high : Option ℕ = elim lim.max [ none ↦ None | some n ↦ Some n ] in
+               let memory : MemLimits = record { min_pages = lim.min; max_pages = high } in
+               complete rest [ memory ]
+           ]) None)
+    ]

@@ -1,0 +1,109 @@
+//! Integer comparisons, in Wasm opcode order for both widths.
+
+use crate::types::IntRelKind;
+
+ghost { from Rattle.verified_wasm_core.specs.Compare use MatchesSpecI32Relop, MatchesSpecI64Relop };
+
+ghost { from Rattle.verified_wasm_core.types use types-IntRelKind as IntRelKind };
+
+#[total]
+pub fn selector(kind: IntRelKind) -> u8
+    ensures { result < 10 }
+    ensures { kind ≡ IntRelKind.Eq → result ≡ 0 }
+    ensures { kind ≡ IntRelKind.Ne → result ≡ 1 }
+    ensures { kind ≡ IntRelKind.LtS → result ≡ 2 }
+    ensures { kind ≡ IntRelKind.LtU → result ≡ 3 }
+    ensures { kind ≡ IntRelKind.GtS → result ≡ 4 }
+    ensures { kind ≡ IntRelKind.GtU → result ≡ 5 }
+    ensures { kind ≡ IntRelKind.LeS → result ≡ 6 }
+    ensures { kind ≡ IntRelKind.LeU → result ≡ 7 }
+    ensures { kind ≡ IntRelKind.GeS → result ≡ 8 }
+    ensures { kind ≡ IntRelKind.GeU → result ≡ 9 }
+{
+    match kind {
+        IntRelKind::Eq => 0,
+        IntRelKind::Ne => 1,
+        IntRelKind::LtS => 2,
+        IntRelKind::LtU => 3,
+        IntRelKind::GtS => 4,
+        IntRelKind::GtU => 5,
+        IntRelKind::LeS => 6,
+        IntRelKind::LeU => 7,
+        IntRelKind::GeS => 8,
+        IntRelKind::GeU => 9,
+    }
+}
+
+#[total]
+pub fn i32_relop(op: u8, a: u32, b: u32) -> u32
+    requires { op < 10 }
+    ensures { MatchesSpecI32Relop op a b result }
+{
+    let sa = a.cast_signed();
+    let sb = b.cast_signed();
+    if op == 0 {
+        return (a == b) as u32;
+    }
+    if op == 1 {
+        return (a != b) as u32;
+    }
+    if op == 2 {
+        return (sa < sb) as u32;
+    }
+    if op == 3 {
+        return (a < b) as u32;
+    }
+    if op == 4 {
+        return (sa > sb) as u32;
+    }
+    if op == 5 {
+        return (a > b) as u32;
+    }
+    if op == 6 {
+        return (sa <= sb) as u32;
+    }
+    if op == 7 {
+        return (a <= b) as u32;
+    }
+    if op == 8 {
+        return (sa >= sb) as u32;
+    }
+    (a >= b) as u32
+}
+
+#[total]
+pub fn i64_relop(op: u8, a: u64, b: u64) -> u32
+    requires { op < 10 }
+    ensures { MatchesSpecI64Relop op a b result }
+{
+    let sa = a.cast_signed();
+    let sb = b.cast_signed();
+    if op == 0 {
+        return (a == b) as u32;
+    }
+    if op == 1 {
+        return (a != b) as u32;
+    }
+    if op == 2 {
+        return (sa < sb) as u32;
+    }
+    if op == 3 {
+        return (a < b) as u32;
+    }
+    if op == 4 {
+        return (sa > sb) as u32;
+    }
+    if op == 5 {
+        return (a > b) as u32;
+    }
+    if op == 6 {
+        return (sa <= sb) as u32;
+    }
+    if op == 7 {
+        return (a <= b) as u32;
+    }
+    if op == 8 {
+        return (sa >= sb) as u32;
+    }
+    (a >= b) as u32
+}

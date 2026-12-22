@@ -1,0 +1,235 @@
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod DivEnc {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.specs.DivEnc use DecodesOnX86ModelDiv
+from Rattle.verified_wasm_core.types use x86_enc-Reg as Reg
+from VerifiedWasmJitProofs.LoweringProofs use encodes_append, encodes_single
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    decode_cdq, decode_cqo, decode_mov32, decode_mov64, decode_xor32,
+    x86_alu32, x86_cdq, x86_cqo, x86_mov32, x86_mov64,
+    LowGpr, as_bytes, decode_sdiv32, decode_sdiv64, decode_udiv32, decode_udiv64,
+    universal_decode, x86_div32, x86_div64
+from VerifiedWasmSpec.X86JitSpec use
+    DecodesX86, EncodesX86Seq, SandboxRegions, fetch_decode_at_rip, x86_64_user_dialect
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Config.Config use CpuModel
+from X86.Decode.Decoder use decode
+from X86.Decode.Parser use Parser
+from X86.Init use
+    Bool, List, Nat, [], addNat, false, refl, some, subNat, suc, true, zero,
+    if◌then◌else◌, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Feed use Parser-feed, length_append, none_ne, some_inj
+from X86.State.Regs use Gpr, Gpr-ofBits, Gpr-ofNumber, Regs
+use X86.Std.List
+use X86.Std.BitVec
+from X86.Syntax.General use AluOp, Sign
+from X86.Syntax.Instr use Instr
+from std.List use append-nil, append_assoc, map-append
+from std.Bool use cond
+
+abbrev pub reg_number : Reg → Nat
+reg_number src = elim src [
+      | Reg.Rax ↦ 0 | Reg.Rcx ↦ 1 | Reg.Rdx ↦ 2 | Reg.Rbx ↦ 3
+      | Reg.Rsp ↦ 4 | Reg.Rbp ↦ 5 | Reg.Rsi ↦ 6 | Reg.Rdi ↦ 7
+    ]
+
+abbrev pub div_bytes : Bool → Bool → Nat → List Nat
+div_bytes wide signed n =
+    let b = (if signed then 0xF8 else 0xF0) + n in
+    if wide then [ 0x48, 0xF7, b ] else [ 0xF7, b ]
+
+abbrev pub div_instruction : Bool → Bool → Nat → Instr
+div_instruction wide signed n =
+    let sg = if signed then Sign.signed else Sign.unsigned in
+    let r = Gpr-ofNumber n in
+    if wide then x86_div64 sg r else x86_div32 sg r
+
+abbrev pub added_bytes : List Nat → List Nat → List Nat
+added_bytes before after = List.drop (List.length before) after
+
+-- Connect the runtime register bound to the fixed register encodings.
+pub low_reg : (n : Nat) → n < 8 → LowGpr (Gpr-ofNumber n) n
+unfolding Gpr-ofBits Gpr-ofNumber BitVec.ofNat BitVec.toNat
+low_reg zero _ = LowGpr.rax
+low_reg (suc zero) _ = LowGpr.rcx
+low_reg (suc (suc zero)) _ = LowGpr.rdx
+low_reg (suc (suc (suc zero))) _ = LowGpr.rbx
+low_reg (suc (suc (suc (suc zero)))) _ = LowGpr.rsp
+low_reg (suc (suc (suc (suc (suc zero))))) _ = LowGpr.rbp
+low_reg (suc (suc (suc (suc (suc (suc zero)))))) _ = LowGpr.rsi
+low_reg (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = LowGpr.rdi
+low_reg (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h = absurd omega
+
+pub decodes_div : (wide signed : Bool) (n : Nat) → n < 8 → (cpu : CpuModel)
+    → DecodesX86 cpu (as_bytes (div_bytes wide signed n)) (div_instruction wide signed n)
+decodes_div false false n h = universal_decode _ (decode_udiv32 (low_reg n h))
+decodes_div false true n h = universal_decode _ (decode_sdiv32 (low_reg n h))
+decodes_div true false n h = universal_decode _ (decode_udiv64 (low_reg n h))
+decodes_div true true n h = universal_decode _ (decode_sdiv64 (low_reg n h))
+
+-- An exact parse never reads into the following instruction.
+pub feed_suffix : {A : Type 0} (p : Parser A) (chunk tail : List Byte) {ins : A}
+    → Parser-feed p chunk ≡ some (ins, [])
+    → Parser-feed p (chunk ++ tail) ≡ some (ins, tail)
+unfolding Parser-feed
+feed_suffix (Parser.next k) (b ∷ bs) tail e = feed_suffix (k b) bs tail e
+feed_suffix (Parser.ret x) [] tail e = λ i. some ((some_inj e i).0, tail)
+feed_suffix (Parser.ret x) (b ∷ bs) tail e =
+    let bad : b ∷ bs ≡ [] = λ i. (some_inj e i).1 in absurd cc
+feed_suffix _ _ _ e = none_ne e
+
+pub drop_prefix : {A : Type 0} (prefix bytes : List A) → List.drop (List.length prefix) (prefix ++ bytes) ≡ bytes
+drop_prefix [] bytes = refl
+drop_prefix (b ∷ bs) bytes = drop_prefix bs bytes
+
+-- Fetch an instruction in a larger code stream at its actual RIP.
+pub fetch_chunk : (cpu : CpuModel) (sb : SandboxRegions) (r : Regs) (prefix chunk tail : List Byte) (ins : Instr)
+    → 0 < List.length chunk
+    → DecodesX86 cpu chunk ins
+    → Bits.toNat r.rip ≡ sb.code_base + List.length prefix
+    → fetch_decode_at_rip cpu sb (prefix ++ (chunk ++ tail)) r ≡ some (ins, List.length chunk)
+unfolding fetch_decode_at_rip
+fetch_chunk cpu sb r prefix chunk tail ins positive exact rip =
+    let inside : ((sb.code_base ≤ᵇ Bits.toNat r.rip) && (Bits.toNat r.rip <ᵇ sb.code_base + List.length (prefix ++ (chunk ++ tail)))) ≡ true =
+        rw (rip, length_append prefix (chunk ++ tail), length_append chunk tail) (grind_qf only positive) in
+    let off : Bits.toNat r.rip - sb.code_base ≡ List.length prefix = omega only rip in
+    let apx = r.cr4.osxsave && r.xcr0.apx in
+    let suffix = feed_suffix (decode (x86_64_user_dialect cpu apx)) chunk tail (exact.out apx) in
+    let used : List.length (chunk ++ tail) - List.length tail ≡ List.length chunk =
+        omega only (length_append chunk tail) in
+    rw (inside, off, drop_prefix prefix (chunk ++ tail), suffix, used)
+
+pub div_size : (wide signed : Bool) (n : Nat)
+    → List.length (as_bytes (div_bytes wide signed n)) ≡ cond wide 3 2
+div_size false _ _ = refl
+div_size true _ _ = refl
+
+pub fetch_div : (before after : List Nat) (wide signed : Bool) (n : Nat)
+    → n < 8 → after ≡ before ++ div_bytes wide signed n
+    → (cpu : CpuModel) (sb : SandboxRegions) (r : Regs) (tail : List Byte)
+    → Bits.toNat r.rip ≡ sb.code_base + List.length (as_bytes before)
+    → fetch_decode_at_rip cpu sb (as_bytes after ++ tail) r ≡ some (div_instruction wide signed n, cond wide 3 2)
+fetch_div before after wide signed n h emitted cpu sb r tail rip =
+    let chunk = div_bytes wide signed n in
+    let size = div_size wide signed n in
+    let positive : 0 < List.length (as_bytes chunk) = rw size grind_qf in
+    rw (emitted, map-append (Bits.ofNat 8) before chunk, append_assoc (as_bytes before) (as_bytes chunk) tail, ← size)
+      (fetch_chunk cpu sb r (as_bytes before) (as_bytes chunk) tail (div_instruction wide signed n)
+        positive (decodes_div wide signed n h cpu) rip)
+
+-- Turn the runtime's mutation into a decode and a fetch in any larger code image.
+pub emitted_div : (before after : List Nat) (wide signed : Bool) (src : Reg)
+    → reg_number src < 8 → after ≡ before ++ div_bytes wide signed (reg_number src)
+    → DecodesOnX86ModelDiv before after wide signed src
+emitted_div before after wide signed src h eq =
+    let n = reg_number src in
+    let chunk = div_bytes wide signed n in
+    let dec : (cpu : CpuModel) → DecodesX86 cpu (as_bytes (added_bytes before after)) (div_instruction wide signed n) =
+        λ cpu. rw (eq, drop_prefix before chunk) (decodes_div wide signed n h cpu) in
+    ((λ i. (eq i, λ cpu apx tail. feed_suffix (decode (x86_64_user_dialect cpu apx))
+          (as_bytes (added_bytes before after)) tail ((dec cpu).out apx) i)),
+      fetch_div before after wide signed n h eq)
+
+-- Both fields of the checked ModR/M byte come from the actual arguments.
+-- Only the 64-bit arm appends a REX.W prefix.
+pub x86_enc-emit_div-returns : needs.x86_enc-emit_div-returns-goal
+x86_enc-emit_div-returns it =
+    let src = it.args.src in
+    let coded = it.code.ensures.value in
+    let bound : reg_number src < 8 = rw (← coded.0) coded.1 in
+    let byte : it.modrm_checked-m.result ≡ cond it.args.signed 0xF8 0xF0 + reg_number src =
+        elim it.if-signed.branch [
+          | inl way ↦ rw (it.modrm_checked-m.ensures.value.0, way.ext-is, coded.0, way.if-signed.is)
+          | inr way ↦ rw (it.modrm_checked-m.ensures.value.0, way.ext-is, coded.0, way.if-signed.is)
+        ] in
+    emitted_div it.args.buf.old it.args.buf.new it.args.is_64 it.args.signed src bound
+      (elim it.if-is_64.branch [
+        | inl way ↦ rw (way.extend_from_bytes.ensures.value, byte, way.if-is_64.is)
+        | inr way ↦ rw (way.extend_from_bytes-else-is_64.ensures.value, byte, way.if-is_64.is)
+      ])
+
+-- Recover the frozen single-instruction contract by specializing the stream
+-- law to the empty continuation. This is the byte slice the manifest names.
+pub decode_added_div : (before after : List Nat) (wide signed : Bool) (src : Reg)
+    → DecodesOnX86ModelDiv before after wide signed src
+    → (cpu : CpuModel) → DecodesX86 cpu (as_bytes (added_bytes before after)) (div_instruction wide signed (reg_number src))
+decode_added_div before after wide signed src done cpu =
+    let bytes = as_bytes (added_bytes before after) in
+    record { out = λ apx. rw (← append-nil bytes) (λ i. (done.0 i).1 cpu apx []) }
+
+-- Lift a single-instruction buffer postcondition into a certified enclosing instruction sequence.
+pub encodes_emit : (before after bytes tail : List Nat) (ins : Instr) (xs ys : List Instr)
+    → after ≡ before ++ bytes
+    → ((cpu : CpuModel) → DecodesX86 cpu (as_bytes (added_bytes before after)) ins)
+    → EncodesX86Seq (as_bytes before) xs → EncodesX86Seq (as_bytes tail) ys
+    → EncodesX86Seq (as_bytes (after ++ tail)) (xs ++ (ins ∷ ys))
+encodes_emit before after bytes tail ins xs ys eq dec left right =
+    let exact : (cpu : CpuModel) → DecodesX86 cpu (as_bytes bytes) ins =
+          rw (eq, drop_prefix before bytes) at dec in
+    rw (eq, map-append (Bits.ofNat 8) (before ++ bytes) tail, map-append (Bits.ofNat 8) before bytes,
+        append_assoc (as_bytes before) (as_bytes bytes) (as_bytes tail))
+      (encodes_append (as_bytes before) (as_bytes bytes ++ as_bytes tail) xs (ins ∷ ys) left
+        (as_bytes bytes, as_bytes tail, refl, exact, right))
+
+pub encodes_div_at : (before after tail : List Nat) (wide signed : Bool) (src : Reg) (xs ys : List Instr)
+    → DecodesOnX86ModelDiv before after wide signed src
+    → EncodesX86Seq (as_bytes before) xs → EncodesX86Seq (as_bytes tail) ys
+    → EncodesX86Seq (as_bytes (after ++ tail)) (xs ++ (div_instruction wide signed (reg_number src) ∷ ys))
+encodes_div_at before after tail wide signed src xs ys done =
+    encodes_emit before after (div_bytes wide signed (reg_number src)) tail
+      (div_instruction wide signed (reg_number src)) xs ys
+      (λ i. (done.0 i).0) (decode_added_div before after wide signed src done)
+
+-- The adjacent instructions on paths that emit DIV or IDIV in jit.rt.
+-- These byte lemmas stop at instruction decoding. Control flow is separate.
+abbrev pub before_div : Bool → Bool → List Nat
+before_div _ false = [ 0x31, 0xD2 ]
+before_div false true = [ 0x99 ]
+before_div true true = [ 0x48, 0x99 ]
+
+abbrev pub preparation : Bool → Bool → Instr
+preparation _ false = x86_alu32 AluOp.xor Gpr.rdx Gpr.rdx
+preparation false true = x86_cdq
+preparation true true = x86_cqo
+
+pub preparation_ok : (wide signed : Bool)
+    → EncodesX86Seq (as_bytes (before_div wide signed)) [ preparation wide signed ]
+preparation_ok _ false = encodes_single _ _ (universal_decode _ (decode_xor32 LowGpr.rdx LowGpr.rdx))
+preparation_ok false true = encodes_single _ _ (universal_decode _ decode_cdq)
+preparation_ok true true = encodes_single _ _ (universal_decode _ decode_cqo)
+
+abbrev pub after_div : Bool → Bool → Bool → List Nat
+after_div true _ true = [ 0x48, 0x89, 0xD0 ]
+after_div false _ true = [ 0x89, 0xD0 ]
+after_div false true false = [ 0x89, 0xC0 ]
+after_div _ _ false = []
+
+abbrev pub extract : Bool → Bool → Bool → List Instr
+extract true _ true = [ x86_mov64 Gpr.rax Gpr.rdx ]
+extract false _ true = [ x86_mov32 Gpr.rax Gpr.rdx ]
+extract false true false = [ x86_mov32 Gpr.rax Gpr.rax ]
+extract _ _ false = []
+
+pub extract_ok : (wide signed rem : Bool)
+    → EncodesX86Seq (as_bytes (after_div wide signed rem)) (extract wide signed rem)
+extract_ok true _ true = encodes_single _ _ (universal_decode _ (decode_mov64 LowGpr.rax LowGpr.rdx))
+extract_ok false _ true = encodes_single _ _ (universal_decode _ (decode_mov32 LowGpr.rax LowGpr.rdx))
+extract_ok false true false = encodes_single _ _ (universal_decode _ (decode_mov32 LowGpr.rax LowGpr.rax))
+extract_ok _ _ false = refl
+
+-- In all eight cases the certified Rcx emitter composes with the neighboring instructions.
+pub div_jit_bytes : (wide signed rem : Bool)
+    → EncodesX86Seq
+        (as_bytes (before_div wide signed ++ div_bytes wide signed 1 ++ after_div wide signed rem))
+        (preparation wide signed ∷ div_instruction wide signed 1 ∷ extract wide signed rem)
+div_jit_bytes wide signed rem =
+    let pre = before_div wide signed in
+    let ds = div_bytes wide signed 1 in
+    let post = after_div wide signed rem in
+    encodes_div_at pre (pre ++ ds) post wide signed Reg.Rcx
+      [ preparation wide signed ] (extract wide signed rem)
+      (emitted_div pre (pre ++ ds) wide signed Reg.Rcx omega refl)
+      (preparation_ok wide signed) (extract_ok wide signed rem)
