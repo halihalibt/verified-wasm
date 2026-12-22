@@ -1,0 +1,60 @@
+from VerifiedWasmSpec.X86JitSpec use
+    MemPerm, RegTable, SysVCalleeSavedPreserved, SysVReturnPreserved,
+    can_exec_perm, can_write_perm, decode_trap_code
+from X86.Init use Nat, addBits, eqNat, false, none, refl, true, ◌#◌, ◌&&◌, ◌+◌, ◌==◌, ◌≡◌
+from std.Path use ap, sym, ◌∙◌
+
+-- W^X holds for every permission, independently of the region lookup.
+pub mem_perm_no_wx :
+    (p : MemPerm) → (can_write_perm p && can_exec_perm p) ≡ false
+unfolding can_write_perm can_exec_perm
+mem_perm_no_wx MemPerm.unmapped = refl
+mem_perm_no_wx MemPerm.read_exec = refl
+mem_perm_no_wx MemPerm.read_write = refl
+
+pub sysv_callee_saved_refl :
+    (r : RegTable) → SysVCalleeSavedPreserved r r
+sysv_callee_saved_refl _ = record {
+  rbx_eq = refl;
+  rbp_eq = refl;
+  r12_eq = refl;
+  r13_eq = refl;
+  r14_eq = refl;
+  r15_eq = refl;
+  rsp_eq = refl;
+}
+
+pub sysv_callee_saved_sym :
+    (r0 r1 : RegTable)
+    → SysVCalleeSavedPreserved r0 r1
+    → SysVCalleeSavedPreserved r1 r0
+sysv_callee_saved_sym _ _ h = record {
+  rbx_eq = sym h.rbx_eq;
+  rbp_eq = sym h.rbp_eq;
+  r12_eq = sym h.r12_eq;
+  r13_eq = sym h.r13_eq;
+  r14_eq = sym h.r14_eq;
+  r15_eq = sym h.r15_eq;
+  rsp_eq = sym h.rsp_eq;
+}
+
+-- Only the return pops the eight-byte return address.
+pub sysv_return_preserves_after_callee_saved :
+    (r0 r1 r2 : RegTable)
+    → SysVCalleeSavedPreserved r0 r1
+    → SysVReturnPreserved r1 r2
+    → SysVReturnPreserved r0 r2
+sysv_return_preserves_after_callee_saved _ _ _ h01 h12 = record {
+  rbx_eq = h12.rbx_eq ∙ h01.rbx_eq;
+  rbp_eq = h12.rbp_eq ∙ h01.rbp_eq;
+  r12_eq = h12.r12_eq ∙ h01.r12_eq;
+  r13_eq = h12.r13_eq ∙ h01.r13_eq;
+  r14_eq = h12.r14_eq ∙ h01.r14_eq;
+  r15_eq = h12.r15_eq ∙ h01.r15_eq;
+  rsp_popped = h12.rsp_popped ∙ ap (◌+ (8 # 64)) h01.rsp_eq;
+}
+
+pub decode_trap_code_zero_none :
+    (n : Nat) → (n == 0) ≡ true → decode_trap_code n ≡ none
+unfolding decode_trap_code
+decode_trap_code_zero_none _ h = rw h

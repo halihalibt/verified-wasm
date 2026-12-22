@@ -10,7 +10,12 @@
       "path": "lemmas/src/SfiBounds.antt",
       "author": "day0-core",
       "status": "proved_day0",
-      "exports": ["u32_zero_ext_sum_below_8gib", "sfi_4gib_guard_window_bound", "lemma_guest_sfi_contained", "lemma_scratch_sfi_contained"]
+      "exports": [
+        "u32_zero_ext_sum_below_8gib",
+        "sfi_4gib_guard_window_bound",
+        "lemma_guest_sfi_contained",
+        "lemma_scratch_sfi_contained"
+      ]
     },
     {
       "id": "lemma-x86-frame",
@@ -18,7 +23,12 @@
       "path": "lemmas/src/X86Frame.antt",
       "author": "day0-core",
       "status": "proved_day0",
-      "exports": ["vstack_push_pop_roundtrip", "vstack_binop_net_delta", "call_frame_disjoint_from_caller_locals", "sysv_callee_saved_trans"]
+      "exports": [
+        "vstack_push_pop_roundtrip",
+        "vstack_binop_net_delta",
+        "call_frame_disjoint_from_caller_locals",
+        "sysv_callee_saved_trans"
+      ]
     },
     {
       "id": "lemma-leb128-bits",
@@ -26,7 +36,10 @@
       "path": "lemmas/src/Leb128Bits.antt",
       "author": "day0-core",
       "status": "proved_day0",
-      "exports": ["uleb_1byte_bound", "uleb_5byte_u32_bound"]
+      "exports": [
+        "uleb_1byte_bound",
+        "uleb_5byte_u32_bound"
+      ]
     },
     {
       "id": "lemma-fuel-monotone",
@@ -34,7 +47,408 @@
       "path": "lemmas/src/FuelMonotone.antt",
       "author": "day0-core",
       "status": "proved_day0",
-      "exports": ["two_step_fuel_decrease", "loop_backedge_variant_decreases"]
+      "exports": [
+        "two_step_fuel_decrease",
+        "loop_backedge_variant_decreases"
+      ]
+    },
+    {
+      "id": "lemma-signed-division",
+      "module": "VerifiedWasmLemmas.SignedDivision",
+      "path": "lemmas/src/SignedDivision.antt",
+      "author": "__BASE_AUTHOR_LEMMA_SIGNED_DIVISION__",
+      "status": "proved_swarm",
+      "exports": [
+        "sdiv_ok",
+        "sdiv_by_zero",
+        "sdiv_overflow",
+        "overflow_corner",
+        "toInt_injective"
+      ]
+    },
+    {
+      "id": "lemma-signed-remainder",
+      "module": "VerifiedWasmLemmas.SignedRemainder",
+      "path": "lemmas/src/SignedRemainder.antt",
+      "author": "__BASE_AUTHOR_LEMMA_SIGNED_REMAINDER__",
+      "status": "proved_swarm",
+      "exports": [
+        "srem_ok",
+        "srem_by_zero",
+        "div_rem",
+        "trunc_rem_pos",
+        "trunc_rem_neg"
+      ]
+    },
+    {
+      "id": "lemma-jit-sfi-compose",
+      "module": "VerifiedWasmLemmas.JitSfiCompose",
+      "path": "lemmas/src/JitSfiCompose.antt",
+      "author": "__BASE_AUTHOR_LEMMA_JIT_SFI_COMPOSE__",
+      "status": "proved_swarm",
+      "exports": [
+        "all_accesses_contained_insert",
+        "access_contained_at_split",
+        "access_contained_monotone_width",
+        "guest_subaccess_contained",
+        "scratch_subaccess_contained"
+      ]
+    },
+    {
+      "id": "lemma-sandbox-perm",
+      "module": "VerifiedWasmLemmas.SandboxPerm",
+      "path": "lemmas/src/SandboxPerm.antt",
+      "author": "__BASE_AUTHOR_LEMMA_SANDBOX_PERM__",
+      "status": "proved_swarm",
+      "exports": [
+        "mem_perm_no_wx",
+        "sysv_callee_saved_refl",
+        "sysv_callee_saved_sym",
+        "sysv_return_preserves_after_callee_saved",
+        "decode_trap_code_zero_none"
+      ]
+    },
+    {
+      "id": "lemma-exec-model-props",
+      "module": "VerifiedWasmLemmas.ExecModelProps",
+      "path": "lemmas/src/ExecModelProps.antt",
+      "author": "__BASE_AUTHOR_LEMMA_EXEC_MODEL_PROPS__",
+      "status": "proved_swarm",
+      "exports": [
+        "all_accesses_contained_append",
+        "all_accesses_contained_split_left",
+        "all_accesses_contained_split_right",
+        "valid_sandbox_mem_fits_canonical",
+        "read_code_loc_nil"
+      ]
+    },
+    {
+      "id": "lemma-sysv-call-stack",
+      "module": "VerifiedWasmLemmas.SysVCallStack",
+      "path": "lemmas/src/SysVCallStack.antt",
+      "author": "__BASE_AUTHOR_LEMMA_SYSV_CALL_STACK__",
+      "status": "proved_swarm",
+      "exports": [
+        "balanced_nested_call",
+        "sysv_call_chain_return",
+        "ordered_frame_bounds",
+        "sandbox_frame_access",
+        "split_call_encoding",
+        "extend_call_trace"
+      ]
+    },
+    {
+      "id": "lemma-uleb-prefix",
+      "module": "VerifiedWasmLemmas.UlebPrefix",
+      "path": "lemmas/src/UlebPrefix.antt",
+      "author": "__BASE_AUTHOR_LEMMA_ULEB_PREFIX__",
+      "status": "proved_swarm",
+      "exports": [
+        "uleb_prefix_cut",
+        "uleb_append",
+        "uleb_cursor_bounds",
+        "uleb_cursor_slice",
+        "uleb_truncated",
+        "uleb32_pair"
+      ]
+    },
+    {
+      "id": "lemma-index-vector",
+      "module": "VerifiedWasmLemmas.IndexVector",
+      "path": "lemmas/src/IndexVector.antt",
+      "author": "__BASE_AUTHOR_LEMMA_INDEX_VECTOR__",
+      "status": "proved_swarm",
+      "exports": [
+        "decode_indices_cons",
+        "decode_indices_split",
+        "decode_indices_join",
+        "decode_indices_cut",
+        "decode_indices_bounds",
+        "decode_indices_append"
+      ]
+    },
+    {
+      "id": "lemma-index-section",
+      "module": "VerifiedWasmLemmas.IndexSection",
+      "path": "lemmas/src/IndexSection.antt",
+      "author": "__BASE_AUTHOR_LEMMA_INDEX_SECTION__",
+      "status": "proved_swarm",
+      "exports": [
+        "index_section_complete",
+        "index_section_parts",
+        "index_section_build",
+        "index_section_cut",
+        "index_section_bounds",
+        "index_section_trailing",
+        "index_section_truncated",
+        "index_section_short_body"
+      ]
+    },
+    {
+      "id": "lemma-fuel-trace-algebra",
+      "module": "VerifiedWasmLemmas.FuelTraceAlgebra",
+      "path": "lemmas/src/FuelTraceAlgebra.antt",
+      "author": "__BASE_AUTHOR_LEMMA_FUEL_TRACE_ALGEBRA__",
+      "status": "proved_swarm",
+      "exports": [
+        "charged_compose",
+        "charged_replay",
+        "charged_budget_exhausted",
+        "charged_fuel_exhausted",
+        "charged_trap_stable",
+        "charged_return"
+      ]
+    },
+    {
+      "id": "lemma-stack-poly-algebra",
+      "module": "VerifiedWasmLemmas.StackPolyAlgebra",
+      "path": "lemmas/src/StackPolyAlgebra.antt",
+      "author": "__BASE_AUTHOR_LEMMA_STACK_POLY_ALGEBRA__",
+      "status": "proved_swarm",
+      "exports": [
+        "pop_list_append",
+        "push_list_append",
+        "pop_one_preserves_poly",
+        "pop_list_preserves_poly",
+        "pop_list_on_poly_empty",
+        "pop_list_reverse_push_list"
+      ]
+    },
+    {
+      "id": "lemma-local-runs",
+      "module": "VerifiedWasmLemmas.LocalRuns",
+      "path": "lemmas/src/LocalRuns.antt",
+      "author": "__BASE_AUTHOR_LEMMA_LOCAL_RUNS__",
+      "status": "proved_swarm",
+      "exports": [
+        "local_group_accept",
+        "local_group_cut",
+        "local_runs_split",
+        "local_runs_cut",
+        "local_runs_bounds",
+        "local_runs_append"
+      ]
+    },
+    {
+      "id": "lemma-func-signature-resolution",
+      "module": "VerifiedWasmLemmas.FuncSignatureResolution",
+      "path": "lemmas/src/FuncSignatureResolution.antt",
+      "author": "__BASE_AUTHOR_LEMMA_FUNC_SIGNATURE_RESOLUTION__",
+      "status": "proved_swarm",
+      "exports": [
+        "resolve_func_sigs_from_indices",
+        "resolve_type_indices_append",
+        "resolved_signature_at",
+        "missing_type_witness",
+        "unresolved_at_missing_type"
+      ]
+    },
+    {
+      "id": "lemma-uleb-bound",
+      "module": "VerifiedWasmLemmas.UlebBound",
+      "path": "lemmas/src/UlebBound.antt",
+      "author": "__BASE_AUTHOR_LEMMA_ULEB_BOUND__",
+      "status": "proved_swarm",
+      "exports": [
+        "power_step",
+        "in_bits",
+        "wrap_lt",
+        "step_fits",
+        "step_last_none",
+        "step_short",
+        "step_next",
+        "not_ble_lt",
+        "decode_uleb_bounded_lt"
+      ]
+    },
+    {
+      "id": "lemma-trap-unwind-algebra",
+      "module": "VerifiedWasmLemmas.TrapUnwindAlgebra",
+      "path": "lemmas/src/TrapUnwindAlgebra.antt",
+      "author": "__BASE_AUTHOR_LEMMA_TRAP_UNWIND_ALGEBRA__",
+      "status": "proved_swarm",
+      "exports": [
+        "run_steps_trapped_terminal",
+        "run_steps_returned_terminal",
+        "step_fail_exact",
+        "step_done_exact",
+        "unwind_return_append_none",
+        "unwind_branch_depth_none"
+      ]
+    },
+    {
+      "id": "lemma-mem-byte-compose",
+      "module": "VerifiedWasmLemmas.MemByteCompose",
+      "path": "lemmas/src/MemByteCompose.antt",
+      "author": "__BASE_AUTHOR_LEMMA_MEM_BYTE_COMPOSE__",
+      "status": "proved_swarm",
+      "exports": [
+        "zero_bytes_length",
+        "write_bytes_at_length",
+        "write_bytes_at_append",
+        "mem_store_nil_ok",
+        "mem_load_zero_ok",
+        "mem_store_length_preserved",
+        "effective_addr_offset_add",
+        "mem_byte_width_bounds"
+      ]
+    },
+    {
+      "id": "lemma-align-width-algebra",
+      "module": "VerifiedWasmLemmas.AlignWidthAlgebra",
+      "path": "lemmas/src/AlignWidthAlgebra.antt",
+      "author": "__BASE_AUTHOR_LEMMA_ALIGN_WIDTH_ALGEBRA__",
+      "status": "proved_swarm",
+      "exports": [
+        "mem_byte_width_eq_pow_align",
+        "max_align_log2_le_three",
+        "width_valid_for_i64_exact",
+        "width_valid_for_float_exact",
+        "width_valid_for_i32_le_four",
+        "width_valid_align_ceiling",
+        "max_align_list_le_three",
+        "max_align_list_append_le"
+      ]
+    },
+    {
+      "id": "lemma-type-index-resolve",
+      "module": "VerifiedWasmLemmas.TypeIndexResolve",
+      "path": "lemmas/src/TypeIndexResolve.antt",
+      "author": "__BASE_AUTHOR_LEMMA_TYPE_INDEX_RESOLVE__",
+      "status": "proved_swarm",
+      "exports": [
+        "resolve_block_type_empty_val",
+        "resolve_block_type_idx_append",
+        "resolve_block_type_idx_none",
+        "resolve_block_type_idx_prefix"
+      ]
+    },
+    {
+      "id": "lemma-func-sig-resolve",
+      "module": "VerifiedWasmLemmas.FuncSigResolve",
+      "path": "lemmas/src/FuncSigResolve.antt",
+      "author": "__BASE_AUTHOR_LEMMA_FUNC_SIG_RESOLVE__",
+      "status": "proved_swarm",
+      "exports": [
+        "resolve_func_sigs_length",
+        "resolve_func_sigs_append",
+        "resolve_func_sigs_none_head",
+        "resolve_func_sigs_empty_absorb"
+      ]
+    },
+    {
+      "id": "lemma-instr-seq-append",
+      "module": "VerifiedWasmLemmas.InstrSeqAppend",
+      "path": "lemmas/src/InstrSeqAppend.antt",
+      "author": "__BASE_AUTHOR_LEMMA_INSTR_SEQ_APPEND__",
+      "status": "proved_swarm",
+      "exports": [
+        "append_seq_snil",
+        "append_seq_assoc",
+        "seq_length_append",
+        "append_seq_eq_snil"
+      ]
+    },
+    {
+      "id": "lemma-seq-check-compose",
+      "module": "VerifiedWasmLemmas.SeqCheckCompose",
+      "path": "lemmas/src/SeqCheckCompose.antt",
+      "author": "__BASE_AUTHOR_LEMMA_SEQ_CHECK_COMPOSE__",
+      "status": "proved_swarm",
+      "exports": [
+        "check_seq_append",
+        "check_seq_append_none",
+        "check_seq_append_some",
+        "typed_instrs_append_exact"
+      ]
+    },
+    {
+      "id": "lemma-pop-any-algebra",
+      "module": "VerifiedWasmLemmas.PopAnyAlgebra",
+      "path": "lemmas/src/PopAnyAlgebra.antt",
+      "author": "__BASE_AUTHOR_LEMMA_POP_ANY_ALGEBRA__",
+      "status": "proved_swarm",
+      "exports": [
+        "pop_any_cons",
+        "pop_any_none_exact",
+        "pop_any_poly_empty",
+        "pop_any_preserves_poly",
+        "pop_any_push",
+        "check_drop_push"
+      ]
+    },
+    {
+      "id": "lemma-export-valid-algebra",
+      "module": "VerifiedWasmLemmas.ExportValidAlgebra",
+      "path": "lemmas/src/ExportValidAlgebra.antt",
+      "author": "__BASE_AUTHOR_LEMMA_EXPORT_VALID_ALGEBRA__",
+      "status": "proved_swarm",
+      "exports": [
+        "export_valid_func_bound",
+        "export_valid_table_bound",
+        "export_valid_mem_bound",
+        "export_valid_global_bound",
+        "export_valid_name_irrelevant",
+        "export_valid_append_funcs"
+      ]
+    },
+    {
+      "id": "lemma-local-global-typing",
+      "module": "VerifiedWasmLemmas.LocalGlobalTyping",
+      "path": "lemmas/src/LocalGlobalTyping.antt",
+      "author": "__BASE_AUTHOR_LEMMA_LOCAL_GLOBAL_TYPING__",
+      "status": "proved_swarm",
+      "exports": [
+        "check_local_get_some",
+        "check_local_set_some",
+        "check_local_tee_some",
+        "check_global_get_some",
+        "check_global_set_mutable",
+        "check_global_set_immutable"
+      ]
+    },
+    {
+      "id": "lemma-call-typing",
+      "module": "VerifiedWasmLemmas.CallTyping",
+      "path": "lemmas/src/CallTyping.antt",
+      "author": "__BASE_AUTHOR_LEMMA_CALL_TYPING__",
+      "status": "proved_swarm",
+      "exports": [
+        "check_call_some",
+        "check_call_indirect_no_table",
+        "check_call_indirect_some",
+        "check_br_if_some",
+        "check_br_if_bad_cond"
+      ]
+    },
+    {
+      "id": "lemma-memory-instr-typing",
+      "module": "VerifiedWasmLemmas.MemoryInstrTyping",
+      "path": "lemmas/src/MemoryInstrTyping.antt",
+      "author": "__BASE_AUTHOR_LEMMA_MEMORY_INSTR_TYPING__",
+      "status": "proved_swarm",
+      "exports": [
+        "check_memory_size_some",
+        "check_memory_grow_some",
+        "check_mem_load_ok",
+        "check_mem_load_bad_width",
+        "check_mem_store_ok",
+        "check_mem_store_bad_align"
+      ]
+    },
+    {
+      "id": "lemma-seq-floats-append",
+      "module": "VerifiedWasmLemmas.SeqFloatsAppend",
+      "path": "lemmas/src/SeqFloatsAppend.antt",
+      "author": "__BASE_AUTHOR_LEMMA_SEQ_FLOATS_APPEND__",
+      "status": "proved_swarm",
+      "exports": [
+        "seq_floats_ok_append",
+        "seq_floats_ok_append_left",
+        "seq_floats_ok_append_right",
+        "instr_floats_ok_block",
+        "instr_floats_ok_f32_const"
+      ]
     }
   ]
 }

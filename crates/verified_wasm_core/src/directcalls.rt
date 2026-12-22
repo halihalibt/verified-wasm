@@ -1,0 +1,75 @@
+//! One post-pass over both internal and trampoline CALLs.
+ghost { from Rattle.verified_wasm_core.specs.DirectCalls use LinkedDirectCallsExecuteCalleeEntryOnX86Model };
+
+#[derive(Clone, Copy)]
+pub struct CallPatch {
+    // First displacement byte, immediately after E8.
+    pub patch_pos: usize,
+    pub callee_idx: usize,
+}
+
+/// A rejected batch must leave even the earliest displacement unchanged.
+/// On the normal emission path sites are increasing. A non-monotone table
+/// is legal too, provided all five-byte instruction windows are disjoint.
+pub fn link_direct_calls(code: &mut [u8], func_offsets: &[usize], call_sites: &[CallPatch]) -> bool
+    ensures { LinkedDirectCallsExecuteCalleeEntryOnX86Model code.old func_offsets.now call_sites.now code.new result }
+{
+    let mut i = 0usize;
+    let mut high = 0usize;
+    while i < call_sites.len() {
+        let site = call_sites[i];
+        let p = site.patch_pos;
+        if p == 0 || p > code.len() || code.len() - p < 4 {
+            return false;
+        }
+        let opcode = p - 1;
+        let after = p + 4;
+        if code[opcode] != 0xE8 || site.callee_idx >= func_offsets.len() {
+            return false;
+        }
+        let target = func_offsets[site.callee_idx];
+        if target >= code.len() {
+            return false;
+        }
+        // Avoid signed host subtraction, including at the negative limit.
+        if target >= after {
+            if target - after > 0x7FFF_FFFFusize {
+                return false;
+            }
+        } else if after - target > 0x8000_0000usize {
+            return false;
+        }
+        // high is the largest exclusive end among the validated windows.
+        if opcode < high {
+            let mut j = 0usize;
+            while j < i {
+                let q = call_sites[j].patch_pos;
+                if opcode < q + 4 && q - 1 < after {
+                    return false;
+                }
+                j += 1;
+            }
+        }
+        if high < after {
+            high = after;
+        }
+        i += 1;
+    }
+
+    // All fallible checks precede the first store. The two tables stay
+    // immutable, so the commit loop cannot discover a late invalid site.
+    let mut k = 0usize;
+    while k < call_sites.len() {
+        let site = call_sites[k];
+        let p = site.patch_pos;
+        let after = p + 4;
+        let target = func_offsets[site.callee_idx];
+        let word = (target as u32).wrapping_sub(after as u32);
+        code[p] = word as u8;
+        code[p + 1] = (word >> 8) as u8;
+        code[p + 2] = (word >> 16) as u8;
+        code[p + 3] = (word >> 24) as u8;
+        k += 1;
+    }
+    true
+}

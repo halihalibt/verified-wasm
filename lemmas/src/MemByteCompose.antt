@@ -1,0 +1,116 @@
+-- Shared little-endian memory byte-composition lemmas over the frozen
+-- linear-memory semantics: zero-fill length, sequential byte-write
+-- composition and length preservation, empty store/load identities,
+-- store length preservation, effective-address offset composition, and
+-- exact memory-access width bounds. Downstream Stage-2 load/store and
+-- Stage-3 guarded lowering bricks import these instead of re-deriving
+-- byte-window algebra per socket (20% upstream royalty attribution).
+from VerifiedWasmSpec.Semantics use
+    Result, Trap, effective_addr, mem_byte_width, mem_load_bytes, mem_store_bytes,
+    write_bytes_at, zero_bytes
+from VerifiedWasmSpec.Syntax use MemArg, MemWidth, U32
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+use X86.Std.List
+from native.Nat use add_assoc
+from std.Path use sym
+from X86.Init use
+    Bool, List, Nat, addNat, false, if◌then◌else◌, refl, suc, true, zero, [], ◌++◌, ◌+◌, ◌≤◌, ◌≡◌, ◌∷◌
+
+-- Zero-fill materializes exactly the requested number of bytes, so a
+-- memory.grow delta page is length-exact before any store touches it.
+pub zero_bytes_length :
+    (k : Nat) → List.length (zero_bytes k) ≡ k
+unfolding zero_bytes
+zero_bytes_length zero = refl
+zero_bytes_length (suc k) = grind (zero_bytes_length k)
+
+-- In-place byte set keeps the exact length, inside or past the end.
+set_length :
+    (mem : List Byte) (idx : Nat) (b : Byte)
+    → List.length (List.set mem idx b) ≡ List.length mem
+set_length [] idx b = refl
+set_length (x ∷ xs) zero b = refl
+set_length (x ∷ xs) (suc idx) b = grind (set_length xs idx b)
+
+-- Sequential byte writes never resize linear memory: every in-place
+-- set keeps the length, at any index and for any payload.
+pub write_bytes_at_length :
+    (mem payload : List Byte) (idx : Nat)
+    → List.length (write_bytes_at mem idx payload) ≡ List.length mem
+unfolding write_bytes_at
+write_bytes_at_length mem [] idx = refl
+write_bytes_at_length mem (b ∷ bs) idx =
+    grind (write_bytes_at_length (List.set mem idx b) bs (suc idx), set_length mem idx b)
+
+-- Byte writes compose over payload append: writing xs then ys at the
+-- shifted index is one write of xs ++ ys. This is the store-side
+-- composition law behind multi-width and SIMD lane stores.
+pub write_bytes_at_append :
+    (mem xs ys : List Byte) (idx : Nat)
+    → write_bytes_at mem idx (xs ++ ys)
+      ≡ write_bytes_at (write_bytes_at mem idx xs) (idx + List.length xs) ys
+unfolding write_bytes_at
+write_bytes_at_append mem [] ys idx = grind
+write_bytes_at_append mem (b ∷ xs) ys idx =
+    grind (write_bytes_at_append (List.set mem idx b) xs ys (suc idx))
+
+-- An empty store inside the guard window is the identity on memory.
+pub mem_store_nil_ok :
+    (mem : List Byte) (base : U32) (arg : MemArg)
+    → (effective_addr base arg ≤ᵇ List.length mem) ≡ true
+    → mem_store_bytes mem base arg [] ≡ Result.ok mem
+unfolding mem_store_bytes write_bytes_at
+mem_store_nil_ok mem base arg h = grind (h, write_bytes_at_length mem [] (effective_addr base arg))
+
+-- A zero-width load inside the guard window reads the empty window.
+pub mem_load_zero_ok :
+    (mem : List Byte) (base : U32) (arg : MemArg)
+    → (effective_addr base arg ≤ᵇ List.length mem) ≡ true
+    → mem_load_bytes mem base arg 0 ≡ Result.ok []
+unfolding mem_load_bytes
+mem_load_zero_ok mem base arg h = grind (h, zero_bytes_length 0)
+
+-- A successful store preserves the exact memory length: stores are
+-- in-place byte writes, never a resize. Trap case is excluded by the
+-- ok hypothesis, so downstream grow accounting stays exact.
+pub mem_store_length_preserved :
+    (mem payload out : List Byte) (base : U32) (arg : MemArg)
+    → mem_store_bytes mem base arg payload ≡ Result.ok out
+    → List.length out ≡ List.length mem
+unfolding mem_store_bytes
+mem_store_length_preserved mem payload out base arg h =
+    split ((effective_addr base arg + List.length payload) ≤ᵇ List.length mem) refl h
+  where
+    split : (c : Bool)
+        → ((effective_addr base arg + List.length payload) ≤ᵇ List.length mem) ≡ c
+        → (if c
+           then Result.ok (write_bytes_at mem (effective_addr base arg) payload)
+           else Result.trap Trap.OutOfBoundsMemory) ≡ Result.ok out
+        → List.length out ≡ List.length mem
+    split true _ h = grind (write_bytes_at_length mem payload (effective_addr base arg))
+    split false _ h = grind
+
+-- Static offsets compose additively over the zero-extended base: a
+-- MemArg offset split into o1 + o2 shifts the effective address by
+-- exactly o2 past the o1 window, with no wraparound in Nat.
+pub effective_addr_offset_add :
+    (base : U32) (align o1 o2 : Nat)
+    → effective_addr base (record { align = align; offset = o1 + o2 })
+      ≡ effective_addr base (record { align = align; offset = o1 }) + o2
+unfolding effective_addr
+effective_addr_offset_add base align o1 o2 = sym (add_assoc _ _ _)
+
+-- Every frozen access width is a real byte width between 1 and 8:
+-- no zero-width or over-wide access can reach the guard check.
+pub mem_byte_width_bounds :
+    (w : MemWidth) → (1 ≤ mem_byte_width w) × (mem_byte_width w ≤ 8)
+unfolding mem_byte_width
+mem_byte_width_bounds MemWidth.w8_u = (omega, omega)
+mem_byte_width_bounds MemWidth.w8_s = (omega, omega)
+mem_byte_width_bounds MemWidth.w16_u = (omega, omega)
+mem_byte_width_bounds MemWidth.w16_s = (omega, omega)
+mem_byte_width_bounds MemWidth.w32_u = (omega, omega)
+mem_byte_width_bounds MemWidth.w32_s = (omega, omega)
+mem_byte_width_bounds MemWidth.w32 = (omega, omega)
+mem_byte_width_bounds MemWidth.w64 = (omega, omega)

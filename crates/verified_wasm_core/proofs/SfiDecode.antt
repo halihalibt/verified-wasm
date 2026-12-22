@@ -1,0 +1,66 @@
+-- The encodings of the guard's instructions, with any immediate and any displacement.
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, decode_mov_imm32, disp32_addr, vendor_pair_decode, x86_alu64, x86_jcc_rel32, x86_mov64, x86_mov_imm32
+from VerifiedWasmSpec.Syntax use U32, U64
+from RattleX86Words.Proofs.Words use zext-zext_wider
+use X86.Base.Bits
+from X86.Base.Size use Size
+from X86.Init use [], refl, ◌#◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Address use ofBytes_toBytes, zext_self
+from X86.Proofs.Encode.Feed use Parser-feed, bits
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, Seg
+from X86.Syntax.General use AluOp, Arithmetic, FlagEffect, Move
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Cond, Ndd, Reg, RegMemImm, RmwOperands, TwoOperands
+from std.Path use ap, subst, ◌∙◌
+
+field_value : (d : U32) → Bits.ofBytes 32 (Bits.toBytes d) ≡ d
+field_value d = ofBytes_toBytes 32 refl 32 d ∙ zext_self 32 d
+
+-- An immediate is read as eight bytes, of which four are there.
+immediate_value : (d : U32) → Bits.zext 32 (Bits.ofBytes 64 (Bits.toBytes d)) ≡ d
+immediate_value d = ap (Bits.zext 32) (ofBytes_toBytes 32 refl 64 d) ∙ zext-zext_wider 32 64 d omega ∙ zext_self 32 d
+
+abbrev pub add_width_instr : U64 → Instr
+add_width_instr w = Instr.arithmetic (Arithmetic.alu AluOp.add Size.b64
+    (Ndd.inPlace (RmwOperands.reg (Reg.low Gpr.rdi) (RegMemImm.imm w))) FlagEffect.set)
+
+abbrev pub cmp_length_instr : Instr
+cmp_length_instr = Instr.arithmetic (Arithmetic.cmp Size.b64
+    (TwoOperands.reg (Reg.low Gpr.rdi) (RegMemImm.mem (disp32_addr Gpr.rbx Seg.ds (8 # 64)))))
+
+abbrev pub load_base_instr : Instr
+load_base_instr = Instr.move (Move.mov Size.b64
+    (TwoOperands.reg (Reg.low Gpr.rdx) (RegMemImm.mem (disp32_addr Gpr.rbx Seg.ds (0 # 64)))))
+
+pub decode_offset : (v : U32) → DecodesBoth (0xBA # 8 ∷ Bits.toBytes v) (x86_mov_imm32 Gpr.rdx v)
+unfolding Bits.toBytes vendor_pair_decode Unfold.all Parser-feed bits
+decode_offset v = subst (λ x. DecodesBoth (0xBA # 8 ∷ Bits.toBytes v) (x86_mov_imm32 Gpr.rdx x)) (immediate_value v)
+      (decode_mov_imm32 LowGpr.rdx (Bits.lane v 8 0) (Bits.lane v 8 1) (Bits.lane v 8 2) (Bits.lane v 8 3))
+
+pub decode_add_offset : DecodesBoth [ 0x48 # 8, 0x01 # 8, 0xD0 # 8 ] (x86_alu64 AluOp.add Gpr.rax Gpr.rdx)
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_add_offset = refl
+
+pub decode_copy : DecodesBoth [ 0x48 # 8, 0x89 # 8, 0xC7 # 8 ] (x86_mov64 Gpr.rdi Gpr.rax)
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_copy = refl
+
+pub decode_width : (w : U32) → DecodesBoth (0x48 # 8 ∷ 0x81 # 8 ∷ 0xC7 # 8 ∷ Bits.toBytes w) (add_width_instr (Bits.sext 64 w))
+unfolding Bits.toBytes vendor_pair_decode Unfold.all Parser-feed bits
+decode_width w =
+    subst (λ x. DecodesBoth (0x48 # 8 ∷ 0x81 # 8 ∷ 0xC7 # 8 ∷ Bits.toBytes w) (add_width_instr x))
+      (zext_self 64 (Bits.sext 64 (Bits.ofBytes 32 (Bits.toBytes w))) ∙ ap (Bits.sext 64) (field_value w)) refl
+
+pub decode_compare : DecodesBoth [ 0x48 # 8, 0x3B # 8, 0xBB # 8, 0x08 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ] cmp_length_instr
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_compare = refl
+
+pub decode_above : (d : U32) → DecodesBoth (0x0F # 8 ∷ 0x87 # 8 ∷ Bits.toBytes d) (x86_jcc_rel32 Cond.above (Bits.sext 64 d))
+unfolding Bits.toBytes vendor_pair_decode Unfold.all Parser-feed bits
+decode_above d = subst (λ x. DecodesBoth (0x0F # 8 ∷ 0x87 # 8 ∷ Bits.toBytes d) (x86_jcc_rel32 Cond.above (Bits.sext 64 x))) (field_value d) refl
+
+pub decode_base : DecodesBoth [ 0x48 # 8, 0x8B # 8, 0x93 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ] load_base_instr
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_base = refl

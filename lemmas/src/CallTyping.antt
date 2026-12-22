@@ -1,0 +1,74 @@
+-- CallTyping: exact typing fibers for call, call_indirect and br_if in
+-- the frozen check_instr. Nothing upstream characterizes these arms:
+-- call is exactly the resolved signature step, call_indirect gates on a
+-- nonempty table before the i32 index pop and signature step, and br_if
+-- pops the i32 condition then re-checks the label types as a signature
+-- step. Downstream consumers: s1-typecheck-control-calls,
+-- s2-tables-call-indirect and the br_if lowering socket.
+from VerifiedWasmSpec.Syntax use FuncType, Instr, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, pop_one, step_sig
+from X86.Init use List, Nat, false, none, refl, some, true, ◌≡◌
+use X86.Std.List
+
+-- call succeeds exactly as the resolved function signature step.
+pub check_call_some : (ctx : ValCtx) (fidx : Nat) (ft : FuncType) (st : StackState)
+    → List.get? ctx.funcs fidx ≡ some ft
+    → check_instr ctx (Instr.call fidx) st ≡ step_sig ft.params ft.results st
+unfolding check_instr
+check_call_some ctx fidx ft st h = rw h refl
+
+pub check_call_none : (ctx : ValCtx) (fidx : Nat) (st : StackState)
+    → List.get? ctx.funcs fidx ≡ none
+    → check_instr ctx (Instr.call fidx) st ≡ none
+unfolding check_instr
+check_call_none ctx fidx st h = rw h refl
+
+-- call_indirect with no table always fails, whatever the stack or the
+-- type index: the table gate fires first.
+pub check_call_indirect_no_table : (ctx : ValCtx) (tidx : Nat) (st : StackState)
+    → List.isEmpty ctx.tables ≡ true
+    → check_instr ctx (Instr.call_indirect tidx) st ≡ none
+unfolding check_instr
+check_call_indirect_no_table ctx tidx st h = rw h refl
+
+-- call_indirect with a table: pop the i32 index, then exactly the
+-- resolved signature step; an unresolved type index fails after the pop.
+pub check_call_indirect_some : (ctx : ValCtx) (tidx : Nat) (ft : FuncType) (st st1 : StackState)
+    → List.isEmpty ctx.tables ≡ false
+    → pop_one ValType.i32 st ≡ some st1
+    → List.get? ctx.types tidx ≡ some ft
+    → check_instr ctx (Instr.call_indirect tidx) st ≡ step_sig ft.params ft.results st1
+unfolding check_instr
+check_call_indirect_some ctx tidx ft st st1 htable hpop htype = rw (htable, hpop, htype) refl
+
+pub check_call_indirect_bad_type : (ctx : ValCtx) (tidx : Nat) (st st1 : StackState)
+    → List.isEmpty ctx.tables ≡ false
+    → pop_one ValType.i32 st ≡ some st1
+    → List.get? ctx.types tidx ≡ none
+    → check_instr ctx (Instr.call_indirect tidx) st ≡ none
+unfolding check_instr
+check_call_indirect_bad_type ctx tidx st st1 htable hpop htype = rw (htable, hpop, htype) refl
+
+-- br_if: pop the i32 condition, then the label types must be present
+-- as a signature step that reproduces them (fall-through keeps them).
+pub check_br_if_some : (ctx : ValCtx) (l : Nat) (ltys : List ValType) (st st1 : StackState)
+    → pop_one ValType.i32 st ≡ some st1
+    → List.get? ctx.labels l ≡ some ltys
+    → check_instr ctx (Instr.br_if l) st ≡ step_sig ltys ltys st1
+unfolding check_instr
+check_br_if_some ctx l ltys st st1 hpop hlabel = rw (hpop, hlabel) refl
+
+pub check_br_if_no_label : (ctx : ValCtx) (l : Nat) (st st1 : StackState)
+    → pop_one ValType.i32 st ≡ some st1
+    → List.get? ctx.labels l ≡ none
+    → check_instr ctx (Instr.br_if l) st ≡ none
+unfolding check_instr
+check_br_if_no_label ctx l st st1 hpop hlabel = rw (hpop, hlabel) refl
+
+-- br_if with a missing or mistyped condition fails before the label
+-- lookup, whatever labels the context declares.
+pub check_br_if_bad_cond : (ctx : ValCtx) (l : Nat) (st : StackState)
+    → pop_one ValType.i32 st ≡ none
+    → check_instr ctx (Instr.br_if l) st ≡ none
+unfolding check_instr
+check_br_if_bad_cond ctx l st hpop = rw hpop refl

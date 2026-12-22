@@ -1,0 +1,253 @@
+-- Run-length encoded local declarations from a WebAssembly function body.
+-- The caller supplies the value-type policy. Group count governs recursion,
+-- while the expansion budget bounds the output, including zero-length groups.
+from Prim.Native.Nat use zero, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from VerifiedWasmLemmas.UlebPrefix use uleb_prefix_cut
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Init use Bool, List, Option, [], false, none, some, true, if◌then◌else◌, ◌++◌, ◌∷◌
+use X86.Std.Nat
+from native.List use length
+from std.List use append_assoc
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev Policy : Type 0
+Policy = Byte → Option ValType
+
+abbrev Runs : Type 0
+Runs = Option (List ValType × ℕ × List Byte)
+
+unfoldable pub copies : ℕ → ValType → List ValType
+copies zero ty = []
+copies (suc n) ty = ty ∷ copies n ty
+
+copies_length : (n : ℕ) (ty : ValType) → length (copies n ty) ≡ n
+unfolding copies
+copies_length zero ty = refl
+copies_length (suc n) ty = omega only (copies_length n ty)
+
+length_types : (a b : List ValType) → length (a ++ b) ≡ length a + length b
+length_types [] b = omega
+length_types (_ ∷ a) b = omega only (length_types a b)
+
+length_bytes : (a b : List Byte) → length (a ++ b) ≡ length a + length b
+length_bytes [] b = omega
+length_bytes (_ ∷ a) b = omega only (length_bytes a b)
+
+abbrev within_budget : Bool → ℕ → ℕ → List Byte → ValType → Runs
+within_budget flag budget n more ty =
+    if flag then some (copies n ty, budget - n, more) else none
+
+abbrev make_run : ℕ → ℕ → List Byte → Option ValType → Runs
+make_run budget n rest = elim [
+  | none ↦ none
+  | some ty ↦ if n ≤ᵇ budget then some (copies n ty, budget - n, rest) else none
+]
+
+abbrev consume_tag : Policy → ℕ → Option (ℕ × List Byte) → Runs
+consume_tag policy budget = elim [
+  | none ↦ none
+  | some (n, []) ↦ none
+  | some (n, tag ∷ rest) ↦ make_run budget n rest (policy tag)
+]
+
+abbrev pub local_group : (Byte → Option ValType) → ℕ → List Byte
+    → Option (List ValType × ℕ × List Byte)
+local_group policy budget input = consume_tag policy budget (decode_uleb32 input)
+
+pub local_group_accept : (policy : Byte → Option ValType) (budget n : ℕ)
+    (input : List Byte) (tag : Byte) (rest : List Byte) (ty : ValType)
+    → decode_uleb32 input ≡ some (n, tag ∷ rest)
+    → policy tag ≡ some ty → n ≤ budget
+    → local_group policy budget input ≡ some (copies n ty, budget - n, rest)
+local_group_accept policy budget n input tag rest ty word ok fits =
+    rw (word, ok, Nat.ble_of_le n budget fits) refl
+
+abbrev GroupCut : Policy → ℕ → List Byte → List ValType → ℕ → List Byte → Type 0
+GroupCut policy budget input locals left rest =
+    (used : List Byte) × (input ≡ used ++ rest) × (length locals + left ≡ budget)
+    × (2 ≤ length used) × (length used ≤ 6)
+    × ((tail : List Byte) → local_group policy budget (used ++ tail) ≡ some (locals, left, tail))
+
+tag_cut : (policy : Policy) (budget : ℕ) (input : List Byte) (locals : List ValType)
+    (left : ℕ) (rest : List Byte) (word : Option (ℕ × List Byte))
+    → decode_uleb32 input ≡ word
+    → consume_tag policy budget word ≡ some (locals, left, rest)
+    → GroupCut policy budget input locals left rest
+tag_cut policy budget input locals left rest none parsed ok = absurd (cc only ok)
+tag_cut policy budget input locals left rest (some (n, [])) parsed ok = absurd (cc only ok)
+tag_cut policy budget input locals left rest (some (n, tag ∷ more)) parsed ok =
+    check (policy tag) refl ok
+  where
+    decide : (ty : ValType) → policy tag ≡ some ty
+        → (flag : Bool) → (n ≤ᵇ budget) ≡ flag
+        → within_budget flag budget n more ty ≡ some (locals, left, rest)
+        → GroupCut policy budget input locals left rest
+    decide ty found false over success = absurd (cc only success)
+    decide ty found true accepted success =
+        let fits = Nat.le_of_ble n budget accepted in
+        let same_rest : more ≡ rest = cc only success in
+        let same_left : budget - n ≡ left = cc only success in
+        let same_locals : copies n ty ≡ locals = cc only success in
+        let (word, bytes, low, high, stable) = uleb_prefix_cut 5 32 input n (tag ∷ more) parsed in
+        let used = word ++ [ tag ] in
+        let size = length_bytes word [ tag ] in
+        let exact = bytes ∙ ap (λ xs. word ++ (tag ∷ xs)) same_rest ∙ sym (append_assoc word [ tag ] rest) in
+        let total : length locals + left ≡ budget =
+          omega only (fits, same_left, sym (ap length same_locals), copies_length n ty) in
+        (used, exact, total, omega only (size, low), omega only (size, high),
+          λ tail. ap (local_group policy budget) (append_assoc word [ tag ] tail) ∙
+            local_group_accept policy budget n (word ++ (tag ∷ tail)) tag tail ty
+              (stable (tag ∷ tail)) found fits ∙
+            ap (λ vs. some (vs, budget - n, tail)) same_locals ∙
+            ap (λ rem. some (locals, rem, tail)) same_left)
+    check : (value : Option ValType) → policy tag ≡ value
+        → make_run budget n more value ≡ some (locals, left, rest)
+        → GroupCut policy budget input locals left rest
+    check none bad success = absurd (cc only success)
+    check (some ty) found success = decide ty found (n ≤ᵇ budget) refl success
+
+pub local_group_cut : (policy : Byte → Option ValType) (budget : ℕ)
+    (input : List Byte) (locals : List ValType) (left : ℕ) (rest : List Byte)
+    → local_group policy budget input ≡ some (locals, left, rest)
+    → (used : List Byte) × (input ≡ used ++ rest) × (length locals + left ≡ budget)
+      × (2 ≤ length used) × (length used ≤ 6)
+      × ((tail : List Byte) → local_group policy budget (used ++ tail) ≡ some (locals, left, tail))
+local_group_cut policy budget input locals left rest ok =
+    tag_cut policy budget input locals left rest (decode_uleb32 input) refl ok
+
+abbrev push : List ValType → Runs → Runs
+push first = elim [
+  | none ↦ none
+  | some (later, left, rest) ↦ some (first ++ later, left, rest)
+]
+
+abbrev chain : (ℕ → List Byte → Runs) → Runs → Runs
+chain next = elim [
+  | none ↦ none
+  | some (first, remaining, middle) ↦ push first (next remaining middle)
+]
+
+unfoldable pub local_runs : (Byte → Option ValType) → ℕ → ℕ → List Byte
+    → Option (List ValType × ℕ × List Byte)
+local_runs policy zero budget input = some ([], budget, input)
+local_runs policy (suc count) budget input =
+    chain (local_runs policy count) (local_group policy budget input)
+
+push_both : (first second : List ValType) (later : Runs)
+    → push first (push second later) ≡ push (first ++ second) later
+push_both first second none = refl
+push_both first second (some (values, left, rest)) =
+    ap (λ vs. some (vs, left, rest)) (sym (append_assoc first second values))
+
+chain_push : (prefix : List ValType) (next : ℕ → List Byte → Runs) (out : Runs)
+    → push prefix (chain next out) ≡ chain next (push prefix out)
+chain_push prefix next none = refl
+chain_push prefix next (some (values, left, rest)) = push_both prefix values (next left rest)
+
+push_empty : (out : Runs) → push [] out ≡ out
+push_empty none = refl
+push_empty (some (values, left, rest)) = refl
+
+split_one : (policy : Policy) (a b : ℕ) (head : Runs)
+    → ((budget : ℕ) (input : List Byte) → local_runs policy (a + b) budget input
+          ≡ chain (local_runs policy b) (local_runs policy a budget input))
+    → chain (local_runs policy (a + b)) head
+        ≡ chain (local_runs policy b) (chain (local_runs policy a) head)
+split_one policy a b none ih = refl
+split_one policy a b (some (first, left, middle)) ih =
+    ap (push first) (ih left middle) ∙ chain_push first (local_runs policy b) (local_runs policy a left middle)
+
+-- The second decoder inherits the remaining budget and the precise unparsed suffix.
+pub local_runs_split : (policy : Byte → Option ValType) (a b budget : ℕ) (input : List Byte)
+    → local_runs policy (a + b) budget input ≡ elim (local_runs policy a budget input) [
+        | none ↦ none
+        | some (first, remaining, middle) ↦ elim (local_runs policy b remaining middle) [
+            | none ↦ none
+            | some (later, left, rest) ↦ some (first ++ later, left, rest)
+          ]
+      ]
+unfolding local_runs
+local_runs_split policy zero b budget input =
+    let sum : zero + b ≡ b = omega in
+    ap (λ n. local_runs policy n budget input) sum ∙ sym (push_empty (local_runs policy b budget input))
+local_runs_split policy (suc a) b budget input =
+    let sum : suc a + b ≡ suc (a + b) = omega in
+    ap (λ n. local_runs policy n budget input) sum ∙
+      split_one policy a b (local_group policy budget input) (local_runs_split policy a b)
+
+abbrev RunCut : Policy → ℕ → ℕ → List Byte → List ValType → ℕ → List Byte → Type 0
+RunCut policy count budget input locals left rest =
+    (used : List Byte) × (input ≡ used ++ rest) × (length locals + left ≡ budget)
+    × (2 * count ≤ length used) × (length used ≤ 6 * count)
+    × ((tail : List Byte) → local_runs policy count budget (used ++ tail) ≡ some (locals, left, tail))
+
+unpush : (first : List ValType) (out : Runs) (locals : List ValType) (left : ℕ) (rest : List Byte)
+    → push first out ≡ some (locals, left, rest)
+    → (later : List ValType) × (out ≡ some (later, left, rest)) × (locals ≡ first ++ later)
+unpush first none locals left rest ok = absurd (cc only ok)
+unpush first (some (later, rem, tail)) locals left rest ok =
+    let same_left : rem ≡ left = cc only ok in
+    let same_rest : tail ≡ rest = cc only ok in
+    (later, ap (λ n. some (later, n, tail)) same_left ∙ ap (λ xs. some (later, left, xs)) same_rest, cc only ok)
+
+run_cut_one : (policy : Policy) (count budget : ℕ) (input : List Byte)
+    (locals : List ValType) (left : ℕ) (rest : List Byte) (head : Runs)
+    → local_group policy budget input ≡ head
+    → chain (local_runs policy count) head ≡ some (locals, left, rest)
+    → ((limit : ℕ) (middle : List Byte) (later : List ValType) (remaining : ℕ) (tail : List Byte)
+        → local_runs policy count limit middle ≡ some (later, remaining, tail)
+        → RunCut policy count limit middle later remaining tail)
+    → RunCut policy (suc count) budget input locals left rest
+unfolding local_runs
+run_cut_one policy count budget input locals left rest none parsed ok ih = absurd (cc only ok)
+run_cut_one policy count budget input locals left rest (some (first, limit, middle)) parsed ok ih =
+    let (later, next, values) = unpush first (local_runs policy count limit middle) locals left rest ok in
+    let (a, one, spent, low, high, replay) = local_group_cut policy budget input first limit middle parsed in
+    let (b, two, cost, small, big, stable) = ih limit middle later left rest next in
+    let exact = one ∙ ap (λ xs. a ++ xs) two ∙ sym (append_assoc a b rest) in
+    let size = length_bytes a b in
+    let used = ap length values ∙ length_types first later in
+    (a ++ b, exact, omega only (used, spent, cost),
+      omega only (size, low, small), omega only (size, high, big),
+      λ tail. ap (local_runs policy (suc count) budget) (append_assoc a b tail) ∙
+        ap (chain (local_runs policy count)) (replay (b ++ tail)) ∙
+        ap (push first) (stable tail) ∙ ap (λ vs. some (vs, left, tail)) (sym values))
+
+-- Invert a successful parse, including the case of many zero-repetition runs.
+pub local_runs_cut : (policy : Byte → Option ValType) (count budget : ℕ) (input : List Byte)
+    (locals : List ValType) (left : ℕ) (rest : List Byte)
+    → local_runs policy count budget input ≡ some (locals, left, rest)
+    → (used : List Byte) × (input ≡ used ++ rest) × (length locals + left ≡ budget)
+      × (2 * count ≤ length used) × (length used ≤ 6 * count)
+      × ((tail : List Byte) → local_runs policy count budget (used ++ tail) ≡ some (locals, left, tail))
+unfolding local_runs
+local_runs_cut policy zero budget input locals left rest ok =
+    let empty : [] ≡ locals = cc only ok in
+    let same : budget ≡ left = cc only ok in
+    ([], cc only ok, rw (sym empty, sym same) (omega), omega, omega,
+      λ tail. ap (λ vs. some (vs, budget, tail)) empty ∙ ap (λ rem. some (locals, rem, tail)) same)
+local_runs_cut policy (suc count) budget input locals left rest ok =
+    run_cut_one policy count budget input locals left rest (local_group policy budget input)
+      refl ok (local_runs_cut policy count)
+
+pub local_runs_bounds : (policy : Byte → Option ValType) (count budget : ℕ) (input : List Byte)
+    (locals : List ValType) (left : ℕ) (rest : List Byte)
+    → local_runs policy count budget input ≡ some (locals, left, rest)
+    → (length locals + left ≡ budget) × (length locals ≤ budget)
+      × (2 * count ≤ length input - length rest) × (length input - length rest ≤ 6 * count)
+local_runs_bounds policy count budget input locals left rest ok =
+    let (used, exact, cost, low, high, _) = local_runs_cut policy count budget input locals left rest ok in
+    let size = ap length exact ∙ length_bytes used rest in
+    (cost, omega only cost, omega only (size, low), omega only (size, high))
+
+pub local_runs_append : (policy : Byte → Option ValType) (count budget : ℕ)
+    (input extra : List Byte) (locals : List ValType) (left : ℕ) (rest : List Byte)
+    → local_runs policy count budget input ≡ some (locals, left, rest)
+    → local_runs policy count budget (input ++ extra) ≡ some (locals, left, rest ++ extra)
+local_runs_append policy count budget input extra locals left rest ok =
+    let (used, exact, _, _, _, stable) = local_runs_cut policy count budget input locals left rest ok in
+    ap (λ xs. local_runs policy count budget (xs ++ extra)) exact ∙
+      ap (local_runs policy count budget) (append_assoc used rest extra) ∙ stable (rest ++ extra)

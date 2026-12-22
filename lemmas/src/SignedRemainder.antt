@@ -1,0 +1,144 @@
+-- Signed remainder: the frozen `wasm_srem` is `irem_s` of W3C Core 2.0 §4.3.2, at every width.
+--
+-- Let `j1` and `j2` be the signed readings of the two words. The W3C text says: if `j2` is 0, the result is undefined.
+-- Otherwise it is `j1 - j2 * trunc(j1 / j2)`, whose sign is that of `j1`. The main theorems are
+--
+--   srem_ok       the result is the word `r`  iff  j2 is not 0 and r reads as j1 - j2 * trunc_div j1 j2
+--   srem_by_zero  the trap is DivByZero       iff  j2 is 0
+--   div_rem       where both give a word, `q` and `r`, they read as integers with r = j1 - j2 * q
+--
+-- So the least value divided by -1 leaves 0 and does not trap, unlike in `wasm_sdiv`.
+from X86.Arith.Scalar use negateIf
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Init use
+    Nat, divNat, eqBits, eqNat, false, modNat, mulNat, refl, subNat, suc, true, zero,
+    ◌#◌, ◌%◌, ◌*◌, ◌-◌, ◌/◌, ◌==◌, ◌≡◌, ◌≢◌, ◌≤◌
+use X86.Std.BitVec
+use X86.Std.Int
+from X86.Std.Int use Int, mulInt, negOfNat, negSucc, ofNat, subInt
+from VerifiedWasmLemmas.SignedDivision use
+    Signed, alike, apart, int_min, minus, nat_zero, neg_one, not_zero, opposite, plus, same_sign, sdiv_ok, signed,
+    toInt_injective, trunc_div
+from VerifiedWasmSpec.Semantics use Result, Trap, abs_twos_comp, wasm_sdiv, wasm_srem
+from native.Nat use mod-eq-sub-mul-div, mod-le, mul-div-le, mul-zero, one-le-pow, two-pow-succ
+from std.Logic use ◌↔◌
+from std.Path use ap, sym, ◌∙◌
+
+less : (m p : Nat) → p ≤ m → Int.add (ofNat m) (negOfNat p) ≡ ofNat (m - p)
+less m zero low = ap ofNat omega
+less m (suc p) low =
+    let none : suc p - m ≡ 0 = omega only low in
+    rw none refl
+
+more : (m p : Nat) → p ≤ suc m → Int.add (negSucc m) (ofNat p) ≡ negOfNat (suc m - p)
+more m p low = go (suc m - p) refl
+  where
+    go : (rest : Nat) → suc m - p ≡ rest → Int.add (negSucc m) (ofNat p) ≡ negOfNat (suc m - p)
+    go zero is = rw is (ap ofNat (omega only low))
+    go (suc k) is = rw is refl
+
+neg_neg : (p : Nat) → Int.neg (negOfNat p) ≡ ofNat p
+neg_neg zero = refl
+neg_neg (suc p) = refl
+
+times_pos : (n k : Nat) → Int.mul (ofNat n) (negOfNat k) ≡ negOfNat (n * k)
+times_pos n zero = ap ofNat (mul-zero n) ∙ ap negOfNat (sym (mul-zero n))
+times_pos n (suc k) = refl
+
+times_neg : (n k : Nat) → Int.mul (negSucc n) (negOfNat k) ≡ ofNat (suc n * k)
+times_neg n zero = ap negOfNat (mul-zero (suc n)) ∙ ap ofNat (sym (mul-zero (suc n)))
+times_neg n (suc k) = refl
+
+-- `j1 - j2 * trunc(j1 / j2)` has the magnitude `|j1| % |j2|` and the sign of `j1`.
+pub trunc_rem_pos : (m : Nat) (y : Int) → ofNat m - y * trunc_div (ofNat m) y ≡ ofNat (m % Int.natAbs y)
+unfolding trunc_div
+trunc_rem_pos m (ofNat n) = less m (n * (m / n)) (mul-div-le m n) ∙ ap ofNat (sym (mod-eq-sub-mul-div m n))
+trunc_rem_pos m (negSucc n) =
+    let whole = suc n * (m / suc n) in
+    ap (λ z. Int.add (ofNat m) (Int.neg z)) (times_neg n (m / suc n)) ∙ less m whole (mul-div-le m (suc n))
+      ∙ ap ofNat (sym (mod-eq-sub-mul-div m (suc n)))
+
+pub trunc_rem_neg : (m : Nat) (y : Int) → negSucc m - y * trunc_div (negSucc m) y ≡ negOfNat (suc m % Int.natAbs y)
+unfolding trunc_div
+trunc_rem_neg m (ofNat n) =
+    let whole = n * (suc m / n) in
+    ap (λ z. Int.add (negSucc m) (Int.neg z)) (times_pos n (suc m / n)) ∙ ap (Int.add (negSucc m)) (neg_neg whole)
+      ∙ more m whole (mul-div-le (suc m) n) ∙ ap negOfNat (sym (mod-eq-sub-mul-div (suc m) n))
+trunc_rem_neg m (negSucc n) =
+    let whole = suc n * (suc m / suc n) in
+    ap (Int.add (negSucc m)) (neg_neg whole) ∙ more m whole (mul-div-le (suc m) (suc n))
+      ∙ ap negOfNat (sym (mod-eq-sub-mul-div (suc m) (suc n)))
+
+-- What the frozen signed remainder does on every pair of words, read as integers. It never overflows.
+pub data Remainder (m : Nat) (a b : Bits (suc m)) : Type 0 where
+  by_zero : Bits.toInt b ≡ ofNat 0 → wasm_srem a b ≡ Result.trap Trap.DivByZero → Remainder m a b
+  value : (r : Bits (suc m)) → Bits.toInt b ≢ ofNat 0
+      → Bits.toInt r ≡ Bits.toInt a - Bits.toInt b * trunc_div (Bits.toInt a) (Bits.toInt b)
+      → wasm_srem a b ≡ Result.ok r → Remainder m a b
+
+pub remainder : (m : Nat) (a b : Bits (suc m)) → Remainder m a b
+unfolding wasm_srem
+remainder m a b = by_divisor (signed m b)
+  where
+    divide : Bits.toInt b ≢ ofNat 0 → abs_twos_comp b ≡ Int.natAbs (Bits.toInt b) → (b == 0 # suc m) ≡ false
+        → Signed m a → Remainder m a b
+    divide some abs_b nonzero (plus v low _ int_a msb_a abs_a) =
+        let rest = v % Int.natAbs (Bits.toInt b) in
+        value (negateIf false (Bits.ofNat (suc m) rest)) some
+          (same_sign m rest (omega only (mod-le v (Int.natAbs (Bits.toInt b)), low))
+            ∙ sym (rw int_a (trunc_rem_pos v (Bits.toInt b))))
+          (rw (nonzero, msb_a, abs_a, abs_b) refl)
+    divide some abs_b nonzero (minus v low _ int_a msb_a abs_a) =
+        let rest = suc v % Int.natAbs (Bits.toInt b) in
+        value (negateIf true (Bits.ofNat (suc m) rest)) some
+          (opposite m rest (omega only (mod-le (suc v) (Int.natAbs (Bits.toInt b)), low))
+            ∙ sym (rw int_a (trunc_rem_neg v (Bits.toInt b))))
+          (rw (nonzero, msb_a, abs_a, abs_b) refl)
+    by_divisor : Signed m b → Remainder m a b
+    by_divisor (plus zero _ nat_b int_b _ _) = by_zero int_b (rw (alike b (0 # suc m) 0 nat_b (nat_zero m)) refl)
+    by_divisor (plus (suc w) low nat_b int_b _ abs_b) =
+        divide (not_zero (Bits.toInt b) w (ap Int.natAbs int_b)) (abs_b ∙ ap Int.natAbs (sym int_b))
+          (apart b (0 # suc m) (suc w) 0 nat_b (nat_zero m) omega) (signed m a)
+    by_divisor (minus w low nat_b int_b _ abs_b) =
+        let some = one-le-pow m 2 omega in
+        let twice = two-pow-succ m in
+        divide (not_zero (Bits.toInt b) w (ap Int.natAbs int_b)) (abs_b ∙ ap Int.natAbs (sym int_b))
+          (apart b (0 # suc m) (BitVec.toNat b) 0 refl (nat_zero m) (λ is. omega only (is, nat_b, low, twice, some)))
+          (signed m a)
+
+pub srem_ok : (m : Nat) (a b r : Bits (suc m)) →
+    (wasm_srem a b ≡ Result.ok r)
+    ↔ ((Bits.toInt b ≢ ofNat 0)
+      × (Bits.toInt r ≡ Bits.toInt a - Bits.toInt b * trunc_div (Bits.toInt a) (Bits.toInt b)))
+srem_ok m a b r = (λ is. forth is (remainder m a b), λ h. back h (remainder m a b))
+  where
+    forth : wasm_srem a b ≡ Result.ok r → Remainder m a b
+        → (Bits.toInt b ≢ ofNat 0)
+          × (Bits.toInt r ≡ Bits.toInt a - Bits.toInt b * trunc_div (Bits.toInt a) (Bits.toInt b))
+    forth is (by_zero _ traps) = absurd (cc (sym is ∙ traps))
+    forth is (value s some int_s gives) =
+        let same : r ≡ s = cc (sym is ∙ gives) in
+        (some, ap Bits.toInt same ∙ int_s)
+    back : (Bits.toInt b ≢ ofNat 0)
+          × (Bits.toInt r ≡ Bits.toInt a - Bits.toInt b * trunc_div (Bits.toInt a) (Bits.toInt b))
+        → Remainder m a b → wasm_srem a b ≡ Result.ok r
+    back (some, int_r) (by_zero none _) = absurd (some none)
+    back (some, int_r) (value s _ int_s gives) = gives ∙ ap Result.ok (toInt_injective m s r (int_s ∙ sym int_r))
+
+pub srem_by_zero : (m : Nat) (a b : Bits (suc m)) →
+    (wasm_srem a b ≡ Result.trap Trap.DivByZero) ↔ (Bits.toInt b ≡ ofNat 0)
+srem_by_zero m a b = (λ is. forth is (remainder m a b), λ none. back none (remainder m a b))
+  where
+    forth : wasm_srem a b ≡ Result.trap Trap.DivByZero → Remainder m a b → Bits.toInt b ≡ ofNat 0
+    forth is (by_zero none _) = none
+    forth is (value _ _ _ gives) = absurd (cc (sym is ∙ gives))
+    back : Bits.toInt b ≡ ofNat 0 → Remainder m a b → wasm_srem a b ≡ Result.trap Trap.DivByZero
+    back none (by_zero _ traps) = traps
+    back none (value _ some _ _) = absurd (some none)
+
+pub div_rem : (m : Nat) (a b q r : Bits (suc m)) → wasm_sdiv (int_min m) (neg_one m) a b ≡ Result.ok q
+    → wasm_srem a b ≡ Result.ok r → Bits.toInt r ≡ Bits.toInt a - Bits.toInt b * Bits.toInt q
+div_rem m a b q r divides leaves =
+    let quotient : Bits.toInt q ≡ trunc_div (Bits.toInt a) (Bits.toInt b) = ((sdiv_ok m a b q).0 divides).1 in
+    ((srem_ok m a b r).0 leaves).1 ∙ ap (λ i. Bits.toInt a - Bits.toInt b * i) (sym quotient)

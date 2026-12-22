@@ -1,0 +1,122 @@
+-- Shared alignment/width algebra over the frozen validation rules:
+-- exact power-of-two relation between access byte width and maximum
+-- alignment exponent, per-value-type width validity characterization,
+-- and alignment ceilings for valid accesses. Downstream Stage-1
+-- validator and Stage-3 guarded lowering bricks import these instead
+-- of re-deriving the width table per socket (20% royalty attribution).
+from VerifiedWasmSpec.Semantics use mem_byte_width
+from VerifiedWasmSpec.Syntax use MemWidth, ValType
+from VerifiedWasmSpec.Validation use max_align_log2, width_valid_for
+from X86.Init use
+    List, Nat, addNat, false, mulNat, refl, true, [], ◌++◌, ◌≤◌, ◌≡◌, ◌^◌, ◌∷◌
+from native.Bool use leb
+from std.Bool use cond
+
+-- Exact width/alignment frontier: every frozen access width is
+-- precisely two to its maximum alignment exponent, no width sits
+-- between powers of two.
+pub mem_byte_width_eq_pow_align :
+    (w : MemWidth) → mem_byte_width w ≡ 2 ^ max_align_log2 w
+unfolding mem_byte_width max_align_log2
+mem_byte_width_eq_pow_align MemWidth.w8_u = refl
+mem_byte_width_eq_pow_align MemWidth.w8_s = refl
+mem_byte_width_eq_pow_align MemWidth.w16_u = refl
+mem_byte_width_eq_pow_align MemWidth.w16_s = refl
+mem_byte_width_eq_pow_align MemWidth.w32_u = refl
+mem_byte_width_eq_pow_align MemWidth.w32_s = refl
+mem_byte_width_eq_pow_align MemWidth.w32 = refl
+mem_byte_width_eq_pow_align MemWidth.w64 = refl
+
+-- No access may claim alignment beyond the 8-byte ceiling.
+pub max_align_log2_le_three :
+    (w : MemWidth) → max_align_log2 w ≤ 3
+unfolding max_align_log2
+max_align_log2_le_three MemWidth.w8_u = omega only
+max_align_log2_le_three MemWidth.w8_s = omega only
+max_align_log2_le_three MemWidth.w16_u = omega only
+max_align_log2_le_three MemWidth.w16_s = omega only
+max_align_log2_le_three MemWidth.w32_u = omega only
+max_align_log2_le_three MemWidth.w32_s = omega only
+max_align_log2_le_three MemWidth.w32 = omega only
+max_align_log2_le_three MemWidth.w64 = omega only
+
+-- i64 accepts every frozen width except the plain 32-bit width,
+-- which belongs to i32/f32 accesses only.
+pub width_valid_for_i64_exact :
+    (w : MemWidth)
+    → (width_valid_for ValType.i64 MemWidth.w32 ≡ false)
+      × (width_valid_for ValType.i64 w ≡ true → mem_byte_width w ≤ 8)
+unfolding width_valid_for mem_byte_width
+width_valid_for_i64_exact MemWidth.w8_u = (refl, λ h. omega only)
+width_valid_for_i64_exact MemWidth.w8_s = (refl, λ h. omega only)
+width_valid_for_i64_exact MemWidth.w16_u = (refl, λ h. omega only)
+width_valid_for_i64_exact MemWidth.w16_s = (refl, λ h. omega only)
+width_valid_for_i64_exact MemWidth.w32_u = (refl, λ h. omega only)
+width_valid_for_i64_exact MemWidth.w32_s = (refl, λ h. omega only)
+width_valid_for_i64_exact MemWidth.w32 = (refl, λ h. omega only)
+width_valid_for_i64_exact MemWidth.w64 = (refl, λ h. omega only)
+
+-- Float accesses are width-exact: f32 only at 4 bytes, f64 only at
+-- 8 bytes, and v128 has no scalar width in the frozen subset.
+pub width_valid_for_float_exact :
+    (w : MemWidth)
+    → (width_valid_for ValType.f32 w ≡ true → mem_byte_width w ≡ 4)
+      × (width_valid_for ValType.f64 w ≡ true → mem_byte_width w ≡ 8)
+      × (width_valid_for ValType.v128 w ≡ false)
+unfolding width_valid_for mem_byte_width
+width_valid_for_float_exact MemWidth.w8_u = (λ h. grind_qf, λ h. grind_qf, refl)
+width_valid_for_float_exact MemWidth.w8_s = (λ h. grind_qf, λ h. grind_qf, refl)
+width_valid_for_float_exact MemWidth.w16_u = (λ h. grind_qf, λ h. grind_qf, refl)
+width_valid_for_float_exact MemWidth.w16_s = (λ h. grind_qf, λ h. grind_qf, refl)
+width_valid_for_float_exact MemWidth.w32_u = (λ h. grind_qf, λ h. grind_qf, refl)
+width_valid_for_float_exact MemWidth.w32_s = (λ h. grind_qf, λ h. grind_qf, refl)
+width_valid_for_float_exact MemWidth.w32 = (λ h. grind_qf, λ h. grind_qf, refl)
+width_valid_for_float_exact MemWidth.w64 = (λ h. grind_qf, λ h. grind_qf, refl)
+
+-- A valid i32 access never exceeds the 4-byte i32 window.
+pub width_valid_for_i32_le_four :
+    (w : MemWidth) → width_valid_for ValType.i32 w ≡ true
+    → mem_byte_width w ≤ 4
+unfolding width_valid_for mem_byte_width
+width_valid_for_i32_le_four MemWidth.w8_u h = grind_qf (h, mem_byte_width_eq_pow_align MemWidth.w8_u)
+width_valid_for_i32_le_four MemWidth.w8_s h = grind_qf (h, mem_byte_width_eq_pow_align MemWidth.w8_s)
+width_valid_for_i32_le_four MemWidth.w16_u h = grind_qf (h, mem_byte_width_eq_pow_align MemWidth.w16_u)
+width_valid_for_i32_le_four MemWidth.w16_s h = grind_qf (h, mem_byte_width_eq_pow_align MemWidth.w16_s)
+width_valid_for_i32_le_four MemWidth.w32_u h = grind_qf (h, mem_byte_width_eq_pow_align MemWidth.w32_u)
+width_valid_for_i32_le_four MemWidth.w32_s h = grind_qf (h, mem_byte_width_eq_pow_align MemWidth.w32_s)
+width_valid_for_i32_le_four MemWidth.w32 h = grind_qf (h, mem_byte_width_eq_pow_align MemWidth.w32)
+width_valid_for_i32_le_four MemWidth.w64 h = grind_qf (h, mem_byte_width_eq_pow_align MemWidth.w64)
+
+-- Validity implies the alignment ceiling: any accepted access has
+-- maximum alignment exponent at most 3, for every value type.
+pub width_valid_align_ceiling :
+    (t : ValType) (w : MemWidth) → width_valid_for t w ≡ true
+    → max_align_log2 w ≤ 3
+width_valid_align_ceiling t w _ = max_align_log2_le_three w
+
+-- Alignment ceiling over a whole access trace: the maximum alignment
+-- exponent demanded by any list of accesses stays within the 8-byte
+-- ceiling, by structural induction over the trace.
+abbrev max_align_list : List MemWidth → Nat
+max_align_list [] = 0
+max_align_list (w ∷ ws) =
+    cond (leb (max_align_log2 w) (max_align_list ws))
+      (max_align_list ws) (max_align_log2 w)
+
+pub max_align_list_le_three :
+    (ws : List MemWidth) → max_align_list ws ≤ 3
+unfolding max_align_list
+max_align_list_le_three [] = omega only
+max_align_list_le_three (w ∷ ws) =
+    grind (max_align_list_le_three ws, max_align_log2_le_three w)
+
+-- Appending access traces cannot raise the ceiling past either side:
+-- the combined maximum is bounded by any common ceiling of both.
+pub max_align_list_append_le :
+    (xs ys : List MemWidth) (cap : Nat)
+    → max_align_list xs ≤ cap → max_align_list ys ≤ cap
+    → max_align_list (xs ++ ys) ≤ cap
+unfolding max_align_list
+max_align_list_append_le [] ys cap _ hy = hy
+max_align_list_append_le (w ∷ xs) ys cap hx hy =
+    grind (max_align_list_append_le xs ys cap (grind (hx)) hy, hx)

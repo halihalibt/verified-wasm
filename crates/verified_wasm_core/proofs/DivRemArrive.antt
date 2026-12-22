@@ -1,0 +1,107 @@
+-- From runs of a chunk's instructions to `Arrives`, and the encodings the chunks share.
+from Prim.Native.Nat use suc, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use Arrives, rel32
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Runs, regs_at
+from VerifiedWasmJitProofs.LoweringProofs use prove_chunk_sim_via_wp
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth, decode_je_rel32, x86_jcc_rel32
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, ModelWp, RegTable, SandboxRegions, ValidSandbox, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Base.Table use get
+from X86.Config.Config use CpuModel
+from X86.Init use List, [], Nat, addBits, refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌, ◌+◌ as add_bits
+from X86.Proofs.Encode.Address use ofBytes_toBytes, zext_self
+from X86.Proofs.Encode.Feed use bits
+from X86.State.Control use Flags
+use X86.State.Mode
+from X86.State.Regs use Gpr, Regs
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Operand use Cond
+from std.Path use ap, subst, sym, ◌∙◌
+
+field_value : (d : U32) → Bits.ofBytes 32 (Bits.toBytes d) ≡ d
+field_value d = ofBytes_toBytes 32 refl 32 d ∙ zext_self 32 d
+
+pub decode_je : (d : U32) →
+    DecodesBoth (0x0F # 8 ∷ 0x84 # 8 ∷ Bits.toBytes d) (x86_jcc_rel32 Cond.equal (Bits.sext 64 d))
+unfolding Bits.toBytes
+decode_je d = subst (λ x. DecodesBoth (0x0F # 8 ∷ 0x84 # 8 ∷ Bits.toBytes d) (x86_jcc_rel32 Cond.equal (Bits.sext 64 x))) (field_value d)
+    (decode_je_rel32 _ _ _ _)
+
+-- A jump to `target` whose displacement field starts at `field` gets there.
+pub reaches : (base field target : Nat) → field + 4 < 2 ^ 31 → target < 2 ^ 31 → base + target < 2 ^ 47 →
+    add_bits (Bits.ofNat 64 (base + (field + 4))) (Bits.sext 64 (rel32 field target)) ≡ Bits.ofNat 64 (base + target)
+unfolding bits Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt BitVec.add
+reaches base field target hf ht bound = BitVec.ext _ _ (grind_qf only (hf, ht, bound))
+
+pub drop_in : {A : Type 0} (p rest : List A) (o : Nat) → List.drop (List.length p + o) (p ++ rest) ≡ List.drop o rest
+drop_in [] rest o = ap (λ n. List.drop n rest) omega
+drop_in (x ∷ p) rest o =
+    let next : List.length (x ∷ p) + o ≡ suc (List.length p + o) = omega in
+    ap (λ n. List.drop n ((x ∷ p) ++ rest)) next ∙ drop_in p rest o
+
+-- Only RIP, flags other than DF, and general registers changed.
+pub still_user : (r : Regs) (ip : U64) (g : RegTable) (f : Flags) → f.df ≡ r.flags.df → IsUserState64 r →
+    IsUserState64 (record r { rip = ip; gpr = g; flags = f })
+unfolding Mode.Regs-mode Mode.Regs-inUserMode Mode.Regs-trapPending Mode.Regs-shadowActive
+    Mode.Regs-shadowEnabled Mode.Regs-in8086Mode Mode.Regs-cetControl Mode.Regs-inRealMode
+    Mode.Regs-inV86Mode Mode.Regs-tracking Mode.Regs-ignoresTags
+still_user r ip g f df usr = record {
+  long_mode = usr.long_mode;
+  user_mode = usr.user_mode;
+  df_clear = df ∙ usr.df_clear;
+  no_tf = usr.no_tf;
+  no_ac = usr.no_ac;
+  no_breakpoints = usr.no_breakpoints;
+  no_trap_pending = usr.no_trap_pending;
+  no_shadow = usr.no_shadow;
+  no_tracking = usr.no_tracking;
+  no_uaie = usr.no_uaie;
+  no_ignores_tags = usr.no_ignores_tags;
+  no_pvi = usr.no_pvi;
+  has_sse = usr.has_sse;
+  no_em = usr.no_em;
+  no_ts = usr.no_ts;
+  default_mxcsr = usr.default_mxcsr;
+}
+
+module _ {n : Nat} (sb : SandboxRegions) (before body after : List Byte) (stop : Nat)
+    (entry : X86MachineState) (a b : Bits n) (Good : X86MachineState → Type 0) where
+  abbrev pub image : List Byte
+  image = before ++ (body ++ after)
+
+  abbrev pub frame_of : (cpu : CpuModel) (valid : ValidSandbox sb) (st : X86MachineState) →
+      List.length image ≤ sb.code_len → List.length before + List.length body ≤ stop →
+      stop ≤ List.length image → IsUserState64 st.regs → Frame
+  frame_of cpu valid st fits room inside usr = record {
+    cpu = cpu; sb = sb; code = image; body = body; after = after; r = st.regs; m = st.mem;
+    start = List.length before; size = List.length body; stop = stop;
+    Q = λ final accesses. AllAccessesContained sb accesses × Good final;
+    near = omega (valid.code_canonical, fits);
+    held = drop_in before (body ++ after);
+    room = room; inside = inside; mode = usr.long_mode;
+  }
+
+  -- It is enough to run the chunk from `entry` itself.
+  pub arrives : (room : List.length before + List.length body ≤ stop) (inside : stop ≤ List.length image) →
+      ((cpu : CpuModel) (valid : ValidSandbox sb) (fits : List.length image ≤ sb.code_len)
+        (usr : IsUserState64 entry.regs) →
+        get entry.regs.gpr Gpr.rax ≡ Bits.zext 64 a → get entry.regs.gpr Gpr.rcx ≡ Bits.zext 64 b →
+        let C = frame_of cpu valid entry fits room inside usr in
+        (k : Nat) × Runs C k (regs_at C 0 entry.regs.gpr entry.regs.flags)) →
+      Arrives sb image (List.length before) stop entry a b Good
+  arrives room inside runs =
+      prove_chunk_sim_via_wp λ cpu st valid fits usr (same, rip, ax, cx).
+        let regs_same = ap (λ s. s.regs) same in
+        let (k, wp) = runs cpu valid fits (subst IsUserState64 regs_same usr)
+          (ap (λ s. get s.gpr Gpr.rax) (sym regs_same) ∙ ax) (ap (λ s. get s.gpr Gpr.rcx) (sym regs_same) ∙ cx) in
+        let here : Bits.ofNat 64 (sb.code_base + (List.length before + 0)) ≡ entry.regs.rip =
+          ap (λ n. Bits.ofNat 64 (sb.code_base + n)) omega ∙ sym rip ∙ ap (λ s. s.rip) regs_same in
+        (k, subst (λ s. ModelWp k cpu sb image (Bits.ofNat 64 (sb.code_base + stop)) s
+              (λ final accesses. AllAccessesContained sb accesses × Good final)) (sym same)
+            (subst (λ p. ModelWp k cpu sb image (Bits.ofNat 64 (sb.code_base + stop))
+                (record { regs = record entry.regs { rip = p }; mem = entry.mem })
+                (λ final accesses. AllAccessesContained sb accesses × Good final)) here wp))

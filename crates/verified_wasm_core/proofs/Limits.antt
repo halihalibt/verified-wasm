@@ -1,0 +1,129 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Limits {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from VerifiedWasmSpec.Validation use limits_valid
+from X86.Init use Bool, false, none, some, true, ◌&&◌
+use X86.Std.Nat
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from RattleGenerated.Prelude use Some
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use List
+from native.List use length
+from std.Logic use inl, inr
+from std.Path use sym
+
+false_and : (b : Bool) → (false && b) ≡ false
+false_and false = refl
+false_and true = refl
+
+and_false : (b : Bool) → (b && false) ≡ false
+and_false false = refl
+and_false true = refl
+
+pub limits_none_valid : (bound lo : ℕ) → lo ≤ bound
+    → limits_valid bound (record { min = lo; max = none }) ≡ true
+unfolding limits_valid
+limits_none_valid bound lo fits = rw (Nat.ble_of_le lo bound fits) refl
+
+pub limits_none_min_high : (bound lo : ℕ) → bound < lo
+    → limits_valid bound (record { min = lo; max = none }) ≡ false
+unfolding limits_valid
+limits_none_min_high bound lo too_high = rw (Start.not_ble lo bound too_high) refl
+
+pub limits_some_valid : (bound lo hi : ℕ) → lo ≤ bound → lo ≤ hi → hi ≤ bound
+    → limits_valid bound (record { min = lo; max = some hi }) ≡ true
+unfolding limits_valid
+limits_some_valid bound lo hi min_fits ordered max_fits =
+    rw (Nat.ble_of_le lo bound min_fits, Nat.ble_of_le lo hi ordered, Nat.ble_of_le hi bound max_fits) refl
+
+pub limits_some_min_high : (bound lo hi : ℕ) → bound < lo
+    → limits_valid bound (record { min = lo; max = some hi }) ≡ false
+unfolding limits_valid
+limits_some_min_high bound lo hi too_high =
+    let upper_checks = Nat.ble lo hi && Nat.ble hi bound in
+    ap (λ min_fits. min_fits && upper_checks) (Start.not_ble lo bound too_high) ∙ false_and upper_checks
+
+pub limits_some_max_below_min : (bound lo hi : ℕ) → hi < lo
+    → limits_valid bound (record { min = lo; max = some hi }) ≡ false
+unfolding limits_valid
+limits_some_max_below_min bound lo hi reversed =
+    let min_fits = Nat.ble lo bound in
+    let max_fits = Nat.ble hi bound in
+    let upper_invalid = ap (λ ordered. ordered && max_fits) (Start.not_ble lo hi reversed) ∙ false_and max_fits in
+    ap (λ upper_checks. min_fits && upper_checks) upper_invalid ∙ and_false min_fits
+
+pub limits_some_max_high : (bound lo hi : ℕ) → bound < hi
+    → limits_valid bound (record { min = lo; max = some hi }) ≡ false
+unfolding limits_valid
+limits_some_max_high bound lo hi too_high =
+    let min_fits = Nat.ble lo bound in
+    let ordered = Nat.ble lo hi in
+    let upper_invalid = ap (λ max_fits. ordered && max_fits) (Start.not_ble hi bound too_high) ∙ and_false ordered in
+    ap (λ upper_checks. min_fits && upper_checks) upper_invalid ∙ and_false min_fits
+
+prefix_value : (raw : List ℕ) (start n next : ℕ)
+    → UlebPrefix 5 32 raw start (length raw) (Some (n, next))
+    → decode_uleb32 (Prefix.bytes_of raw start (length raw)) ≡ some (n, Prefix.bytes_of raw next (length raw))
+prefix_value raw start n next exact = sym exact
+
+pub limits-decode_limits-returns-then-pos-len : needs.limits-decode_limits-returns-then-pos-len-goal
+limits-decode_limits-returns-then-pos-len it =
+    let end = it.if-pos-len.is ∙ it.len.ensures.value in
+    rw (Start.past it.args.bytes.now it.args.pos (omega only end)) refl
+
+pub limits-decode_limits-returns-then-lo-max_bound : needs.limits-decode_limits-returns-then-lo-max_bound-goal
+limits-decode_limits-returns-then-lo-max_bound it =
+    let lo = it.in-Some.field-0 in
+    let pair = it.in-Some.is ∙ ap Some (Prefix.tuple_view lo) in
+    let low = prefix_value it.args.bytes.now (it.args.pos + 1) lo.0 lo.1
+      (rw (pair, it.len-2.ensures.value) at it.uleb_prefix.ensures.exact) in
+    rw (it.element-bytes.is, it.if-flag-eq0.is, low,
+        limits_none_min_high it.args.max_bound lo.0 it.if-lo-max_bound.is) refl
+
+pub limits-decode_limits-returns-then-flag-eq0 : needs.limits-decode_limits-returns-then-flag-eq0-goal
+limits-decode_limits-returns-then-flag-eq0 it =
+    let lo = it.in-Some.field-0 in
+    let pair = it.in-Some.is ∙ ap Some (Prefix.tuple_view lo) in
+    let low = prefix_value it.args.bytes.now (it.args.pos + 1) lo.0 lo.1
+      (rw (pair, it.len-2.ensures.value) at it.uleb_prefix.ensures.exact) in
+    rw (it.element-bytes.is, it.if-flag-eq0.is, low,
+        limits_none_valid it.args.max_bound lo.0 it.if-lo-max_bound.is) refl
+
+pub limits-decode_limits-returns-then-hi-max_bound : needs.limits-decode_limits-returns-then-hi-max_bound-goal
+limits-decode_limits-returns-then-hi-max_bound it =
+    let lo = it.in-Some.field-0 in
+    let pair = it.in-Some.is ∙ ap Some (Prefix.tuple_view lo) in
+    let low = prefix_value it.args.bytes.now (it.args.pos + 1) lo.0 lo.1
+      (rw (pair, it.len-2.ensures.value) at it.uleb_prefix.ensures.exact) in
+    let hi = it.in-Some-uleb_prefix.field-0 in
+    let pair2 = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view hi) in
+    let high = prefix_value it.args.bytes.now lo.1 hi.0 hi.1
+      (rw (pair2, it.len-3.ensures.value) at it.uleb_prefix-2.ensures.exact) in
+    let one : it.element-bytes.value ≡ 1 = omega only (it.if-flag-eq0.is, it.if-flag-gt1.is) in
+    let invalid : limits_valid it.args.max_bound (record { min = lo.0; max = some hi.0 }) ≡ false =
+      elim it.after-if-hi-lo-2.branch [
+        | inl way ↦ limits_some_max_below_min it.args.max_bound lo.0 hi.0 way.if-hi-lo.is
+        | inr way ↦ limits_some_max_high it.args.max_bound lo.0 hi.0 way.if-hi-max_bound.is
+      ] in
+    rw (it.element-bytes.is, one, low, high, invalid) refl
+
+pub limits-decode_limits-returns : needs.limits-decode_limits-returns-goal
+limits-decode_limits-returns it =
+    let lo = it.in-Some.field-0 in
+    let pair = it.in-Some.is ∙ ap Some (Prefix.tuple_view lo) in
+    let low = prefix_value it.args.bytes.now (it.args.pos + 1) lo.0 lo.1
+      (rw (pair, it.len-2.ensures.value) at it.uleb_prefix.ensures.exact) in
+    let hi = it.in-Some-uleb_prefix.field-0 in
+    let pair2 = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view hi) in
+    let high = prefix_value it.args.bytes.now lo.1 hi.0 hi.1
+      (rw (pair2, it.len-3.ensures.value) at it.uleb_prefix-2.ensures.exact) in
+    let one : it.element-bytes.value ≡ 1 = omega only (it.if-flag-eq0.is, it.if-flag-gt1.is) in
+    let valid = limits_some_valid it.args.max_bound lo.0 hi.0
+      (omega only (it.if-hi-lo.is, it.if-hi-max_bound.is)) it.if-hi-lo.is it.if-hi-max_bound.is in
+    rw (it.element-bytes.is, one, low, high, valid) refl

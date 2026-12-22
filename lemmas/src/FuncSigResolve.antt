@@ -1,0 +1,58 @@
+-- Shared function-signature resolution algebra over the frozen
+-- validation rules: exact length preservation of resolved signature
+-- lists, append composition over function sections, and head-index
+-- rejection. Stage-1 validator bricks import these instead of
+-- re-deriving resolution induction per socket (20% royalty).
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType
+from VerifiedWasmSpec.Validation use resolve_func_sigs
+from X86.Init use
+    List, [], addNat, none, refl, some, ◌++◌, ◌≡◌, ◌∷◌
+use X86.Std.List
+
+-- Successful resolution preserves the function count exactly: one
+-- resolved signature per function body, never more, never fewer.
+pub resolve_func_sigs_length :
+    (types : List FuncType) (bodies : List FuncBody)
+    (sigs : List FuncType)
+    → resolve_func_sigs types bodies ≡ some sigs
+    → List.length sigs ≡ List.length bodies
+unfolding resolve_func_sigs
+resolve_func_sigs_length types [] sigs h = grind (h)
+resolve_func_sigs_length types (fb ∷ rest) sigs h =
+    grind (resolve_func_sigs_length types rest, h)
+
+-- Resolution composes over function-section append: resolving the
+-- concatenation is appending the two resolved signature lists.
+pub resolve_func_sigs_append :
+    (types : List FuncType) (xs ys : List FuncBody)
+    (a b : List FuncType)
+    → resolve_func_sigs types xs ≡ some a
+    → resolve_func_sigs types ys ≡ some b
+    → resolve_func_sigs types (xs ++ ys) ≡ some (a ++ b)
+unfolding resolve_func_sigs
+resolve_func_sigs_append types [] ys a b ha hb = grind (ha, hb)
+resolve_func_sigs_append types (fb ∷ rest) ys a b ha hb =
+    grind (resolve_func_sigs_append types rest ys, ha, hb)
+
+-- An unresolvable head type index rejects the whole section,
+-- whatever the remaining bodies contain.
+pub resolve_func_sigs_none_head :
+    (types : List FuncType) (fb : FuncBody) (rest : List FuncBody)
+    → List.get? types fb.type_idx ≡ none
+    → resolve_func_sigs types (fb ∷ rest) ≡ none
+unfolding resolve_func_sigs
+resolve_func_sigs_none_head types fb rest h =
+    grind (h, resolve_func_sigs_length types (fb ∷ rest))
+
+-- The empty function section resolves to the empty signature list
+-- for every type section, and resolution failure is absorbing under
+-- append on the left.
+pub resolve_func_sigs_empty_absorb :
+    (types : List FuncType) (xs ys : List FuncBody)
+    → (resolve_func_sigs types [] ≡ some [])
+      × (resolve_func_sigs types xs ≡ none
+          → resolve_func_sigs types (xs ++ ys) ≡ none)
+unfolding resolve_func_sigs
+resolve_func_sigs_empty_absorb types [] ys = (refl, λ h. grind (h))
+resolve_func_sigs_empty_absorb types (fb ∷ rest) ys =
+    (refl, λ h. grind (resolve_func_sigs_empty_absorb types rest ys, h))

@@ -1,0 +1,88 @@
+-- The compare of the numerator with INT_MIN: one instruction at 32 bits, two at 64.
+from Prim.Native.Nat use suc, ◌+◌, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemChunks use compare_jumps, compare_stays, least, on_equal
+from Rattle.verified_wasm_core.crate.proofs.DivRemLayout use Least, least_end
+from Rattle.verified_wasm_core.crate.proofs.DivRemMachine use cmp_wide, load_const, low, width
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Compares, Frame, Here, Runs, falls_through, jumps, one, pos, regs_at
+from Rattle.verified_wasm_core.crate.proofs.DivRemTails use Keeps, Leaves, other, rd_wr
+from VerifiedWasmJitProofs.X86EncoderProofs use x86_cmp64, x86_jcc_rel32
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use RegTable
+use X86.Base.Bits
+from X86.Base.Bits use Bits, toNat
+from X86.Base.Table use get_set, set
+from X86.Init use Bool, Nat, addBits, eqBits, true, false, refl, ◌==◌, ◌≡◌, ◌+◌ as add_bits
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, eqGpr
+from X86.Syntax.Operand use Cond
+from std.Path use ap, ◌∙◌
+
+abbrev pub least_steps : Bool → Nat → Nat
+least_steps true k = suc (suc (suc k))
+least_steps false k = suc (suc k)
+
+-- After `mov rdx, INT_MIN`: the constant is in RDX and the operands are where they were.
+module _ (C : Frame) (g : RegTable) (f : Flags) (a b : Bits 64)
+    (ax : low true g Gpr.rax ≡ a) (cx : low true g Gpr.rcx ≡ b) (k o : Nat) (off : U64)
+    (loads : Least C true o) (leaves : Here C (o + 10 + 3) 6 (x86_jcc_rel32 Cond.equal off)) where
+  abbrev g1 : RegTable
+  g1 = set g Gpr.rdx (Bits.zext 64 (least true))
+
+  kept1 : Keeps g g1
+  kept1 x _ dx = other g Gpr.rdx x _ dx
+
+  ax1 : low true g1 Gpr.rax ≡ a
+  ax1 = ap (Bits.zext 64) (other g Gpr.rdx Gpr.rax _ (λ e. absurd cc)) ∙ ax
+
+  cx1 : low true g1 Gpr.rcx ≡ b
+  cx1 = ap (Bits.zext 64) (other g Gpr.rdx Gpr.rcx _ (λ e. absurd cc)) ∙ cx
+
+  compares1 : (z : Bool) → (a == least true) ≡ z → Compares C (o + 10) 3 g1 f (x86_cmp64 Gpr.rax Gpr.rdx) z
+  compares1 z is Post h =
+      let dx1 : low true g1 Gpr.rdx ≡ least true = ap (Bits.zext 64) (get_set g Gpr.rdx Gpr.rdx _) ∙ rd_wr true (least true) in
+      cmp_wide C.sb C.code C.cpu _ _ C.m Post Gpr.rax Gpr.rdx (rw (ax1, dx1, is) h)
+
+  loaded : (n : Nat) → Runs C n (regs_at C (o + 10) g1 f) → Runs C (suc n) (regs_at C o g f)
+  loaded n next = one C n o 10 g f _ loads.0 (load_const C.sb C.code C.cpu _ _ C.m _ Gpr.rdx (least true) next)
+
+  wide_stays : (a == least true) ≡ false →
+      ((g' : RegTable) (f' : Flags) → f'.df ≡ f.df → Keeps g g' →
+        low true g' Gpr.rax ≡ a → low true g' Gpr.rcx ≡ b → Runs C k (regs_at C (o + 10 + 3 + 6) g' f')) →
+      Runs C (suc (suc (suc k))) (regs_at C o g f)
+  wide_stays not_least next =
+      loaded (suc (suc k)) (falls_through C k (o + 10) 3 g1 f _ Cond.equal off false loads.1 leaves
+        (compares1 false not_least) (on_equal false) λ f' df. next g1 f' df kept1 ax1 cx1)
+
+  wide_leaves : (a == least true) ≡ true → (target : U64) →
+      add_bits (pos C (o + 10 + 3 + 6)) off ≡ target → toNat target < 2 ^ 47 →
+      ((g' : RegTable) (f' : Flags) → f'.df ≡ f.df → Leaves g g' →
+        Runs C k (record C.r { rip = target; gpr = g'; flags = f' })) →
+      Runs C (suc (suc (suc k))) (regs_at C o g f)
+  wide_leaves is_least target reached near next =
+      loaded (suc (suc k)) (jumps C k (o + 10) 3 g1 f _ Cond.equal off true loads.1 leaves
+        (compares1 true is_least) target (on_equal true) reached near λ f' df. next g1 f' df (other g Gpr.rdx Gpr.rax _ (λ e. absurd cc), kept1))
+
+pub least_stays : (C : Frame) (wide : Bool) (g : RegTable) (f : Flags) (a b : Bits (width wide)) →
+    low wide g Gpr.rax ≡ a → low wide g Gpr.rcx ≡ b → (k o : Nat) (off : U64) →
+    Least C wide o → Here C (least_end wide o) 6 (x86_jcc_rel32 Cond.equal off) → (a == least wide) ≡ false →
+    ((g' : RegTable) (f' : Flags) → f'.df ≡ f.df → Keeps g g' →
+      low wide g' Gpr.rax ≡ a → low wide g' Gpr.rcx ≡ b → Runs C k (regs_at C (least_end wide o + 6) g' f')) →
+    Runs C (least_steps wide k) (regs_at C o g f)
+least_stays C true g f a b ax cx k o off loads leaves not_least next =
+    wide_stays C g f a b ax cx k o off loads leaves not_least next
+least_stays C false g f a b ax cx k o off loads leaves not_least next =
+    compare_stays C false g f Gpr.rax 0 a (least false) ax k o 6 off loads Cond.equal false leaves not_least
+      (on_equal false) λ f' df. next g f' df (λ _ _ _. refl) ax cx
+
+pub least_leaves : (C : Frame) (wide : Bool) (g : RegTable) (f : Flags) (a b : Bits (width wide)) →
+    low wide g Gpr.rax ≡ a → low wide g Gpr.rcx ≡ b → (k o : Nat) (off : U64) →
+    Least C wide o → Here C (least_end wide o) 6 (x86_jcc_rel32 Cond.equal off) → (a == least wide) ≡ true →
+    (target : U64) → add_bits (pos C (least_end wide o + 6)) off ≡ target → toNat target < 2 ^ 47 →
+    ((g' : RegTable) (f' : Flags) → f'.df ≡ f.df → Leaves g g' →
+      Runs C k (record C.r { rip = target; gpr = g'; flags = f' })) →
+    Runs C (least_steps wide k) (regs_at C o g f)
+least_leaves C true g f a b ax cx k o off loads leaves is_least target reached near next =
+    wide_leaves C g f a b ax cx k o off loads leaves is_least target reached near next
+least_leaves C false g f a b ax cx k o off loads leaves is_least target reached near next =
+    compare_jumps C false g f Gpr.rax 0 a (least false) ax k o 6 off loads Cond.equal true leaves is_least
+      (on_equal true) target reached near λ f' df. next g f' df (refl, λ _ _ _. refl)

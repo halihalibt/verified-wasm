@@ -7,3 +7,4 @@ pub mod Multiply
 pub mod CountCL
 pub mod SignedShift32
 pub mod RelativeJump
+pub mod LinkedCall

@@ -1,0 +1,47 @@
+-- Build and inspect the access traces joined by ExecutesOnModel.step.
+from VerifiedWasmSpec.X86JitSpec use AccessContained, AllAccessesContained, MemoryAccess, SandboxRegions
+from X86.Init use Bool, List, Nat, [], addNat, inl, inr, ◌++◌, ◌+◌, ◌∷◌, ◌≤◌
+
+-- Insert a checked access between two independently checked traces.
+pub all_accesses_contained_insert :
+    (sb : SandboxRegions) (xs ys : List MemoryAccess) (a : MemoryAccess)
+    → AllAccessesContained sb xs → AccessContained sb a → AllAccessesContained sb ys
+    → AllAccessesContained sb (xs ++ (a ∷ ys))
+all_accesses_contained_insert _ [] _ _ _ ha hy = (ha, hy)
+all_accesses_contained_insert sb (x ∷ xs) ys a hx ha hy =
+    (hx.0, all_accesses_contained_insert sb xs ys a hx.1 ha hy)
+
+-- Recover the bound at any position without a numeric index or a lookup proof.
+pub access_contained_at_split :
+    (sb : SandboxRegions) (xs ys : List MemoryAccess) (a : MemoryAccess)
+    → AllAccessesContained sb (xs ++ (a ∷ ys)) → AccessContained sb a
+access_contained_at_split _ [] _ _ h = h.0
+access_contained_at_split sb (x ∷ xs) ys a h =
+    access_contained_at_split sb xs ys a h.1
+
+-- A narrower load or store stays in the same region as the original access.
+pub access_contained_monotone_width :
+    (sb : SandboxRegions) (a : MemoryAccess) (width : Nat) (is_w : Bool)
+    → AccessContained sb a → width ≤ a.width
+    → AccessContained sb (record { addr = a.addr; width = width; is_write = is_w })
+access_contained_monotone_width _ _ _ _ h hw =
+    elim h [
+      inl g ↦ inl (g.0, omega only (g.1, hw))
+    | inr s ↦ inr (s.0, omega only (s.1, hw))
+    ]
+
+-- Split a checked guest access into lanes at arbitrary byte offsets.
+pub guest_subaccess_contained :
+    (sb : SandboxRegions) (ea span off width : Nat) (is_w : Bool)
+    → ea + span ≤ sb.mem_cap → off + width ≤ span
+    → AccessContained sb (record { addr = sb.mem_base + ea + off; width = width; is_write = is_w })
+guest_subaccess_contained _ _ _ _ _ _ bound lane =
+    inl (omega, omega only (bound, lane))
+
+-- Apply the same split to locals, stack slots and spills.
+pub scratch_subaccess_contained :
+    (sb : SandboxRegions) (slot span off width : Nat) (is_w : Bool)
+    → slot + span ≤ sb.scratch_cap → off + width ≤ span
+    → AccessContained sb (record { addr = sb.scratch_base + slot + off; width = width; is_write = is_w })
+scratch_subaccess_contained _ _ _ _ _ _ bound lane =
+    inr (omega, omega only (bound, lane))

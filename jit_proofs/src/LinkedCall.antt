@@ -1,0 +1,142 @@
+-- CALL-specific fetch and single-step bridge for the direct linker.
+-- The suffix argument follows the stream method of RelativeJump.
+from VerifiedWasmJitProofs.LoweringProofs use prog_wp_exists_step, prog_wp_every_step
+from VerifiedWasmJitProofs.X86EncoderProofs use x86_call_rel32
+from VerifiedWasmSpec.Semantics use write_bytes_at
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    MemoryAccess, ModelStep, ProgStep, ProgWp, SandboxRegions, ValidSandbox,
+    X86MachineState, fetch_decode_at_rip, x86_64_user_dialect
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Config.Config use CpuModel, Vendor
+from X86.Decode.Decoder use decode
+from X86.Init use
+    Bool, List, Nat, [], addBits, addNat, eqBits, eqNat, false, modNat, refl, some, suc, zero,
+    subNat, true, ◌#◌, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌==◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Encode.Address use ofBytes_toBytes, zext_self
+from X86.Proofs.Encode.Feed use Parser-feed, bits
+use X86.Proofs.Unfold
+from X86.State.Regs use Regs
+use X86.Std.BitVec
+use X86.Std.List
+from std.Path use ap, ◌∙◌
+
+-- The subtraction on Nat never truncates on the signed-range domain.
+abbrev pub call_word : Nat → Nat → U32
+call_word field dst = Bits.ofNat 32 (dst + 2 ^ 32 - (field + 4))
+
+pub signed_target : (base field dst : Nat)
+    → field + 4 ≤ dst + 2 ^ 31 → dst < field + 4 + 2 ^ 31
+    → base + (field + 4) < 2 ^ 47 → base + dst < 2 ^ 47
+    → Bits.ofNat 64 (base + (field + 4)) + Bits.sext 64 (call_word field dst)
+        ≡ Bits.ofNat 64 (base + dst)
+unfolding bits Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt BitVec.add
+signed_target base field dst lower upper pc target =
+    BitVec.ext _ _ (grind_qf only (lower, upper, pc, target))
+
+abbrev pub call_bytes : U32 → List Byte
+call_bytes word = (0xE8 # 8) ∷ Bits.toBytes word
+
+abbrev InStream : CpuModel → Bool → U32 → List Byte → Type 0
+InStream cpu apx word rest =
+    Parser-feed (decode (x86_64_user_dialect cpu apx)) (call_bytes word ++ rest)
+      ≡ some (x86_call_rel32 (Bits.sext 64 word), rest)
+
+stream : (cpu : CpuModel) (apx : Bool) (word : U32) (rest : List Byte) → InStream cpu apx word rest
+unfolding Unfold.all Parser-feed Bits.toBytes
+stream cpu apx word rest =
+    let roundtrip = ofBytes_toBytes 32 refl 32 word ∙ zext_self 32 word in
+    let done = ap (λ v. some (x86_call_rel32 (Bits.sext 64 v), rest)) roundtrip in
+    elim cpu.vendor as (λ vendor. InStream (record cpu { vendor = vendor }) apx word rest) [
+      | Vendor.intel ↦ done
+      | Vendor.amd ↦ done
+    ]
+
+drop_before : (xs ys : List Byte) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+drop_before [] ys = refl
+drop_before (_ ∷ xs) ys = drop_before xs ys
+
+join_length : (xs ys : List Byte) → List.length (xs ++ ys) ≡ List.length xs + List.length ys
+join_length [] ys = omega
+join_length (_ ∷ xs) ys = omega only (join_length xs ys)
+
+pub fetch_linked : (cpu : CpuModel) (sb : SandboxRegions) (r : Regs)
+    (prefix suffix : List Byte) (word : U32)
+    → ValidSandbox sb → List.length (prefix ++ (call_bytes word ++ suffix)) ≤ sb.code_len
+    → r.rip ≡ Bits.ofNat 64 (sb.code_base + List.length prefix)
+    → fetch_decode_at_rip cpu sb (prefix ++ (call_bytes word ++ suffix)) r
+      ≡ some (x86_call_rel32 (Bits.sext 64 word), 5)
+unfolding fetch_decode_at_rip Unfold.all Bits.toBytes
+fetch_linked cpu sb r prefix suffix word sandbox fits pc_eq =
+    let span = join_length prefix (call_bytes word ++ suffix) in
+    let address : Bits.toNat r.rip ≡ sb.code_base + List.length prefix =
+        ap Bits.toNat pc_eq ∙ omega only (sandbox.code_canonical, fits, span) in
+    let allowed : ((sb.code_base ≤ᵇ Bits.toNat r.rip) &&
+        (Bits.toNat r.rip <ᵇ sb.code_base + List.length (prefix ++ (call_bytes word ++ suffix)))) ≡ true =
+        rw (address, span) grind_qf in
+    let index : Bits.toNat r.rip - sb.code_base ≡ List.length prefix = omega only address in
+    let width : List.length (call_bytes word ++ suffix) - List.length suffix ≡ 5 = omega in
+    rw (allowed, index, drop_before prefix (call_bytes word ++ suffix),
+        stream cpu (r.cr4.osxsave && r.xcr0.apx) word suffix, width) refl
+
+-- A real step is required even when the entry RIP equals the call site's RIP.
+pub call_step : (cpu : CpuModel) (sb : SandboxRegions) (image : List Byte)
+    (st : X86MachineState) (off : U64)
+    (post : Regs → Contents → List MemoryAccess → Type 0)
+    → fetch_decode_at_rip cpu sb image st.regs ≡ some (x86_call_rel32 off, 5)
+    → ProgWp sb image
+        (dispatch (x86_call_rel32 off) (record { cpu = cpu; start = st.regs })
+          (record st.regs { rip = st.regs.rip + Bits.ofNat 64 5 })) st.mem post
+    → (next : X86MachineState) × (acc : List MemoryAccess)
+      × ModelStep cpu sb image st next acc × post next.regs next.mem acc
+call_step cpu sb image st off post fetched wp =
+    let (r, mem, acc, run, effect) = prog_wp_exists_step _ st.mem post wp in
+    let next : X86MachineState = record { regs = r; mem = mem } in
+    let step : ModelStep cpu sb image st next acc =
+        record { ins = x86_call_rel32 off; step_len = 5; fetched = fetched; dispatched = run } in
+    (next, acc, step, effect)
+
+pub call_effect : (cpu : CpuModel) (sb : SandboxRegions) (image : List Byte)
+    (st : X86MachineState) (off : U64)
+    (post : Regs → Contents → List MemoryAccess → Type 0)
+    (r : Regs) (mem : Contents) (acc : List MemoryAccess)
+    → ProgWp sb image
+        (dispatch (x86_call_rel32 off) (record { cpu = cpu; start = st.regs })
+          (record st.regs { rip = st.regs.rip + Bits.ofNat 64 5 })) st.mem post
+    → ProgStep sb image
+        (dispatch (x86_call_rel32 off) (record { cpu = cpu; start = st.regs })
+          (record st.regs { rip = st.regs.rip + Bits.ofNat 64 5 })) st.mem r mem acc
+    → post r mem acc
+call_effect cpu sb image st off post r mem acc wp run = prog_wp_every_step wp run
+
+-- Move an earlier field across a later field. The result is equality of
+-- the full images, which also preserves fetch at every unrelated site.
+set_swap : (xs : List Byte) (i j : Nat) (a b : Byte) → i < j
+    → List.set (List.set xs i a) j b ≡ List.set (List.set xs j b) i a
+set_swap [] i j a b lt = refl
+set_swap (x ∷ xs) i zero a b lt = absurd (omega only lt)
+set_swap (x ∷ xs) zero (suc j) a b lt = refl
+set_swap (x ∷ xs) (suc i) (suc j) a b lt =
+    ap (λ tail. x ∷ tail) (set_swap xs i j a b (omega only lt))
+
+move_byte : (xs : List Byte) (i : Nat) (a : Byte) (j : Nat) (ys : List Byte) → i < j
+    → write_bytes_at (List.set xs i a) j ys ≡ List.set (write_bytes_at xs j ys) i a
+unfolding write_bytes_at
+move_byte xs i a j [] lt = refl
+move_byte xs i a j (b ∷ ys) lt =
+    ap (λ zs. write_bytes_at zs (suc j) ys) (set_swap xs i j a b lt) ∙
+    move_byte (List.set xs j b) i a (suc j) ys (omega only lt)
+
+pub disjoint_writes : (xs : List Byte) (i : Nat) (left : List Byte) (j : Nat) (right : List Byte)
+    → i + List.length left ≤ j
+    → write_bytes_at (write_bytes_at xs i left) j right
+      ≡ write_bytes_at (write_bytes_at xs j right) i left
+unfolding write_bytes_at
+disjoint_writes xs i [] j right bound = refl
+disjoint_writes xs i (a ∷ left) j right bound =
+    disjoint_writes (List.set xs i a) (suc i) left j right (omega only bound) ∙
+    ap (λ zs. write_bytes_at zs (suc i) left) (move_byte xs i a j right (omega only bound))

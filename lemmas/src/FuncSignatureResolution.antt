@@ -1,0 +1,153 @@
+-- Resolve function signatures using only the type indices carried by the bodies.
+from Prim.Native.Nat use zero, suc, ℕ, ◌≤◌
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType
+from VerifiedWasmSpec.Validation use resolve_func_sigs
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+use X86.Std.List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev prepend_sig : FuncType → Option (List FuncType) → Option (List FuncType)
+prepend_sig sig = elim [ none ↦ none | some sigs ↦ some (sig ∷ sigs) ]
+
+abbrev resolve_entry : Option FuncType → Option (List FuncType) → Option (List FuncType)
+resolve_entry entry tail = elim entry [ none ↦ none | some sig ↦ prepend_sig sig tail ]
+
+unfoldable pub resolve_type_indices : List FuncType → List ℕ → Option (List FuncType)
+resolve_type_indices types [] = some []
+resolve_type_indices types (index ∷ rest) =
+    resolve_entry (List.get? types index) (resolve_type_indices types rest)
+
+pub resolve_func_sigs_from_indices : (types : List FuncType) (funcs : List FuncBody)
+    → resolve_func_sigs types funcs ≡ resolve_type_indices types (List.map (λ (f : FuncBody). f.type_idx) funcs)
+unfolding resolve_func_sigs resolve_type_indices
+resolve_func_sigs_from_indices types [] = refl
+resolve_func_sigs_from_indices types (f ∷ funcs) =
+    ap (resolve_entry (List.get? types f.type_idx)) (resolve_func_sigs_from_indices types funcs)
+
+abbrev join_sigs : Option (List FuncType) → Option (List FuncType) → Option (List FuncType)
+join_sigs first second = elim first [
+  | none ↦ none
+  | some front ↦ elim second [ none ↦ none | some back ↦ some (front ++ back) ]
+]
+
+join_empty : (second : Option (List FuncType)) → join_sigs (some []) second ≡ second
+join_empty none = refl
+join_empty (some back) = refl
+
+prepend_join : (sig : FuncType) (first second : Option (List FuncType))
+    → prepend_sig sig (join_sigs first second) ≡ join_sigs (prepend_sig sig first) second
+prepend_join sig none second = refl
+prepend_join sig (some front) none = refl
+prepend_join sig (some front) (some back) = refl
+
+resolve_entry_join : (entry : Option FuncType) (first second : Option (List FuncType))
+    → resolve_entry entry (join_sigs first second) ≡ join_sigs (resolve_entry entry first) second
+resolve_entry_join none first second = refl
+resolve_entry_join (some sig) first second = prepend_join sig first second
+
+-- Resolve adjacent index chunks independently, preserving declaration order and failure.
+pub resolve_type_indices_append : (types : List FuncType) (first second : List ℕ)
+    → resolve_type_indices types (first ++ second) ≡ elim (resolve_type_indices types first) [
+        | none ↦ none
+        | some front ↦ elim (resolve_type_indices types second) [
+            | none ↦ none
+            | some back ↦ some (front ++ back)
+          ]
+      ]
+unfolding resolve_type_indices
+resolve_type_indices_append types [] second = sym (join_empty (resolve_type_indices types second))
+resolve_type_indices_append types (index ∷ rest) second =
+    let entry = List.get? types index in
+    ap (resolve_entry entry) (resolve_type_indices_append types rest second) ∙
+      resolve_entry_join entry (resolve_type_indices types rest) (resolve_type_indices types second)
+
+unprepend : (sig : FuncType) (resolved : Option (List FuncType)) (out : List FuncType)
+    → prepend_sig sig resolved ≡ some out
+    → (tail : List FuncType) × (resolved ≡ some tail) × (out ≡ sig ∷ tail)
+unprepend sig none out valid = absurd (cc only valid)
+unprepend sig (some tail) out valid = (tail, refl, cc only valid)
+
+resolve_cons_parts : (types : List FuncType) (f : FuncBody) (funcs : List FuncBody) (out : List FuncType)
+    → resolve_func_sigs types (f ∷ funcs) ≡ some out
+    → (sig : FuncType) × (tail : List FuncType) × (List.get? types f.type_idx ≡ some sig)
+      × (resolve_func_sigs types funcs ≡ some tail) × (out ≡ sig ∷ tail)
+unfolding resolve_func_sigs
+resolve_cons_parts types f funcs out valid = go (List.get? types f.type_idx) refl
+  where
+    go : (entry : Option FuncType) → List.get? types f.type_idx ≡ entry
+        → (sig : FuncType) × (tail : List FuncType) × (List.get? types f.type_idx ≡ some sig)
+          × (resolve_func_sigs types funcs ≡ some tail) × (out ≡ sig ∷ tail)
+    go none missing = absurd (cc only (rw missing at valid))
+    go (some sig) found =
+        let assembled = rw found at valid in
+        let (tail, tail_ok, same) = unprepend sig (resolve_func_sigs types funcs) out assembled in
+        (sig, tail, found, tail_ok, same)
+
+-- A lookup in the resolved vector agrees with the type-table lookup for that body.
+pub resolved_signature_at : (types : List FuncType) (funcs : List FuncBody) (sigs : List FuncType)
+    (position : ℕ) (f : FuncBody)
+    → resolve_func_sigs types funcs ≡ some sigs → List.get? funcs position ≡ some f
+    → List.get? sigs position ≡ List.get? types f.type_idx
+resolved_signature_at types [] sigs zero f resolved found = absurd (cc only found)
+resolved_signature_at types [] sigs (suc position) f resolved found = absurd (cc only found)
+resolved_signature_at types (head ∷ funcs) sigs zero f resolved found =
+    let (sig, tail, head_ok, _, ordered) = resolve_cons_parts types head funcs sigs resolved in
+    let same : head ≡ f = cc only found in
+    ap (λ xs. List.get? xs zero) ordered ∙ sym head_ok ∙ ap (λ body. List.get? types body.type_idx) same
+resolved_signature_at types (head ∷ funcs) sigs (suc position) f resolved found =
+    let (sig, tail, _, tail_ok, ordered) = resolve_cons_parts types head funcs sigs resolved in
+    ap (λ xs. List.get? xs (suc position)) ordered ∙ resolved_signature_at types funcs tail position f tail_ok found
+
+get_none_outside : (types : List FuncType) (index : ℕ) → List.get? types index ≡ none → List.length types ≤ index
+get_none_outside [] index missing = omega
+get_none_outside (ty ∷ types) zero missing = absurd (cc only missing)
+get_none_outside (ty ∷ types) (suc index) missing = omega only (get_none_outside types index missing)
+
+abbrev Missing : List FuncType → List FuncBody → Type 0
+Missing types funcs =
+    (position : ℕ) × (f : FuncBody) × (List.get? funcs position ≡ some f)
+      × (List.get? types f.type_idx ≡ none) × (List.length types ≤ f.type_idx)
+
+unprepend_failure : (sig : FuncType) (resolved : Option (List FuncType))
+    → prepend_sig sig resolved ≡ none → resolved ≡ none
+unprepend_failure sig none failed = refl
+unprepend_failure sig (some tail) failed = absurd (cc only failed)
+
+missing_head : (types : List FuncType) (f : FuncBody) (funcs : List FuncBody) (entry : Option FuncType)
+    → List.get? types f.type_idx ≡ entry → resolve_entry entry (resolve_func_sigs types funcs) ≡ none
+    → (resolve_func_sigs types funcs ≡ none → Missing types funcs)
+    → Missing types (f ∷ funcs)
+missing_head types f funcs none missing failed recurse =
+    (zero, f, refl, missing, get_none_outside types f.type_idx missing)
+missing_head types f funcs (some sig) found failed recurse =
+    let (position, bad, there, missing, outside) = recurse (unprepend_failure sig (resolve_func_sigs types funcs) failed) in
+    (suc position, bad, there, missing, outside)
+
+-- A failed resolution names an actual body and its out-of-range type index.
+pub missing_type_witness : (types : List FuncType) (funcs : List FuncBody)
+    → resolve_func_sigs types funcs ≡ none
+    → (position : ℕ) × (f : FuncBody) × (List.get? funcs position ≡ some f)
+      × (List.get? types f.type_idx ≡ none) × (List.length types ≤ f.type_idx)
+unfolding resolve_func_sigs
+missing_type_witness types [] failed = absurd (cc only failed)
+missing_type_witness types (f ∷ funcs) failed =
+    missing_head types f funcs (List.get? types f.type_idx) refl failed (missing_type_witness types funcs)
+
+resolve_entry_empty : (entry : Option FuncType) → resolve_entry entry none ≡ none
+resolve_entry_empty none = refl
+resolve_entry_empty (some sig) = refl
+
+pub unresolved_at_missing_type : (types : List FuncType) (funcs : List FuncBody) (position : ℕ) (f : FuncBody)
+    → List.get? funcs position ≡ some f → List.get? types f.type_idx ≡ none
+    → resolve_func_sigs types funcs ≡ none
+unfolding resolve_func_sigs
+unresolved_at_missing_type types [] zero f found missing = absurd (cc only found)
+unresolved_at_missing_type types [] (suc position) f found missing = absurd (cc only found)
+unresolved_at_missing_type types (head ∷ funcs) zero f found missing =
+    let same : head ≡ f = cc only found in
+    let head_missing = ap (λ body. List.get? types body.type_idx) same ∙ missing in
+    rw head_missing refl
+unresolved_at_missing_type types (head ∷ funcs) (suc position) f found missing =
+    let entry = List.get? types head.type_idx in
+    let tail_missing = unresolved_at_missing_type types funcs position f found missing in
+    ap (resolve_entry entry) tail_missing ∙ resolve_entry_empty entry

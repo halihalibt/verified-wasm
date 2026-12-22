@@ -1,0 +1,133 @@
+-- ExportValidAlgebra: exact index bounds for the frozen export_valid
+-- judgment. LimitsAlgebra covers limits_valid; nothing upstream says
+-- what export_valid accepts. These lemmas pin each export kind to its
+-- exact index bound (func/table/mem/global), show the export name and
+-- the type/data sections are irrelevant, and that appending functions
+-- preserves func-export validity. Downstream consumers: the export
+-- section validator socket and module-validation proofs that must
+-- discharge export_valid for every declared export.
+from VerifiedWasmSpec.Syntax use DataSegment, ExportDesc, FuncBody, FuncType, WasmModule
+from VerifiedWasmSpec.Validation use export_valid
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use ltb_iff
+from X86.Init use Add, List, Nat, [], addNat, refl, suc, true, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+from native.Nat use suc-add, zero-add
+from std.Path use ap
+
+-- Func exports: validity is exactly the func index bound, both ways.
+pub export_valid_func_bound : (m : WasmModule) (name : List Byte) (idx : Nat)
+    → export_valid m (record { name = name; desc = ExportDesc.func idx }) ≡ true
+    → idx < List.length m.funcs
+unfolding export_valid
+export_valid_func_bound m name idx h = (ltb_iff idx (List.length m.funcs)).0 h
+
+pub export_valid_func_of_bound : (m : WasmModule) (name : List Byte) (idx : Nat)
+    → idx < List.length m.funcs
+    → export_valid m (record { name = name; desc = ExportDesc.func idx }) ≡ true
+unfolding export_valid
+export_valid_func_of_bound m name idx h = (ltb_iff idx (List.length m.funcs)).1 h
+
+-- Table exports: validity is exactly the table index bound.
+pub export_valid_table_bound : (m : WasmModule) (name : List Byte) (idx : Nat)
+    → export_valid m (record { name = name; desc = ExportDesc.table idx }) ≡ true
+    → idx < List.length m.tables
+unfolding export_valid
+export_valid_table_bound m name idx h = (ltb_iff idx (List.length m.tables)).0 h
+
+-- Memory exports: validity is exactly the memory index bound. With the
+-- module-level at-most-one-memory rule this forces idx = 0 downstream.
+pub export_valid_mem_bound : (m : WasmModule) (name : List Byte) (idx : Nat)
+    → export_valid m (record { name = name; desc = ExportDesc.mem idx }) ≡ true
+    → idx < List.length m.mems
+unfolding export_valid
+export_valid_mem_bound m name idx h = (ltb_iff idx (List.length m.mems)).0 h
+
+-- Global exports: validity is exactly the global index bound.
+pub export_valid_global_bound : (m : WasmModule) (name : List Byte) (idx : Nat)
+    → export_valid m (record { name = name; desc = ExportDesc.global idx }) ≡ true
+    → idx < List.length m.globals
+unfolding export_valid
+export_valid_global_bound m name idx h = (ltb_iff idx (List.length m.globals)).0 h
+
+-- The export name plays no role: renaming an export preserves validity
+-- for every descriptor kind.
+pub export_valid_name_irrelevant : (m : WasmModule) (n1 n2 : List Byte) (d : ExportDesc)
+    → export_valid m (record { name = n1; desc = d })
+      ≡ export_valid m (record { name = n2; desc = d })
+unfolding export_valid
+export_valid_name_irrelevant m n1 n2 (ExportDesc.func idx) =
+    let step : export_valid m (record { name = n1; desc = ExportDesc.func idx })
+        ≡ export_valid m (record { name = n2; desc = ExportDesc.func idx }) =
+      refl in
+    step
+export_valid_name_irrelevant m n1 n2 (ExportDesc.table idx) =
+    let step : export_valid m (record { name = n1; desc = ExportDesc.table idx })
+        ≡ export_valid m (record { name = n2; desc = ExportDesc.table idx }) =
+      refl in
+    step
+export_valid_name_irrelevant m n1 n2 (ExportDesc.mem idx) =
+    let step : export_valid m (record { name = n1; desc = ExportDesc.mem idx })
+        ≡ export_valid m (record { name = n2; desc = ExportDesc.mem idx }) =
+      refl in
+    step
+export_valid_name_irrelevant m n1 n2 (ExportDesc.global idx) =
+    let step : export_valid m (record { name = n1; desc = ExportDesc.global idx })
+        ≡ export_valid m (record { name = n2; desc = ExportDesc.global idx }) =
+      refl in
+    step
+
+-- The type and data sections play no role either: replacing them
+-- preserves validity of every export, so section-by-section module
+-- assembly cannot invalidate already-checked exports.
+pub export_valid_types_datas_irrelevant :
+    (m : WasmModule) (name : List Byte) (d : ExportDesc) (types : List FuncType)
+    (datas : List DataSegment)
+    → export_valid (record m { types = types; datas = datas }) (record { name = name; desc = d })
+      ≡ export_valid m (record { name = name; desc = d })
+unfolding export_valid
+export_valid_types_datas_irrelevant m name (ExportDesc.func idx) types datas =
+    let step : export_valid (record m { types = types; datas = datas })
+          (record { name = name; desc = ExportDesc.func idx })
+        ≡ export_valid m (record { name = name; desc = ExportDesc.func idx }) =
+      refl in
+    step
+export_valid_types_datas_irrelevant m name (ExportDesc.table idx) types datas =
+    let step : export_valid (record m { types = types; datas = datas })
+          (record { name = name; desc = ExportDesc.table idx })
+        ≡ export_valid m (record { name = name; desc = ExportDesc.table idx }) =
+      refl in
+    step
+export_valid_types_datas_irrelevant m name (ExportDesc.mem idx) types datas =
+    let step : export_valid (record m { types = types; datas = datas })
+          (record { name = name; desc = ExportDesc.mem idx })
+        ≡ export_valid m (record { name = name; desc = ExportDesc.mem idx }) =
+      refl in
+    step
+export_valid_types_datas_irrelevant m name (ExportDesc.global idx) types datas =
+    let step : export_valid (record m { types = types; datas = datas })
+          (record { name = name; desc = ExportDesc.global idx })
+        ≡ export_valid m (record { name = name; desc = ExportDesc.global idx }) =
+      refl in
+    step
+
+-- Length of an appended func list, by induction on the left list.
+funcs_length_append :
+    (xs ys : List FuncBody) → List.length (xs ++ ys) ≡ List.length xs + List.length ys
+funcs_length_append [] ys = simp zero-add refl
+funcs_length_append (x ∷ xs) ys = simp suc-add (ap suc (funcs_length_append xs ys))
+
+-- Appending functions preserves func-export validity: the index bound
+-- only widens. Module linking / incremental assembly relies on this.
+pub export_valid_append_funcs :
+    (m : WasmModule) (name : List Byte) (idx : Nat) (extra : List FuncBody)
+    → export_valid m (record { name = name; desc = ExportDesc.func idx }) ≡ true
+    → export_valid
+        (record m { funcs = m.funcs ++ extra })
+        (record { name = name; desc = ExportDesc.func idx })
+      ≡ true
+export_valid_append_funcs m name idx extra h =
+    let bound : idx < List.length m.funcs = export_valid_func_bound m name idx h in
+    let widened : idx < List.length (m.funcs ++ extra) =
+      rw (funcs_length_append m.funcs extra) (omega only bound) in
+    export_valid_func_of_bound (record m { funcs = m.funcs ++ extra }) name idx widened
