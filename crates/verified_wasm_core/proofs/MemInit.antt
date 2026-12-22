@@ -23,8 +23,8 @@ InvariantBundle = record {
   Invariants : Type 1
 }
 pub proofs : InvariantBundle
-proofs = record { Invariants = Model.meminit-init_linear_memory }
-pub invariants-link : proofs.Invariants ≡ Model.meminit-init_linear_memory
+proofs = record { Invariants = Model.meminit-init_linear_memory {𝓁} }
+pub invariants-link : proofs.Invariants ≡ Model.meminit-init_linear_memory {𝓁}
 unfolding proofs
 invariants-link = refl
 
