@@ -32,6 +32,19 @@ from native.List use get_elem?, length, take, drop, set
 from std.Bool use cond
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, sym, ◌∙◌
+use X86.Insn.ExecUnit
+use X86.Insn.General.Branch as BranchSem
+use X86.Insn.General.FlagChange
+use X86.Insn.ReadWrite
+use X86.Machine.Prog
+use X86.Sem.Access
+use X86.Sem.Registers
+use X86.Sem.Segmentation
+use X86.Sem.Sem
+use X86.Sem.Stack
+from X86.Base.Size use bytes as Size-bytes
+from X86.State.Mode use Regs-addressWidth, Regs-in64BitMode, is64Bit
+from X86.State.Translation use Access-isFetch, Access-isShadow, Access-isUser
 
 from Rattle.verified_wasm_core.crate.proofs.DirectCallsModel {𝓁} use
     apart_from, Apart, SiteValid, build_calls, AllValid, ApartFromAll, PairwiseApart, apply_calls,
@@ -45,10 +58,12 @@ from Rattle.verified_wasm_core.crate.proofs.DirectCallsBuild {𝓁} use
 pub write_at_get : (bytes bs : List Byte) (p j : ℕ) (b : Byte)
     → get_elem? bs j ≡ some b → p + List.length bs ≤ List.length bytes
     → get_elem? (write_bytes_at bytes p bs) (p + j) ≡ some b
+unfolding write_bytes_at
 write_at_get bytes [] p j b found room = absurd (grind only found)
 write_at_get bytes (c ∷ bs) p zero b found room =
     let same : b ≡ c = grind only found in
-    rw same (write_outside (List.set bytes p c) bs (suc p) p (inl omega)
+    let p0 : p + 0 ≡ p = omega in
+    rw (same, p0) (write_outside (List.set bytes p c) bs (suc p) p (inl omega)
       ∙ get_set_same bytes p c (omega only room))
 write_at_get bytes (c ∷ bs) p (suc j) b found room =
     let step = write_at_get (List.set bytes p c) bs (suc p) j b (grind only found)
@@ -95,7 +110,7 @@ apply_window_get old offsets (r ∷ tail) zero s dst bytes valid apart found loo
           let jsmall : j < 4 = omega only (get_elem_lt wordbytes j b byte_at, word_length p dst) in
           tail_outside (p + j) omega (omega only jsmall)
             ∙ write_at_get bytes wordbytes p j b byte_at
-                (omega only (sv.1.0, size, word_length p dst))))
+                (omega only (sv.1, size, word_length p dst))))
 apply_window_get old offsets (r ∷ tail) (suc i) s dst bytes valid apart found lookup size opcode =
     let sv = valid_at old offsets (r ∷ tail) (suc i) s valid found in
     elim (get_elem? offsets r.callee_idx) as (λ way. way ≡ get_elem? offsets r.callee_idx
@@ -174,8 +189,8 @@ apply_window_drop old offsets sites i s dst bytes valid apart found lookup size 
 
 
 pub join_length : (xs ys : List Byte) → List.length (xs ++ ys) ≡ List.length xs + List.length ys
-join_length [] ys = refl
-join_length (x ∷ xs) ys = ap suc (join_length xs ys)
+join_length [] ys = omega
+join_length (x ∷ xs) ys = omega only (join_length xs ys)
 
 pub length_eq : {A : Type 0} (xs : List A) → List.length xs ≡ length xs
 length_eq [] = refl
@@ -205,10 +220,35 @@ pub take_call : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (st :
           × (read_u64_mem mem slot ≡ Bits.ofNat 64 (sb.code_base + p + 4))
           × SysVReturnPreserved regs.gpr st.regs.gpr
           × AllAccessesContained sb accesses)
-unfolding ProgWp dispatch exec
+unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter
+    BranchSem.run BranchSem.taken BranchSem.jumpIf BranchSem.jumpTo BranchSem.relativeTarget
+    BranchSem.popReturn BranchSem.pushReturn FlagChange.FlagEffect-write FlagChange.write
+    ReadWrite.TwoOperands-left ReadWrite.TwoOperands-readRight ReadWrite.RegMem-read
+    ReadWrite.RegMem-write ReadWrite.RegMemImm-read ReadWrite.RegImm-read
+    ReadWrite.Ndd-readSource ReadWrite.Ndd-dest ReadWrite.Ndd-flagsFirst
+    ReadWrite.RmwDest-flagsFirst ReadWrite.Ndd-modify ReadWrite.RmwDest-modify
+    ReadWrite.readReg ReadWrite.writeReg ReadWrite.readGpr ReadWrite.writeGpr
+    ReadWrite.writeGprZx ReadWrite.readMem ReadWrite.locateMem ReadWrite.effectiveAddress
+    ReadWrite.AddrOrigin-value
+    Access.locate Access.linearAligned Access.linearAddress Access.checkLass
+    Access.checkAlignment Access.programAccess Access.load Access.loadAs
+    Access.store Access.storeAs Access.fence Access.baseCheck
+    Segmentation.linear Segmentation.flat Segmentation.checked Segmentation.canonicalRange
+    Segmentation.start Segmentation.longModeBase Segmentation.fault Segmentation.canonicalBase
+    Segmentation.wrapsUp
+    Stack.popValue Stack.pushValue Stack.stackOffset Stack.stackBits Stack.moveStack
+    Stack.setStack Stack.jump Stack.checkTarget
+    Registers.gpr Registers.setGpr Registers.setFlags
+    Sem.pure Sem.◌>>=◌ Sem.regs Sem.cpu Sem.modifyRegs Sem.lift Sem.detach Sem.when Sem.void
+    Sem.attempt Sem.raiseIf Sem.raise Sem.ask Sem.usuallyIf Sem.whenShown
+    Prog.bind Prog.request Prog.attempt Prog.mapM Prog.forM Prog.shows
+    Regs-in64BitMode is64Bit Regs-addressWidth Size-bytes
+    Access-isUser Access-isShadow Access-isFetch
 take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
     ppos fits dstin codefits lower upper =
-    grind (valid, user, rip, rsp, aligned, starts, ends, ppos, fits, dstin, codefits, lower, upper,
+    grind (valid.code_canonical, valid.scratch_canonical, valid.mem_canonical,
+      user.long_mode, user.user_mode, user.df_clear, user.no_tf, user.no_ac,
+      rip, rsp, aligned, starts, ends, ppos, fits, dstin, codefits, lower, upper,
       signed_target sb.code_base p dst lower upper
         (omega only (valid.code_canonical, codefits, fits))
         (omega only (valid.code_canonical, codefits, dstin)))
@@ -226,7 +266,7 @@ accept old offsets sites new valid apart image size =
        let p = s.patch_pos in
        let word = call_word p dst in
        let opcode : get_elem? (as_bytes old) (p - 1) ≡ some (232 # 8) =
-           mapped_get old (p - 1) 232 sv.1.1.0 in
+           mapped_get old (p - 1) 232 sv.2 in
        let window_drop : drop (p - 1) (as_bytes new)
            ≡ call_bytes word ++ drop (p + 4) (as_bytes new) =
            rw image (apply_window_drop old offsets sites i s dst (as_bytes old)
@@ -236,7 +276,7 @@ accept old offsets sites new valid apart image size =
            sym (take_drop (as_bytes new) (p - 1)) ∙ ap (λ tail. take (p - 1) (as_bytes new) ++ tail) window_drop in
        let prefix_length : List.length (take (p - 1) (as_bytes new)) ≡ p - 1 =
            length_eq (take (p - 1) (as_bytes new)) ∙ length_take (as_bytes new) (p - 1)
-             (omega only (sv.1.0, mapped_size_native new, size)) in
+             (omega only (sv.1, mapped_size_native new, size)) in
        let fetched : fetch_decode_at_rip cpu sb (as_bytes new) st.regs
            ≡ some (x86_call_rel32 (Bits.sext 64 word), 5) =
            rw split (fetch_linked cpu sb st.regs (take (p - 1) (as_bytes new))
@@ -246,8 +286,8 @@ accept old offsets sites new valid apart image size =
        (fetched,
         take_call sb (as_bytes new) cpu st p dst slot sandbox user rip rsp aligned
           scratch_lo scratch_hi sv.0
-          (omega only (sv.1.0, mapped_size new, size))
-          (omega only (sv.1.1.1.1.1.0, mapped_size new, size))
+          (omega only (sv.1, mapped_size new, size))
+          (omega only (sv.3.2, mapped_size new, size))
           (omega only (fits, mapped_size_native new, mapped_size new))
-          sv.1.1.1.1.1.1.0 sv.1.1.1.1.1.1.1))
+          sv.3.3 sv.3.4))
 

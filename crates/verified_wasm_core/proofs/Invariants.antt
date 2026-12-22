@@ -42,10 +42,10 @@ directcalls-link_direct_calls = record {
         (now.k ≤ length now.args.call_sites.now)
         × AllValid now.args.code.old now.args.func_offsets.now now.args.call_sites.now
         × PairwiseApart now.args.call_sites.now
-        × (as_bytes now.code
+        × (as_bytes now.code.old
             ≡ apply_calls (take now.k now.args.call_sites.now) now.args.func_offsets.now
                 (as_bytes now.args.code.old))
-        × (length now.code ≡ length now.args.code.old);
+        × (length now.code.old ≡ length now.args.code.old);
 }
 
 abbrev pub AtCalls : ℕ → ℕ → Type 0

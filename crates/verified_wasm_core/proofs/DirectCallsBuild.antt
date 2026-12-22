@@ -83,14 +83,14 @@ pub build_some : (old offsets : List ℕ) (sites : List Patch)
 build_some old offsets [] valid apart = refl
 build_some old offsets (s ∷ tail) valid apart =
     let sv = valid.0 in
-    let dst = sv.1.1.1.0 in
+    let dst = sv.3.0 in
     rw (Nat.ble_of_le 1 s.patch_pos sv.0,
-        Nat.ble_of_le (s.patch_pos + 4) (length old) sv.1.0,
-        sv.1.1.0,
-        sv.1.1.1.1.0,
-        Nat.ble_of_le (suc dst) (length old) sv.1.1.1.1.1.0,
-        Nat.ble_of_le (s.patch_pos + 4) (dst + 2 ^ 31) sv.1.1.1.1.1.1.0,
-        Nat.ble_of_le (suc dst) (s.patch_pos + 4 + 2 ^ 31) sv.1.1.1.1.1.1.1,
+        Nat.ble_of_le (s.patch_pos + 4) (length old) sv.1,
+        sv.2,
+        sv.3.1,
+        Nat.ble_of_le (suc dst) (length old) sv.3.2,
+        Nat.ble_of_le (s.patch_pos + 4) (dst + 2 ^ 31) sv.3.3,
+        Nat.ble_of_le (suc dst) (s.patch_pos + 4 + 2 ^ 31) sv.3.4,
         apart_from_true tail s.patch_pos
           (λ i q found. apart_from_all_at s tail i q apart.0 found),
         build_some old offsets tail valid.1 apart.1)
@@ -129,7 +129,7 @@ build_inv old offsets (s ∷ tail) bytes found =
           | some op ↦ λ is. by_cases (eqb op 232)
               (λ h. grind (is, h))
               (λ h. absurd (cc only (rw (c1, c2, sym is, h) at found))) ] refl in
-    let dst = elim (get_elem? offsets s.callee_idx) [
+    let dst : ℕ = elim (get_elem? offsets s.callee_idx) [
           | none ↦ 0
           | some target ↦ target ] in
     let lookup : get_elem? offsets s.callee_idx ≡ some dst =

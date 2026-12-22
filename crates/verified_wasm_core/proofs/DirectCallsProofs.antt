@@ -30,8 +30,8 @@ InvariantBundle = record {
   Invariants : ℕ → ℕ → Type 0
 }
 pub proofs : InvariantBundle
-proofs = record { Invariants = Model.AtCalls }
-pub invariants-link : proofs.Invariants ≡ Model.AtCalls
+proofs = record { Invariants = Model.AtCalls {𝓁} }
+pub invariants-link : proofs.Invariants ≡ Model.AtCalls {𝓁}
 unfolding proofs
 invariants-link = refl
 
@@ -45,7 +45,7 @@ pub directcalls-link_direct_calls-returns-then-len-lt4 :
 directcalls-link_direct_calls-returns-then-len-lt4 known =
     rw known.end-code (reject_of_not_valid _ _ _ known.loop-i.i
       known.element-call_sites.value known.element-call_sites.is
-      (λ sv. absurd (omega only (sv.1.0, known.if-len-lt4.is,
+      (λ sv. absurd (omega only (sv.1, known.if-len-lt4.is,
         known.len-else-p-len.ensures.value))))
 
 pub directcalls-link_direct_calls-returns-then-callee_idx-len :
@@ -53,7 +53,7 @@ pub directcalls-link_direct_calls-returns-then-callee_idx-len :
 directcalls-link_direct_calls-returns-then-callee_idx-len known =
     rw known.end-code (reject_of_not_valid _ _ _ known.loop-i.i
       known.element-call_sites.value known.element-call_sites.is
-      (λ sv. absurd (omega only (get_elem_lt _ _ _ sv.1.1.1.1.0,
+      (λ sv. absurd (omega only (get_elem_lt _ _ _ sv.3.1,
         known.if-callee_idx-len.is, known.len-else-code-ne232.ensures.value))))
 
 pub directcalls-link_direct_calls-returns-then-target-len :
@@ -61,34 +61,34 @@ pub directcalls-link_direct_calls-returns-then-target-len :
 directcalls-link_direct_calls-returns-then-target-len known =
     rw known.end-code (reject_of_not_valid _ _ _ known.loop-i.i
       known.element-call_sites.value known.element-call_sites.is
-      (λ sv. absurd (omega only (sv.1.1.1.1.1.0, known.if-target-len.is,
+      (λ sv. absurd (omega only (sv.3.2, known.if-target-len.is,
         known.len-2.ensures.value,
-        cc only (sv.1.1.1.1.0, known.element-func_offsets.is)))))
+        cc only (sv.3.1, known.element-func_offsets.is)))))
 
 pub directcalls-link_direct_calls-returns-then-target-gt2147483647 :
     needs.directcalls-link_direct_calls-returns-then-target-gt2147483647-goal
 directcalls-link_direct_calls-returns-then-target-gt2147483647 known =
     rw known.end-code (reject_of_not_valid _ _ _ known.loop-i.i
       known.element-call_sites.value known.element-call_sites.is
-      (λ sv. absurd (omega only (sv.1.1.1.1.1.1.1, known.after.is,
+      (λ sv. absurd (omega only (sv.3.4, known.after.is,
         known.if-target-gt2147483647.is,
-        cc only (sv.1.1.1.1.0, known.element-func_offsets.is)))))
+        cc only (sv.3.1, known.element-func_offsets.is)))))
 
 pub directcalls-link_direct_calls-returns-then-after-gt2147483648 :
     needs.directcalls-link_direct_calls-returns-then-after-gt2147483648-goal
 directcalls-link_direct_calls-returns-then-after-gt2147483648 known =
     rw known.end-code (reject_of_not_valid _ _ _ known.loop-i.i
       known.element-call_sites.value known.element-call_sites.is
-      (λ sv. absurd (omega only (sv.1.1.1.1.1.1.0, known.after.is,
+      (λ sv. absurd (omega only (sv.3.3, known.after.is,
         known.if-after-gt2147483648.is,
-        cc only (sv.1.1.1.1.0, known.element-func_offsets.is)))))
+        cc only (sv.3.1, known.element-func_offsets.is)))))
 
 pub directcalls-link_direct_calls-overflow_add-q :
     needs.directcalls-link_direct_calls-overflow_add-q-goal
 directcalls-link_direct_calls-overflow_add-q known =
     let qvalid = valid_at _ _ (take known.loop-i.i known.args.call_sites.now)
         known.loop-j.j known.element-call_sites-2.value
-        known.loop-j.invariant.1.1.0
+        known.loop-j.invariant.2
         (get_take _ _ _ _ known.loop-j-test.is known.element-call_sites-2.is) in
     omega only (qvalid.1.0, known.ranges.code-length)
 
@@ -97,7 +97,7 @@ pub directcalls-link_direct_calls-overflow_sub-q :
 directcalls-link_direct_calls-overflow_sub-q known =
     let qvalid = valid_at _ _ (take known.loop-i.i known.args.call_sites.now)
         known.loop-j.j known.element-call_sites-2.value
-        known.loop-j.invariant.1.1.0
+        known.loop-j.invariant.2
         (get_take _ _ _ _ known.loop-j-test.is known.element-call_sites-2.is) in
     qvalid.0
 
@@ -116,44 +116,44 @@ pub directcalls-link_direct_calls-overflow_add-after-2 :
     needs.directcalls-link_direct_calls-overflow_add-after-2-goal
 directcalls-link_direct_calls-overflow_add-after-2 known =
     let sv = valid_at _ _ _ known.loop-k.k known.element-call_sites.value
-        known.loop-k.invariant.1.0 known.element-call_sites.is in
-    omega only (sv.1.0, known.ranges.code-length)
+        known.loop-k.invariant.1 known.element-call_sites.is in
+    omega only (sv.1, known.ranges.code-length)
 
 pub directcalls-link_direct_calls-in_bounds-func_offsets-2 :
     needs.directcalls-link_direct_calls-in_bounds-func_offsets-2-goal
 directcalls-link_direct_calls-in_bounds-func_offsets-2 known =
     let sv = valid_at _ _ _ known.loop-k.k known.element-call_sites.value
-        known.loop-k.invariant.1.0 known.element-call_sites.is in
-    get_elem_lt _ _ _ sv.1.1.1.1.0
+        known.loop-k.invariant.1 known.element-call_sites.is in
+    get_elem_lt _ _ _ sv.3.1
 
 pub directcalls-link_direct_calls-in_bounds-code-2 :
     needs.directcalls-link_direct_calls-in_bounds-code-2-goal
 directcalls-link_direct_calls-in_bounds-code-2 known =
     let sv = valid_at _ _ _ known.loop-k.k known.element-call_sites.value
-        known.loop-k.invariant.1.0 known.element-call_sites.is in
-    omega only (sv.1.0, known.loop-k.invariant.1.1.1.1)
+        known.loop-k.invariant.1 known.element-call_sites.is in
+    omega only (sv.1, known.loop-k.invariant.4)
 
 pub directcalls-link_direct_calls-in_bounds-code-3 :
     needs.directcalls-link_direct_calls-in_bounds-code-3-goal
 directcalls-link_direct_calls-in_bounds-code-3 known =
     let sv = valid_at _ _ _ known.loop-k.k known.element-call_sites.value
-        known.loop-k.invariant.1.0 known.element-call_sites.is in
-    omega only (sv.1.0, known.loop-k.invariant.1.1.1.1, set_length_nat known.loop-k.code _ _)
+        known.loop-k.invariant.1 known.element-call_sites.is in
+    omega only (sv.1, known.loop-k.invariant.4, set_length_nat known.loop-k.code _ _)
 
 pub directcalls-link_direct_calls-in_bounds-code-4 :
     needs.directcalls-link_direct_calls-in_bounds-code-4-goal
 directcalls-link_direct_calls-in_bounds-code-4 known =
     let sv = valid_at _ _ _ known.loop-k.k known.element-call_sites.value
-        known.loop-k.invariant.1.0 known.element-call_sites.is in
-    omega only (sv.1.0, known.loop-k.invariant.1.1.1.1,
+        known.loop-k.invariant.1 known.element-call_sites.is in
+    omega only (sv.1, known.loop-k.invariant.4,
       set_length_nat known.loop-k.code _ _, set_length_nat (set known.loop-k.code _ _) _ _)
 
 pub directcalls-link_direct_calls-in_bounds-code-5 :
     needs.directcalls-link_direct_calls-in_bounds-code-5-goal
 directcalls-link_direct_calls-in_bounds-code-5 known =
     let sv = valid_at _ _ _ known.loop-k.k known.element-call_sites.value
-        known.loop-k.invariant.1.0 known.element-call_sites.is in
-    omega only (sv.1.0, known.loop-k.invariant.1.1.1.1,
+        known.loop-k.invariant.1 known.element-call_sites.is in
+    omega only (sv.1, known.loop-k.invariant.4,
       set_length_nat known.loop-k.code _ _, set_length_nat (set known.loop-k.code _ _) _ _,
       set_length_nat (set (set known.loop-k.code _ _) _ _) _ _)
 
@@ -163,5 +163,5 @@ directcalls-link_direct_calls-returns known =
     let inv = known.loop-k.invariant in
     let k_eq : known.loop-k.k ≡ length known.args.call_sites.now =
         omega only (inv.0, known.loop-k-test.is, known.len-3.ensures.value) in
-    let image_eq = rw (k_eq, take_all known.args.call_sites.now) at inv.1.1.1.0 in
-    rw known.end-code (accept _ _ _ inv.1.0 inv.1.1.0 image_eq inv.1.1.1.1)
+    let image_eq = rw (k_eq, take_all known.args.call_sites.now) at inv.3 in
+    rw known.end-code (accept _ _ _ inv.1 inv.2 image_eq inv.4)

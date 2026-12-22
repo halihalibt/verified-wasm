@@ -112,6 +112,7 @@ pub apart_at : (sites : List Patch) (j i : ℕ) (a b : Patch)
 apart_at [] j i a b apart below geta getb = absurd (grind only geta)
 apart_at (r ∷ tail) zero (suc i) a b apart below geta getb =
     grind (geta, apart_from_all_at r tail i b apart.0 (grind only getb))
+apart_at (r ∷ tail) zero zero a b apart below geta getb = elim below [ ]
 apart_at (r ∷ tail) (suc j) zero a b apart below geta getb = absurd (omega only below)
 apart_at (r ∷ tail) (suc j) (suc i) a b apart below geta getb =
     apart_at tail j i a b apart.1 (omega only below) (grind only geta) (grind only getb)
@@ -176,7 +177,7 @@ pub apply_outside : (sites : List Patch) (offsets : List ℕ) (bytes : List Byte
     → ((i : ℕ) (q : Patch) → get_elem? sites i ≡ some q
         → (x < q.patch_pos) ⊎ (q.patch_pos + 4 ≤ x))
     → get_elem? (apply_calls sites offsets bytes) x ≡ get_elem? bytes x
-unfolding apply_calls
+unfolding apply_calls Bits.toBytes
 apply_outside [] offsets bytes x outside = refl
 apply_outside (s ∷ tail) offsets bytes x outside =
     elim (get_elem? offsets s.callee_idx) as (λ way. way ≡ get_elem? offsets s.callee_idx
