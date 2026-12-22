@@ -1,7 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Prim.Native.Nat use zero, suc, ℕ, ◌-◌, ◌≤◌
 from Rattle.verified_wasm_core.crate.given use funcsection-decode_func_section-given
 from Rattle.verified_wasm_core.specs.FuncSection use ExactFuncSection
 from RattleGenerated.Prelude use List, None, Option, Some, [], drop, take, ◌++◌, ◌∷◌
