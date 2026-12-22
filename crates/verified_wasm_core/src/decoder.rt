@@ -10,6 +10,9 @@ use crate::types::{
     MemLimits, ValType,
 };
 
+ghost { from Rattle.verified_wasm_core.specs.DataCount use ExactDataCount };
+ghost { from Rattle.verified_wasm_core.specs.StartSection use UlebFills, ValidStartFunc };
+
 #[derive(Drop)]
 pub struct RawCodeBody<'a> {
     pub locals: Vec<ValType>,
@@ -25,6 +28,9 @@ pub struct RawModule<'a> {
     pub exports: Vec<ExportDef>,
     pub codes: Vec<RawCodeBody<'a>>,
     pub datas: Vec<DataSegmentDef>,
+    pub start: Option<u32>,
+    pub data_count: Option<u32>,
+    pub needs_bulk_data: bool,
 }
 
 pub fn decode_valtype(b: u8, cfg: EngineConfig) -> Result<ValType, DecodeErr> {
@@ -130,6 +136,49 @@ fn decode_const_init_expr(
     Ok((bits, p3))
 }
 
+/// The ULEB128 number of at most `fuel` bytes and `rem` bits that fills `bytes[start..end]` exactly.
+fn uleb_filling(bytes: &[u8], start: usize, end: usize, fuel: u32, rem: u32) -> Option<u32>
+    requires { (start ≤ end) × (end ≤ length bytes.now) × (rem ≤ 32) }
+    ensures exact { UlebFills fuel rem bytes.now start end result }
+    ensures bounded { (idx : ℕ) → result ≡ Some idx → idx < 2 ^ rem }
+{
+    if fuel == 0 || start == end {
+        return None;
+    }
+    let b = bytes[start];
+    let payload = (b % 128) as u32;
+    if b < 128 {
+        if start + 1 != end || (payload as u64) >> rem != 0 {
+            return None;
+        }
+        return Some(payload);
+    }
+    if rem <= 7 {
+        return None;
+    }
+    match uleb_filling(bytes, start + 1, end, fuel - 1, rem - 7) {
+        Some(high) => Some(payload + 128 * high),
+        None => None,
+    }
+}
+
+/// Brick `s1-start-section`: the body of Section 8 is one ULEB128 `u32` function index and nothing else.
+/// `decode_and_validate_module` then checks that the function exists and has type `[] -> []`.
+pub fn decode_start_section(bytes: &[u8], start: usize, end: usize) -> Option<u32>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ValidStartFunc bytes.now start end result }
+{
+    uleb_filling(bytes, start, end, 5, 32)
+}
+
+/// s1-datacount-section. Use the same bounded decoder as the Start section.
+pub fn decode_datacount_section(bytes: &[u8], start: usize, end: usize) -> Option<u32>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactDataCount bytes.now start end result }
+{
+    uleb_filling(bytes, start, end, 5, 32)
+}
+
 pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawModule<'a>, DecodeErr> {
     if cfg.max_memory_pages > 65536 {
         return Err(DecodeErr::MemoryLimitInvalid);
@@ -144,6 +193,10 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
     let mut exports: Vec<ExportDef> = Vec::new();
     let mut codes = Vec::new();
     let mut datas = Vec::new();
+    let mut start: Option<u32> = None;
+    let mut data_count: Option<u32> = None;
+    let mut actual_data_count: u32 = 0;
+    let mut needs_bulk_data = false;
 
     while pos < bytes.len() {
         let (sec_id, p1) = read_u8(bytes, pos)?;
@@ -298,7 +351,13 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
                     i += 1;
                 }
             }
-            8 => return Err(DecodeErr::UnverifiedStubSocket(108)),
+            8 => {
+                let Some(func_idx) = decode_start_section(sec_bytes, 0, sec_bytes.len()) else {
+                    return Err(DecodeErr::SectionOrderOrBounds);
+                };
+                start = Some(func_idx);
+                sp = sec_bytes.len();
+            }
             9 => return Err(DecodeErr::UnverifiedStubSocket(109)),
             10 => {
                 let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
@@ -341,28 +400,60 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
             }
             11 => {
                 let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
+                // Compare the whole vector before inspecting any segment mode.
+                if let Some(declared) = data_count {
+                    if declared != count {
+                        return Err(DecodeErr::SectionOrderOrBounds);
+                    }
+                }
                 sp = np;
                 let mut i: u32 = 0;
                 while i < count {
                     let (mode, p_m) = decode_u32_leb128(sec_bytes, sp)?;
-                    if mode != 0 {
-                        return Err(DecodeErr::UnverifiedStubSocket(111));
+                    if mode == 1 {
+                        // Passive segments count, but must never initialize active memory.
+                        let (dlen, p_dl) = decode_u32_leb128(sec_bytes, p_m)?;
+                        let (_, nx) = read_slice(sec_bytes, p_dl, dlen as usize)?;
+                        needs_bulk_data = true;
+                        sp = nx;
+                        i += 1;
+                        continue;
+                    }
+                    let mut p_init = p_m;
+                    if mode == 2 {
+                        let (mem_idx, p_idx) = decode_u32_leb128(sec_bytes, p_m)?;
+                        if mem_idx != 0 || memory.is_none() {
+                            return Err(DecodeErr::UnknownIndex);
+                        }
+                        p_init = p_idx;
+                        needs_bulk_data = true;
+                    } else if mode != 0 {
+                        return Err(DecodeErr::SectionOrderOrBounds);
                     }
                     let (off_u64, p_off) =
-                        decode_const_init_expr(sec_bytes, p_m, ValType::I32, cfg)?;
+                        decode_const_init_expr(sec_bytes, p_init, ValType::I32, cfg)?;
                     let (dlen, p_dl) = decode_u32_leb128(sec_bytes, p_off)?;
                     let (dslice, nx) = read_slice(sec_bytes, p_dl, dlen as usize)?;
-                    let mut dvec = Vec::new();
-                    dvec.extend_from_slice(dslice);
-                    datas.push(DataSegmentDef {
-                        offset: (off_u64 & 0xFFFF_FFFF) as u32,
-                        bytes: dvec,
-                    });
+                    if mode == 0 {
+                        let mut dvec = Vec::new();
+                        dvec.extend_from_slice(dslice);
+                        datas.push(DataSegmentDef {
+                            offset: (off_u64 & 0xFFFF_FFFF) as u32,
+                            bytes: dvec,
+                        });
+                    }
                     sp = nx;
                     i += 1;
                 }
+                actual_data_count = i;
             }
-            12 => return Err(DecodeErr::UnverifiedStubSocket(112)),
+            12 => {
+                let Some(count) = decode_datacount_section(sec_bytes, 0, sec_bytes.len()) else {
+                    return Err(DecodeErr::SectionOrderOrBounds);
+                };
+                data_count = Some(count);
+                sp = sec_bytes.len();
+            }
             _ => return Err(DecodeErr::SectionOrderOrBounds),
         }
 
@@ -371,6 +462,12 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
         }
     }
 
+    // A missing Data section contributes zero entries.
+    if let Some(declared) = data_count {
+        if declared != actual_data_count {
+            return Err(DecodeErr::SectionOrderOrBounds);
+        }
+    }
     if func_type_indices.len() != codes.len() {
         return Err(DecodeErr::CodeCountMismatch);
     }
@@ -383,5 +480,8 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
         exports,
         codes,
         datas,
+        start,
+        data_count,
+        needs_bulk_data,
     })
 }

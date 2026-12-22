@@ -1,0 +1,15 @@
+-- Section 12 contains exactly one unsigned segment count.
+-- Both implications refer to the original byte slice and require an empty tail.
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List, Option, Some, [], drop, take, ◌-◌, ◌≡◌
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use some, ◌#◌
+from std.List use map
+
+abbrev pub ExactDataCount : (raw : List ℕ) (start end : ℕ) (result : Option ℕ) → Type 0
+ExactDataCount raw start end result =
+    ((count : ℕ) → result ≡ Some count
+      → decode_uleb32 (map (λ b. b # 8) (take (end - start) (drop start raw))) ≡ some (count, []))
+    × ((count : ℕ)
+      → decode_uleb32 (map (λ b. b # 8) (take (end - start) (drop start raw))) ≡ some (count, [])
+      → result ≡ Some count)

@@ -1,0 +1,60 @@
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, MemoryAccess, SandboxRegions, ValidSandbox, read_code_loc
+from X86.Base.Address use Loc
+from X86.Base.Bits use Byte
+from X86.Init use List, Nat, [], addNat, some, ◌++◌, ◌+◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
+
+-- Traverse the prefix once, leaving the suffix proof intact.
+join_accesses :
+    (sb : SandboxRegions) (xs ys : List MemoryAccess)
+    → AllAccessesContained sb xs → AllAccessesContained sb ys
+    → AllAccessesContained sb (xs ++ ys)
+join_accesses _ [] _ _ right = right
+join_accesses sb (_ ∷ xs) ys (head, rest) right =
+    (head, join_accesses sb xs ys rest right)
+
+split_accesses :
+    (sb : SandboxRegions) (xs ys : List MemoryAccess)
+    → AllAccessesContained sb (xs ++ ys)
+    → AllAccessesContained sb xs × AllAccessesContained sb ys
+split_accesses _ [] _ right = (tt, right)
+split_accesses sb (_ ∷ xs) ys (head, rest) =
+    let (left, right) = split_accesses sb xs ys rest in
+    ((head, left), right)
+
+-- A model trace can be named independently of its decomposition.
+-- For a literal concatenation, supply refl as the decomposition proof.
+pub all_accesses_contained_append :
+    (sb : SandboxRegions) (xs ys trace : List MemoryAccess)
+    → trace ≡ xs ++ ys
+    → AllAccessesContained sb xs → AllAccessesContained sb ys
+    → AllAccessesContained sb trace
+all_accesses_contained_append sb xs ys _ eq left right =
+    rw eq (join_accesses sb xs ys left right)
+
+pub all_accesses_contained_split_left :
+    (sb : SandboxRegions) (xs ys trace : List MemoryAccess)
+    → trace ≡ xs ++ ys → AllAccessesContained sb trace
+    → AllAccessesContained sb xs
+all_accesses_contained_split_left sb xs ys _ eq contained =
+    let parts = split_accesses sb xs ys (rw eq at contained) in
+    parts.0
+
+pub all_accesses_contained_split_right :
+    (sb : SandboxRegions) (xs ys trace : List MemoryAccess)
+    → trace ≡ xs ++ ys → AllAccessesContained sb trace
+    → AllAccessesContained sb ys
+all_accesses_contained_split_right sb xs ys _ eq contained =
+    let parts = split_accesses sb xs ys (rw eq at contained) in
+    parts.1
+
+pub valid_sandbox_mem_fits_canonical :
+    (sb : SandboxRegions) → ValidSandbox sb → sb.mem_base + sb.mem_len < 2 ^ 47
+valid_sandbox_mem_fits_canonical _ valid =
+    omega only (valid.mem_bounded, valid.mem_canonical)
+
+pub read_code_loc_nil :
+    (sb : SandboxRegions) (bytes : List Byte) (loc : Loc)
+    → loc ≡ [] → read_code_loc sb bytes loc ≡ some []
+unfolding read_code_loc
+read_code_loc_nil _ _ _ empty = rw empty

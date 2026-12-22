@@ -12,6 +12,9 @@ use crate::types::{
     IntUnKind, MemLoadKind, MemStoreKind, ValType, VerifiedFunc, VerifiedModule, WasmOp,
 };
 
+ghost { from native.List use get_elem? };
+ghost { from Rattle.verified_wasm_core.types use types-FuncTypeDef as FuncTypeDef };
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CtrlKind {
     Func,
@@ -163,6 +166,8 @@ fn validate_one_func(
     func_type_indices: &[u32],
     has_mem: bool,
     globals: &[GlobalDef],
+    data_count: Option<u32>,
+    needs_bulk_data: &mut bool,
     cfg: EngineConfig,
 ) -> Result<VerifiedFunc, DecodeErr> {
     let tidx_usize = func_type_idx as usize;
@@ -840,12 +845,35 @@ fn validate_one_func(
             0xC0..=0xC4 => return Err(DecodeErr::UnverifiedStubSocket(220)),
             0xD0..=0xD2 => return Err(DecodeErr::UnverifiedStubSocket(104)),
             0xFC => {
-                let (fc_sub, _) = decode_u32_leb128(expr, pos)?;
+                let (fc_sub, p_sub) = decode_u32_leb128(expr, pos)?;
                 if fc_sub <= 7 {
                     if !cfg.wasm_floats_enabled {
                         return Err(DecodeErr::FloatsDisabled);
                     }
                     return Err(DecodeErr::UnverifiedStubSocket(225));
+                }
+                if fc_sub == 8 || fc_sub == 9 {
+                    let Some(count) = data_count else {
+                        return Err(DecodeErr::UnknownIndex);
+                    };
+                    let (data_idx, p_idx) = decode_u32_leb128(expr, p_sub)?;
+                    if data_idx >= count {
+                        return Err(DecodeErr::UnknownIndex);
+                    }
+                    pos = p_idx;
+                    if fc_sub == 8 {
+                        let (mem_zero, np) = read_u8(expr, pos)?;
+                        if mem_zero != 0x00 || !has_mem {
+                            return Err(DecodeErr::UnknownIndex);
+                        }
+                        pos = np;
+                        let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
+                        let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
+                        let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
+                    }
+                    // Check subsequent indices too. No partial IR may leave the validator.
+                    *needs_bulk_data = true;
+                    continue;
                 }
                 if fc_sub <= 17 {
                     return Err(DecodeErr::UnverifiedStubSocket(111));
@@ -871,6 +899,31 @@ fn validate_one_func(
         local_types,
         ops,
     })
+}
+
+/// W3C Core 2.0 §3.4.7: the start function `func_idx` exists and has type `[] -> []`.
+pub fn start_func_is_void(func_types: &[u32], defs: &[FuncTypeDef], func_idx: u32) -> bool
+    ensures exists {
+        result ≡ true → (ti : ℕ) × (def : FuncTypeDef)
+          × (get_elem? func_types.now func_idx ≡ Some ti) × (get_elem? defs.now ti ≡ Some def)
+          × (def.params ≡ []) × (def.results ≡ [])
+    }
+    ensures accepted {
+        (ti : ℕ) (def : FuncTypeDef)
+          → get_elem? func_types.now func_idx ≡ Some ti → get_elem? defs.now ti ≡ Some def
+          → def.params ≡ [] → def.results ≡ [] → result ≡ true
+    }
+{
+    let fi = func_idx as usize;
+    if fi >= func_types.len() {
+        return false;
+    }
+    let ti = func_types[fi] as usize;
+    if ti >= defs.len() {
+        return false;
+    }
+    let def = &defs[ti];
+    def.params.len() == 0 && def.results.len() == 0
 }
 
 pub fn decode_and_validate_module(
@@ -910,7 +963,14 @@ pub fn decode_and_validate_module(
         return Err(DecodeErr::UnknownIndex);
     }
 
+    if let Some(func_idx) = raw.start {
+        if !start_func_is_void(&raw.func_type_indices, &raw.types, func_idx) {
+            return Err(DecodeErr::TypeMismatch);
+        }
+    }
+
     let has_mem = raw.memory.is_some();
+    let mut needs_bulk_data = raw.needs_bulk_data;
     let mut funcs = Vec::new();
     let mut fi: usize = 0;
     while fi < raw.codes.len() && fi < raw.func_type_indices.len() {
@@ -923,10 +983,17 @@ pub fn decode_and_validate_module(
             &raw.func_type_indices,
             has_mem,
             &raw.globals,
+            raw.data_count,
+            &mut needs_bulk_data,
             cfg,
         )?;
         funcs.push(vf);
         fi += 1;
+    }
+
+    // Unsupported segment forms and data operations still require the existing fallback.
+    if needs_bulk_data {
+        return Err(DecodeErr::UnverifiedStubSocket(111));
     }
 
     Ok(VerifiedModule {
@@ -937,5 +1004,6 @@ pub fn decode_and_validate_module(
         globals: raw.globals,
         exports: raw.exports,
         datas: raw.datas,
+        start: raw.start,
     })
 }
