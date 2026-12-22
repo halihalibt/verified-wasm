@@ -2,6 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+use Rattle.verified_wasm_core.crate.needs as needs
 from Rattle.verified_wasm_core.crate.given use codesection-decode_code_section-given
 from Rattle.verified_wasm_core.specs.CodeSection use ExactCodeSection
 from Rattle.verified_wasm_core.types use codesection-WasmCodeBody as Body, types-ValType as LiveType
