@@ -14,7 +14,7 @@ use X86.Std.List
 abbrev pub PatchedBranchExecutesToTargetOnX86Model :
     List Nat → Nat → Nat → List Nat → Bool → Type 0
 PatchedBranchExecutesToTargetOnX86Model old p dst new ok =
-    ((as_bytes new, ok) ≡
+    (◌≡◌ {A = List Byte × Bool} (as_bytes new, ok)
         (if (p + 4 <ᵇ 2 ^ 31) && (dst <ᵇ 2 ^ 31) then
             (write_bytes_at (as_bytes old) p
               (Bits.toBytes (Bits.ofNat 32 (dst + 2 ^ 32 - (p + 4)))), true)
