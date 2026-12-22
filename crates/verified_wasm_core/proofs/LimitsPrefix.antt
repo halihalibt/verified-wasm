@@ -179,7 +179,7 @@ reject_any xs p flag cap lo q read first bad =
     go : (res : Option (ℕ × List Byte)) → decode_uleb32 (suffix8 xs q) ≡ res
         → cond (eqb flag 1) (elim (decode_uleb32 (suffix8 xs q)) [
             | none ↦ none
-            | some (hi, tail) ↦ cond (allowed cap lo (some hi))
+            | some (hi, tail) ↦ cond {A = Option (Limits × ℕ)} (allowed cap lo (some hi))
                 (some (record { min = lo; max = some hi }, length xs - length tail)) none
           ]) none ≡ none
     go none failed = rw failed refl
@@ -221,16 +221,16 @@ pub limits-uleb_prefix-overflow_mul-result : needs.limits-uleb_prefix-overflow_m
 limits-uleb_prefix-overflow_mul-result it =
     let below = it.uleb_prefix.ensures.bounded it.in-Some.field-0.0 it.in-Some.field-0.1
       it.in-Some.is in
-    (payload_bounds it.args.rem it.element-bytes.value it.in-Some.field-0.0
-      it.if-rem-le7.is it.requires.1 below).0
+    ((payload_bounds it.args.rem it.element-bytes.value it.in-Some.field-0.0
+      it.if-rem-le7.is it.requires.1 below).0)
 pub limits-uleb_prefix-overflow_add-result-in-Some :
     needs.limits-uleb_prefix-overflow_add-result-in-Some-goal
 limits-uleb_prefix-overflow_add-result-in-Some it =
     let below = it.uleb_prefix.ensures.bounded it.in-Some.field-0.0 it.in-Some.field-0.1
       it.in-Some.is in
     rw it.payload.is
-      (payload_bounds it.args.rem it.element-bytes.value it.in-Some.field-0.0
-        it.if-rem-le7.is it.requires.1 below).1.0
+      ((payload_bounds it.args.rem it.element-bytes.value it.in-Some.field-0.0
+        it.if-rem-le7.is it.requires.1 below).1.0)
 pub limits-uleb_prefix-returns-clause-exact : needs.limits-uleb_prefix-returns-clause-exact-goal
 limits-uleb_prefix-returns-clause-exact it =
     let raw = it.args.bytes.now in let pos = it.args.pos in
@@ -349,10 +349,9 @@ limits-decode_limits-returns-clause-unnamed-2 it =
     let inside = (it.uleb_prefix-hi.ensures.cursor it.in-Some-uleb_prefix.field-0.0
       it.in-Some-uleb_prefix.field-0.1 it.in-Some-uleb_prefix.is).1 in
     two_fields it.args.bytes.now it.args.pos it.args.max_bound it.in-Some.field-0.1
-      it.in-Some-uleb_prefix.field-0.0
+      it.in-Some-uleb_prefix.field-0.0 it.in-Some-uleb_prefix.field-0.1
       (record { min_pages = it.in-Some.field-0.0;
-                max_pages = some it.in-Some-uleb_prefix.field-0.0 })
-      it.in-Some-uleb_prefix.field-0.1 read
+                max_pages = some it.in-Some-uleb_prefix.field-0.0 }) read
       (rw it.in-Some.is at it.uleb_prefix-min_pages.ensures.exact)
       (rw it.in-Some-uleb_prefix.is at it.uleb_prefix-hi.ensures.exact)
       inside refl
