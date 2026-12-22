@@ -14,6 +14,19 @@ from Rattle.verified_wasm_core.crate.invariants use
 from Rattle.verified_wasm_core.specs.CodeSection use ExactCodeSection
 from Rattle.verified_wasm_core.types use codesection-WasmCodeBody as Body
 from RattleGenerated.Prelude use List, ℕ
+from Prim.Native.Nat use suc, zero
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from VerifiedWasmSpec.Syntax use ValType
+from native.List use elements, lengths
+from std.List use append-nil, append_assoc, map, map-append
+from std.Path use ap
+from X86.Init use ◌∷◌
+
+pub copies_map : (n : ℕ) (t : ValType)
+    → map live_of (copies_of n t) ≡ copies_live n (live_of t)
+unfolding copies_of copies_live
+copies_map zero t = refl
+copies_map (suc n) t = ap (λ xs. live_of t ∷ xs) (copies_map n t)
 
 
 -- The invariant bundle, named for the module that defines it.
@@ -29,7 +42,7 @@ invariants-link = refl
 
 pub codesection-decode_code_section-loop-left-init : needs.codesection-decode_code_section-loop-left-init-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-left-init it = grind
+codesection-decode_code_section-loop-left-init it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix.ensures.exact)
 
 pub codesection-decode_code_section-uleb_prefix-2-requires : needs.codesection-decode_code_section-uleb_prefix-2-requires-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
@@ -41,7 +54,7 @@ codesection-decode_code_section-returns-in-None-2 it = grind_qf
 
 pub codesection-decode_code_section-returns-then-size-end : needs.codesection-decode_code_section-returns-then-size-end-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-then-size-end it = grind
+codesection-decode_code_section-returns-then-size-end it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-2.ensures.exact, it.loop-left.invariant.at)
 
 pub codesection-decode_code_section-overflow_sub-end : needs.codesection-decode_code_section-overflow_sub-end-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
@@ -53,11 +66,11 @@ codesection-decode_code_section-uleb_prefix-3-requires it = grind
 
 pub codesection-decode_code_section-returns-in-None-3 : needs.codesection-decode_code_section-returns-in-None-3-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-in-None-3 it = grind
+codesection-decode_code_section-returns-in-None-3 it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-2.ensures.exact, it.uleb_prefix-3.ensures.exact, it.loop-left.invariant.at)
 
 pub codesection-decode_code_section-loop-todo-init : needs.codesection-decode_code_section-loop-todo-init-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-todo-init it = grind
+codesection-decode_code_section-loop-todo-init it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-2.ensures.exact, it.uleb_prefix-3.ensures.exact, it.loop-left.invariant.at)
 
 pub codesection-decode_code_section-uleb_prefix-4-requires : needs.codesection-decode_code_section-uleb_prefix-4-requires-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
@@ -73,33 +86,33 @@ codesection-decode_code_section-returns-then-rep-budget it = grind_qf
 
 pub codesection-decode_code_section-returns-in_default : needs.codesection-decode_code_section-returns-in_default-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-in_default it = grind
+codesection-decode_code_section-returns-in_default it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-4.ensures.exact, it.loop-todo.invariant.at)
 
 pub codesection-decode_code_section-loop-copies-init : needs.codesection-decode_code_section-loop-copies-init-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-copies-init it = grind
+codesection-decode_code_section-loop-copies-init it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-4.ensures.exact, it.loop-todo.invariant.at)
 
 pub codesection-decode_code_section-loop-copies-preserved : needs.codesection-decode_code_section-loop-copies-preserved-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-copies-preserved it = grind
+codesection-decode_code_section-loop-copies-preserved it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.loop-copies.invariant.at)
 
 pub codesection-decode_code_section-loop-todo-preserved : needs.codesection-decode_code_section-loop-todo-preserved-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-todo-preserved it = grind
+codesection-decode_code_section-loop-todo-preserved it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.loop-copies.invariant.at)
 
 pub codesection-decode_code_section-returns-then-bytes-ne11 : needs.codesection-decode_code_section-returns-then-bytes-ne11-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-then-bytes-ne11 it = grind
+codesection-decode_code_section-returns-then-bytes-ne11 it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.loop-todo.invariant.at)
 
 pub codesection-decode_code_section-loop-left-preserved : needs.codesection-decode_code_section-loop-left-preserved-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-left-preserved it = grind
+codesection-decode_code_section-loop-left-preserved it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.loop-todo.invariant.at)
 
 pub codesection-decode_code_section-returns-then-pos-end : needs.codesection-decode_code_section-returns-then-pos-end-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-then-pos-end it = grind
+codesection-decode_code_section-returns-then-pos-end it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.loop-left.invariant.at)
 
 pub codesection-decode_code_section-returns : needs.codesection-decode_code_section-returns-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns it = grind
+codesection-decode_code_section-returns it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.loop-left.invariant.at)
 
