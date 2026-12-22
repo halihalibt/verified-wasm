@@ -28,7 +28,10 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- The loop invariant record lives in the special invariants module
 -- (`crate.invariants`); name its cursor type here by the file's path.
-pub proofs : { Invariants : List ℕ → ℕ → ℕ → ℕ → ℕ → List LiveExport → Type 0 }
+record InvariantBundle : Type 0 where
+  Invariants : List ℕ → ℕ → ℕ → ℕ → ℕ → List LiveExport → Type 0
+
+pub proofs : InvariantBundle
 proofs = record { Invariants = AtCursor }
 
 -- ---- Name equality and freshness
