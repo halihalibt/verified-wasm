@@ -6,7 +6,9 @@ ghost { from Rattle.verified_wasm_core.specs.InitialMemory use ValidInitialMemor
 
 pub type WasmTrap = TrapCode;
 
-/// No caller-visible memory is borrowed. Validate every range before allocating.
+/// No caller-visible memory is borrowed. The memory under construction is
+/// local, so returning a trap discards any prefix already written: a failed
+/// segment can never expose a partially loaded memory.
 pub fn init_linear_memory(mod_ref: &VerifiedModule, max_pages: u32) -> Result<Vec<u8>, WasmTrap>
     requires { max_pages ≤ 65536 }
     ensures { ValidInitialMemory mod_ref.now max_pages result }
@@ -31,23 +33,15 @@ pub fn init_linear_memory(mod_ref: &VerifiedModule, max_pages: u32) -> Result<Ve
 
     // This crate targets x86-64. The largest byte length is 2^32, not a u32.
     let size = (lim.min_pages as usize) * WASM_PAGE_BYTES;
-    let mut checked = 0usize;
-    while checked < mod_ref.datas.len() {
-        let seg = &mod_ref.datas[checked];
-        let start = seg.offset as usize;
-        if start > size || seg.bytes.len() > size - start {
-            return Err(TrapCode::OutOfBoundsMemory);
-        }
-        checked += 1;
-    }
-
-    // All descriptors and payloads remain immutable across both passes.
     let mut memory = Vec::new();
     memory.resize(size, 0u8);
     let mut di = 0usize;
     while di < mod_ref.datas.len() {
         let seg = &mod_ref.datas[di];
         let start = seg.offset as usize;
+        if start > size || seg.bytes.len() > size - start {
+            return Err(TrapCode::OutOfBoundsMemory);
+        }
         let mut bi = 0usize;
         while bi < seg.bytes.len() {
             memory[start + bi] = seg.bytes[bi];
