@@ -13,11 +13,13 @@ from Rattle.verified_wasm_core.crate.invariants use
     copies_of, finish, framed_of, live_of, prepend, runs_of, scalar_of
 from Rattle.verified_wasm_core.specs.CodeSection use ExactCodeSection
 from Rattle.verified_wasm_core.types use codesection-WasmCodeBody as Body, types-ValType
-from RattleGenerated.Prelude use List, ℕ, []
+from RattleGenerated.Prelude use List, ℕ, [], ◌++◌
 from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
 from VerifiedWasmSpec.Syntax use ValType
-from native.List use drop, elements, get_elem?, length, lengths, take
+from native.List use
+    drop, drop-drop, drop-take, elements, get_elem?, get_elem?-eq-get_or,
+    get_or-map_of_lt, length, lengths, map-drop, map-take, take, take-take
 from RattleGenerated.Prelude use None, Option, Some
 from VerifiedWasmSpec.Validation use decode_uleb32
 from X86.Base.Bits use Byte
@@ -52,18 +54,21 @@ pub bytes_take : (raw : List ℕ) (start end n : ℕ)
     → n ≤ end - start
     → take n (bytes_of raw start end) ≡ bytes_of raw start (start + n)
 unfolding bytes_of
-bytes_take raw start end n fits = grind (lengths, elements)
+bytes_take raw start end n fits = grind (lengths, elements, map-take, take-take)
 
 pub bytes_drop : (raw : List ℕ) (start end n : ℕ)
     → drop n (bytes_of raw start end) ≡ bytes_of raw (start + n) end
 unfolding bytes_of
-bytes_drop raw start end n = grind (lengths, elements)
+bytes_drop raw start end n = grind (lengths, elements, map-drop, drop-take, drop-drop)
 
 pub bytes_get : (raw : List ℕ) (start end i b : ℕ)
     → get_elem? raw (start + i) ≡ some b → start + i < end
     → get_elem? (bytes_of raw start end) i ≡ some (b # 8)
 unfolding bytes_of
-bytes_get raw start end i b found inside = grind (elements, found)
+bytes_get raw start end i b found inside = grind (lengths, elements, found,
+    get_elem?-eq-get_or (bytes_of raw start end) (0 # 8),
+    get_elem?-eq-get_or raw 0,
+    get_or-map_of_lt (take (end - start) (drop start raw)) 0)
 
 pub bytes_next : (raw : List ℕ) (start end b : ℕ)
     → start < end → get_elem? raw start ≡ some b
@@ -88,7 +93,8 @@ pub exact_bodies : (raw : List ℕ) (start end count pos : ℕ)
         ≡ some (count, bytes_of raw pos end)
     → ExactCodeSection raw start end
         (finish [] (bodies_of end count (bytes_of raw pos end)))
-unfolding ExactCodeSection
+unfolding ExactCodeSection bodies_of framed_of runs_of body_finish finish
+    prepend scalar_of live_of copies_of copies_live bytes_of
 exact_bodies raw start end count pos decoded =
     rw (decoded, finish_nil (bodies_of end count (bytes_of raw pos end)))
 
@@ -115,7 +121,7 @@ pub bodies_none : (raw : List ℕ) (end left pos : ℕ)
     → bodies_of end left (bytes_of raw pos end) ≡ None
 unfolding bodies_of
 bodies_none raw end left pos left_pos decoded =
-    rw (Start.fewer left (omega only left_pos), decoded)
+    rw (sym (Start.fewer left (omega only left_pos)), decoded)
 
 pub framed_step : (raw : List ℕ) (payload limit groups p : ℕ)
     → decode_uleb32 (bytes_of raw payload limit)
