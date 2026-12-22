@@ -1,0 +1,101 @@
+-- Proofs of brick `s3-multi-func-call-linker`: the two-pass direct-call
+-- linker in src/directcalls.rt against LinkedDirectCallsExecuteCalleeEntryOnX86Model.
+from RattleGenerated.Prelude use ThisTarget
+mod DirectCallsProofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.specs.DirectCalls use
+    Apart, LinkedDirectCallsExecuteCalleeEntryOnX86Model, SiteValid, apart_from, build_calls
+from Rattle.verified_wasm_core.types use directcalls-CallPatch as Patch
+from VerifiedWasmJitProofs.LinkedCall use call_word
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use write_bytes_at
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, Option, [], false, none, some, true, ◌∷◌, ◌≡◌
+from native.List use get_elem?, length, take
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+abbrev pub AllValid : List ℕ → List ℕ → List Patch → Type 0
+AllValid _ _ [] = ⊤
+AllValid old offsets (s ∷ tail) = SiteValid old offsets s × AllValid old offsets tail
+
+abbrev pub ApartFromAll : Patch → List Patch → Type 0
+ApartFromAll _ [] = ⊤
+ApartFromAll s (q ∷ tail) = Apart s q × ApartFromAll s tail
+
+abbrev pub PairwiseApart : List Patch → Type 0
+PairwiseApart [] = ⊤
+PairwiseApart (s ∷ tail) = ApartFromAll s tail × PairwiseApart tail
+
+-- The commit loop's effect, in list order.
+abbrev pub apply_calls : List Patch → List ℕ → List Byte → List Byte
+apply_calls [] _ bytes = bytes
+apply_calls (s ∷ tail) offsets bytes =
+    apply_calls tail offsets (elim (get_elem? offsets s.callee_idx) [
+      | none ↦ bytes
+      | some dst ↦ write_bytes_at bytes s.patch_pos (Bits.toBytes (call_word s.patch_pos dst))
+    ])
+
+pub directcalls-link_direct_calls-returns-then-len-lt4 :
+    needs.directcalls-link_direct_calls-returns-then-len-lt4-goal
+directcalls-link_direct_calls-returns-then-len-lt4 known = grind
+
+pub directcalls-link_direct_calls-returns-then-callee_idx-len :
+    needs.directcalls-link_direct_calls-returns-then-callee_idx-len-goal
+directcalls-link_direct_calls-returns-then-callee_idx-len known = grind
+
+pub directcalls-link_direct_calls-returns-then-target-len :
+    needs.directcalls-link_direct_calls-returns-then-target-len-goal
+directcalls-link_direct_calls-returns-then-target-len known = grind
+
+pub directcalls-link_direct_calls-returns-then-target-gt2147483647 :
+    needs.directcalls-link_direct_calls-returns-then-target-gt2147483647-goal
+directcalls-link_direct_calls-returns-then-target-gt2147483647 known = grind
+
+pub directcalls-link_direct_calls-returns-then-after-gt2147483648 :
+    needs.directcalls-link_direct_calls-returns-then-after-gt2147483648-goal
+directcalls-link_direct_calls-returns-then-after-gt2147483648 known = grind
+
+pub directcalls-link_direct_calls-overflow_add-q :
+    needs.directcalls-link_direct_calls-overflow_add-q-goal
+directcalls-link_direct_calls-overflow_add-q known = grind
+
+pub directcalls-link_direct_calls-overflow_sub-q :
+    needs.directcalls-link_direct_calls-overflow_sub-q-goal
+directcalls-link_direct_calls-overflow_sub-q known = grind
+
+pub directcalls-link_direct_calls-returns-then-q-after :
+    needs.directcalls-link_direct_calls-returns-then-q-after-goal
+directcalls-link_direct_calls-returns-then-q-after known = grind
+
+pub directcalls-link_direct_calls-overflow_add-after-2 :
+    needs.directcalls-link_direct_calls-overflow_add-after-2-goal
+directcalls-link_direct_calls-overflow_add-after-2 known = grind
+
+pub directcalls-link_direct_calls-in_bounds-func_offsets-2 :
+    needs.directcalls-link_direct_calls-in_bounds-func_offsets-2-goal
+directcalls-link_direct_calls-in_bounds-func_offsets-2 known = grind
+
+pub directcalls-link_direct_calls-in_bounds-code-2 :
+    needs.directcalls-link_direct_calls-in_bounds-code-2-goal
+directcalls-link_direct_calls-in_bounds-code-2 known = grind
+
+pub directcalls-link_direct_calls-in_bounds-code-3 :
+    needs.directcalls-link_direct_calls-in_bounds-code-3-goal
+directcalls-link_direct_calls-in_bounds-code-3 known = grind
+
+pub directcalls-link_direct_calls-in_bounds-code-4 :
+    needs.directcalls-link_direct_calls-in_bounds-code-4-goal
+directcalls-link_direct_calls-in_bounds-code-4 known = grind
+
+pub directcalls-link_direct_calls-in_bounds-code-5 :
+    needs.directcalls-link_direct_calls-in_bounds-code-5-goal
+directcalls-link_direct_calls-in_bounds-code-5 known = grind
+
+pub directcalls-link_direct_calls-returns :
+    needs.directcalls-link_direct_calls-returns-goal
+directcalls-link_direct_calls-returns known = grind

@@ -64,11 +64,13 @@ pub fn link_direct_calls(code: &mut [u8], func_offsets: &[usize], call_sites: &[
         let p = site.patch_pos;
         let after = p + 4;
         let target = func_offsets[site.callee_idx];
-        let word = (target as u32).wrapping_sub(after as u32);
-        code[p] = word as u8;
-        code[p + 1] = (word >> 8) as u8;
-        code[p + 2] = (word >> 16) as u8;
-        code[p + 3] = (word >> 24) as u8;
+        // Low four bytes of the wrapping difference; each byte is taken
+        // modulo 256 so the u8 casts are exact, not truncating.
+        let word = target.wrapping_sub(after);
+        code[p] = (word % 256) as u8;
+        code[p + 1] = ((word / 256) % 256) as u8;
+        code[p + 2] = (((word / 256) / 256) % 256) as u8;
+        code[p + 3] = ((((word / 256) / 256) / 256) % 256) as u8;
         k += 1;
     }
     true

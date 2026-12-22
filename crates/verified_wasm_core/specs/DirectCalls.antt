@@ -1,4 +1,4 @@
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.verified_wasm_core.types use directcalls-CallPatch as Patch
 from VerifiedWasmJitProofs.LinkedCall use call_word
 from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes, x86_call_rel32
@@ -16,44 +16,55 @@ from X86.State.Regs use Gpr
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length
 from std.Bool use cond
+from std.Logic use ◌⊎◌
 
 -- A window includes the E8, not only the four bytes the linker writes.
 -- Validity is checked on the original image. The reference installs the
 -- tail first, so agreement requires the writes to commute.
+abbrev pub apart_from : List Patch → ℕ → Bool
+apart_from [] _ = true
+apart_from (q ∷ more) p =
+    cond (leb (p + 5) q.patch_pos) (apart_from more p)
+      (cond (leb (q.patch_pos + 5) p) (apart_from more p) false)
+
+abbrev pub Apart : Patch → Patch → Type 0
+Apart a b = (a.patch_pos + 5 ≤ b.patch_pos) ⊎ (b.patch_pos + 5 ≤ a.patch_pos)
+
+abbrev pub SiteValid : List ℕ → List ℕ → Patch → Type 0
+SiteValid old offsets s =
+    (1 ≤ s.patch_pos) × (s.patch_pos + 4 ≤ length old)
+    × (get_elem? old (s.patch_pos - 1) ≡ some 232)
+    × ((dst : ℕ) × get_elem? offsets s.callee_idx ≡ some dst
+       × dst < length old × s.patch_pos + 4 ≤ dst + 2 ^ 31
+       × dst < s.patch_pos + 4 + 2 ^ 31)
+
+abbrev pub build_calls : List ℕ → List ℕ → List Patch → Option (List Byte)
+build_calls old _ [] = some (as_bytes old)
+build_calls old offsets (s ∷ tail) =
+    let p = s.patch_pos in
+    let next = p + 4 in
+    cond (leb 1 p) (cond (leb next (length old))
+      (elim (get_elem? old (p - 1)) [
+        | none ↦ none
+        | some op ↦ cond (eqb op 232) (elim (get_elem? offsets s.callee_idx) [
+          | none ↦ none
+          | some target ↦
+            let inImage = ltb target (length old) in
+            let lower = leb next (target + 2 ^ 31) in
+            let upper = ltb target (next + 2 ^ 31) in
+            cond inImage (cond lower (cond upper (cond (apart_from tail p)
+              (elim (build_calls old offsets tail) [
+                | none ↦ none
+                | some bytes ↦ some (write_bytes_at bytes p (Bits.toBytes (call_word p target)))
+              ]) none) none) none) none
+        ]) none
+      ]) none) none
+
 abbrev pub LinkedDirectCallsExecuteCalleeEntryOnX86Model :
     List ℕ → List ℕ → List Patch → List ℕ → Bool → Type 0
 LinkedDirectCallsExecuteCalleeEntryOnX86Model old offsets sites new ok =
     (◌≡◌ {A = Bool × List Byte} (ok, as_bytes new) (
-      let apart : (List Patch → ℕ → Bool) = elim [
-        | [] ↦ λ p. true
-        | q ∷ (qs → more) ↦ λ p.
-          cond (leb (p + 5) q.patch_pos) (more p)
-            (cond (leb (q.patch_pos + 5) p) (more p) false)
-      ] in
-      let build : (List Patch → Option (List Byte)) = elim [
-        | [] ↦ some (as_bytes old)
-        | s ∷ (tail → later) ↦
-          let p = s.patch_pos in
-          let next = p + 4 in
-          cond (leb 1 p) (cond (leb next (length old))
-            (elim (get_elem? old (p - 1)) [
-              | none ↦ none
-              | some op ↦ cond (eqb op 232) (elim (get_elem? offsets s.callee_idx) [
-                | none ↦ none
-                | some target ↦
-                  let inImage = ltb target (length old) in
-                  let lower = leb next (target + 2 ^ 31) in
-                  let upper = ltb target (next + 2 ^ 31) in
-                  let d = call_word p target in
-                  cond inImage (cond lower (cond upper (cond (apart tail p)
-                    (elim later [
-                      | none ↦ none
-                      | some bytes ↦ some (write_bytes_at bytes p (Bits.toBytes d))
-                    ]) none) none) none) none
-              ]) none
-            ]) none) none
-      ] in
-      elim (build sites) [
+      elim (build_calls old offsets sites) [
         | none ↦ (false, as_bytes old)
         | some bytes ↦ (true, bytes)
       ]))

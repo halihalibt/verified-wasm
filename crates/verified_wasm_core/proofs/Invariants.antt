@@ -1,0 +1,50 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.given use directcalls-link_direct_calls-given
+from Rattle.verified_wasm_core.crate.proofs.DirectCallsProofs {𝓁} use
+    AllValid, PairwiseApart, apply_calls
+from Rattle.verified_wasm_core.specs.DirectCalls use SiteValid
+from Rattle.verified_wasm_core.types use directcalls-CallPatch as Patch
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from X86.Init use List, Option, some, ◌≡◌
+from native.List use get_elem?, length, take
+from std.Logic use ◌⊎◌
+
+abbrev pub directcalls-link_direct_calls {𝓁} :
+    directcalls-link_direct_calls-given {𝓁, _}
+directcalls-link_direct_calls = record {
+    loop-i = λ now.
+        (now.i ≤ length now.args.call_sites.now)
+        × AllValid now.args.code.old now.args.func_offsets.now
+            (take now.i now.args.call_sites.now)
+        × PairwiseApart (take now.i now.args.call_sites.now)
+        × ((j : ℕ) (q : Patch) → j < now.i
+            → get_elem? now.args.call_sites.now j ≡ some q
+            → q.patch_pos + 4 ≤ now.high)
+        × (now.high ≤ length now.args.code.old)
+        × (now.code.old ≡ now.args.code.old);
+    loop-j = λ now.
+        (now.j ≤ now.i)
+        × (now.i < length now.args.call_sites.now)
+        × AllValid now.args.code.old now.args.func_offsets.now
+            (take now.i now.args.call_sites.now)
+        × PairwiseApart (take now.i now.args.call_sites.now)
+        × (now.after ≡ now.opcode + 5)
+        × ((s : Patch) × get_elem? now.args.call_sites.now now.i ≡ some s
+            × s.patch_pos ≡ now.opcode + 1
+            × SiteValid now.args.code.old now.args.func_offsets.now s)
+        × ((t : ℕ) (q : Patch) → t < now.j
+            → get_elem? now.args.call_sites.now t ≡ some q
+            → (q.patch_pos + 4 ≤ now.opcode) ⊎ (now.after + 1 ≤ q.patch_pos))
+        × (now.code.old ≡ now.args.code.old);
+    loop-k = λ now.
+        (now.k ≤ length now.args.call_sites.now)
+        × AllValid now.args.code.old now.args.func_offsets.now now.args.call_sites.now
+        × PairwiseApart now.args.call_sites.now
+        × (as_bytes now.code
+            ≡ apply_calls (take now.k now.args.call_sites.now) now.args.func_offsets.now
+                (as_bytes now.args.code.old))
+        × (length now.code ≡ length now.args.code.old);
+}
