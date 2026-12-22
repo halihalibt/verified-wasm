@@ -1,0 +1,99 @@
+-- Answers for localsframe goals: exact raw lookup vs frozen local.get step,
+-- and single-slot write footprint.
+from RattleGenerated.Prelude use ThisTarget
+mod LocalsFrame {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, None, Option, Some, [], ◌∷◌
+from Rattle.verified_wasm_core.specs.LocalsFrame use MatchesSpecLocalGet
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, Trap, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, WasmModule
+from X86.Init use none, some
+use X86.Std.List
+from native.List use get_elem?, length, set
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub slots : (ℕ → ℕ → WasmVal) → List ℕ → ℕ → List WasmVal
+slots view = elim [
+  | [] ↦ λ i. []
+  | word ∷ (tail → go) ↦ λ i. view i word ∷ go (suc i)
+]
+
+abbrev pub observed : (ℕ → ℕ → WasmVal) → ℕ → Option ℕ → Option WasmVal
+observed view i None = none
+observed view i (Some w) = some (view i w)
+
+pub lookup_view : (view : ℕ → ℕ → WasmVal) (xs : List ℕ) (off i : ℕ)
+    → List.get? (slots view xs off) i ≡ observed view (off + i) (get_elem? xs i)
+lookup_view view [] off zero = refl
+lookup_view view [] off (suc i) = refl
+lookup_view view (x ∷ xs) off zero =
+    let eq : off + 0 ≡ off = omega in rw eq refl
+lookup_view view (x ∷ xs) off (suc i) =
+    let eq : suc off + i ≡ off + suc i = omega in
+    lookup_view view xs (suc off) i ∙ ap (λ j. observed view j (get_elem? xs i)) eq
+
+pub read_hit : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ Some x
+    → MatchesSpecLocalGet xs i (Some x)
+unfolding exec_instr
+read_hit xs i x hit view m rest s fr =
+    let origin : 0 + i ≡ i = omega in
+    let ok : List.get? (slots view xs 0) i ≡ some (view i x) =
+          lookup_view view xs 0 i ∙ (rw (origin, hit) refl) in
+    rw (ok, hit) refl
+
+pub read_miss : (xs : List ℕ) (i : ℕ) → get_elem? xs i ≡ None
+    → MatchesSpecLocalGet xs i None
+unfolding exec_instr
+read_miss xs i miss view m rest s fr =
+    let bad : List.get? (slots view xs 0) i ≡ none =
+          lookup_view view xs 0 i ∙ (rw miss refl) in
+    rw (bad, miss) refl
+
+pub none_of_le : (xs : List ℕ) (i : ℕ) → length xs ≤ i → get_elem? xs i ≡ None
+none_of_le [] i ok = refl
+none_of_le (x ∷ xs) zero ok = absurd (omega only ok)
+none_of_le (x ∷ xs) (suc i) ok = none_of_le xs i (omega only ok)
+
+pub lt_of_get : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ Some x → i < length xs
+lt_of_get [] i x hit = absurd (rw hit refl)
+lt_of_get (y ∷ xs) zero x hit = omega
+lt_of_get (y ∷ xs) (suc i) x hit = omega only (lt_of_get xs i x hit)
+
+pub same_slot : (xs : List ℕ) (i v : ℕ) → i < length xs
+    → get_elem? (set xs i v) i ≡ Some v
+same_slot [] i v valid = absurd (omega only valid)
+same_slot (x ∷ xs) zero v valid = refl
+same_slot (x ∷ xs) (suc i) v valid = same_slot xs i v (omega only valid)
+
+pub other_slot : (xs : List ℕ) (i j v : ℕ) → j ≢ i
+    → get_elem? (set xs i v) j ≡ get_elem? xs j
+other_slot [] i j v ne = refl
+other_slot (x ∷ xs) zero zero v ne = absurd (ne refl)
+other_slot (x ∷ xs) zero (suc j) v ne = refl
+other_slot (x ∷ xs) (suc i) zero v ne = refl
+other_slot (x ∷ xs) (suc i) (suc j) v ne =
+    other_slot xs i j v (λ h. ne (ap suc h))
+
+pub localsframe-local_get-returns : needs.localsframe-local_get-returns-goal
+localsframe-local_get-returns known =
+    elim known.if-idx-len.branch [
+      | inl way ↦ grind (read_hit _ _ _ way.element-locals.is, way.value-is)
+      | inr way ↦ grind (read_miss _ _
+            (none_of_le _ _ (omega only (way.if-idx-len.is, known.len.ensures.value))),
+          way.value-is)
+    ]
+
+pub localsframe-local_write-returns-clause-written :
+    needs.localsframe-local_write-returns-clause-written-goal
+localsframe-local_write-returns-clause-written known _ =
+    grind (same_slot _ _ _
+        (lt_of_get _ _ _ known.element-arena.is),
+      known.end-arena, known.slot.is)
+
+pub localsframe-local_write-returns-clause-isolated :
+    needs.localsframe-local_write-returns-clause-isolated-goal
+localsframe-local_write-returns-clause-isolated known j ne =
+    grind (other_slot _ _ _ _ (omega only (ne, known.slot.is)), known.end-arena)
