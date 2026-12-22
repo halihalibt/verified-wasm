@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: vw-offload
+  group: vw-offload-${{ inputs.brick }}
   cancel-in-progress: false
 
 env:
