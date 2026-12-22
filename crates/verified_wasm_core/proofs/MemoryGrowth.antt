@@ -52,11 +52,11 @@ memgrow-exec_memory_grow-returns known =
       | inl way ↦
         let app = way.resize.ensures.value in
         let clones_eq : app.0 ≡ replicate (known.args.delta_pages * 65536) 0 =
-            grind (equal_copies _ _ app.1.0, way.new_len.is, way.len.ensures.value,
+            grind (equal_copies _ _ app.1, way.new_len.is, way.len.ensures.value,
                 known.delta.is) in
         let wrote : known.args.mem.new
                 ≡ known.args.mem.old ++ pad (known.args.delta_pages * 65536) =
-            grind (app.1.1, clones_eq, way.len.ensures.value,
+            grind (app.2, clones_eq, way.len.ensures.value,
                 pad_rep (known.args.delta_pages * 65536),
                 take_all known.args.mem.old) in
         grind (commit known.args.mem.old known.args.mem.new known.args.delta_pages
