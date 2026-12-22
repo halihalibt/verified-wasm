@@ -1,19 +1,99 @@
--- Loop invariants for brick `s1-export-section`. The main loop joins the
--- accepted prefix to the exact parse of the remaining count at the cursor;
--- the two helper loops carry the spec state machine / fresh scan at their
--- current position.
+-- Loop invariants for brick `s1-export-section`, with the parse model they
+-- carry. The model is the `ExactExportSection` parse with its pieces named:
+-- the main loop joins the accepted prefix to the exact parse of the
+-- remaining count at the cursor, the UTF-8 loop carries the state machine
+-- at its position in the name, and the scan loop carries the fresh check
+-- against the rows not yet compared.
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
-from Rattle.verified_wasm_core.crate.given use
-    exportsection-decode_export_section-given, exportsection-name_is_fresh-given,
-    exportsection-name_is_utf8-given
-from Rattle.verified_wasm_core.specs.ExportSection use
-    ExactExportSection, fresh_name, rows_of, section_bytes, utf8_from, utf8_ok
-from Rattle.verified_wasm_core.types use types-ExportDef as LiveExport
-from RattleGenerated.Prelude use List, drop, take, ◌≡◌
+from Prim.Native.Nat use zero, suc, ℕ, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.given use exportsection-decode_export_section-given
+from Rattle.verified_wasm_core.specs.ExportSection use ExactExportSection
+from Rattle.verified_wasm_core.types use types-ExportDef as LiveExport, types-ExportKind as Kind
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], drop, false, take, true, ◌++◌, ◌∷◌, ◌≡◌
+from VerifiedWasmSpec.Validation use decode_uleb32
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use none, some, ◌#◌
+from native.Bool use eqb, leb
 from native.List use length
+from std.Bool use cond
+from std.List use map
+
+abbrev pub section_bytes : List ℕ → ℕ → ℕ → List Byte
+section_bytes raw start end = map (λ b. b # 8) (take (end - start) (drop start raw))
+
+abbrev pub utf8_from : List Byte → ℕ → ℕ → ℕ → Bool
+utf8_from = elim [
+  | [] ↦ λ need lo hi. eqb need 0
+  | b ∷ (xs → rest) ↦ λ need lo hi.
+    let c = Bits.toNat b in
+    cond (eqb need 0)
+      (cond (leb c 127) (rest 0 128 191)
+      (cond (leb c 193) false
+      (cond (leb c 223) (rest 1 128 191)
+      (cond (leb c 239) (rest 2 (cond (eqb c 224) 160 128) (cond (eqb c 237) 159 191))
+      (cond (leb c 244) (rest 3 (cond (eqb c 240) 144 128) (cond (eqb c 244) 143 191))
+        false)))))
+      (cond (leb lo c) (cond (leb c hi) (rest (need - 1) 128 191) false) false)
+]
+
+abbrev pub utf8_ok : List Byte → Bool
+utf8_ok bs = utf8_from bs 0 128 191
+
+abbrev pub same_name : List ℕ → List ℕ → Bool
+same_name = elim [
+  | [] ↦ λ ys. elim ys [ [] ↦ true | b ∷ bs ↦ false ]
+  | a ∷ (tailA → rest) ↦ λ ys. elim ys [
+    | [] ↦ false
+    | b ∷ bs ↦ cond (eqb a b) (rest bs) false
+  ]
+]
+
+abbrev pub fresh_name : List LiveExport → List ℕ → Bool
+fresh_name = elim [
+  | [] ↦ λ name. true
+  | e ∷ (es → rest) ↦ λ name. cond (same_name name e.name) false (rest name)
+]
+
+abbrev pub kind_of_tag : ℕ → Option Kind
+kind_of_tag tag =
+  cond (eqb tag 0) (Some Kind.Func)
+  (cond (eqb tag 1) (Some Kind.Table)
+  (cond (eqb tag 2) (Some Kind.Mem)
+  (cond (eqb tag 3) (Some Kind.Global) None)))
+
+abbrev pub entry_of : List Byte → Option (LiveExport × List Byte)
+entry_of bs = elim (decode_uleb32 bs) [
+  | none ↦ None
+  | some (size, tail) ↦
+    cond (leb size (length tail)) (cond (utf8_ok (take size tail))
+      (elim (drop size tail) [
+        | [] ↦ None
+        | tag ∷ after ↦ elim (decode_uleb32 after) [
+          | none ↦ None
+          | some (index, rest) ↦ elim (kind_of_tag (Bits.toNat tag)) [
+            | None ↦ None
+            | Some kind ↦ Some (record {
+                name = map (λ b. Bits.toNat b) (take size tail);
+                kind = kind;
+                index = index
+              }, rest)
+          ]
+        ]
+      ]) None) None
+]
+
+abbrev pub rows_of : ℕ → List LiveExport → List Byte → Option (List LiveExport)
+rows_of = elim [
+  | zero ↦ λ seen bs. elim bs [ [] ↦ Some seen | b ∷ rest ↦ None ]
+  | suc (k → more) ↦ λ seen bs. elim (entry_of bs) [
+      | None ↦ None
+      | Some (entry, rest) ↦
+        cond (fresh_name seen entry.name) (more (seen ++ [ entry ]) rest) None
+    ]
+]
 
 -- The whole section equals the parse of the remaining count against the
 -- accepted prefix, at the current cursor.
@@ -28,25 +108,17 @@ exportsection-decode_export_section = record {
     at : AtCursor now.args.bytes.now now.args.start now.args.end now.p now.left now.out;
     cursor_le : now.p ≤ now.args.end;
   };
-}
-
-abbrev pub exportsection-name_is_utf8 {𝓁} : exportsection-name_is_utf8-given {𝓁, _}
-exportsection-name_is_utf8 = record {
   loop-i = λ now. record {
-    at : utf8_ok (section_bytes now.args.bytes.now now.args.begin now.args.stop)
-      ≡ utf8_from (section_bytes now.args.bytes.now now.i now.args.stop) now.need now.lo now.hi;
-    i_le : now.i ≤ now.args.stop;
+    at : utf8_ok (section_bytes now.args.bytes.now now.begin now.stop)
+      ≡ utf8_from (section_bytes now.args.bytes.now now.i now.stop) now.need now.lo now.hi;
+    i_le : now.i ≤ now.stop;
     need_le : now.need ≤ 3;
   };
-}
-
-abbrev pub exportsection-name_is_fresh {𝓁} : exportsection-name_is_fresh-given {𝓁, _}
-exportsection-name_is_fresh = record {
   loop-row = λ now. record {
-    at : fresh_name now.args.out.now
-        (take (now.args.stop - now.args.begin) (drop now.args.begin now.args.bytes.now))
-      ≡ fresh_name (drop now.row now.args.out.now)
-        (take (now.args.stop - now.args.begin) (drop now.args.begin now.args.bytes.now));
-    row_le : now.row ≤ length now.args.out.now;
+    at : fresh_name now.out
+        (take (now.stop - now.begin) (drop now.begin now.args.bytes.now))
+      ≡ fresh_name (drop now.row now.out)
+        (take (now.stop - now.begin) (drop now.begin now.args.bytes.now));
+    row_le : now.row ≤ length now.out;
   };
 }

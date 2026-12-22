@@ -1,0 +1,216 @@
+-- Proofs of brick `s1-export-section`: the loop invariant joins the
+-- accepted prefix to the exact parse of the remaining count at the cursor,
+-- so each way out of the loop is one unfolding of `entry_of` / `rows_of`
+-- at that cursor. A late failure discards the prefix.
+from RattleGenerated.Prelude use ThisTarget
+mod ExportSection {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.Invariants use
+    AtCursor, entry_of, fresh_name, kind_of_tag, rows_of, same_name, section_bytes,
+    utf8_from, utf8_ok
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.specs.ExportSection use ExactExportSection
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.types use types-ExportDef as LiveExport, types-ExportKind as Kind
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, drop, false, take, true, ◌++◌, ◌∷◌
+from VerifiedWasmSpec.Validation use decode_uleb32
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use Option as SpecOption, none, some, ◌#◌
+from native.List use get_elem?, length
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Name equality and freshness
+
+pub same_name_refl : (name : List ℕ) → same_name name name ≡ true
+same_name_refl [] = refl
+same_name_refl (a ∷ name) = grind (same_name_refl name)
+
+pub same_name_true : (a b : List ℕ) → same_name a b ≡ true → a ≡ b
+same_name_true [] [] _ = refl
+same_name_true [] (_ ∷ _) is = absurd (cc only is)
+same_name_true (_ ∷ _) [] is = absurd (cc only is)
+same_name_true (a ∷ xs) (b ∷ ys) is =
+    let head : a ≡ b = grind only is in
+    let tail : same_name xs ys ≡ true = grind only (is, head) in
+    grind (head, same_name_true xs ys tail)
+
+pub same_name_false : (a b : List ℕ) → a ≢ b → same_name a b ≡ false
+same_name_false a b ne = go (same_name a b) refl
+  where
+    go : (way : Bool) → same_name a b ≡ way → same_name a b ≡ false
+    go true is = absurd (ne (same_name_true a b is))
+    go false is = is
+
+pub drop_cons : {A : Type 0} (xs : List A) (i : ℕ) (x : A)
+    → get_elem? xs i ≡ Some x → drop i xs ≡ x ∷ drop (i + 1) xs
+drop_cons [] i x found = absurd (grind only found)
+drop_cons (y ∷ xs) zero x found = grind only found
+drop_cons (y ∷ xs) (suc i) x found =
+    let next : i + 1 ≡ suc i = omega in
+    rw next (drop_cons xs i x found)
+
+-- ---- Slices of the raw bytes
+
+pub section_length : (raw : List ℕ) (begin end : ℕ)
+    → begin ≤ end → end ≤ length raw → length (section_bytes raw begin end) ≡ end - begin
+section_length raw begin end before bound = grind (before, bound)
+
+pub take_section : (raw : List ℕ) (begin end size : ℕ)
+    → size ≤ end - begin
+    → take size (section_bytes raw begin end) ≡ section_bytes raw begin (begin + size)
+take_section raw begin end size fits = grind only fits
+
+pub drop_section : (raw : List ℕ) (begin end size : ℕ)
+    → size ≤ end - begin
+    → drop size (section_bytes raw begin end) ≡ section_bytes raw (begin + size) end
+drop_section raw begin end size fits = grind only fits
+
+
+pub bytes_roundtrip : (xs : List ℕ)
+    → ((i b : ℕ) → get_elem? xs i ≡ Some b → b < 256)
+    → map (λ b. Bits.toNat b) (map (λ b. b # 8) xs) ≡ xs
+bytes_roundtrip [] _ = refl
+bytes_roundtrip (b ∷ xs) small =
+    let head : Bits.toNat (b # 8) ≡ b = Start.byte_value b (small zero b refl) in
+    let tail : map (λ x. Bits.toNat x) (map (λ x. x # 8) xs) ≡ xs =
+          bytes_roundtrip xs (λ i x hit. small (suc i) x hit) in
+    grind (head, tail)
+
+-- ---- One entry, from its pieces
+
+pub entry_is : (bs tail after rest : List Byte) (size index tag : ℕ)
+    (kind : Kind) (name : List ℕ)
+    → decode_uleb32 bs ≡ some (size, tail)
+    → size ≤ length tail
+    → utf8_ok (take size tail) ≡ true
+    → drop size tail ≡ tag # 8 ∷ after
+    → decode_uleb32 after ≡ some (index, rest)
+    → kind_of_tag tag ≡ Some kind
+    → tag < 256
+    → map (λ b. Bits.toNat b) (take size tail) ≡ name
+    → entry_of bs ≡ Some (record { name = name; kind = kind; index = index }, rest)
+entry_is bs tail after rest size index tag kind name
+    read fits utf dropped index_read kind_is small name_is =
+    grind (read, fits, utf, dropped, index_read, kind_is, name_is,
+      Start.byte_value tag small)
+
+pub entry_none_size : (bs : List Byte)
+    → decode_uleb32 bs ≡ none → entry_of bs ≡ None
+entry_none_size bs read = grind only read
+
+pub entry_none_long : (bs tail : List Byte) (size : ℕ)
+    → decode_uleb32 bs ≡ some (size, tail)
+    → length tail < size → entry_of bs ≡ None
+entry_none_long bs tail size read over = grind (read, over)
+
+pub entry_none_utf8 : (bs tail : List Byte) (size : ℕ)
+    → decode_uleb32 bs ≡ some (size, tail)
+    → size ≤ length tail
+    → utf8_ok (take size tail) ≡ false → entry_of bs ≡ None
+entry_none_utf8 bs tail size read fits utf = grind (read, fits, utf)
+
+pub entry_none_no_tag : (bs tail : List Byte) (size : ℕ)
+    → decode_uleb32 bs ≡ some (size, tail)
+    → size ≤ length tail
+    → utf8_ok (take size tail) ≡ true
+    → drop size tail ≡ [] → entry_of bs ≡ None
+entry_none_no_tag bs tail size read fits utf dropped =
+    grind (read, fits, utf, dropped)
+
+pub entry_none_tag : (bs tail after : List Byte) (size tag : ℕ)
+    → decode_uleb32 bs ≡ some (size, tail)
+    → size ≤ length tail
+    → utf8_ok (take size tail) ≡ true
+    → drop size tail ≡ tag # 8 ∷ after
+    → kind_of_tag tag ≡ None
+    → tag < 256
+    → entry_of bs ≡ None
+entry_none_tag bs tail after size tag read fits utf dropped kind_is small =
+    go (decode_uleb32 after) refl
+  where
+    go : (way : SpecOption (ℕ × List Byte)) → decode_uleb32 after ≡ way
+        → entry_of bs ≡ None
+    go none read_index = grind (read, fits, utf, dropped, read_index)
+    go (some (index, rest)) read_index =
+        grind (read, fits, utf, dropped, read_index, kind_is,
+          Start.byte_value tag small)
+
+pub entry_none_index : (bs tail after : List Byte) (size tag : ℕ)
+    → decode_uleb32 bs ≡ some (size, tail)
+    → size ≤ length tail
+    → utf8_ok (take size tail) ≡ true
+    → drop size tail ≡ tag # 8 ∷ after
+    → decode_uleb32 after ≡ none
+    → entry_of bs ≡ None
+entry_none_index bs tail after size tag read fits utf dropped index_read =
+    grind (read, fits, utf, dropped, index_read)
+
+-- ---- Rows, from one entry
+
+pub rows_none_entry : (k : ℕ) (seen : List LiveExport) (bs : List Byte)
+    → entry_of bs ≡ None → rows_of (suc k) seen bs ≡ None
+rows_none_entry k seen bs entry = grind only entry
+
+pub rows_none_fresh : (k : ℕ) (seen : List LiveExport) (bs rest : List Byte)
+    (entry : LiveExport)
+    → entry_of bs ≡ Some (entry, rest)
+    → fresh_name seen entry.name ≡ false
+    → rows_of (suc k) seen bs ≡ None
+rows_none_fresh k seen bs rest entry entry_is fresh = grind (entry_is, fresh)
+
+pub rows_step : (k : ℕ) (seen : List LiveExport) (bs rest : List Byte)
+    (entry : LiveExport)
+    → entry_of bs ≡ Some (entry, rest)
+    → fresh_name seen entry.name ≡ true
+    → rows_of (suc k) seen bs ≡ rows_of k (seen ++ [ entry ]) rest
+rows_step k seen bs rest entry entry_is fresh = grind (entry_is, fresh)
+
+-- ---- The whole section, at the cursor
+
+pub begin_run : (raw : List ℕ) (start end count p : ℕ)
+    → UlebPrefix 5 32 raw start end (Some (count, p))
+    → AtCursor raw start end p count []
+begin_run raw start end count p read =
+    let header : decode_uleb32 (section_bytes raw start end)
+        ≡ some (count, section_bytes raw p end) = sym read in
+    grind only header
+
+pub bad_count : (raw : List ℕ) (start end : ℕ)
+    → UlebPrefix 5 32 raw start end None
+    → ExactExportSection raw start end None
+bad_count raw start end read =
+    let header : decode_uleb32 (section_bytes raw start end) ≡ none = sym read in
+    grind only header
+
+pub at_cursor_none : (raw : List ℕ) (start end p k : ℕ) (out : List LiveExport)
+    → AtCursor raw start end p (suc k) out
+    → rows_of (suc k) out (section_bytes raw p end) ≡ None
+    → ExactExportSection raw start end None
+at_cursor_none raw start end p k out inv rows = grind (inv, rows)
+
+pub at_cursor_step : (raw : List ℕ) (start end p k next : ℕ)
+    (out : List LiveExport) (entry : LiveExport)
+    → AtCursor raw start end p (suc k) out
+    → rows_of (suc k) out (section_bytes raw p end)
+      ≡ rows_of k (out ++ [ entry ]) (section_bytes raw next end)
+    → AtCursor raw start end next k (out ++ [ entry ])
+at_cursor_step raw start end p k next out entry inv rows = grind (inv, rows)
+
+pub at_end : (raw : List ℕ) (start end : ℕ) (out : List LiveExport)
+    → AtCursor raw start end end zero out
+    → ExactExportSection raw start end (Some out)
+at_end raw start end out inv = grind only inv
+
+pub trailing : (raw : List ℕ) (start end p : ℕ) (out : List LiveExport)
+    → p < end → end ≤ length raw
+    → AtCursor raw start end p zero out
+    → ExactExportSection raw start end None
+trailing raw start end p out before bound inv =
+    let (b, hit) = Start.has_some raw p (omega only (before, bound)) in
+    grind (inv, Start.bytes_next raw p end b before hit)

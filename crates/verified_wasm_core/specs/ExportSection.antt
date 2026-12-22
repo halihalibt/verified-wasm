@@ -22,96 +22,75 @@ from native.List use length
 from std.Bool use cond
 from std.List use map
 
--- The bytes `raw[start..end]` in the frozen decoder's alphabet.
-abbrev pub section_bytes : List ℕ → ℕ → ℕ → List Byte
-section_bytes raw start end = map (λ b. b # 8) (take (end - start) (drop start raw))
-
--- UTF-8 well-formedness as a state machine: `need` continuation bytes are
--- still owed, and the next one must lie in `[lo, hi]`. After a starter byte
--- only the first continuation range is narrowed, which is what excludes
--- overlong forms (E0, F0), surrogates (ED) and values past U+10FFFF (F4).
-abbrev pub utf8_from : List Byte → ℕ → ℕ → ℕ → Bool
-utf8_from = elim [
-  | [] ↦ λ need lo hi. eqb need 0
-  | b ∷ (xs → rest) ↦ λ need lo hi.
-    let c = Bits.toNat b in
-    cond (eqb need 0)
-      (cond (leb c 127) (rest 0 128 191)
-      (cond (leb c 193) false
-      (cond (leb c 223) (rest 1 128 191)
-      (cond (leb c 239) (rest 2 (cond (eqb c 224) 160 128) (cond (eqb c 237) 159 191))
-      (cond (leb c 244) (rest 3 (cond (eqb c 240) 144 128) (cond (eqb c 244) 143 191))
-        false)))))
-      (cond (leb lo c) (cond (leb c hi) (rest (need - 1) 128 191) false) false)
-]
-
-abbrev pub utf8_ok : List Byte → Bool
-utf8_ok bs = utf8_from bs 0 128 191
-
--- Byte-for-byte name equality: no normalisation, so two spellings of one
--- text are different names, and two empty names are the same name.
-abbrev pub same_name : List ℕ → List ℕ → Bool
-same_name = elim [
-  | [] ↦ λ ys. elim ys [ [] ↦ true | b ∷ bs ↦ false ]
-  | a ∷ (tailA → rest) ↦ λ ys. elim ys [
-    | [] ↦ false
-    | b ∷ bs ↦ cond (eqb a b) (rest bs) false
-  ]
-]
-
--- A candidate name against every entry accepted so far, in order. The kind
--- and index of those entries play no part in the comparison.
-abbrev pub fresh_name : List LiveExport → List ℕ → Bool
-fresh_name = elim [
-  | [] ↦ λ name. true
-  | e ∷ (es → rest) ↦ λ name. cond (same_name name e.name) false (rest name)
-]
-
-abbrev pub kind_of_tag : ℕ → Option Kind
-kind_of_tag tag =
-  cond (eqb tag 0) (Some Kind.Func)
-  (cond (eqb tag 1) (Some Kind.Table)
-  (cond (eqb tag 2) (Some Kind.Mem)
-  (cond (eqb tag 3) (Some Kind.Global) None)))
-
--- One entry and the bytes after it. The name must fit, be UTF-8, and be
--- followed by a kind tag and an index; uniqueness is `rows_of`'s concern.
-abbrev pub entry_of : List Byte → Option (LiveExport × List Byte)
-entry_of bs = elim (decode_uleb32 bs) [
-  | none ↦ None
-  | some (size, tail) ↦
-    cond (leb size (length tail)) (cond (utf8_ok (take size tail))
-      (elim (drop size tail) [
-        | [] ↦ None
-        | tag ∷ after ↦ elim (decode_uleb32 after) [
-          | none ↦ None
-          | some (index, rest) ↦ elim (kind_of_tag (Bits.toNat tag)) [
-            | None ↦ None
-            | Some kind ↦ Some (record {
-                name = map (λ b. Bits.toNat b) (take size tail);
-                kind = kind;
-                index = index
-              }, rest)
-          ]
-        ]
-      ]) None) None
-]
-
--- The remaining `count` entries against the accepted prefix `seen`. The
--- count must be spent exactly when the bytes run out.
-abbrev pub rows_of : ℕ → List LiveExport → List Byte → Option (List LiveExport)
-rows_of = elim [
-  | zero ↦ λ seen bs. elim bs [ [] ↦ Some seen | b ∷ rest ↦ None ]
-  | suc (k → more) ↦ λ seen bs. elim (entry_of bs) [
-      | None ↦ None
-      | Some (entry, rest) ↦
-        cond (fresh_name seen entry.name) (more (seen ++ [ entry ]) rest) None
-    ]
-]
-
 abbrev pub ExactExportSection : List ℕ → ℕ → ℕ → Option (List LiveExport) → Type 0
 ExactExportSection raw start end result =
-    result ≡ elim (decode_uleb32 (section_bytes raw start end)) [
-      | none ↦ None
-      | some (count, body) ↦ rows_of count [] body
-    ]
+    result ≡ (
+      let input = map (λ b. b # 8) (take (end - start) (drop start raw)) in
+      -- UTF-8 state machine: `need` continuation bytes are still owed and
+      -- the next must lie in `[lo, hi]`; only the first continuation range
+      -- is narrowed, excluding overlong forms, surrogates and > U+10FFFF.
+      let utf : (List Byte → ℕ → ℕ → ℕ → Bool) = elim [
+        | [] ↦ λ need lo hi. eqb need 0
+        | b ∷ (xs → rest) ↦ λ need lo hi.
+          let c = Bits.toNat b in
+          cond (eqb need 0)
+            (cond (leb c 127) (rest 0 128 191)
+            (cond (leb c 193) false
+            (cond (leb c 223) (rest 1 128 191)
+            (cond (leb c 239) (rest 2 (cond (eqb c 224) 160 128) (cond (eqb c 237) 159 191))
+            (cond (leb c 244) (rest 3 (cond (eqb c 240) 144 128) (cond (eqb c 244) 143 191))
+              false)))))
+            (cond (leb lo c) (cond (leb c hi) (rest (need - 1) 128 191) false) false)
+      ] in
+      -- Byte-for-byte name equality, no normalisation.
+      let same : (List ℕ → List ℕ → Bool) = elim [
+        | [] ↦ λ ys. elim ys [ [] ↦ true | b ∷ bs ↦ false ]
+        | a ∷ (tailA → rest) ↦ λ ys. elim ys [
+          | [] ↦ false
+          | b ∷ bs ↦ cond (eqb a b) (rest bs) false
+        ]
+      ] in
+      -- A candidate against every accepted entry; kinds and indices of
+      -- those entries play no part.
+      let fresh : (List LiveExport → List ℕ → Bool) = elim [
+        | [] ↦ λ name. true
+        | e ∷ (es → rest) ↦ λ name. cond (same name e.name) false (rest name)
+      ] in
+      let kind_of : (ℕ → Option Kind) = λ tag.
+        cond (eqb tag 0) (Some Kind.Func)
+        (cond (eqb tag 1) (Some Kind.Table)
+        (cond (eqb tag 2) (Some Kind.Mem)
+        (cond (eqb tag 3) (Some Kind.Global) None))) in
+      let entry : (List Byte → Option (LiveExport × List Byte)) = λ bs.
+        elim (decode_uleb32 bs) [
+          | none ↦ None
+          | some (size, tail) ↦
+            cond (leb size (length tail)) (cond (utf (take size tail) 0 128 191)
+              (elim (drop size tail) [
+                | [] ↦ None
+                | tag ∷ after ↦ elim (decode_uleb32 after) [
+                  | none ↦ None
+                  | some (index, rest) ↦ elim (kind_of (Bits.toNat tag)) [
+                    | None ↦ None
+                    | Some kind ↦ Some (record {
+                        name = map (λ b. Bits.toNat b) (take size tail);
+                        kind = kind;
+                        index = index
+                      }, rest)
+                  ]
+                ]
+              ]) None) None
+        ] in
+      -- Remaining entries against the accepted prefix; the count must be
+      -- spent exactly when the bytes run out.
+      let rows : (ℕ → List LiveExport → List Byte → Option (List LiveExport)) = elim [
+        | zero ↦ λ seen bs. elim bs [ [] ↦ Some seen | b ∷ rest ↦ None ]
+        | suc (k → more) ↦ λ seen bs. elim (entry bs) [
+            | None ↦ None
+            | Some (e, rest) ↦ cond (fresh seen e.name) (more (seen ++ [ e ]) rest) None
+          ]
+      ] in
+      elim (decode_uleb32 input) [
+        | none ↦ None
+        | some (count, body) ↦ rows count [] body
+      ])
