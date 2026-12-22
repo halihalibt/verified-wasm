@@ -6,6 +6,7 @@ mod ExportRows {𝓁} ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Auto use with_elements, with_lists
 from Rattle.verified_wasm_core.crate.proofs.ExportSection use
     at_cursor_none, at_cursor_step, entry_at, entry_is, entry_none_index,
     entry_none_no_tag, entry_none_tag, entry_none_utf8, fresh_done, kind_none_of,
@@ -72,7 +73,7 @@ exportsection-decode_export_section-returns-then-eq it =
               (grind (it.deref.ensures.value, it.element-value.is)),
             same_name_refl (take (it.stop.result - pair.1) (drop pair.1 raw)),
             it.eq.ensures.value, it.if-eq.is, it.as_slice.ensures.value,
-            it.index.ensures.value) in
+            it.index.ensures.value, with_elements, with_lists) in
     let inv = rw (sym (Start.fewer it.loop-left.left (omega only it.loop-left-test.is)))
           at it.loop-left.invariant.at in
     elim it.match-bytes.branch [
@@ -132,7 +133,7 @@ exportsection-decode_export_section-loop-row-preserved it =
         same_name_false (take (it.stop.result - it.in-Some-uleb_prefix.field-0.1)
             (drop it.in-Some-uleb_prefix.field-0.1 it.args.bytes.now))
           it.element-value.value.name (grind (it.eq.ensures.value, it.if-eq.is,
-          it.as_slice.ensures.value, it.index.ensures.value)),
+          it.as_slice.ensures.value, it.index.ensures.value, with_elements, with_lists)),
         it.row.is);
       row_le = omega only (it.loop-row-test.is, it.len-2.ensures.value, it.row.is);
     }
