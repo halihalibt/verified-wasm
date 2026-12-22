@@ -10,6 +10,10 @@ use crate::types::{
     MemLimits, ValType,
 };
 
+use crate::valtype::decode_enabled_valtype;
+
+ghost { from Rattle.verified_wasm_core.specs.StartSection use UlebFills, ValidStartFunc };
+
 #[derive(Drop)]
 pub struct RawCodeBody<'a> {
     pub locals: Vec<ValType>,
@@ -25,29 +29,7 @@ pub struct RawModule<'a> {
     pub exports: Vec<ExportDef>,
     pub codes: Vec<RawCodeBody<'a>>,
     pub datas: Vec<DataSegmentDef>,
-}
-
-pub fn decode_valtype(b: u8, cfg: EngineConfig) -> Result<ValType, DecodeErr> {
-    match b {
-        0x7F => Ok(ValType::I32),
-        0x7E => Ok(ValType::I64),
-        0x7D => {
-            if cfg.wasm_floats_enabled {
-                Ok(ValType::F32)
-            } else {
-                Err(DecodeErr::FloatsDisabled)
-            }
-        }
-        0x7C => {
-            if cfg.wasm_floats_enabled {
-                Ok(ValType::F64)
-            } else {
-                Err(DecodeErr::FloatsDisabled)
-            }
-        }
-        0x7B => Err(DecodeErr::UnverifiedStubSocket(401)),
-        _ => Err(DecodeErr::InvalidTypeByte),
-    }
+    pub start: Option<u32>,
 }
 
 pub fn verify_magic_and_version(bytes: &[u8]) -> Result<usize, DecodeErr> {
@@ -130,6 +112,41 @@ fn decode_const_init_expr(
     Ok((bits, p3))
 }
 
+/// The ULEB128 number of at most `fuel` bytes and `rem` bits that fills `bytes[start..end]` exactly.
+fn uleb_filling(bytes: &[u8], start: usize, end: usize, fuel: u32, rem: u32) -> Option<u32>
+    requires { (start ≤ end) × (end ≤ length bytes.now) × (rem ≤ 32) }
+    ensures exact { UlebFills fuel rem bytes.now start end result }
+    ensures bounded { (idx : ℕ) → result ≡ Some idx → idx < 2 ^ rem }
+{
+    if fuel == 0 || start == end {
+        return None;
+    }
+    let b = bytes[start];
+    let payload = (b % 128) as u32;
+    if b < 128 {
+        if start + 1 != end || (payload as u64) >> rem != 0 {
+            return None;
+        }
+        return Some(payload);
+    }
+    if rem <= 7 {
+        return None;
+    }
+    match uleb_filling(bytes, start + 1, end, fuel - 1, rem - 7) {
+        Some(high) => Some(payload + 128 * high),
+        None => None,
+    }
+}
+
+/// Brick `s1-start-section`: the body of Section 8 is one ULEB128 `u32` function index and nothing else.
+/// `decode_and_validate_module` then checks that the function exists and has type `[] -> []`.
+pub fn decode_start_section(bytes: &[u8], start: usize, end: usize) -> Option<u32>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ValidStartFunc bytes.now start end result }
+{
+    uleb_filling(bytes, start, end, 5, 32)
+}
+
 pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawModule<'a>, DecodeErr> {
     if cfg.max_memory_pages > 65536 {
         return Err(DecodeErr::MemoryLimitInvalid);
@@ -144,6 +161,7 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
     let mut exports: Vec<ExportDef> = Vec::new();
     let mut codes = Vec::new();
     let mut datas = Vec::new();
+    let mut start: Option<u32> = None;
 
     while pos < bytes.len() {
         let (sec_id, p1) = read_u8(bytes, pos)?;
@@ -193,7 +211,7 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
                     let mut pi: u32 = 0;
                     while pi < p_cnt {
                         let (tb, nx) = read_u8(sec_bytes, cur)?;
-                        params.push(decode_valtype(tb, cfg)?);
+                        params.push(decode_enabled_valtype(tb, cfg)?);
                         cur = nx;
                         pi += 1;
                     }
@@ -205,7 +223,7 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
                     let mut ri: u32 = 0;
                     while ri < r_cnt {
                         let (tb, nx) = read_u8(sec_bytes, cur2)?;
-                        results.push(decode_valtype(tb, cfg)?);
+                        results.push(decode_enabled_valtype(tb, cfg)?);
                         cur2 = nx;
                         ri += 1;
                     }
@@ -245,7 +263,7 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
                 let mut i: u32 = 0;
                 while i < count {
                     let (tb, p_tb) = read_u8(sec_bytes, sp)?;
-                    let val_type = decode_valtype(tb, cfg)?;
+                    let val_type = decode_enabled_valtype(tb, cfg)?;
                     let (mut_b, p_mut) = read_u8(sec_bytes, p_tb)?;
                     if mut_b > 1 {
                         return Err(DecodeErr::InvalidTypeByte);
@@ -298,7 +316,13 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
                     i += 1;
                 }
             }
-            8 => return Err(DecodeErr::UnverifiedStubSocket(108)),
+            8 => {
+                let Some(func_idx) = decode_start_section(sec_bytes, 0, sec_bytes.len()) else {
+                    return Err(DecodeErr::SectionOrderOrBounds);
+                };
+                start = Some(func_idx);
+                sp = sec_bytes.len();
+            }
             9 => return Err(DecodeErr::UnverifiedStubSocket(109)),
             10 => {
                 let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
@@ -314,7 +338,7 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
                     while di < decl_cnt {
                         let (rep, p_rep) = decode_u32_leb128(body_bytes, bp)?;
                         let (tb, p_lt) = read_u8(body_bytes, p_rep)?;
-                        let vt = decode_valtype(tb, cfg)?;
+                        let vt = decode_enabled_valtype(tb, cfg)?;
                         let Some(new_total) = total_l.checked_add(rep) else {
                             return Err(DecodeErr::TooManyLocals);
                         };
@@ -383,5 +407,6 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
         exports,
         codes,
         datas,
+        start,
     })
 }

@@ -1,0 +1,25 @@
+-- Contract of brick `s1-start-section`: Section 8 (Start) of the binary format (W3C Core 2.0 §5.5.11).
+-- The section body is one function index and nothing else: a ULEB128 `u32` of at most 5 bytes.
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List, Option, Some, [], drop, take, ◌-◌, ◌≡◌
+from VerifiedWasmSpec.Validation use decode_uleb32, decode_uleb_bounded
+from X86.Init use some, ◌#◌
+from std.List use map
+
+-- `result` is exactly what the frozen bounded decoder gives on `raw[start..end]` when it consumes all of it.
+abbrev pub UlebFills : (fuel rem : ℕ) (raw : List ℕ) (start end : ℕ) (result : Option ℕ) → Type 0
+UlebFills fuel rem raw start end result =
+    ((idx : ℕ) → result ≡ Some idx
+      → decode_uleb_bounded fuel rem (map (λ b. b # 8) (take (end - start) (drop start raw))) ≡ some (idx, []))
+    × ((idx : ℕ)
+      → decode_uleb_bounded fuel rem (map (λ b. b # 8) (take (end - start) (drop start raw))) ≡ some (idx, [])
+      → result ≡ Some idx)
+
+-- The manifest names this predicate. `result` alone says nothing, so it also takes the section's bytes.
+abbrev pub ValidStartFunc : (raw : List ℕ) (start end : ℕ) (result : Option ℕ) → Type 0
+ValidStartFunc raw start end result =
+    ((idx : ℕ) → result ≡ Some idx
+      → decode_uleb32 (map (λ b. b # 8) (take (end - start) (drop start raw))) ≡ some (idx, []))
+    × ((idx : ℕ)
+      → decode_uleb32 (map (λ b. b # 8) (take (end - start) (drop start raw))) ≡ some (idx, [])
+      → result ≡ Some idx)

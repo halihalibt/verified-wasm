@@ -3,7 +3,8 @@
 //! Implements W3C WebAssembly Core 2.0 Appendix A.3 validation with stack polymorphism
 //! after `unreachable`, `br`, and `return`, while resolving structured branches into `Vec<WasmOp>`.
 
-use crate::decoder::{RawModule, decode_raw_module, decode_valtype};
+use crate::decoder::{RawModule, decode_raw_module};
+use crate::valtype::{decode_valtype, require_supported_type};
 use crate::leb128::{
     decode_s32_leb128, decode_s64_leb128, decode_u32_leb128, read_u32_le, read_u64_le, read_u8,
 };
@@ -11,6 +12,9 @@ use crate::types::{
     DecodeErr, EngineConfig, ExportKind, FuncTypeDef, GlobalDef, IntBinKind, IntRelKind,
     IntUnKind, MemLoadKind, MemStoreKind, ValType, VerifiedFunc, VerifiedModule, WasmOp,
 };
+
+ghost { from native.List use get_elem? };
+ghost { from Rattle.verified_wasm_core.types use types-FuncTypeDef as FuncTypeDef };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CtrlKind {
@@ -114,8 +118,8 @@ fn decode_block_result(
     if b == 0x40 {
         return Ok((None, p1));
     }
-    if b == 0x7F || b == 0x7E || b == 0x7D || b == 0x7C || b == 0x7B {
-        let vt = decode_valtype(b, cfg)?;
+    if let Some(ty) = decode_valtype(b) {
+        let vt = require_supported_type(ty, cfg)?;
         return Ok((Some(vt), p1));
     }
     let (sidx, p2) = decode_s32_leb128(bytes, pos)?;
@@ -873,6 +877,31 @@ fn validate_one_func(
     })
 }
 
+/// W3C Core 2.0 §3.4.7: the start function `func_idx` exists and has type `[] -> []`.
+pub fn start_func_is_void(func_types: &[u32], defs: &[FuncTypeDef], func_idx: u32) -> bool
+    ensures exists {
+        result ≡ true → (ti : ℕ) × (def : FuncTypeDef)
+          × (get_elem? func_types.now func_idx ≡ Some ti) × (get_elem? defs.now ti ≡ Some def)
+          × (def.params ≡ []) × (def.results ≡ [])
+    }
+    ensures accepted {
+        (ti : ℕ) (def : FuncTypeDef)
+          → get_elem? func_types.now func_idx ≡ Some ti → get_elem? defs.now ti ≡ Some def
+          → def.params ≡ [] → def.results ≡ [] → result ≡ true
+    }
+{
+    let fi = func_idx as usize;
+    if fi >= func_types.len() {
+        return false;
+    }
+    let ti = func_types[fi] as usize;
+    if ti >= defs.len() {
+        return false;
+    }
+    let def = &defs[ti];
+    def.params.len() == 0 && def.results.len() == 0
+}
+
 pub fn decode_and_validate_module(
     bytes: &[u8],
     cfg: EngineConfig,
@@ -910,6 +939,12 @@ pub fn decode_and_validate_module(
         return Err(DecodeErr::UnknownIndex);
     }
 
+    if let Some(func_idx) = raw.start {
+        if !start_func_is_void(&raw.func_type_indices, &raw.types, func_idx) {
+            return Err(DecodeErr::TypeMismatch);
+        }
+    }
+
     let has_mem = raw.memory.is_some();
     let mut funcs = Vec::new();
     let mut fi: usize = 0;
@@ -937,5 +972,6 @@ pub fn decode_and_validate_module(
         globals: raw.globals,
         exports: raw.exports,
         datas: raw.datas,
+        start: raw.start,
     })
 }

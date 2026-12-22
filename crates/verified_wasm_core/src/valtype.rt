@@ -1,0 +1,58 @@
+//! Pure byte decoding for s1-valtype-decoder, followed by the engine policy.
+use crate::types::ValType as WasmValType;
+use crate::types::{DecodeErr, EngineConfig};
+
+ghost { from Rattle.verified_wasm_core.specs.ValTypeByte use MatchesSpecValType, AllowedValType };
+
+#[total]
+pub fn decode_valtype(b: u8) -> Option<WasmValType>
+    ensures { MatchesSpecValType b result }
+{
+    if b == 0x7F {
+        return Some(WasmValType::I32);
+    }
+    if b == 0x7E {
+        return Some(WasmValType::I64);
+    }
+    if b == 0x7D {
+        return Some(WasmValType::F32);
+    }
+    if b == 0x7C {
+        return Some(WasmValType::F64);
+    }
+    if b == 0x7B {
+        return Some(WasmValType::V128);
+    }
+    None
+}
+
+#[total]
+fn valtype_allowed(ty: WasmValType, enabled: bool) -> bool
+    ensures { AllowedValType ty enabled result }
+{
+    match ty {
+        WasmValType::F32 => enabled,
+        WasmValType::F64 => enabled,
+        WasmValType::I32 => true,
+        WasmValType::I64 => true,
+        WasmValType::V128 => true,
+    }
+}
+
+// The float policy permits V128. The core still delegates its execution.
+pub fn require_supported_type(ty: WasmValType, cfg: EngineConfig) -> Result<WasmValType, DecodeErr> {
+    if !valtype_allowed(ty, cfg.wasm_floats_enabled) {
+        return Err(DecodeErr::FloatsDisabled);
+    }
+    match ty {
+        WasmValType::V128 => Err(DecodeErr::UnverifiedStubSocket(401)),
+        _ => Ok(ty),
+    }
+}
+
+pub fn decode_enabled_valtype(b: u8, cfg: EngineConfig) -> Result<WasmValType, DecodeErr> {
+    match decode_valtype(b) {
+        Some(ty) => require_supported_type(ty, cfg),
+        None => Err(DecodeErr::InvalidTypeByte),
+    }
+}

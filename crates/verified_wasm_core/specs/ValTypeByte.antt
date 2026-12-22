@@ -1,0 +1,39 @@
+-- The five binary tags are a local definition. ValType and type_allowed are frozen.
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-ValType as Actual
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.Validation use type_allowed
+from native.Bool use eqb
+from std.Bool use Bool, cond
+from std.Path use ◌≡◌
+
+-- Preserve the option tag and each concrete constructor. No configuration occurs here.
+abbrev pub MatchesSpecValType : ℕ → Option Actual → Type 0
+MatchesSpecValType b out =
+    (let decoded : Option ValType = elim out [
+       | None ↦ None
+       | Some t ↦ Some (elim t [
+           | Actual.I32 ↦ ValType.i32
+           | Actual.I64 ↦ ValType.i64
+           | Actual.F32 ↦ ValType.f32
+           | Actual.F64 ↦ ValType.f64
+           | Actual.V128 ↦ ValType.v128
+         ])
+     ] in decoded) ≡
+    cond (eqb b 127) (Some ValType.i32)
+      (cond (eqb b 126) (Some ValType.i64)
+        (cond (eqb b 125) (Some ValType.f32)
+          (cond (eqb b 124) (Some ValType.f64)
+            (cond (eqb b 123) (Some ValType.v128) None))))
+
+-- V128 is admitted by the float gate even when execution later needs the SIMD fallback.
+abbrev pub AllowedValType : Actual → Bool → Bool → Type 0
+AllowedValType ty enabled out =
+    type_allowed enabled (elim ty [
+      | Actual.I32 ↦ ValType.i32
+      | Actual.I64 ↦ ValType.i64
+      | Actual.F32 ↦ ValType.f32
+      | Actual.F64 ↦ ValType.f64
+      | Actual.V128 ↦ ValType.v128
+    ]) ≡ out
