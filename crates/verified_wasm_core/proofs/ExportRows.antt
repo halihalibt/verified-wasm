@@ -1,6 +1,6 @@
 -- Goal answers for brick `s1-export-section`: each way out of the loop is
 -- one unfolding of `entry_of` / `rows_of` at the cursor, using the lemmas
--- of `proofs.ExportSection` and the invariants of `proofs.Invariants`.
+-- of `proofs.ExportSection` and the invariants of `crate.invariants`.
 from RattleGenerated.Prelude use ThisTarget
 mod ExportRows {𝓁} ⦃this_target : ThisTarget⦄ where
 
@@ -13,7 +13,7 @@ from Rattle.verified_wasm_core.crate.proofs.ExportSection use
     rows_step, section_length, take_section, drop_section, drop_cons,
     same_name_false, same_name_refl, utf8_bad_cont, utf8_bad_large,
     utf8_bad_starter, utf8_done, utf8_owed
-from Rattle.verified_wasm_core.crate.proofs.Invariants use
+from Rattle.verified_wasm_core.crate.invariants use
     AtCursor, entry_of, fresh_name, kind_of_tag, rows_of, same_name, section_bytes,
     utf8_from, utf8_ok
 use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix

@@ -54,7 +54,6 @@ pub mod Framing
 pub mod FramingGoals
 pub mod ExtendCwdProofs
 pub mod CanonNan
-pub mod Invariants
 pub mod ExportSection
 pub mod ExportGoals
 pub mod ExportRows

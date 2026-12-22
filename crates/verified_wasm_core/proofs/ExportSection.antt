@@ -1,13 +1,14 @@
 -- Proofs of brick `s1-export-section`: the loop invariant joins the
 -- accepted prefix to the exact parse of the remaining count at the cursor,
 -- so each way out of the loop is one unfolding of `entry_of` / `rows_of`
--- at that cursor. A late failure discards the prefix.
+-- at that cursor. The model is `proofs.Invariants`, imported below as
+-- `crate.invariants` (the name Rattle gives that file). A late failure discards the prefix.
 from RattleGenerated.Prelude use ThisTarget
 mod ExportSection {𝓁} ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
-from Rattle.verified_wasm_core.crate.proofs.Invariants use
+from Rattle.verified_wasm_core.crate.invariants use
     AtCursor, entry_of, fresh_name, kind_of_tag, rows_of, same_name, section_bytes,
     utf8_from, utf8_ok
 use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
