@@ -232,7 +232,7 @@ fn export_section_error(bytes: &[u8]) -> DecodeErr {
         let mut i = 0usize;
         while i < seen.len() {
             let (a, b) = seen[i];
-            if &bytes[a..b] == name {
+            if a <= b && b <= bytes.len() && &bytes[a..b] == name {
                 return DecodeErr::DuplicateExport;
             }
             i += 1;

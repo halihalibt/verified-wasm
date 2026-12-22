@@ -1,0 +1,52 @@
+-- Loop invariants for brick `s1-export-section`. The main loop joins the
+-- accepted prefix to the exact parse of the remaining count at the cursor;
+-- the two helper loops carry the spec state machine / fresh scan at their
+-- current position.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.given use
+    exportsection-decode_export_section-given, exportsection-name_is_fresh-given,
+    exportsection-name_is_utf8-given
+from Rattle.verified_wasm_core.specs.ExportSection use
+    ExactExportSection, fresh_name, rows_of, section_bytes, utf8_from, utf8_ok
+from Rattle.verified_wasm_core.types use types-ExportDef as LiveExport
+from RattleGenerated.Prelude use List, drop, take, ◌≡◌
+from native.List use length
+
+-- The whole section equals the parse of the remaining count against the
+-- accepted prefix, at the current cursor.
+abbrev pub AtCursor : List ℕ → ℕ → ℕ → ℕ → ℕ → List LiveExport → Type 0
+AtCursor raw start end cursor left out =
+    ExactExportSection raw start end (rows_of left out (section_bytes raw cursor end))
+
+abbrev pub exportsection-decode_export_section {𝓁} :
+    exportsection-decode_export_section-given {𝓁, _}
+exportsection-decode_export_section = record {
+  loop-left = λ now. record {
+    at : AtCursor now.args.bytes.now now.args.start now.args.end now.p now.left now.out;
+    cursor_le : now.p ≤ now.args.end;
+  };
+}
+
+abbrev pub exportsection-name_is_utf8 {𝓁} : exportsection-name_is_utf8-given {𝓁, _}
+exportsection-name_is_utf8 = record {
+  loop-i = λ now. record {
+    at : utf8_ok (section_bytes now.args.bytes.now now.args.begin now.args.stop)
+      ≡ utf8_from (section_bytes now.args.bytes.now now.i now.args.stop) now.need now.lo now.hi;
+    i_le : now.i ≤ now.args.stop;
+    need_le : now.need ≤ 3;
+  };
+}
+
+abbrev pub exportsection-name_is_fresh {𝓁} : exportsection-name_is_fresh-given {𝓁, _}
+exportsection-name_is_fresh = record {
+  loop-row = λ now. record {
+    at : fresh_name now.args.out.now
+        (take (now.args.stop - now.args.begin) (drop now.args.begin now.args.bytes.now))
+      ≡ fresh_name (drop now.row now.args.out.now)
+        (take (now.args.stop - now.args.begin) (drop now.args.begin now.args.bytes.now));
+    row_le : now.row ≤ length now.args.out.now;
+  };
+}

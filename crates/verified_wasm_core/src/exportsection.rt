@@ -2,9 +2,74 @@
 use crate::prefix::uleb_prefix;
 use crate::types::{ExportDef, ExportKind};
 
-ghost { from Rattle.verified_wasm_core.specs.ExportSection use ExactExportSection };
+ghost { from Rattle.verified_wasm_core.specs.ExportSection use ExactExportSection, fresh_name, section_bytes, utf8_ok };
 
 pub type WasmExport = ExportDef;
+
+/// UTF-8 well-formedness of `bytes[begin..stop]`, as the state machine of
+/// `utf8_from`: `need` continuation bytes are owed and the next must lie in
+/// `[lo, hi]`, narrowed after E0, ED, F0 and F4.
+fn name_is_utf8(bytes: &[u8], begin: usize, stop: usize) -> bool
+    requires { (begin ≤ stop) × (stop ≤ length bytes.now) }
+    ensures { result ≡ utf8_ok (section_bytes bytes.now begin stop) }
+{
+    let mut i = begin;
+    let mut need = 0usize;
+    let mut lo = 128usize;
+    let mut hi = 191usize;
+    while i < stop {
+        let c = bytes[i] as usize;
+        i += 1;
+        if need == 0 {
+            if c <= 127 {
+                need = 0;
+                lo = 128;
+                hi = 191;
+            } else if c <= 193 {
+                return false;
+            } else if c <= 223 {
+                need = 1;
+                lo = 128;
+                hi = 191;
+            } else if c <= 239 {
+                need = 2;
+                lo = if c == 224 { 160 } else { 128 };
+                hi = if c == 237 { 159 } else { 191 };
+            } else if c <= 244 {
+                need = 3;
+                lo = if c == 240 { 144 } else { 128 };
+                hi = if c == 244 { 143 } else { 191 };
+            } else {
+                return false;
+            }
+        } else {
+            if c < lo || c > hi {
+                return false;
+            }
+            need -= 1;
+            lo = 128;
+            hi = 191;
+        }
+    }
+    need == 0
+}
+
+/// The candidate name `bytes[begin..stop]` against every accepted entry, in
+/// order. Kinds and indices play no part: any earlier row with the same
+/// name bytes makes the candidate a duplicate.
+fn name_is_fresh(out: &Vec<ExportDef>, bytes: &[u8], begin: usize, stop: usize) -> bool
+    requires { (begin ≤ stop) × (stop ≤ length bytes.now) }
+    ensures { result ≡ fresh_name out.now (take (stop - begin) (drop begin bytes.now)) }
+{
+    let mut row = 0usize;
+    while row < out.len() {
+        if out[row].name.as_slice() == &bytes[begin..stop] {
+            return false;
+        }
+        row += 1;
+    }
+    true
+}
 
 /// Accept one complete bounded export vector. No allocation is sized by an
 /// unchecked count. The module validator retains the per-kind index bounds.
@@ -29,60 +94,8 @@ pub fn decode_export_section(bytes: &[u8], start: usize, end: usize) -> Option<V
             return None;
         }
         let stop = begin + len;
-        // Decode scalar values within this name only. The reference uses
-        // restricted continuation ranges instead of this scalar accumulator.
-        let mut i = begin;
-        while i < stop {
-            let lead = bytes[i];
-            i += 1;
-            if lead >= 128 {
-                if lead < 194 || lead > 244 {
-                    return None;
-                }
-                let seed = if lead <= 223 {
-                    (1usize, (lead & 31) as u32, 128u32)
-                } else if lead <= 239 {
-                    (2usize, (lead & 15) as u32, 2048u32)
-                } else {
-                    (3usize, (lead & 7) as u32, 65536u32)
-                };
-                let mut need = seed.0;
-                let mut scalar = seed.1;
-                let min = seed.2;
-                if need > stop - i {
-                    return None;
-                }
-                while need != 0 {
-                    let b = bytes[i];
-                    if b < 128 || b > 191 {
-                        return None;
-                    }
-                    scalar = scalar * 64 + ((b - 128) as u32);
-                    i += 1;
-                    need -= 1;
-                }
-                if scalar < min || scalar > 0x10FFFF {
-                    return None;
-                }
-                if scalar >= 0xD800 && scalar <= 0xDFFF {
-                    return None;
-                }
-            }
-        }
-        // Each earlier row has a complete, owned name. A mismatch in
-        // length or one differing byte is sufficient to continue the scan.
-        let mut row = 0usize;
-        while row < out.len() {
-            if out[row].name.len() == len {
-                let mut j = 0usize;
-                while j < len && out[row].name[j] == bytes[begin + j] {
-                    j += 1;
-                }
-                if j == len {
-                    return None;
-                }
-            }
-            row += 1;
+        if !name_is_utf8(bytes, begin, stop) {
+            return None;
         }
         if stop == end {
             return None;
@@ -98,6 +111,9 @@ pub fn decode_export_section(bytes: &[u8], start: usize, end: usize) -> Option<V
             Some(pair) => pair,
             None => return None,
         };
+        if !name_is_fresh(&out, bytes, begin, stop) {
+            return None;
+        }
         let mut name = Vec::new();
         name.extend_from_slice(&bytes[begin..stop]);
         out.push(ExportDef { name, kind, index });
