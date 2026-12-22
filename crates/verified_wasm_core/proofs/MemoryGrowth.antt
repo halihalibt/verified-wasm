@@ -25,6 +25,7 @@ unfolding zero_bytes BitVec.ofNat BitVec.toNat
 pad_step n = refl
 
 pub pad_rep : (n : ℕ) → pad n ≡ replicate n 0
+unfolding replicate zero_bytes
 pad_rep zero = refl
 pad_rep (suc n) = rw (pad_step n) (ap (λ ys. 0 ∷ ys) (pad_rep n))
 
@@ -40,11 +41,13 @@ commit xs ys d c fits wrote =
 
 pub memgrow-exec_memory_grow-returns : needs.memgrow-exec_memory_grow-returns-goal
 memgrow-exec_memory_grow-returns known =
+    let pages_eq : known.memory_pages-pages.result
+            ≡ length known.args.mem.old / 65536 =
+        grind (pages_eq) in
     let fits : length known.args.mem.old / 65536 + known.args.delta_pages
             ≤ known.args.max_pages =
         omega only (known.if-pages-cap.is, known.if-delta-cap.is, known.cap.is,
-            known.delta.is, known.memory_pages-pages.ensures.value,
-            known.deref.ensures.value) in
+            known.delta.is, pages_eq) in
     elim known.if-delta-ne0.branch [
       | inl way ↦
         let wrote : known.args.mem.new
@@ -54,7 +57,7 @@ memgrow-exec_memory_grow-returns known =
                 take_all known.args.mem.old, equal_copies) in
         grind (commit known.args.mem.old known.args.mem.new known.args.delta_pages
             known.args.max_pages fits wrote,
-          known.memory_pages-pages.ensures.value, known.deref.ensures.value)
+          pages_eq)
       | inr way ↦
         let wrote : known.args.mem.new
                 ≡ known.args.mem.old ++ pad (known.args.delta_pages * 65536) =
@@ -62,5 +65,5 @@ memgrow-exec_memory_grow-returns known =
                 append-nil known.args.mem.old) in
         grind (commit known.args.mem.old known.args.mem.new known.args.delta_pages
             known.args.max_pages fits wrote,
-          known.memory_pages-pages.ensures.value, known.deref.ensures.value)
+          pages_eq)
     ]
