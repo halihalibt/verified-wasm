@@ -23,7 +23,7 @@ from std.Bool use cond
 abbrev pub LinkedDirectCallsExecuteCalleeEntryOnX86Model :
     List ℕ → List ℕ → List Patch → List ℕ → Bool → Type 0
 LinkedDirectCallsExecuteCalleeEntryOnX86Model old offsets sites new ok =
-    ((ok, as_bytes new) ≡ (
+    (◌≡◌ {A = Bool × List Byte} (ok, as_bytes new) (
       let apart : (List Patch → ℕ → Bool) = elim [
         | [] ↦ λ p. true
         | q ∷ (qs → more) ↦ λ p.
