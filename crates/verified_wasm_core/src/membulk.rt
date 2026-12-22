@@ -1,0 +1,57 @@
+use crate::types::TrapCode;
+
+ghost { from Rattle.verified_wasm_core.specs.MemoryBulk use MatchesSpecMemoryCopy, MatchesSpecMemoryFill };
+
+pub fn exec_memory_copy(mem: &mut [u8], dst: u32, src: u32, len: u32) -> Result<(), TrapCode>
+    ensures { MatchesSpecMemoryCopy mem.old dst src len mem.new result }
+{
+    let end_dst = (dst as u64) + (len as u64);
+    let end_src = (src as u64) + (len as u64);
+    if end_dst > mem.len() as u64 || end_src > mem.len() as u64 {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    if len == 0 {
+        return Ok(());
+    }
+    if dst > src && (dst as u64) < end_src {
+        let mut i = len as usize;
+        while i != 0
+            invariant { i ≤ len as usize }
+            invariant { end_dst ≤ mem.len() as u64 }
+            invariant { end_src ≤ mem.len() as u64 }
+        {
+            i -= 1;
+            mem[dst as usize + i] = mem[src as usize + i];
+        }
+    } else {
+        let mut i = 0usize;
+        while i < len as usize
+            invariant { i ≤ len as usize }
+            invariant { end_dst ≤ mem.len() as u64 }
+            invariant { end_src ≤ mem.len() as u64 }
+        {
+            mem[dst as usize + i] = mem[src as usize + i];
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+pub fn exec_memory_fill(mem: &mut [u8], dst: u32, val: u32, len: u32) -> Result<(), TrapCode>
+    ensures { MatchesSpecMemoryFill mem.old dst val len mem.new result }
+{
+    let end_dst = (dst as u64) + (len as u64);
+    if end_dst > mem.len() as u64 {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let byte = (val & 255) as u8;
+    let mut i = 0usize;
+    while i < len as usize
+        invariant { i ≤ len as usize }
+        invariant { end_dst ≤ mem.len() as u64 }
+    {
+        mem[dst as usize + i] = byte;
+        i += 1;
+    }
+    Ok(())
+}

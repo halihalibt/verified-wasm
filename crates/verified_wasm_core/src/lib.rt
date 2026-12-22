@@ -28,9 +28,10 @@ pub use interp::{
 };
 pub use jit::{CompiledJitImage, compile_module_x86_64};
 pub use types::{
-    DecodeErr, EngineConfig, ExecReceipt, ExportDef, ExportKind, FuncTypeDef, GlobalDef,
-    MemLimits, TrapCode, ValType, VerifiedFunc, VerifiedModule, WasmOp,
+    DecodeErr, EngineConfig, ExecReceipt, ExportDef, ExportKind, FuncTypeDef,
+    GlobalDef, MemLimits, TrapCode, ValType, VerifiedFunc, VerifiedModule, WasmOp,
 };
 pub use validator::decode_and_validate_module;
 pub mod rem32;
 pub mod memgrow;
+pub mod membulk;

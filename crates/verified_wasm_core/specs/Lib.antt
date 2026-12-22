@@ -18,3 +18,4 @@ pub mod MemorySection
 pub mod Typecheck
 pub mod DivRemLowering
 pub mod MemoryGrowth
+pub mod MemoryBulk

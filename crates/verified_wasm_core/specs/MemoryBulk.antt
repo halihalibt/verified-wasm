@@ -1,0 +1,25 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌%◌, ◌≤◌
+from RattleGenerated.Prelude use List, ◌++◌, ◌≡◌
+from X86.Init use []
+from X86.Std.Nat use Nat
+from native.List use length, take, drop, replicate
+from std.Bool use cond
+from std.List use append-nil
+
+abbrev pub MatchesSpecMemoryCopy : List ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
+MatchesSpecMemoryCopy before dst src count after result =
+    ◌≡◌ {A = List ℕ × Result<(), TrapCode>}
+        (after, result)
+        (cond (Nat.ble (dst + count) (length before))
+            (cond (Nat.ble (src + count) (length before))
+                (take dst before ++ take count (drop src before) ++ drop (dst + count) before, Ok ())
+                (before, Err TrapCode::OutOfBoundsMemory))
+            (before, Err TrapCode::OutOfBoundsMemory))
+
+abbrev pub MatchesSpecMemoryFill : List ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
+MatchesSpecMemoryFill before dst value count after result =
+    ◌≡◌ {A = List ℕ × Result<(), TrapCode>}
+        (after, result)
+        (cond (Nat.ble (dst + count) (length before))
+            (take dst before ++ replicate count (value % 256) ++ drop (dst + count) before, Ok ())
+            (before, Err TrapCode::OutOfBoundsMemory))

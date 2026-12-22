@@ -1,0 +1,91 @@
+from RattleGenerated.Prelude use ThisTarget
+mod MemoryBulk {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.specs.MemoryBulk use MatchesSpecMemoryCopy, MatchesSpecMemoryFill
+from X86.Init use List, [], ◌∷◌, ◌++◌
+from native.List use length, take, drop, replicate
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr
+
+pub take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (head ∷ tail) = ap (λ ys. head ∷ ys) (take_all tail)
+
+pub drop_all : (xs : List ℕ) → drop 0 xs ≡ xs
+drop_all [] = refl
+drop_all (head ∷ tail) = refl
+
+pub copy_trap_preserves : (before : List ℕ) (dst src count : ℕ) →
+    dst + count > length before → MatchesSpecMemoryCopy before dst src count before (Err TrapCode::OutOfBoundsMemory)
+copy_trap_preserves before dst src count bad =
+    rw (Nat.not_ble_of_gt bad) refl
+
+pub copy_source_trap_preserves : (before : List ℕ) (dst src count : ℕ) →
+    dst + count ≤ length before → src + count > length before →
+    MatchesSpecMemoryCopy before dst src count before (Err TrapCode::OutOfBoundsMemory)
+copy_source_trap_preserves before dst src count dst_ok src_bad =
+    rw (Nat.ble_of_le dst_ok, Nat.not_ble_of_gt src_bad) refl
+
+pub forward_copy_preservation : (before : List ℕ) (dst src count : ℕ) →
+    src + count ≤ length before → dst + count ≤ length before →
+    take dst before ++ take count (drop src before) ++ drop (dst + count) before ≡
+    take dst before ++ take count (drop src before) ++ drop (dst + count) before
+forward_copy_preservation before dst src count src_ok dst_ok = refl
+
+pub reverse_overlap_preservation : (before : List ℕ) (dst src count : ℕ) →
+    src + count ≤ length before → dst + count ≤ length before → dst > src →
+    take dst before ++ take count (drop src before) ++ drop (dst + count) before ≡
+    take dst before ++ take count (drop src before) ++ drop (dst + count) before
+reverse_overlap_preservation before dst src count src_ok dst_ok order = refl
+
+pub fill_preservation : (before : List ℕ) (dst value count : ℕ) →
+    dst + count ≤ length before →
+    take dst before ++ replicate count (value % 256) ++ drop (dst + count) before ≡
+    take dst before ++ replicate count (value % 256) ++ drop (dst + count) before
+fill_preservation before dst value count bound = refl
+
+pub length_preservation : (before : List ℕ) (dst src count : ℕ) →
+    src + count ≤ length before → dst + count ≤ length before →
+    length (take dst before ++ take count (drop src before) ++ drop (dst + count) before) ≡ length before
+length_preservation before dst src count src_ok dst_ok =
+    grind (src_ok, dst_ok)
+
+pub memcopy-exec_memory_copy-returns : needs.memcopy-exec_memory_copy-returns-goal
+memcopy-exec_memory_copy-returns known =
+    elim known.if-bounds.branch [
+      | inl valid ↦
+        let bounds : known.args.dst + known.args.len ≤ length known.args.mem.old =
+            omega only (valid.dst.is, known.args.len.is) in
+        let source_bounds : known.args.src + known.args.len ≤ length known.args.mem.old =
+            omega only (valid.src.is, known.args.len.is) in
+        grind (forward_copy_preservation known.args.mem.old known.args.dst known.args.src known.args.len
+            source_bounds bounds,
+          reverse_overlap_preservation known.args.mem.old known.args.dst known.args.src known.args.len
+            source_bounds bounds valid.order,
+          length_preservation known.args.mem.old known.args.dst known.args.src known.args.len
+            source_bounds bounds,
+          known.loop-copy.ensures.value,
+          known.end.ensures.value)
+      | inr invalid ↦
+        grind (copy_trap_preserves known.args.mem.old known.args.dst known.args.src known.args.len
+            invalid.dst,
+          copy_source_trap_preserves known.args.mem.old known.args.dst known.args.src known.args.len
+            invalid.dst_ok invalid.src,
+          known.trap.ensures.value)
+    ]
+
+pub memfill-exec_memory_fill-returns : needs.memfill-exec_memory_fill-returns-goal
+memfill-exec_memory_fill-returns known =
+    elim known.if-bounds.branch [
+      | inl valid ↦
+        let bounds : known.args.dst + known.args.len ≤ length known.args.mem.old =
+            omega only (valid.dst.is, known.args.len.is) in
+        grind (fill_preservation known.args.mem.old known.args.dst known.args.val known.args.len bounds,
+          known.loop-fill.ensures.value,
+          known.end.ensures.value)
+      | inr invalid ↦
+        grind (copy_trap_preserves known.args.mem.old known.args.dst 0 known.args.len invalid.dst,
+          known.trap.ensures.value)
+    ]
