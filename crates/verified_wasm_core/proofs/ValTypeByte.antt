@@ -1,0 +1,39 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ValTypeByte {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.specs.ValTypeByte use AllowedValType
+from Rattle.verified_wasm_core.types use types-ValType as Actual
+from VerifiedWasmSpec.Validation use type_allowed
+from std.Bool use Bool, true
+from std.Path use refl
+
+pub gate_i32 : (fl : Bool) → AllowedValType Actual.I32 fl true
+unfolding type_allowed
+gate_i32 fl = refl
+
+pub gate_i64 : (fl : Bool) → AllowedValType Actual.I64 fl true
+unfolding type_allowed
+gate_i64 fl = refl
+
+pub gate_f32 : (fl : Bool) → AllowedValType Actual.F32 fl fl
+unfolding type_allowed
+gate_f32 fl = refl
+
+pub gate_f64 : (fl : Bool) → AllowedValType Actual.F64 fl fl
+unfolding type_allowed
+gate_f64 fl = refl
+
+pub gate_v128 : (fl : Bool) → AllowedValType Actual.V128 fl true
+unfolding type_allowed
+gate_v128 fl = refl
+
+pub valtype-valtype_allowed-returns : needs.valtype-valtype_allowed-returns-goal
+valtype-valtype_allowed-returns it =
+    elim it.match-ty.branch [
+      | inl way ↦ rw (way.in-F32.is, way.value-is) (gate_f32 it.args.enabled)
+      | inr (inl way) ↦ rw (way.in-F64.is, way.value-is) (gate_f64 it.args.enabled)
+      | inr (inr (inl way)) ↦ rw (way.in-I32.is, way.value-is) (gate_i32 it.args.enabled)
+      | inr (inr (inr (inl way))) ↦ rw (way.in-I64.is, way.value-is) (gate_i64 it.args.enabled)
+      | inr (inr (inr (inr way))) ↦ rw (way.in-V128.is, way.value-is) (gate_v128 it.args.enabled)
+    ]
