@@ -96,7 +96,9 @@ pub exact_bodies : (raw : List ℕ) (start end count pos : ℕ)
 unfolding ExactCodeSection bodies_of framed_of runs_of body_finish finish
     prepend scalar_of live_of copies_of copies_live bytes_of
 exact_bodies raw start end count pos decoded =
-    rw (decoded, finish_nil (bodies_of end count (bytes_of raw pos end)))
+    grind (decoded, finish_nil (bodies_of end count (bytes_of raw pos end)),
+      append-nil, append_assoc, map-append, lengths, elements, copies_map,
+      Start.byte_value)
 
 pub bodies_step : (raw : List ℕ) (end left pos payload size : ℕ)
     → 0 < left → payload + size ≤ end → end ≤ length raw
