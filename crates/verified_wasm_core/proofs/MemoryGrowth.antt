@@ -35,7 +35,8 @@ take_all (x ∷ xs) = ap (λ ys. x ∷ ys) (take_all xs)
 
 pub take_ge : (n : ℕ) (xs : List ℕ) → length xs ≤ n → take n xs ≡ xs
 unfolding take
-take_ge n [] ok = refl
+take_ge zero [] ok = refl
+take_ge (suc n) [] ok = refl
 take_ge zero (x ∷ xs) ok = absurd (omega only ok)
 take_ge (suc n) (x ∷ xs) ok = ap (λ ys. x ∷ ys) (take_ge n xs (omega only ok))
 
