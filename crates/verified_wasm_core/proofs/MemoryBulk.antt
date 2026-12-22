@@ -18,13 +18,13 @@ from Rattle.verified_wasm_core.crate.invariants use
 
 
 -- The invariant bundle, named for the module that defines it.
-abbrev pub InvariantBundle : Type 1
+abbrev pub InvariantBundle : Type 2
 InvariantBundle = record {
-  Invariants : Type 0
+  Invariants : Type 1
 }
 pub proofs : InvariantBundle
-proofs = record { Invariants = Model.membulk-exec_memory_copy }
-pub invariants-link : proofs.Invariants ≡ Model.membulk-exec_memory_copy
+proofs = record { Invariants = Model.membulk-exec_memory_copy {𝓁} }
+pub invariants-link : proofs.Invariants ≡ Model.membulk-exec_memory_copy {𝓁}
 unfolding proofs
 invariants-link = refl
 
