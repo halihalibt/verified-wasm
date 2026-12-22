@@ -5,7 +5,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod DirectCallsBuild {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ◌/◌
 use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LE
 use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
 from Rattle.verified_wasm_core.specs.DirectCalls use
@@ -145,7 +145,7 @@ build_inv old offsets (s ∷ tail) bytes found =
         (λ h. absurd (cc only (rw (c1, c2, opcode, lookup, c3, c4, h) at found))) in
     let c6 : apart_from tail p ≡ true = by_cases (apart_from tail p) (λ h. h)
         (λ h. absurd (cc only (rw (c1, c2, opcode, lookup, c3, c4, c5, h) at found))) in
-    let tail_bytes = elim (build_calls old offsets tail) [
+    let tail_bytes : List Byte = elim (build_calls old offsets tail) [
           | none ↦ as_bytes old
           | some image ↦ image ] in
     let tail_build : build_calls old offsets tail ≡ some tail_bytes =
@@ -156,9 +156,9 @@ build_inv old offsets (s ∷ tail) bytes found =
     let rest = build_inv old offsets tail tail_bytes tail_build in
     let sv : SiteValid old offsets s =
         (Nat.le_of_ble 1 p c1, Nat.le_of_ble (p + 4) (length old) c2, opcode,
-         dst, lookup, Nat.le_of_ble (suc dst) (length old) c3,
-         Nat.le_of_ble (p + 4) (dst + 2 ^ 31) c4,
-         Nat.le_of_ble (suc dst) (p + 4 + 2 ^ 31) c5) in
+         (dst, lookup, Nat.le_of_ble (suc dst) (length old) c3,
+          Nat.le_of_ble (p + 4) (dst + 2 ^ 31) c4,
+          Nat.le_of_ble (suc dst) (p + 4 + 2 ^ 31) c5)) in
     let apart_head : ApartFromAll s tail =
         apart_from_all_of_inv s tail c6 in
     ((sv, rest.0), (apart_head, rest.1))

@@ -95,7 +95,7 @@ apply_window_get old offsets [] i s dst bytes valid apart found lookup size opco
 apply_window_get old offsets (r ∷ tail) zero s dst bytes valid apart found lookup size opcode =
     let same : s ≡ r = grind only found in
     let sv = valid.0 in
-    let dst_eq : dst ≡ sv.3.0 = cc only (lookup, sv.3.1) in
+    let dst_eq : dst ≡ sv.3.0 = cc only (same, lookup, sv.3.1) in
     rw (same, dst_eq, apply_calls_cons r tail offsets bytes sv.3.0 sv.3.1)
       (let p = r.patch_pos in
        let wordbytes = Bits.toBytes (call_word p sv.3.0) in
@@ -107,12 +107,12 @@ apply_window_get old offsets (r ∷ tail) zero s dst bytes valid apart found loo
              (apart_from_all_at r tail t q apart.0 qfound) low high) in
        (tail_outside (p - 1) (omega) (omega only sv.0)
           ∙ write_outside bytes wordbytes p (p - 1) (inl (omega only sv.0))
-          ∙ opcode,
+          ∙ rw same opcode,
         λ j b byte_at.
           let jsmall : j < 4 = omega only (get_elem_lt wordbytes j b byte_at, word_length p sv.3.0) in
           tail_outside (p + j) (omega) (omega only jsmall)
             ∙ write_at_get bytes wordbytes p j b byte_at
-                (omega only (sv.1, size, word_length p dst))))
+                (omega only (sv.1, size, word_length p sv.3.0))))
 apply_window_get old offsets (r ∷ tail) (suc i) s dst bytes valid apart found lookup size opcode =
     let sv = valid_at old offsets (r ∷ tail) (suc i) s valid found in
     elim (get_elem? offsets r.callee_idx) as (λ way. way ≡ get_elem? offsets r.callee_idx

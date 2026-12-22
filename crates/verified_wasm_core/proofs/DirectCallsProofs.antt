@@ -1,5 +1,5 @@
 -- Goal answers for brick `s3-multi-func-call-linker`.
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, usize_bits
 mod DirectCallsProofs {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
@@ -197,9 +197,9 @@ directcalls-link_direct_calls-loop-i-preserved known =
         (omega only known.if-p-eq0.is,
          omega only (known.if-len-lt4.is, known.len-else-p-len.ensures.value),
          cc only (known.element-code.is, known.if-code-ne232.is, known.opcode.is),
-         dst, known.element-func_offsets.is,
-         omega only (known.if-target-len.is, known.len-2.ensures.value),
-         bounds.0, bounds.1) in
+         (dst, known.element-func_offsets.is,
+          omega only (known.if-target-len.is, known.len-2.ensures.value),
+          bounds.0, bounds.1)) in
     let apart_all : (j : ℕ) (q : Patch)
         → get_elem? (take known.loop-i.i known.args.call_sites.now) j ≡ some q
         → Apart q site =
@@ -256,10 +256,14 @@ directcalls-link_direct_calls-loop-k-preserved known =
     let inv = known.loop-k.invariant in
     let site = known.element-call_sites.value in
     let succ_eq : known.loop-k.k + 1 ≡ suc known.loop-k.k = omega in
+    let usize_is : usize_bits ≡ 64 = refl in
     let word_eq : (known.wrapping_sub-word.result # 32)
         ≡ call_word site.patch_pos known.element-func_offsets.value =
         BitVec.ext _ _ (grind_qf only (known.wrapping_sub-word.ensures.value,
-          known.after.is)) in
+          known.after.is, usize_is,
+          BitVec.toNat_ofNat 32 known.wrapping_sub-word.result,
+          BitVec.toNat_ofNat 32 (known.element-func_offsets.value + 2 ^ 32
+            - (site.patch_pos + 4)))) in
     (omega only (known.k.is, known.loop-k-test.is, known.len-3.ensures.value),
      inv.1, inv.2,
      rw (known.k.is, succ_eq,
