@@ -22,8 +22,8 @@ from native.List use
     get_or-map_of_lt, length, lengths, map-drop, map-take, take, take-take
 from RattleGenerated.Prelude use None, Option, Some
 from VerifiedWasmSpec.Validation use decode_uleb32
-from X86.Base.Bits use Byte
-from X86.Init use none, some, ◌#◌
+from X86.Base.Bits use Byte, toNat
+from X86.Init use none, some, ◌#◌, ◌++◌ as spec-append
 from native.Bool use eqb, leb
 from std.Bool use cond, false, true
 from std.Path use sym
@@ -88,6 +88,45 @@ unfolding finish prepend
 finish_append out body None = refl
 finish_append out body (Some xs) = grind (append_assoc)
 
+-- The spec's inline runs/framed/bodies, named so induction can reach them.
+abbrev pub spec_runs : ℕ → ℕ → List Byte → Option (List ValType × List Byte)
+spec_runs = elim [ | zero ↦ λ budget xs. Some ([], xs)
+    | suc (n → more) ↦ λ budget xs. elim (decode_uleb32 xs) [ | none ↦ None
+        | some (rep, tail) ↦ elim tail [ | [] ↦ None | tag ∷ rest ↦ elim (scalar_of tag) [
+            | None ↦ None
+            | Some ty ↦ cond (leb rep budget) (elim (more (budget - rep) rest) [
+                | None ↦ None
+                | Some (later, expr) ↦ Some (spec-append (copies_of rep ty) later, expr)
+              ]) None ] ] ] ]
+abbrev pub spec_framed : List Byte → ℕ → Option Body
+spec_framed payload stop = elim (decode_uleb32 payload) [ | none ↦ None
+    | some (groups, xs) ↦ elim (spec_runs groups 4096 xs) [ | None ↦ None
+        | Some (locals, expr) ↦ let len = length expr in elim (get_elem? expr (len - 1)) [
+            | none ↦ None
+            | some final ↦ let body : Body = record { locals = map live_of locals;
+                expr_start = stop - len; expr_end = stop } in
+                cond (eqb (toNat final) 11) (Some body) None ] ] ]
+abbrev pub spec_bodies : ℕ → ℕ → List Byte → Option (List Body)
+spec_bodies end = elim [ | zero ↦ λ xs. elim xs [ [] ↦ Some [] | b ∷ rest ↦ None ]
+    | suc (n → more) ↦ λ xs. elim (decode_uleb32 xs) [ | none ↦ None
+        | some (size, tail) ↦ let rest = drop size tail in cond (leb size (length tail))
+            (elim (spec_framed (take size tail) (end - length rest)) [ | None ↦ None
+                | Some body ↦ elim (more rest) [
+                    | None ↦ None | Some later ↦ Some (body ∷ later) ] ]) None ] ]
+pub append_eq : (xs ys : List ValType) → xs ++ ys ≡ spec-append xs ys
+append_eq [] ys = refl
+append_eq (x ∷ xs) ys = ap (λ r. x ∷ r) (append_eq xs ys)
+pub runs_eq : (todo budget : ℕ) (xs : List Byte) → runs_of todo budget xs ≡ spec_runs todo budget xs
+unfolding runs_of spec_runs
+runs_eq zero budget xs = refl
+runs_eq (suc todo) budget xs = grind (runs_eq todo, append_eq)
+pub framed_eq : (payload : List Byte) (stop : ℕ) → framed_of payload stop ≡ spec_framed payload stop
+unfolding framed_of spec_framed body_finish
+framed_eq payload stop = grind (runs_eq, append-nil)
+pub bodies_eq : (end count : ℕ) (xs : List Byte) → bodies_of end count xs ≡ spec_bodies end count xs
+unfolding bodies_of spec_bodies
+bodies_eq end zero xs = refl
+bodies_eq end (suc count) xs = grind (framed_eq, bodies_eq end count)
 pub exact_bodies : (raw : List ℕ) (start end count pos : ℕ)
     → decode_uleb32 (bytes_of raw start end)
         ≡ some (count, bytes_of raw pos end)
@@ -96,9 +135,8 @@ pub exact_bodies : (raw : List ℕ) (start end count pos : ℕ)
 unfolding ExactCodeSection bodies_of framed_of runs_of body_finish finish
     prepend scalar_of live_of copies_of copies_live bytes_of
 exact_bodies raw start end count pos decoded =
-    grind (decoded, finish_nil (bodies_of end count (bytes_of raw pos end)),
-      append-nil, append_assoc, map-append, lengths, elements, copies_map,
-      Start.byte_value)
+    rw (decoded, finish_nil (bodies_of end count (bytes_of raw pos end)))
+      (bodies_eq end count (bytes_of raw pos end))
 
 pub bodies_step : (raw : List ℕ) (end left pos payload size : ℕ)
     → 0 < left → payload + size ≤ end → end ≤ length raw
