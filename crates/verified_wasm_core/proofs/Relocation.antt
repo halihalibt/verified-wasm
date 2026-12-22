@@ -57,8 +57,8 @@ stored xs i (b ∷ bytes) room =
 
 pub reject : (xs : List Nat) (p dst : Nat) → allowed p dst ≡ false →
     PatchedBranchExecutesToTargetOnX86Model xs p dst xs false
-reject xs p dst no =
-    (rw no refl, λ sb pre tail a b c d ok. absurd (cc only ok))
+reject xs p dst denied =
+    (rw denied refl, λ sb pre tail a b c d ok. absurd (cc only ok))
 
 pub reject_slot : (xs : List Nat) (p dst : Nat) → 2 ^ 31 ≤ p + 4 →
     PatchedBranchExecutesToTargetOnX86Model xs p dst xs false
