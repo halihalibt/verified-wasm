@@ -6,7 +6,16 @@ use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
 use Rattle.verified_wasm_core.crate.proofs.Invariants {𝓁} as invariants
 from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.verified_wasm_core.crate.proofs.DirectCallsModel {𝓁} use
-    apart_from, Apart, SiteValid, build_calls, AllValid, ApartFromAll, PairwiseApart, apply_calls, valid_at, apart_from_all_at, apart_at, set_length, write_length, apply_length, get_set_same, get_set_other, write_outside, apply_outside, word_length, apply_commute_write, apart_from_true, apart_from_inv, build_some, apart_from_all_of_inv, build_inv, reject, reject_of_not_valid, reject_of_overlap, get_elem_lt, mapped_get, mapped_size, take_drop, length_take, take_all, get_take, write_at_get, outside_window, apply_window_get, list4, apply_window_drop, join_length, length_eq, mapped_size_native, take_call, accept
+    apart_from, Apart, SiteValid, build_calls, AllValid, ApartFromAll, PairwiseApart, apply_calls,
+    valid_at, apart_from_all_at, apart_at, set_length, write_length, apply_length, get_set_same,
+    get_set_other, write_outside, apply_outside, word_length, apply_commute_write
+from Rattle.verified_wasm_core.crate.proofs.DirectCallsBuild {𝓁} use
+    apart_from_true, apart_from_inv, build_some, apart_from_all_of_inv, build_inv, reject,
+    reject_of_not_valid, reject_of_overlap, get_elem_lt, mapped_get, mapped_size, take_drop,
+    length_take, take_all, get_take
+from Rattle.verified_wasm_core.crate.proofs.DirectCallsWindow {𝓁} use
+    write_at_get, outside_window, apply_window_get, list4, apply_window_drop, join_length,
+    length_eq, mapped_size_native, take_call, accept
 from Rattle.verified_wasm_core.types use directcalls-CallPatch as Patch
 from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
 from X86.Init use List, Option, [], false, none, some, true, ◌∷◌, ◌≡◌
