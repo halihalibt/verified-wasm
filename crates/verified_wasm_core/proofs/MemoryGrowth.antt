@@ -3,7 +3,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod MemoryGrowth {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌, ◌++◌
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_copies
 from Rattle.verified_wasm_core.specs.MemoryGrowth use MatchesSpecMemGrow
 from VerifiedWasmSpec.Semantics use zero_bytes
@@ -15,7 +15,7 @@ from native.List use length, replicate, take
 from std.Bool use cond
 from std.List use append-nil, map
 from std.Logic use inl, inr
-from std.Path use ap, refl, sym, ◌≡◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 abbrev pub pad : ℕ → List ℕ
 pad n = map (λ b. Bits.toNat b) (zero_bytes n)
@@ -32,6 +32,11 @@ pad_rep (suc n) = rw (pad_step n) (ap (λ ys. 0 ∷ ys) (pad_rep n))
 pub take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
 take_all [] = refl
 take_all (x ∷ xs) = ap (λ ys. x ∷ ys) (take_all xs)
+
+pub take_ge : (n : ℕ) (xs : List ℕ) → length xs ≤ n → take n xs ≡ xs
+take_ge n [] ok = refl
+take_ge zero (x ∷ xs) ok = absurd (omega only ok)
+take_ge (suc n) (x ∷ xs) ok = ap (λ ys. x ∷ ys) (take_ge n xs (omega only ok))
 
 pub commit : (xs ys : List ℕ) (d c : ℕ) → length xs / 65536 + d ≤ c
     → ys ≡ xs ++ pad (d * 65536)
@@ -54,11 +59,15 @@ memgrow-exec_memory_grow-returns known =
         let clones_eq : app.0 ≡ replicate (known.args.delta_pages * 65536) 0 =
             grind (equal_copies _ _ app.1, way.new_len.is, way.len.ensures.value,
                 known.delta.is) in
+        let take_eq : take way.new_len.result known.args.mem.old
+                ≡ known.args.mem.old =
+            take_ge way.new_len.result known.args.mem.old
+                (omega only (way.new_len.is, way.len.ensures.value)) in
         let wrote : known.args.mem.new
                 ≡ known.args.mem.old ++ pad (known.args.delta_pages * 65536) =
-            grind (app.2, clones_eq, way.len.ensures.value,
-                pad_rep (known.args.delta_pages * 65536),
-                take_all known.args.mem.old) in
+            app.2 ∙ ap (λ ys. ys ++ app.0) take_eq
+              ∙ ap (λ ys. known.args.mem.old ++ ys)
+                  (clones_eq ∙ sym (pad_rep (known.args.delta_pages * 65536))) in
         grind (commit known.args.mem.old known.args.mem.new known.args.delta_pages
             known.args.max_pages fits wrote,
           pages_eq)
