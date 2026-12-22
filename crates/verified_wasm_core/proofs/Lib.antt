@@ -16,3 +16,4 @@ pub mod SignedCompare
 pub mod Compare
 pub mod Prefix
 pub mod Limits
+pub mod FuncSection

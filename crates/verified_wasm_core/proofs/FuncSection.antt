@@ -1,0 +1,153 @@
+-- Proofs of brick `s1-func-section`: Section 3 (Function) of the binary format.
+-- The loop invariant joins the emitted prefix to the exact parse of the
+-- remaining count at the current cursor; a late failure discards the prefix.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncSection {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use List, None, Option, Some, [], ◌++◌, ◌∷◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.specs.FuncSection use ExactFuncSection
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use none, some
+from native.List use length
+from std.List use append-nil
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub body_of : ℕ → List Byte → Option (List ℕ)
+body_of = elim [
+  | zero ↦ λ bs. elim bs [ [] ↦ Some [] | b ∷ tail ↦ None ]
+  | suc (k → rest) ↦ λ bs. elim (decode_uleb32 bs) [
+      | none ↦ None
+      | some (index, next) ↦ elim (rest next) [
+          | None ↦ None
+          | Some indices ↦ Some (index ∷ indices)
+        ]
+    ]
+]
+
+abbrev pub finish : List ℕ → Option (List ℕ) → Option (List ℕ)
+finish out None = None
+finish out (Some xs) = Some (out ++ xs)
+
+abbrev pub AtCursor : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
+AtCursor raw start end cursor left out =
+    ExactFuncSection raw start end (finish out (body_of left (Start.bytes_of raw cursor end)))
+
+pub empty_prefix : (r : Option (List ℕ)) → finish [] r ≡ r
+empty_prefix None = refl
+empty_prefix (Some xs) = refl
+
+pub begin_run : (raw : List ℕ) (start end n p : ℕ)
+    → UlebPrefix 5 32 raw start end (Some (n, p))
+    → AtCursor raw start end p n []
+begin_run raw start end n p read =
+    let header : decode_uleb32 (Start.bytes_of raw start end) ≡ some (n, Start.bytes_of raw p end) = sym read in
+    rw header (empty_prefix (body_of n (Start.bytes_of raw p end)))
+
+pub snoc_cons : (out : List ℕ) (v : ℕ) (xs : List ℕ)
+    → out ++ (v ∷ xs) ≡ (out ++ [ v ]) ++ xs
+snoc_cons [] v xs = refl
+snoc_cons (x ∷ out) v xs = ap (λ ys. x ∷ ys) (snoc_cons out v xs)
+
+pub fuse : (out : List ℕ) (v : ℕ) (r : Option (List ℕ))
+    → finish out (elim r [ None ↦ None | Some xs ↦ Some (v ∷ xs) ])
+      ≡ finish (out ++ [ v ]) r
+fuse out v None = refl
+fuse out v (Some xs) = ap Some (snoc_cons out v xs)
+
+pub advance : (raw : List ℕ) (start end p k v q : ℕ) (out : List ℕ)
+    → AtCursor raw start end p (suc k) out
+    → UlebPrefix 5 32 raw p end (Some (v, q))
+    → AtCursor raw start end q k (out ++ [ v ])
+advance raw start end p k v q out inv step =
+    let hit : decode_uleb32 (Start.bytes_of raw p end) ≡ some (v, Start.bytes_of raw q end) = sym step in
+    let next : finish out (body_of (suc k) (Start.bytes_of raw p end))
+             ≡ finish (out ++ [ v ]) (body_of k (Start.bytes_of raw q end)) =
+          rw hit (fuse out v (body_of k (Start.bytes_of raw q end))) in
+    sym next ∙ inv
+
+pub bad_item : (raw : List ℕ) (start end p k : ℕ) (out : List ℕ)
+    → AtCursor raw start end p (suc k) out
+    → UlebPrefix 5 32 raw p end None → ExactFuncSection raw start end None
+bad_item raw start end p k out inv step =
+    let failed : decode_uleb32 (Start.bytes_of raw p end) ≡ none = sym step in
+    let bad : finish out (body_of (suc k) (Start.bytes_of raw p end)) ≡ None = rw failed refl in
+    sym bad ∙ inv
+
+pub at_end : (raw : List ℕ) (start end : ℕ) (out : List ℕ)
+    → AtCursor raw start end end zero out → ExactFuncSection raw start end (Some out)
+at_end raw start end out inv =
+    let z : end - end ≡ zero = omega in
+    let done : finish out (body_of zero (Start.bytes_of raw end end)) ≡ Some out =
+          rw z (ap Some (append-nil out)) in
+    sym done ∙ inv
+
+pub trailing : (raw : List ℕ) (start end p : ℕ) (out : List ℕ)
+    → p < end → end ≤ length raw → AtCursor raw start end p zero out
+    → ExactFuncSection raw start end None
+trailing raw start end p out before bound inv =
+    let (b, hit) = Start.has_some raw p (omega only (before, bound)) in
+    let bad : finish out (body_of zero (Start.bytes_of raw p end)) ≡ None =
+          rw (Start.bytes_next raw p end b before hit) refl in
+    sym bad ∙ inv
+
+-- ---- The goals of `decode_func_section`
+
+pub funcsection-decode_func_section-loop-left-init :
+    needs.funcsection-decode_func_section-loop-left-init-goal
+funcsection-decode_func_section-loop-left-init it =
+    let pair = it.in-Some.field-0 in
+    let is_pair = it.in-Some.is ∙ ap Some (Prefix.tuple_view pair) in
+    let exact = rw is_pair at it.uleb_prefix.ensures.exact in
+    record {
+      at = rw it.new-out.ensures.value
+        (begin_run it.args.bytes.now it.args.start it.args.end pair.0 pair.1 exact);
+      cursor_le = (it.uleb_prefix.ensures.cursor pair.0 pair.1 is_pair).1;
+    }
+
+pub funcsection-decode_func_section-uleb_prefix-2-requires :
+    needs.funcsection-decode_func_section-uleb_prefix-2-requires-goal
+funcsection-decode_func_section-uleb_prefix-2-requires it =
+    (it.loop-left.invariant.cursor_le, it.requires.1, omega)
+
+pub funcsection-decode_func_section-returns-in-None-2 :
+    needs.funcsection-decode_func_section-returns-in-None-2-goal
+funcsection-decode_func_section-returns-in-None-2 it =
+    let exact = rw it.in-None-uleb_prefix.is at it.uleb_prefix-2.ensures.exact in
+    bad_item it.args.bytes.now it.args.start it.args.end it.loop-left.cursor
+      (it.loop-left.left - 1) it.loop-left.out
+      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is)) at it.loop-left.invariant.at)
+      exact
+
+pub funcsection-decode_func_section-loop-left-preserved :
+    needs.funcsection-decode_func_section-loop-left-preserved-goal
+funcsection-decode_func_section-loop-left-preserved it =
+    let item = it.in-Some-uleb_prefix.field-0 in
+    let is_item = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view item) in
+    let exact = rw is_item at it.uleb_prefix-2.ensures.exact in
+    let step = advance it.args.bytes.now it.args.start it.args.end it.loop-left.cursor
+      (it.loop-left.left - 1) item.0 item.1 it.loop-left.out
+      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is)) at it.loop-left.invariant.at)
+      exact in
+    record {
+      at = rw it.push.ensures.value step;
+      cursor_le = (it.uleb_prefix-2.ensures.cursor item.0 item.1 is_item).1;
+    }
+
+pub funcsection-decode_func_section-returns-then-cursor-end :
+    needs.funcsection-decode_func_section-returns-then-cursor-end-goal
+funcsection-decode_func_section-returns-then-cursor-end it =
+    trailing it.args.bytes.now it.args.start it.args.end it.loop-left.cursor it.loop-left.out
+      (omega only (it.loop-left.invariant.cursor_le, it.if-cursor-end.is)) it.requires.1
+      (rw it.loop-left-test.is at it.loop-left.invariant.at)
+
+pub funcsection-decode_func_section-returns :
+    needs.funcsection-decode_func_section-returns-goal
+funcsection-decode_func_section-returns it =
+    at_end it.args.bytes.now it.args.start it.args.end it.loop-left.out
+      (rw (it.loop-left-test.is, it.if-cursor-end.is) at it.loop-left.invariant.at)

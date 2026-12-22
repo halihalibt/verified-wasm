@@ -1,0 +1,47 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.given use funcsection-decode_func_section-given
+from Rattle.verified_wasm_core.specs.FuncSection use ExactFuncSection
+from RattleGenerated.Prelude use List, None, Option, Some, [], drop, take, ◌++◌, ◌∷◌
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use none, some, ◌#◌
+from std.List use map
+from std.Path use ◌≡◌
+
+-- The same abbreviations as in proofs/FuncSection.antt; both unfold to the
+-- counted-read model of specs/FuncSection.antt, so the two `AtCursor`s agree.
+abbrev pub body_of : ℕ → List Byte → Option (List ℕ)
+body_of = elim [
+  | zero ↦ λ bs. elim bs [ [] ↦ Some [] | b ∷ tail ↦ None ]
+  | suc (k → rest) ↦ λ bs. elim (decode_uleb32 bs) [
+      | none ↦ None
+      | some (index, next) ↦ elim (rest next) [
+          | None ↦ None
+          | Some indices ↦ Some (index ∷ indices)
+        ]
+    ]
+]
+
+abbrev pub finish : List ℕ → Option (List ℕ) → Option (List ℕ)
+finish out None = None
+finish out (Some xs) = Some (out ++ xs)
+
+abbrev pub bytes_of : List ℕ → ℕ → ℕ → List Byte
+bytes_of raw start end = map (λ b. b # 8) (take (end - start) (drop start raw))
+
+-- The whole section equals the emitted prefix followed by the exact parse of
+-- the remaining count at the current cursor.
+abbrev pub AtCursor : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
+AtCursor raw start end cursor left out =
+    ExactFuncSection raw start end (finish out (body_of left (bytes_of raw cursor end)))
+
+abbrev pub funcsection-decode_func_section {𝓁} : funcsection-decode_func_section-given {𝓁, _}
+funcsection-decode_func_section = record {
+  loop-left = λ now. record {
+    at : AtCursor now.args.bytes.now now.args.start now.args.end now.cursor now.left now.out;
+    cursor_le : now.cursor ≤ now.args.end;
+  };
+}
