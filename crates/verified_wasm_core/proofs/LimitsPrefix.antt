@@ -164,6 +164,9 @@ pub two_fields : (xs : List ℕ) (p cap q hi r : ℕ) (m : Actual) → get_elem?
     → ExactLimits xs p cap (some (m, r))
 two_fields xs p cap q hi r m read first second inside present ok =
     rw (split_raw xs p 1 read, first, second, present, ok, recover xs r inside) refl
+pub cond_same : {A : Type 0} (b : Bool) (x : A) → cond b x x ≡ x
+cond_same true x = refl
+cond_same false x = refl
 pub reject_any : (xs : List ℕ) (p flag cap lo q : ℕ) → get_elem? xs p ≡ some flag
     → UlebPrefix 5 32 xs (p + 1) (some (lo, q))
     → ((mx : Option ℕ) → allowed cap lo mx ≡ false) → ExactLimits xs p cap none
@@ -182,7 +185,7 @@ reject_any xs p flag cap lo q read first bad =
             | some (hi, tail) ↦ cond {A = Option (Limits × ℕ)} (allowed cap lo (some hi))
                 (some (record { min = lo; max = some hi }, length xs - length tail)) none
           ]) none ≡ none
-    go none failed = rw failed grind_qf
+    go none failed = rw failed (cond_same (eqb flag 1) none)
     go (some (hi, tail)) ok = rw (ok, bad (some hi)) refl
 pub limits-uleb_prefix-returns-then-pos-len-clause-exact :
     needs.limits-uleb_prefix-returns-then-pos-len-clause-exact-goal
