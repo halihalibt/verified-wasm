@@ -1,0 +1,154 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Prefix {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Validation use decode_uleb_bounded
+from X86.Base.Bits use Byte
+from X86.Init use List, Option as SpecOption, none, some, ◌#◌, ◌∷◌
+from native.List use get_elem?, drop, take
+from std.List use map
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub bytes_of : List ℕ → ℕ → ℕ → List Byte
+bytes_of raw start end = map (λ b. b # 8) (take (end - start) (drop start raw))
+
+-- Convert the result's absolute cursor to the unconsumed suffix used by the frozen decoder.
+abbrev pub prefix_result : List ℕ → ℕ → Option (ℕ × ℕ) → SpecOption (ℕ × List Byte)
+prefix_result raw end result = elim result [
+  | None ↦ none
+  | Some (n, next) ↦ some (n, bytes_of raw next end)
+]
+
+pub prefix_last : (fuel rem : ℕ) (raw : List ℕ) (start end b : ℕ)
+    → get_elem? raw start ≡ some b → start < end → b < 128 → b < 2 ^ rem
+    → UlebPrefix (suc fuel) rem raw start end (Some (b, start + 1))
+prefix_last fuel rem raw start end b found before small fits =
+    let tail = bytes_of raw (start + 1) end in
+    let head = Start.bytes_next raw start end b before found in
+    sym (ap (decode_uleb_bounded (suc fuel) rem) head ∙ Start.last_byte fuel rem b tail small fits)
+
+pub prefix_last_large : (fuel rem : ℕ) (raw : List ℕ) (start end b : ℕ)
+    → get_elem? raw start ≡ some b → start < end → b < 128 → 2 ^ rem ≤ b
+    → UlebPrefix (suc fuel) rem raw start end None
+prefix_last_large fuel rem raw start end b found before small large =
+    let tail = bytes_of raw (start + 1) end in
+    let head = Start.bytes_next raw start end b before found in
+    sym (ap (decode_uleb_bounded (suc fuel) rem) head ∙ Start.last_byte_large fuel rem b tail small large)
+
+pub prefix_short : (fuel rem : ℕ) (raw : List ℕ) (start end b : ℕ)
+    → get_elem? raw start ≡ some b → start < end → 128 ≤ b → b < 256 → rem ≤ 7
+    → UlebPrefix (suc fuel) rem raw start end None
+prefix_short fuel rem raw start end b found before large byte short =
+    let tail = bytes_of raw (start + 1) end in
+    let head = Start.bytes_next raw start end b before found in
+    sym (ap (decode_uleb_bounded (suc fuel) rem) head ∙ Start.no_room fuel rem b tail large byte short)
+
+abbrev pub push_payload : ℕ → Option (ℕ × ℕ) → Option (ℕ × ℕ)
+push_payload b None = None
+push_payload b (Some (hi, next)) = Some (b % 128 + 128 * hi, next)
+
+abbrev pub push_spec_payload : ℕ → SpecOption (ℕ × List Byte) → SpecOption (ℕ × List Byte)
+push_spec_payload b = elim [
+  | none ↦ none
+  | some (hi, tail) ↦ some (b % 128 + 128 * hi, tail)
+]
+
+pub observe_payload : (raw : List ℕ) (end b : ℕ) (inner : Option (ℕ × ℕ))
+    → prefix_result raw end (push_payload b inner) ≡ push_spec_payload b (prefix_result raw end inner)
+observe_payload raw end b None = refl
+observe_payload raw end b (Some (hi, next)) = refl
+
+pub prefix_continue : (fuel rem : ℕ) (raw : List ℕ) (start end b : ℕ) (inner : Option (ℕ × ℕ))
+    → get_elem? raw start ≡ some b → start < end → 128 ≤ b → b < 256 → 7 < rem
+    → UlebPrefix fuel (rem - 7) raw (start + 1) end inner
+    → UlebPrefix (suc fuel) rem raw start end (push_payload b inner)
+prefix_continue fuel rem raw start end b inner found before large byte room exact =
+    let tail = bytes_of raw (start + 1) end in
+    let head = Start.bytes_next raw start end b before found in
+    observe_payload raw end b inner ∙ ap (push_spec_payload b) exact ∙
+      sym (ap (decode_uleb_bounded (suc fuel) rem) head ∙ Start.next_byte fuel rem b tail large byte room)
+
+pub tuple_view : (pair : ℕ × ℕ) → pair ≡ (pair.0, pair.1)
+tuple_view (n, next) = refl
+
+pub prefix-uleb_prefix-returns-then-start-end-clause-exact :
+    needs.prefix-uleb_prefix-returns-then-start-end-clause-exact-goal
+prefix-uleb_prefix-returns-then-start-end-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let end = it.args.end in
+    let fuel = it.args.fuel in let rem = it.args.rem in
+    elim it.after-if-fuel-eq0-2.branch [
+      | inl way ↦ rw way.if-fuel-eq0.is (sym (Start.no_fuel rem (bytes_of raw start end)))
+      | inr way ↦
+          let empty : end - start ≡ zero = omega only way.if-start-end.is in
+          rw empty (sym (Start.no_bytes fuel rem))
+    ]
+
+pub prefix-uleb_prefix-returns-then-payload-ne0-clause-exact :
+    needs.prefix-uleb_prefix-returns-then-payload-ne0-clause-exact-goal
+prefix-uleb_prefix-returns-then-payload-ne0-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let end = it.args.end in
+    let rem = it.args.rem in let b = it.element-bytes.value in
+    let small : b < 128 = it.if-b-lt128.is in
+    let before : start < end = omega only (it.requires.0, it.if-start-end.is) in
+    let same : it.payload.result ≡ b = it.payload.is ∙ (omega only small) in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is))
+      (prefix_last_large (it.args.fuel - 1) rem raw start end b it.element-bytes.is before small
+        (Start.large_of b rem (rw same at it.if-payload-ne0.is)))
+
+pub prefix-uleb_prefix-returns-then-b-lt128-clause-exact :
+    needs.prefix-uleb_prefix-returns-then-b-lt128-clause-exact-goal
+prefix-uleb_prefix-returns-then-b-lt128-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let end = it.args.end in
+    let rem = it.args.rem in let b = it.element-bytes.value in
+    let small : b < 128 = it.if-b-lt128.is in
+    let before : start < end = omega only (it.requires.0, it.if-start-end.is) in
+    let same : it.payload.result ≡ b = it.payload.is ∙ (omega only small) in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is), same)
+      (prefix_last (it.args.fuel - 1) rem raw start end b it.element-bytes.is before small
+        (Start.fits_of b rem (rw same at it.if-payload-ne0.is)))
+
+pub prefix-uleb_prefix-returns-then-rem-le7-clause-exact :
+    needs.prefix-uleb_prefix-returns-then-rem-le7-clause-exact-goal
+prefix-uleb_prefix-returns-then-rem-le7-clause-exact it =
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is))
+      (prefix_short (it.args.fuel - 1) it.args.rem it.args.bytes.now it.args.start it.args.end
+        it.element-bytes.value it.element-bytes.is (omega only (it.requires.0, it.if-start-end.is))
+        it.if-b-lt128.is it.ranges-b.b it.if-rem-le7.is)
+
+pub prefix-uleb_prefix-overflow_mul-result : needs.prefix-uleb_prefix-overflow_mul-result-goal
+prefix-uleb_prefix-overflow_mul-result it =
+    let parsed = it.in-Some.field-0 in
+    let below = it.uleb_prefix.ensures.bounded parsed.0 parsed.1 (it.in-Some.is ∙ ap Some (tuple_view parsed)) in
+    let word = Start.in_word it.args.rem it.element-bytes.value parsed.0 it.if-rem-le7.is it.requires.2 below in
+    omega only word
+
+pub prefix-uleb_prefix-overflow_add-result-in-Some : needs.prefix-uleb_prefix-overflow_add-result-in-Some-goal
+prefix-uleb_prefix-overflow_add-result-in-Some it =
+    let parsed = it.in-Some.field-0 in
+    let below = it.uleb_prefix.ensures.bounded parsed.0 parsed.1 (it.in-Some.is ∙ ap Some (tuple_view parsed)) in
+    rw it.payload.is
+      (Start.in_word it.args.rem it.element-bytes.value parsed.0 it.if-rem-le7.is it.requires.2 below)
+
+pub prefix-uleb_prefix-returns-clause-exact : needs.prefix-uleb_prefix-returns-clause-exact-goal
+prefix-uleb_prefix-returns-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let end = it.args.end in
+    let rem = it.args.rem in let b = it.element-bytes.value in
+    let before : start < end = omega only (it.requires.0, it.if-start-end.is) in
+    let inner = it.uleb_prefix.ensures.exact in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is)) (elim it.match-uleb_prefix.branch [
+      | inl way ↦
+          let parsed = way.in-Some.field-0 in
+          let pair = way.in-Some.is ∙ ap Some (tuple_view parsed) in
+          rw (way.value-is, it.payload.is)
+            (prefix_continue (it.args.fuel - 1) rem raw start end b (Some (parsed.0, parsed.1))
+              it.element-bytes.is before it.if-b-lt128.is it.ranges-b.b it.if-rem-le7.is (rw pair at inner))
+      | inr way ↦
+          rw way.value-is
+            (prefix_continue (it.args.fuel - 1) rem raw start end b None
+              it.element-bytes.is before it.if-b-lt128.is it.ranges-b.b it.if-rem-le7.is (rw way.in-None.is at inner))
+    ])

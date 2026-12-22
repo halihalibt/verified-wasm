@@ -1,0 +1,134 @@
+-- Register effects of native calls and isolation of upward-growing Wasm frames.
+from VerifiedWasmSpec.X86JitSpec use
+    AccessContained, AllAccessesContained, EncodesX86Seq, ExecutesOnModel,
+    MemoryAccess, ModelWp, RegTable, SandboxRegions, SysVCalleeSavedPreserved,
+    SysVReturnPreserved, ValidSandbox, X86MachineState
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmJitProofs.LoweringProofs use model_wp_every_exec
+from VerifiedWasmLemmas.SandboxPerm use sysv_return_preserves_after_callee_saved
+from VerifiedWasmLemmas.ExecModelProps use all_accesses_contained_append
+from X86.Base.Bits use Byte
+from X86.Config.Config use CpuModel
+from X86.Syntax.Instr use Instr as X86Instr
+from X86.Init use
+    List, Nat, [], addNat, inl, inr, mulNat, suc, zero,
+    ◌*◌, ◌++◌, ◌+◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Nat use mul-le-mul_right, suc-mul
+from std.List use append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- The reversed relation is the register effect of pushing a return address:
+-- caller.rsp = entry.rsp + 8. No assumption about caller-saved registers.
+pub balanced_nested_call :
+    (caller entry body resumed : RegTable)
+    → SysVReturnPreserved entry caller
+    → SysVCalleeSavedPreserved entry body
+    → SysVReturnPreserved body resumed
+    → SysVCalleeSavedPreserved caller resumed
+balanced_nested_call caller entry body resumed push saved pop =
+    let ret = sysv_return_preserves_after_callee_saved entry body resumed saved pop in
+    record {
+      rbx_eq = ret.rbx_eq ∙ sym push.rbx_eq;
+      rbp_eq = ret.rbp_eq ∙ sym push.rbp_eq;
+      r12_eq = ret.r12_eq ∙ sym push.r12_eq;
+      r13_eq = ret.r13_eq ∙ sym push.r13_eq;
+      r14_eq = ret.r14_eq ∙ sym push.r14_eq;
+      r15_eq = ret.r15_eq ∙ sym push.r15_eq;
+      rsp_eq = ret.rsp_popped ∙ sym push.rsp_popped;
+    }
+
+-- Each child can itself be summarized by a chain. Only the outer RET
+-- contributes a net pop, even for a chain with no child calls.
+pub sysv_call_chain_return :
+    (n : Nat) (caller child body : Nat → RegTable) (out : RegTable)
+    → ((i : Nat) → i < n → SysVReturnPreserved (child i) (caller i))
+    → ((i : Nat) → i < n → SysVCalleeSavedPreserved (child i) (body i))
+    → ((i : Nat) → i < n → SysVReturnPreserved (body i) (caller (suc i)))
+    → SysVReturnPreserved (caller n) out
+    → SysVReturnPreserved (caller zero) out
+sysv_call_chain_return zero _ _ _ _ _ _ _ ret = ret
+sysv_call_chain_return (suc n) caller child body out push saved pop ret =
+    let last = balanced_nested_call (caller n) (child n) (body n) (caller (suc n))
+                 (push n omega) (saved n omega) (pop n omega) in
+    sysv_call_chain_return n caller child body out
+      (λ i h. push i (omega only h)) (λ i h. saved i (omega only h))
+      (λ i h. pop i (omega only h))
+      (sysv_return_preserves_after_callee_saved (caller n) (caller (suc n)) out last ret)
+
+-- Half-open frame intervals. Multiplication is monotone for variable strides,
+-- including zero for empty frames. Neither index has to be adjacent to the other.
+pub ordered_frame_bounds :
+    (base d fsz i j : Nat)
+    → i < j → j < d
+    → (base + i * fsz + fsz ≤ base + j * fsz)
+      × (base + j * fsz + fsz ≤ base + d * fsz)
+ordered_frame_bounds _ _ fsz i j ij jd =
+    (omega only (suc-mul i fsz, mul-le-mul_right fsz ij),
+     omega only (suc-mul j fsz, mul-le-mul_right fsz jd))
+
+-- Project either orientation of region separation onto a subinterval.
+restrict_disjoint :
+    (lo hi start stop addr end : Nat)
+    → (hi ≤ start) ⊎ (stop ≤ lo)
+    → start ≤ addr → end ≤ stop
+    → (hi ≤ addr) ⊎ (end ≤ lo)
+restrict_disjoint _ _ _ _ _ _ sides left right =
+    elim sides [
+      inl h ↦ inl (omega only (h, left))
+    | inr h ↦ inr (omega only (h, right))
+    ]
+
+-- One allocation proof covers every frame. Bound the actual access against
+-- the frame, then recover canonicality and separation from both other arenas.
+pub sandbox_frame_access :
+    (sb : SandboxRegions) (base d fsz i : Nat) (a : MemoryAccess)
+    → ValidSandbox sb
+    → sb.scratch_base ≤ base → base + d * fsz ≤ sb.scratch_base + sb.scratch_cap
+    → i < d → base + i * fsz ≤ a.addr → a.addr + a.width ≤ base + i * fsz + fsz
+    → AccessContained sb a × (a.addr + a.width < 2 ^ 47)
+      × ((sb.code_base + sb.code_len ≤ a.addr) ⊎ (a.addr + a.width ≤ sb.code_base))
+      × ((sb.mem_base + sb.mem_cap ≤ a.addr) ⊎ (a.addr + a.width ≤ sb.mem_base))
+sandbox_frame_access sb _ _ fsz i a valid low cap idx left right =
+    let lo : sb.scratch_base ≤ a.addr = omega only (low, left) in
+    let hi : a.addr + a.width ≤ sb.scratch_base + sb.scratch_cap =
+          omega only (right, suc-mul i fsz, mul-le-mul_right fsz idx, cap) in
+    (inr (lo, hi), omega only (hi, valid.scratch_canonical),
+     restrict_disjoint sb.code_base (sb.code_base + sb.code_len)
+       sb.scratch_base (sb.scratch_base + sb.scratch_cap) a.addr (a.addr + a.width)
+       valid.code_scratch_disjoint lo hi,
+     restrict_disjoint sb.mem_base (sb.mem_base + sb.mem_cap)
+       sb.scratch_base (sb.scratch_base + sb.scratch_cap) a.addr (a.addr + a.width)
+       valid.mem_scratch_disjoint lo hi)
+
+-- Recover the byte boundary of a prologue or call sequence from its
+-- instruction boundary, without assuming fixed-length x86 instructions.
+pub split_call_encoding :
+    (bytes : List Byte) (prefix rest : List X86Instr)
+    → EncodesX86Seq bytes (prefix ++ rest)
+    → (front : List Byte) × (back : List Byte) × (bytes ≡ front ++ back)
+      × EncodesX86Seq front prefix × EncodesX86Seq back rest
+split_call_encoding bytes [] _ enc = ([], bytes, refl, refl, enc)
+split_call_encoding _ (_ ∷ xs) rest (chunk, tail, eq, dec, enc) =
+    let (front, back, cut, first, last) = split_call_encoding tail xs rest enc in
+    (chunk ++ front, back,
+     eq ∙ ap (λ bs. chunk ++ bs) cut ∙ sym (append_assoc chunk front back),
+     (chunk, front, refl, dec, first), last)
+
+-- Extend a caller trace around any actual multi-step execution. The WP
+-- supplies both containment and the return contract for every possible run.
+pub extend_call_trace :
+    (steps : Nat) (cpu : CpuModel) (sb : SandboxRegions) (bytes : List Byte)
+    (stop : U64) (entry final : X86MachineState) (caller : RegTable)
+    (before accesses after : List MemoryAccess)
+    → SysVCalleeSavedPreserved caller entry.regs.gpr
+    → AllAccessesContained sb before → AllAccessesContained sb after
+    → ModelWp steps cpu sb bytes stop entry
+        (λ fin xs. AllAccessesContained sb xs × SysVReturnPreserved entry.regs.gpr fin.regs.gpr)
+    → ExecutesOnModel cpu sb bytes stop entry final accesses
+    → AllAccessesContained sb (before ++ (accesses ++ after))
+      × SysVReturnPreserved caller final.regs.gpr
+extend_call_trace steps _ sb _ _ entry final caller before accesses after saved pre post wp run =
+    let (safe, ret) = model_wp_every_exec steps wp run in
+    let suffix = all_accesses_contained_append sb accesses after (accesses ++ after) refl safe post in
+    (all_accesses_contained_append sb before (accesses ++ after) (before ++ (accesses ++ after)) refl pre suffix,
+     sysv_return_preserves_after_callee_saved caller entry.regs.gpr final.regs.gpr saved ret)

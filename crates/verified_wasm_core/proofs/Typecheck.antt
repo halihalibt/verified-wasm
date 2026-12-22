@@ -1,0 +1,354 @@
+-- Proofs of brick `s1-typecheck-alu-locals` and of the operand stack that both typechecking bricks share.
+--
+-- The live stack is one vector for all frames, with its top last, and it marks operands of unknown type. The frozen
+-- `StackState` belongs to one frame, has its top first and knows no such mark. `spec_state` maps the first to the
+-- second. `pop_type` and `push_type` commute with it for every value of `PolyStack`, so no invariant is assumed, and
+-- `unary` and `binary` lift this to `step_sig`. Each arm of `check_alu_or_local` then follows by its opcode.
+-- `TypecheckMem.antt` does the same for `check_mem_instr`.
+from RattleGenerated.Prelude use ThisTarget
+mod Typecheck {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.contracts {𝓁} as contracts
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use
+    from_steps, known, popped, pushed, same_types, spec_type, state_is, step_no_result, to_popped, to_pushed, to_steps, types_are
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from VerifiedWasmSpec.Syntax use MemType, ValType, eqValType
+from VerifiedWasmSpec.Validation use
+    StackState, ValCtx, check_instr, pop_list, pop_one, push_list, step_sig
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌==◌, ◌∷◌
+from native.List use drop, drop-append_of_le, drop_of_length-le, get_elem?, length, length-take_of_le, take
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.List use map, reverse, reverse-append
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub reverse_pushed : (xs : List (Option LiveType)) (x : Option LiveType) (b : ℕ) → b ≤ length xs
+    → reverse (drop b (xs ++ [ x ])) ≡ x ∷ reverse (drop b xs)
+reverse_pushed xs x b inside =
+    ap reverse (drop-append_of_le b xs [ x ] inside) ∙ reverse-append (drop b xs) [ x ]
+
+pub reverse_top : (xs : List (Option LiveType)) (m b : ℕ) (x : Option LiveType) → b ≤ m → suc m ≡ length xs
+    → get_elem? xs m ≡ some x → reverse (drop b xs) ≡ x ∷ reverse (drop b (take m xs))
+reverse_top xs m b x inside last found =
+    ap (λ l. reverse (drop b l)) (with_last xs m (omega only last) found)
+      ∙ reverse_pushed (take m xs) x b (rw (length-take_of_le m xs (omega only last)) inside)
+
+
+-- The derived `==` of the code decides the equality of the specification's types.
+pub same_type : (call : _) (a b : LiveType) (r : Bool)
+    → contracts.types-ValType-impl-PartialEq-eq-ensures-as-written record {} call (record { now = a }) (record { now = b }) r
+    → (spec_type a == spec_type b) ≡ r
+same_type _ LiveType.I32 LiveType.I32 r is = sym is
+same_type _ LiveType.I32 LiveType.I64 r is = sym is
+same_type _ LiveType.I32 LiveType.F32 r is = sym is
+same_type _ LiveType.I32 LiveType.F64 r is = sym is
+same_type _ LiveType.I32 LiveType.V128 r is = sym is
+same_type _ LiveType.I64 LiveType.I32 r is = sym is
+same_type _ LiveType.I64 LiveType.I64 r is = sym is
+same_type _ LiveType.I64 LiveType.F32 r is = sym is
+same_type _ LiveType.I64 LiveType.F64 r is = sym is
+same_type _ LiveType.I64 LiveType.V128 r is = sym is
+same_type _ LiveType.F32 LiveType.I32 r is = sym is
+same_type _ LiveType.F32 LiveType.I64 r is = sym is
+same_type _ LiveType.F32 LiveType.F32 r is = sym is
+same_type _ LiveType.F32 LiveType.F64 r is = sym is
+same_type _ LiveType.F32 LiveType.V128 r is = sym is
+same_type _ LiveType.F64 LiveType.I32 r is = sym is
+same_type _ LiveType.F64 LiveType.I64 r is = sym is
+same_type _ LiveType.F64 LiveType.F32 r is = sym is
+same_type _ LiveType.F64 LiveType.F64 r is = sym is
+same_type _ LiveType.F64 LiveType.V128 r is = sym is
+same_type _ LiveType.V128 LiveType.I32 r is = sym is
+same_type _ LiveType.V128 LiveType.I64 r is = sym is
+same_type _ LiveType.V128 LiveType.F32 r is = sym is
+same_type _ LiveType.V128 LiveType.F64 r is = sym is
+same_type _ LiveType.V128 LiveType.V128 r is = sym is
+
+-- The state of a frame from its flag and its operands, top first.
+abbrev pub frame : Bool → List (Option LiveType) → StackState
+frame poly above = record { poly = poly; stack = known above }
+
+pub pop_empty : (ty : ValType) (poly : Bool) → pop_one ty (frame poly []) ≡ cond poly (some (frame poly [])) none
+unfolding pop_one
+pop_empty ty false = refl
+pop_empty ty true = refl
+
+pub pop_unknown : (ty : ValType) (poly : Bool) (rest : List (Option LiveType))
+    → pop_one ty (frame poly (none ∷ rest)) ≡ cond poly (some (frame poly [])) none
+unfolding pop_one
+pop_unknown ty false rest = refl
+pop_unknown ty true rest = refl
+
+pub pop_known : (ty top : LiveType) (poly : Bool) (rest : List (Option LiveType)) (r : Bool)
+    → (spec_type top == spec_type ty) ≡ r
+    → pop_one (spec_type ty) (frame poly (some top ∷ rest)) ≡ cond r (some (frame poly rest)) none
+unfolding pop_one
+pop_known ty top poly rest false differs = rw differs refl
+pop_known ty top poly rest true same = rw same refl
+
+pub nothing_above : (xs : List (Option LiveType)) (b : ℕ) → length xs ≤ b → reverse (drop b xs) ≡ []
+nothing_above xs b beyond = ap reverse (drop_of_length-le xs beyond)
+
+pub typecheck-pop_type-returns-then-len-base-clause-popped : needs.typecheck-pop_type-returns-then-len-base-clause-popped-goal
+typecheck-pop_type-returns-then-len-base-clause-popped it =
+    to_popped _ _ _ _ (
+      let old = it.args.st.old in
+      let empty = nothing_above old.stack old.base (omega only (it.if-len-base.is, it.len-len.ensures.value)) in
+      rw (it.end-st, empty) (pop_empty (spec_type it.args.expected) old.poly))
+
+-- The last entry, when the frame has one, is on top of the frame that is left without it.
+pub top_of : (xs : List (Option LiveType)) (b n : ℕ) (x : Option LiveType) → n ≡ length xs → b < n
+    → get_elem? xs (n - 1) ≡ some x → reverse (drop b xs) ≡ x ∷ reverse (drop b (take (n - 1) xs))
+top_of xs b n x len inside found =
+    reverse_top xs (n - 1) b x (omega only inside) (omega only (inside, len)) found
+
+pub typecheck-pop_type-returns-then-not-eq-clause-popped : needs.typecheck-pop_type-returns-then-not-eq-clause-popped-goal
+typecheck-pop_type-returns-then-not-eq-clause-popped it =
+    to_popped _ _ _ _ (
+      let old = it.args.st.old in
+      let actual = it.in-Some.field-0 in
+      let found : get_elem? old.stack (it.len-len.result - 1) ≡ some (some actual) =
+        cc only (it.element-value.is, it.deref.ensures.value, it.in-Some.is) in
+      let differs = same_type it.this-call actual it.args.expected it.eq.result it.eq.ensures.value ∙ it.if-not-eq.is in
+      rw (top_of old.stack old.base it.len-len.result (some actual) it.len-len.ensures.value it.if-len-base.is found)
+        (pop_known it.args.expected actual old.poly _ false differs))
+
+pub typecheck-pop_type-returns-clause-popped : needs.typecheck-pop_type-returns-clause-popped-goal
+typecheck-pop_type-returns-clause-popped it =
+    to_popped _ _ _ _ (
+      let old = it.args.st.old in
+      let ty = it.args.expected in
+      let top = top_of old.stack old.base it.len-len.result it.element-value.value it.len-len.ensures.value it.if-len-base.is
+        (cc only (it.element-value.is, it.deref.ensures.value)) in
+      elim it.match-deref.branch [
+        | inl way ↦
+            let actual = way.in-Some.field-0 in
+            let same = same_type it.this-call actual ty way.eq.result way.eq.ensures.value ∙ way.if-not-eq.is in
+            rw (it.end-st, way.value-is, way.st-stack-is, way.truncate.ensures.keeps, top, way.in-Some.is)
+              (pop_known ty actual old.poly _ true same)
+        | inr way ↦
+          let rest = reverse (drop old.base (take (it.len-len.result - 1) old.stack)) in
+          elim way.if-poly.branch [
+          | inl live ↦ 
+              let small = length-take_of_le old.base old.stack (omega only (it.if-len-base.is, it.len-len.ensures.value)) in
+              let gone = nothing_above (take old.base old.stack) old.base (omega only small) in
+              rw (it.end-st, way.value-is, way.st-stack-is, live.st-stack-is, live.truncate-then-poly.ensures.keeps, top, way.in-None.is, gone)
+                (pop_unknown (spec_type ty) old.poly rest)
+          | inr dead ↦ 
+              rw (it.end-st, way.value-is, top, way.in-None.is, dead.if-poly.is) (pop_unknown (spec_type ty) false rest)
+        ]
+      ])
+
+pub push_known : (ty : LiveType) (poly : Bool) (above : List (Option LiveType))
+    → frame poly (some ty ∷ above) ≡ push_list [ spec_type ty ] (frame poly above)
+unfolding push_list
+push_known ty poly above = refl
+
+pub typecheck-push_type-returns-clause-pushed : needs.typecheck-push_type-returns-clause-pushed-goal
+typecheck-push_type-returns-clause-pushed it =
+    to_pushed _ _ _ (
+      let old = it.args.st.old in
+      let len = it.len-len.ensures.value in
+      elim it.if-len-base.branch [
+        | inl short ↦
+            let inside : it.if-len-base.st-base ≤ length old.stack = omega only (short.st-base-is, len) in
+            let before = nothing_above old.stack old.base (omega only (short.if-len-base.is, len)) in
+            let after = nothing_above old.stack it.if-len-base.st-base (omega only (short.st-base-is, len)) in
+            rw (it.end-st, it.push.ensures.value, reverse_pushed old.stack (some it.args.ty) it.if-len-base.st-base inside, before, after)
+              (push_known it.args.ty old.poly [])
+        | inr fits ↦
+            let inside : old.base ≤ length old.stack = omega only (fits.if-len-base.is, len) in
+            rw (it.end-st, it.push.ensures.value, fits.st-base-is, reverse_pushed old.stack (some it.args.ty) old.base inside)
+              (push_known it.args.ty old.poly _)
+      ])
+
+-- One step of the frozen `step_sig`, which pops the last parameter first.
+pub step_refused : (ins outs : List ValType) (a : ValType) (s : StackState) → pop_one a s ≡ none
+    → step_sig (ins ++ [ a ]) outs s ≡ none
+unfolding step_sig pop_list
+step_refused ins outs a s refused = rw (reverse-append ins [ a ], refused) refl
+
+pub step_one : (outs : List ValType) (a : ValType) (s left : StackState) → pop_one a s ≡ some left
+    → step_sig [ a ] outs s ≡ some (push_list outs left)
+unfolding step_sig pop_list
+step_one outs a s left popped = rw popped refl
+
+pub step_two : (outs : List ValType) (a b : ValType) (s left : StackState) → pop_one b s ≡ some left
+    → step_sig [ a, b ] outs s ≡ step_sig [ a ] outs left
+unfolding step_sig pop_list
+step_two outs a b s left popped = rw popped refl
+
+pub refused : {A : Type 0} (found : Option A) (left : A) (r : Bool) → found ≡ cond r (some left) none → r ≡ false
+    → found ≡ none
+refused found left r is stop = is ∙ ap (λ b. cond b (some left) none) stop
+
+pub accepted : {A : Type 0} (found : Option A) (left : A) (r : Bool) → found ≡ cond r (some left) none → r ≡ true
+    → found ≡ some left
+accepted found left r is go = is ∙ ap (λ b. cond b (some left) none) go
+
+pub typecheck-unary-returns-then-not-pop_type-clause-stepped : needs.typecheck-unary-returns-then-not-pop_type-clause-stepped-goal
+typecheck-unary-returns-then-not-pop_type-clause-stepped it =
+    to_steps _ _ _ _ _ (
+      step_refused [] _ _ _ (refused _ _ _ (popped _ _ _ _ it.pop_type.ensures.popped) it.if-not-pop_type.is))
+
+pub typecheck-unary-returns-clause-stepped : needs.typecheck-unary-returns-clause-stepped-goal
+typecheck-unary-returns-clause-stepped it =
+    to_steps _ _ _ _ _ (
+      step_one _ _ _ _ (accepted _ _ _ (popped _ _ _ _ it.pop_type.ensures.popped) it.if-not-pop_type.is)
+        ∙ (pushed _ _ _ it.push_type.ensures.pushed))
+
+pub typecheck-binary-returns-then-not-pop_type-clause-stepped : needs.typecheck-binary-returns-then-not-pop_type-clause-stepped-goal
+typecheck-binary-returns-then-not-pop_type-clause-stepped it =
+    to_steps _ _ _ _ _ (
+      step_refused [ _ ] _ _ _ (refused _ _ _ (popped _ _ _ _ it.pop_type.ensures.popped) it.if-not-pop_type.is))
+
+pub typecheck-binary-returns-clause-stepped : needs.typecheck-binary-returns-clause-stepped-goal
+typecheck-binary-returns-clause-stepped it =
+    to_steps _ _ _ _ _ (
+      step_two _ _ _ _ _ (accepted _ _ _ (popped _ _ _ _ it.pop_type.ensures.popped) it.if-not-pop_type.is)
+        ∙ (from_steps _ _ _ _ _ it.unary.ensures.stepped))
+
+pub typecheck-stored-returns-then-not-pop_type-clause-stepped : needs.typecheck-stored-returns-then-not-pop_type-clause-stepped-goal
+typecheck-stored-returns-then-not-pop_type-clause-stepped it =
+    to_steps _ _ _ _ _ (
+      step_refused [ _ ] _ _ _ (refused _ _ _ (popped _ _ _ _ it.pop_type.ensures.popped) it.if-not-pop_type.is))
+
+pub typecheck-stored-returns-clause-stepped : needs.typecheck-stored-returns-clause-stepped-goal
+typecheck-stored-returns-clause-stepped it =
+    to_steps _ _ _ _ _ (
+      step_two _ _ _ _ _ (accepted _ _ _ (popped _ _ _ _ it.pop_type.ensures.popped) it.if-not-pop_type.is)
+        ∙ step_no_result _ _ _ (popped _ _ _ _ it.pop_type-2.ensures.popped))
+
+-- ---- `check_alu_or_local`
+
+pub local_type : (locals : List LiveType) (i : ℕ) (ty : LiveType) → get_elem? locals i ≡ some ty
+    → List.get? (map spec_type locals) i ≡ some (spec_type ty)
+unfolding List.get?
+local_type [] i ty found = absurd (cc only found)
+local_type (x ∷ _) zero ty found = ap (λ o. elim o [ none ↦ none | some t ↦ some (spec_type t) ]) found
+local_type (_ ∷ locals) (suc i) ty found = local_type locals i ty found
+
+pub no_local : (locals : List LiveType) (i : ℕ) → length locals ≤ i → List.get? (map spec_type locals) i ≡ none
+unfolding List.get?
+no_local [] _ _ = refl
+no_local (_ ∷ _) zero beyond = absurd (omega only beyond)
+no_local (_ ∷ locals) (suc i) beyond = no_local locals i (omega only beyond)
+
+pub typecheck-check_alu_or_local-returns-in-I32Bin : needs.typecheck-check_alu_or_local-returns-in-I32Bin-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-I32Bin it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      elim it.in-I32Bin.is [ inl op ↦ rw op.is (from_steps _ _ _ _ _ it.binary.ensures.stepped) | inr op ↦ rw op.is (from_steps _ _ _ _ _ it.binary.ensures.stepped) ])
+
+pub typecheck-check_alu_or_local-returns-in-I64Bin : needs.typecheck-check_alu_or_local-returns-in-I64Bin-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-I64Bin it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      rw it.in-I64Bin.is (from_steps _ _ _ _ _ it.binary-in-I64Bin.ensures.stepped))
+
+pub typecheck-check_alu_or_local-returns-in-I64Rel : needs.typecheck-check_alu_or_local-returns-in-I64Rel-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-I64Rel it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      rw it.in-I64Rel.is (from_steps _ _ _ _ _ it.binary-in-I64Rel.ensures.stepped))
+
+pub typecheck-check_alu_or_local-returns-in-I32Eqz : needs.typecheck-check_alu_or_local-returns-in-I32Eqz-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-I32Eqz it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      elim it.in-I32Eqz.is [ inl op ↦ rw op.is (from_steps _ _ _ _ _ it.unary.ensures.stepped) | inr op ↦ rw op.is (from_steps _ _ _ _ _ it.unary.ensures.stepped) ])
+
+pub typecheck-check_alu_or_local-returns-in-I64Un : needs.typecheck-check_alu_or_local-returns-in-I64Un-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-I64Un it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      rw it.in-I64Un.is (from_steps _ _ _ _ _ it.unary-in-I64Un.ensures.stepped))
+
+pub typecheck-check_alu_or_local-returns-in-I64Eqz : needs.typecheck-check_alu_or_local-returns-in-I64Eqz-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-I64Eqz it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      elim it.in-I64Eqz.is [ inl op ↦ rw op.is (from_steps _ _ _ _ _ it.unary-in-I64Eqz.ensures.stepped) | inr op ↦ rw op.is (from_steps _ _ _ _ _ it.unary-in-I64Eqz.ensures.stepped) ])
+
+pub typecheck-check_alu_or_local-returns-in-I64ExtendI32S : needs.typecheck-check_alu_or_local-returns-in-I64ExtendI32S-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-I64ExtendI32S it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      elim it.in-I64ExtendI32S.is [ inl op ↦ rw op.is (from_steps _ _ _ _ _ it.unary-in-I64ExtendI32S.ensures.stepped) | inr op ↦ rw op.is (from_steps _ _ _ _ _ it.unary-in-I64ExtendI32S.ensures.stepped) ])
+
+pub typecheck-check_alu_or_local-returns-in-I32Const : needs.typecheck-check_alu_or_local-returns-in-I32Const-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-I32Const it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      rw it.in-I32Const.is (pushed _ _ _ it.push_type.ensures.pushed))
+
+pub typecheck-check_alu_or_local-returns-in-I64Const : needs.typecheck-check_alu_or_local-returns-in-I64Const-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-I64Const it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      rw it.in-I64Const.is (pushed _ _ _ it.push_type-in-I64Const.ensures.pushed))
+
+pub typecheck-check_alu_or_local-returns-in-F32Const : needs.typecheck-check_alu_or_local-returns-in-F32Const-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-F32Const it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      rw it.in-F32Const.is (pushed _ _ _ it.push_type-in-F32Const.ensures.pushed))
+
+pub typecheck-check_alu_or_local-returns-in-F64Const : needs.typecheck-check_alu_or_local-returns-in-F64Const-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-F64Const it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      rw it.in-F64Const.is (pushed _ _ _ it.push_type-in-F64Const.ensures.pushed))
+
+pub typecheck-check_alu_or_local-returns-then-i-len : needs.typecheck-check_alu_or_local-returns-then-i-len-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-then-i-len it C before after i same b _ is =
+    rw (is, state_is _ _ b) (
+      let beyond = no_local it.args.ctx.now.locals it.in-LocalGet.field-0
+        (omega only (it.i.is, it.if-i-len.is, it.len.ensures.value)) in
+      rw (it.in-LocalGet.is, types_are _ _ same, beyond) refl)
+
+pub typecheck-check_alu_or_local-returns-in-LocalGet : needs.typecheck-check_alu_or_local-returns-in-LocalGet-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-LocalGet it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      let found = local_type it.args.ctx.now.locals it.in-LocalGet.field-0 it.element-value.value
+        (cc only (it.i.is, it.element-value.is, it.deref.ensures.value)) in
+      rw (it.in-LocalGet.is, types_are _ _ same, found) (pushed _ _ _ it.push_type-in-LocalGet.ensures.pushed))
+
+pub typecheck-check_alu_or_local-returns-then-i-len-2 : needs.typecheck-check_alu_or_local-returns-then-i-len-2-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-then-i-len-2 it C before after i same b _ is =
+    rw (is, state_is _ _ b) (
+      let beyond = no_local it.args.ctx.now.locals it.in-LocalSet.field-0
+        (omega only (it.i.is, it.if-i-len-in-LocalSet.is, it.len-in-LocalSet.ensures.value)) in
+      rw (it.in-LocalSet.is, types_are _ _ same, beyond) refl)
+
+pub typecheck-check_alu_or_local-returns-in-LocalSet : needs.typecheck-check_alu_or_local-returns-in-LocalSet-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-LocalSet it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      let found = local_type it.args.ctx.now.locals it.in-LocalSet.field-0 it.element-value.value
+        (cc only (it.i.is, it.element-value.is, it.deref-in-LocalSet.ensures.value)) in
+      rw (it.in-LocalSet.is, types_are _ _ same, found) (popped _ _ _ _ it.pop_type.ensures.popped))
+
+pub typecheck-check_alu_or_local-returns-then-i-len-3 : needs.typecheck-check_alu_or_local-returns-then-i-len-3-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-then-i-len-3 it C before after i same b _ is =
+    rw (is, state_is _ _ b) (
+      let beyond = no_local it.args.ctx.now.locals it.in-LocalTee.field-0
+        (omega only (it.i.is, it.if-i-len-in-LocalTee.is, it.len-in-LocalTee.ensures.value)) in
+      rw (it.in-LocalTee.is, types_are _ _ same, beyond) refl)
+
+pub typecheck-check_alu_or_local-returns-in-LocalTee : needs.typecheck-check_alu_or_local-returns-in-LocalTee-goal
+unfolding check_instr
+typecheck-check_alu_or_local-returns-in-LocalTee it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      let found = local_type it.args.ctx.now.locals it.in-LocalTee.field-0 it.element-value.value
+        (cc only (it.i.is, it.element-value.is, it.deref-ty.ensures.value)) in
+      rw (it.in-LocalTee.is, types_are _ _ same, found) (from_steps _ _ _ _ _ it.unary-in-LocalTee.ensures.stepped)
+  )

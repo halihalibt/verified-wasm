@@ -1,0 +1,30 @@
+-- s3-x86-le-imm. Little-endian immediate emission for the Stage 3 JIT,
+-- anchored to the frozen Wasm memory semantics: the appended suffix is
+-- exactly encode_store_val of the value, and decode_load_val of the
+-- suffix roundtrips to the original value. The full-buffer equality
+-- also certifies prefix preservation.
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use WasmVal, decode_load_val, encode_store_val
+from VerifiedWasmSpec.Syntax use MemWidth, ValType
+from X86.Init use List, Nat, ◌#◌, ◌++◌, ◌≡◌
+use X86.Std.List
+
+abbrev pub AppendsLittleEndian32 : List Nat → Nat → List Nat → Type 0
+AppendsLittleEndian32 before val after =
+    (as_bytes after
+        ≡ as_bytes before ++ encode_store_val MemWidth.w64 (WasmVal.v32 (val # 32)))
+    × (as_bytes (List.drop (List.length before) after)
+        ≡ encode_store_val MemWidth.w64 (WasmVal.v32 (val # 32)))
+    × (decode_load_val ValType.i32 MemWidth.w64
+          (as_bytes (List.drop (List.length before) after))
+        ≡ WasmVal.v32 (val # 32))
+
+abbrev pub AppendsLittleEndian64 : List Nat → Nat → List Nat → Type 0
+AppendsLittleEndian64 before val after =
+    (as_bytes after
+        ≡ as_bytes before ++ encode_store_val MemWidth.w64 (WasmVal.v64 (val # 64)))
+    × (as_bytes (List.drop (List.length before) after)
+        ≡ encode_store_val MemWidth.w64 (WasmVal.v64 (val # 64)))
+    × (decode_load_val ValType.i64 MemWidth.w64
+          (as_bytes (List.drop (List.length before) after))
+        ≡ WasmVal.v64 (val # 64))

@@ -1,0 +1,32 @@
+//! Size in full pages, with a single write point for growth.
+use crate::interp::WASM_PAGE_BYTES;
+
+ghost { from Rattle.verified_wasm_core.specs.MemoryGrowth use MatchesSpecMemGrow };
+
+pub fn memory_pages(mem: &[u8]) -> usize
+    ensures { result ≡ length mem.now / 65536 }
+{
+    mem.len() / WASM_PAGE_BYTES
+}
+
+/// A refused request leaves even a partial last page intact.
+/// Do not narrow the quotient or add the untrusted delta before the guards.
+pub fn exec_memory_grow(mem: &mut Vec<u8>, delta_pages: u32, max_pages: u32) -> u32
+    requires { max_pages ≤ 4096 }
+    ensures { MatchesSpecMemGrow mem.old delta_pages max_pages mem.new result }
+{
+    let pages = memory_pages(mem);
+    let cap = max_pages as usize;
+    if pages > cap {
+        return 0xFFFF_FFFF;
+    }
+    let delta = delta_pages as usize;
+    if delta > cap - pages {
+        return 0xFFFF_FFFF;
+    }
+    if delta != 0 {
+        let new_len = mem.len() + delta * WASM_PAGE_BYTES;
+        mem.resize(new_len, 0u8);
+    }
+    pages as u32
+}
