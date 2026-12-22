@@ -8,23 +8,23 @@ from native.List use length, take, drop, replicate
 from std.Bool use cond
 
 abbrev pub MatchesSpecMemoryCopy :
-    List ℕ → ℕ → ℕ → ℕ → List ℕ → Actual () TrapCode → Type 0
+    List ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
 MatchesSpecMemoryCopy before dst src count after (Ok unit) =
-    ◌≡◌ {A = List ℕ × Result ()}
-        (after, Result.ok ())
+    ◌≡◌ {A = List ℕ × Result ℕ}
+        (after, Result.ok 0)
         (cond (Nat.ble (dst + count) (length before))
             (cond (Nat.ble (src + count) (length before))
                 (take dst before ++ take count (drop src before) ++
-                  drop (dst + count) before, Result.ok ())
+                  drop (dst + count) before, Result.ok 0)
                 (before, Result.trap Trap.OutOfBoundsMemory))
             (before, Result.trap Trap.OutOfBoundsMemory))
 MatchesSpecMemoryCopy before dst src count after (Err e) =
-    (let pair : TrapCode × (List ℕ × Result ()) =
+    (let pair : TrapCode × (List ℕ × Result ℕ) =
        (e,
         cond (Nat.ble (dst + count) (length before))
             (cond (Nat.ble (src + count) (length before))
                 (take dst before ++ take count (drop src before) ++
-                  drop (dst + count) before, Result.ok ())
+                  drop (dst + count) before, Result.ok 0)
                 (before, Result.trap Trap.OutOfBoundsMemory))
             (before, Result.trap Trap.OutOfBoundsMemory)) in
       pair) ≡
@@ -32,20 +32,20 @@ MatchesSpecMemoryCopy before dst src count after (Err e) =
         (before, Result.trap Trap.OutOfBoundsMemory))
 
 abbrev pub MatchesSpecMemoryFill :
-    List ℕ → ℕ → ℕ → ℕ → List ℕ → Actual () TrapCode → Type 0
+    List ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
 MatchesSpecMemoryFill before dst value count after (Ok unit) =
-    ◌≡◌ {A = List ℕ × Result ()}
-        (after, Result.ok ())
+    ◌≡◌ {A = List ℕ × Result ℕ}
+        (after, Result.ok 0)
         (cond (Nat.ble (dst + count) (length before))
             (take dst before ++ replicate count (value % 256) ++
-              drop (dst + count) before, Result.ok ())
+              drop (dst + count) before, Result.ok 0)
             (before, Result.trap Trap.OutOfBoundsMemory))
 MatchesSpecMemoryFill before dst value count after (Err e) =
-    (let pair : TrapCode × (List ℕ × Result ()) =
+    (let pair : TrapCode × (List ℕ × Result ℕ) =
        (e,
         cond (Nat.ble (dst + count) (length before))
             (take dst before ++ replicate count (value % 256) ++
-              drop (dst + count) before, Result.ok ())
+              drop (dst + count) before, Result.ok 0)
             (before, Result.trap Trap.OutOfBoundsMemory)) in
       pair) ≡
       (TrapCode.OutOfBoundsMemory,
