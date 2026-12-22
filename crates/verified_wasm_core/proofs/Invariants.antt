@@ -8,7 +8,7 @@ from Rattle.verified_wasm_core.types use codesection-WasmCodeBody as Body, types
 from RattleGenerated.Prelude use List, None, Option, Some, [], drop, take, ◌++◌, ◌∷◌
 from VerifiedWasmSpec.Syntax use ValType
 from VerifiedWasmSpec.Validation use decode_uleb32
-from X86.Base.Bits use Byte, Bits.toNat
+from X86.Base.Bits use Bits, Byte
 from X86.Init use none, some, ◌#◌
 from native.Bool use eqb, leb
 from native.List use get_elem?, length
