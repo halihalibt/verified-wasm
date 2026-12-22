@@ -1,0 +1,250 @@
+-- Goal answers for brick `s1-export-section`: each way out of the loop is
+-- one unfolding of `entry_of` / `rows_of` at the cursor, using the lemmas
+-- of `proofs.ExportSection` and the invariants of `proofs.Invariants`.
+from RattleGenerated.Prelude use ThisTarget
+mod ExportRows {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.ExportSection use
+    at_cursor_none, at_cursor_step, entry_at, entry_is, entry_none_index,
+    entry_none_no_tag, entry_none_tag, entry_none_utf8, fresh_done, kind_none_of,
+    name_of_section, none_of_entry_none, rows_none_entry, rows_none_fresh,
+    rows_step, section_length, take_section, drop_section, drop_cons,
+    same_name_false, same_name_refl, utf8_bad_cont, utf8_bad_large,
+    utf8_bad_starter, utf8_done, utf8_owed
+from Rattle.verified_wasm_core.crate.proofs.Invariants use
+    AtCursor, entry_of, fresh_name, kind_of_tag, rows_of, same_name, section_bytes,
+    utf8_from, utf8_ok
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.specs.ExportSection use ExactExportSection
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.types use types-ExportDef as LiveExport, types-ExportKind as Kind
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, drop, false, take, true, ◌++◌, ◌∷◌
+from VerifiedWasmSpec.Validation use decode_uleb32
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use Option as SpecOption, none, some, ◌#◌
+from native.List use get_elem?, length
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub exportsection-decode_export_section-returns-then-eq :
+    needs.exportsection-decode_export_section-returns-then-eq-goal
+exportsection-decode_export_section-returns-then-eq it =
+    let raw = it.args.bytes.now in
+    let pair = it.in-Some-uleb_prefix.field-0 in
+    let is_pair = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view pair) in
+    let size_read : decode_uleb32 (section_bytes raw it.loop-left.p it.args.end)
+        ≡ some (pair.0, section_bytes raw pair.1 it.args.end) =
+          sym (rw is_pair at it.uleb_prefix-2.ensures.exact) in
+    let fits : pair.0 ≤ it.args.end - pair.1 =
+          omega only (it.if-len-end.is, it.len.is) in
+    let begin_le : pair.1 ≤ it.args.end =
+          (it.uleb_prefix-2.ensures.cursor pair.0 pair.1 is_pair).1 in
+    let stop_is : it.stop.result ≡ pair.1 + pair.0 =
+          grind (it.stop.is, it.len.is) in
+    let utf_true : utf8_ok (section_bytes raw pair.1 it.stop.result) ≡ true =
+          utf8_done raw pair.1 it.stop.result it.loop-i.i it.loop-i.need
+            it.loop-i.lo it.loop-i.hi it.loop-i.invariant.at
+            (omega only (it.loop-i-test.is, it.loop-i.invariant.i_le))
+            it.if-need-ne0.is in
+    let stop_lt : it.stop.result < it.args.end =
+          omega only (it.if-stop-end.is, stop_is, fits, begin_le) in
+    let index_pair = it.in-Some-uleb_prefix-2.field-0 in
+    let is_index_pair = it.in-Some-uleb_prefix-2.is
+          ∙ ap Some (Prefix.tuple_view index_pair) in
+    let index_read : decode_uleb32 (section_bytes raw (it.stop.result + 1) it.args.end)
+        ≡ some (index_pair.0, section_bytes raw index_pair.1 it.args.end) =
+          sym (rw is_index_pair at it.uleb_prefix-3.ensures.exact) in
+    let small : (i b : ℕ) → get_elem? raw i ≡ Some b → b < 256 =
+          λ i b hit. grind only (it.ranges.bytes-items, hit) in
+    let name_is : map (λ b. Bits.toNat b) (take pair.0 (section_bytes raw pair.1 it.args.end))
+        ≡ take (it.stop.result - pair.1) (drop pair.1 raw) =
+          grind (take_section raw pair.1 it.args.end pair.0 fits, stop_is,
+            name_of_section raw pair.1 it.stop.result small) in
+    let fresh_false : fresh_name it.loop-left.out
+        (take (it.stop.result - pair.1) (drop pair.1 raw)) ≡ false =
+          grind (it.loop-row.invariant.at,
+            drop_cons it.loop-left.out it.loop-row.row it.element-value.value
+              (grind (it.deref.ensures.value, it.element-value.is)),
+            same_name_refl (take (it.stop.result - pair.1) (drop pair.1 raw)),
+            it.eq.ensures.value, it.if-eq.is, it.as_slice.ensures.value,
+            it.index.ensures.value) in
+    let inv = rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+          at it.loop-left.invariant.at in
+    elim it.match-bytes.branch [
+      | inl way ↦ at_cursor_none raw it.args.start it.args.end it.loop-left.p
+          (it.loop-left.left - 1) it.loop-left.out inv
+          (rows_none_fresh _ _ _ _ _
+            (entry_at raw it.loop-left.p pair.1 it.stop.result it.args.end
+              pair.0 index_pair.0 index_pair.1 it.element-bytes.value Kind.Func
+              (take (it.stop.result - pair.1) (drop pair.1 raw))
+              size_read begin_le it.requires.1 fits
+              (grind only stop_is) stop_lt it.element-bytes.is
+              it.ranges-bytes.value utf_true index_read
+              (grind only way.in_0.is) name_is)
+            fresh_false)
+      | inr (inl way) ↦ at_cursor_none raw it.args.start it.args.end it.loop-left.p
+          (it.loop-left.left - 1) it.loop-left.out inv
+          (rows_none_fresh _ _ _ _ _
+            (entry_at raw it.loop-left.p pair.1 it.stop.result it.args.end
+              pair.0 index_pair.0 index_pair.1 it.element-bytes.value Kind.Table
+              (take (it.stop.result - pair.1) (drop pair.1 raw))
+              size_read begin_le it.requires.1 fits
+              (grind only stop_is) stop_lt it.element-bytes.is
+              it.ranges-bytes.value utf_true index_read
+              (grind only way.in_1.is) name_is)
+            fresh_false)
+      | inr (inr (inl way)) ↦ at_cursor_none raw it.args.start it.args.end
+          it.loop-left.p (it.loop-left.left - 1) it.loop-left.out inv
+          (rows_none_fresh _ _ _ _ _
+            (entry_at raw it.loop-left.p pair.1 it.stop.result it.args.end
+              pair.0 index_pair.0 index_pair.1 it.element-bytes.value Kind.Mem
+              (take (it.stop.result - pair.1) (drop pair.1 raw))
+              size_read begin_le it.requires.1 fits
+              (grind only stop_is) stop_lt it.element-bytes.is
+              it.ranges-bytes.value utf_true index_read
+              (grind only way.in_2.is) name_is)
+            fresh_false)
+      | inr (inr (inr way)) ↦ at_cursor_none raw it.args.start it.args.end
+          it.loop-left.p (it.loop-left.left - 1) it.loop-left.out inv
+          (rows_none_fresh _ _ _ _ _
+            (entry_at raw it.loop-left.p pair.1 it.stop.result it.args.end
+              pair.0 index_pair.0 index_pair.1 it.element-bytes.value Kind.Global
+              (take (it.stop.result - pair.1) (drop pair.1 raw))
+              size_read begin_le it.requires.1 fits
+              (grind only stop_is) stop_lt it.element-bytes.is
+              it.ranges-bytes.value utf_true index_read
+              (grind only way.in_3.is) name_is)
+            fresh_false)
+    ]
+
+pub exportsection-decode_export_section-loop-row-preserved :
+    needs.exportsection-decode_export_section-loop-row-preserved-goal
+exportsection-decode_export_section-loop-row-preserved it =
+    record {
+      at = grind (it.loop-row.invariant.at,
+        drop_cons it.loop-left.out it.loop-row.row it.element-value.value
+          (grind (it.deref.ensures.value, it.element-value.is)),
+        same_name_false _ _ (grind (it.eq.ensures.value, it.if-eq.is,
+          it.as_slice.ensures.value, it.index.ensures.value)),
+        it.row.is);
+      row_le = omega only (it.loop-row-test.is, it.len-2.ensures.value, it.row.is);
+    }
+
+pub exportsection-decode_export_section-loop-left-preserved :
+    needs.exportsection-decode_export_section-loop-left-preserved-goal
+exportsection-decode_export_section-loop-left-preserved it =
+    let raw = it.args.bytes.now in
+    let pair = it.in-Some-uleb_prefix.field-0 in
+    let is_pair = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view pair) in
+    let size_read : decode_uleb32 (section_bytes raw it.loop-left.p it.args.end)
+        ≡ some (pair.0, section_bytes raw pair.1 it.args.end) =
+          sym (rw is_pair at it.uleb_prefix-2.ensures.exact) in
+    let fits : pair.0 ≤ it.args.end - pair.1 =
+          omega only (it.if-len-end.is, it.len.is) in
+    let begin_le : pair.1 ≤ it.args.end =
+          (it.uleb_prefix-2.ensures.cursor pair.0 pair.1 is_pair).1 in
+    let stop_is : it.stop.result ≡ pair.1 + pair.0 =
+          grind (it.stop.is, it.len.is) in
+    let utf_true : utf8_ok (section_bytes raw pair.1 it.stop.result) ≡ true =
+          utf8_done raw pair.1 it.stop.result it.loop-i.i it.loop-i.need
+            it.loop-i.lo it.loop-i.hi it.loop-i.invariant.at
+            (omega only (it.loop-i-test.is, it.loop-i.invariant.i_le))
+            it.if-need-ne0.is in
+    let stop_lt : it.stop.result < it.args.end =
+          omega only (it.if-stop-end.is, stop_is, fits, begin_le) in
+    let index_pair = it.in-Some-uleb_prefix-2.field-0 in
+    let is_index_pair = it.in-Some-uleb_prefix-2.is
+          ∙ ap Some (Prefix.tuple_view index_pair) in
+    let index_read : decode_uleb32 (section_bytes raw (it.stop.result + 1) it.args.end)
+        ≡ some (index_pair.0, section_bytes raw index_pair.1 it.args.end) =
+          sym (rw is_index_pair at it.uleb_prefix-3.ensures.exact) in
+    let small : (i b : ℕ) → get_elem? raw i ≡ Some b → b < 256 =
+          λ i b hit. grind only (it.ranges.bytes-items, hit) in
+    let name_is : map (λ b. Bits.toNat b) (take pair.0 (section_bytes raw pair.1 it.args.end))
+        ≡ take (it.stop.result - pair.1) (drop pair.1 raw) =
+          grind (take_section raw pair.1 it.args.end pair.0 fits, stop_is,
+            name_of_section raw pair.1 it.stop.result small) in
+    let fresh_true : fresh_name it.loop-left.out
+        (take (it.stop.result - pair.1) (drop pair.1 raw)) ≡ true =
+          fresh_done it.loop-left.out _ it.loop-row.row it.loop-row.invariant.at
+            (omega only (it.loop-row-test.is, it.loop-row.invariant.row_le,
+              it.len-2.ensures.value)) in
+    let inv = rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+          at it.loop-left.invariant.at in
+    let cursor_le : index_pair.1 ≤ it.args.end =
+          (it.uleb_prefix-3.ensures.cursor index_pair.0 index_pair.1 is_index_pair).1 in
+    elim it.match-bytes.branch [
+      | inl way ↦ record {
+          at = grind (at_cursor_step raw it.args.start it.args.end it.loop-left.p
+              (it.loop-left.left - 1) index_pair.1 it.loop-left.out _ inv
+              (rows_step _ _ _ _ _
+                (entry_at raw it.loop-left.p pair.1 it.stop.result it.args.end
+                  pair.0 index_pair.0 index_pair.1 it.element-bytes.value Kind.Func
+                  (take (it.stop.result - pair.1) (drop pair.1 raw))
+                  size_read begin_le it.requires.1 fits
+                  (grind only stop_is) stop_lt it.element-bytes.is
+                  it.ranges-bytes.value utf_true index_read
+                  (grind only way.in_0.is) name_is)
+                fresh_true),
+            it.push.ensures.value, it.extend_from_slice.ensures.value,
+            it.index-2.ensures.value, it.new-name.ensures.value, way.kind-is,
+            it.left.is);
+          cursor_le = cursor_le;
+        }
+      | inr (inl way) ↦ record {
+          at = grind (at_cursor_step raw it.args.start it.args.end it.loop-left.p
+              (it.loop-left.left - 1) index_pair.1 it.loop-left.out _ inv
+              (rows_step _ _ _ _ _
+                (entry_at raw it.loop-left.p pair.1 it.stop.result it.args.end
+                  pair.0 index_pair.0 index_pair.1 it.element-bytes.value Kind.Table
+                  (take (it.stop.result - pair.1) (drop pair.1 raw))
+                  size_read begin_le it.requires.1 fits
+                  (grind only stop_is) stop_lt it.element-bytes.is
+                  it.ranges-bytes.value utf_true index_read
+                  (grind only way.in_1.is) name_is)
+                fresh_true),
+            it.push.ensures.value, it.extend_from_slice.ensures.value,
+            it.index-2.ensures.value, it.new-name.ensures.value, way.kind-is,
+            it.left.is);
+          cursor_le = cursor_le;
+        }
+      | inr (inr (inl way)) ↦ record {
+          at = grind (at_cursor_step raw it.args.start it.args.end it.loop-left.p
+              (it.loop-left.left - 1) index_pair.1 it.loop-left.out _ inv
+              (rows_step _ _ _ _ _
+                (entry_at raw it.loop-left.p pair.1 it.stop.result it.args.end
+                  pair.0 index_pair.0 index_pair.1 it.element-bytes.value Kind.Mem
+                  (take (it.stop.result - pair.1) (drop pair.1 raw))
+                  size_read begin_le it.requires.1 fits
+                  (grind only stop_is) stop_lt it.element-bytes.is
+                  it.ranges-bytes.value utf_true index_read
+                  (grind only way.in_2.is) name_is)
+                fresh_true),
+            it.push.ensures.value, it.extend_from_slice.ensures.value,
+            it.index-2.ensures.value, it.new-name.ensures.value, way.kind-is,
+            it.left.is);
+          cursor_le = cursor_le;
+        }
+      | inr (inr (inr way)) ↦ record {
+          at = grind (at_cursor_step raw it.args.start it.args.end it.loop-left.p
+              (it.loop-left.left - 1) index_pair.1 it.loop-left.out _ inv
+              (rows_step _ _ _ _ _
+                (entry_at raw it.loop-left.p pair.1 it.stop.result it.args.end
+                  pair.0 index_pair.0 index_pair.1 it.element-bytes.value Kind.Global
+                  (take (it.stop.result - pair.1) (drop pair.1 raw))
+                  size_read begin_le it.requires.1 fits
+                  (grind only stop_is) stop_lt it.element-bytes.is
+                  it.ranges-bytes.value utf_true index_read
+                  (grind only way.in_3.is) name_is)
+                fresh_true),
+            it.push.ensures.value, it.extend_from_slice.ensures.value,
+            it.index-2.ensures.value, it.new-name.ensures.value, way.kind-is,
+            it.left.is);
+          cursor_le = cursor_le;
+        }
+    ]

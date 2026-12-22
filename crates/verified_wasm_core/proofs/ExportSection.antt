@@ -51,9 +51,7 @@ pub drop_cons : {A : Type 0} (xs : List A) (i : ℕ) (x : A)
     → get_elem? xs i ≡ Some x → drop i xs ≡ x ∷ drop (i + 1) xs
 drop_cons [] i x found = absurd (grind only found)
 drop_cons (y ∷ xs) zero x found = grind only found
-drop_cons (y ∷ xs) (suc i) x found =
-    let next : i + 1 ≡ suc i = omega in
-    rw next (drop_cons xs i x found)
+drop_cons (y ∷ xs) (suc i) x found = grind (drop_cons xs i x found)
 
 -- ---- Slices of the raw bytes
 
@@ -214,3 +212,97 @@ pub trailing : (raw : List ℕ) (start end p : ℕ) (out : List LiveExport)
 trailing raw start end p out before bound inv =
     let (b, hit) = Start.has_some raw p (omega only (before, bound)) in
     grind (inv, Start.bytes_next raw p end b before hit)
+
+-- ---- Helpers for the goal answers
+
+pub utf8_bad_starter : (rest : List Byte) (c lo hi : ℕ)
+    → 127 < c → c ≤ 193 → c < 256
+    → utf8_from (c # 8 ∷ rest) 0 lo hi ≡ false
+utf8_bad_starter rest c lo hi above below small =
+    grind (above, below, Start.byte_value c small)
+
+pub utf8_bad_large : (rest : List Byte) (c lo hi : ℕ)
+    → 244 < c → c < 256
+    → utf8_from (c # 8 ∷ rest) 0 lo hi ≡ false
+utf8_bad_large rest c lo hi above small =
+    grind (above, Start.byte_value c small)
+
+pub utf8_bad_cont : (rest : List Byte) (c need lo hi : ℕ)
+    → need ≢ 0 → (c < lo) ⊎ (hi < c) → c < 256
+    → utf8_from (c # 8 ∷ rest) need lo hi ≡ false
+utf8_bad_cont rest c need lo hi owed outside small =
+    elim outside [
+      | inl below ↦ grind (owed, below, Start.byte_value c small)
+      | inr above ↦ grind (owed, above, Start.byte_value c small)
+    ]
+
+pub utf8_done : (raw : List ℕ) (begin stop i need lo hi : ℕ)
+    → utf8_ok (section_bytes raw begin stop)
+      ≡ utf8_from (section_bytes raw i stop) need lo hi
+    → i ≡ stop → need ≡ 0
+    → utf8_ok (section_bytes raw begin stop) ≡ true
+utf8_done raw begin stop i need lo hi at i_is need_is = grind (at, i_is, need_is)
+
+pub utf8_owed : (raw : List ℕ) (begin stop i need lo hi : ℕ)
+    → utf8_ok (section_bytes raw begin stop)
+      ≡ utf8_from (section_bytes raw i stop) need lo hi
+    → i ≡ stop → need ≢ 0
+    → utf8_ok (section_bytes raw begin stop) ≡ false
+utf8_owed raw begin stop i need lo hi at i_is need_is = grind (at, i_is, need_is)
+
+pub kind_none_of : (tag : ℕ)
+    → tag ≢ 0 → tag ≢ 1 → tag ≢ 2 → tag ≢ 3
+    → kind_of_tag tag ≡ None
+kind_none_of tag n0 n1 n2 n3 = grind (n0, n1, n2, n3)
+
+pub name_of_section : (raw : List ℕ) (begin stop : ℕ)
+    → ((i b : ℕ) → get_elem? raw i ≡ Some b → b < 256)
+    → map (λ b. Bits.toNat b) (section_bytes raw begin stop)
+      ≡ take (stop - begin) (drop begin raw)
+name_of_section raw begin stop small =
+    bytes_roundtrip (take (stop - begin) (drop begin raw))
+      (λ i b hit. small (begin + i) b (grind only hit))
+
+pub none_of_entry_none : (raw : List ℕ) (start end p k : ℕ)
+    (out : List LiveExport)
+    → AtCursor raw start end p (suc k) out
+    → entry_of (section_bytes raw p end) ≡ None
+    → ExactExportSection raw start end None
+none_of_entry_none raw start end p k out inv entry =
+    at_cursor_none raw start end p k out inv (rows_none_entry k out _ entry)
+
+pub entry_at : (raw : List ℕ) (p begin stop end size index next tag : ℕ)
+    (kind : Kind) (name : List ℕ)
+    → decode_uleb32 (section_bytes raw p end)
+      ≡ some (size, section_bytes raw begin end)
+    → begin ≤ end → end ≤ length raw
+    → size ≤ end - begin
+    → begin + size ≡ stop
+    → stop < end
+    → get_elem? raw stop ≡ Some tag
+    → tag < 256
+    → utf8_ok (section_bytes raw begin stop) ≡ true
+    → decode_uleb32 (section_bytes raw (stop + 1) end)
+      ≡ some (index, section_bytes raw next end)
+    → kind_of_tag tag ≡ Some kind
+    → map (λ b. Bits.toNat b) (take size (section_bytes raw begin end)) ≡ name
+    → entry_of (section_bytes raw p end)
+      ≡ Some (record { name = name; kind = kind; index = index },
+          section_bytes raw next end)
+entry_at raw p begin stop end size index next tag kind name
+    read begin_le bound fits stop_is before found small utf index_read kind_is name_is =
+    entry_is (section_bytes raw p end) (section_bytes raw begin end)
+      (section_bytes raw (stop + 1) end) (section_bytes raw next end)
+      size index tag kind name read
+      (grind (fits, section_length raw begin end begin_le bound))
+      (grind (utf, take_section raw begin end size fits, stop_is))
+      (grind (drop_section raw begin end size fits, stop_is,
+        Start.bytes_next raw stop end tag before found))
+      index_read kind_is small name_is
+
+
+pub fresh_done : (seen : List LiveExport) (name : List ℕ) (row : ℕ)
+    → fresh_name seen name ≡ fresh_name (drop row seen) name
+    → row ≡ length seen
+    → fresh_name seen name ≡ true
+fresh_done seen name row at row_is = grind (at, row_is)

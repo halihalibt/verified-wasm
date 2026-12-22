@@ -1,0 +1,279 @@
+-- Goal answers for brick `s1-export-section`: each way out of the loop is
+-- one unfolding of `entry_of` / `rows_of` at the cursor, using the lemmas
+-- of `proofs.ExportSection` and the invariants of `proofs.Invariants`.
+from RattleGenerated.Prelude use ThisTarget
+mod ExportGoals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.ExportSection use
+    at_cursor_none, at_cursor_step, entry_at, entry_is, entry_none_index,
+    entry_none_no_tag, entry_none_tag, entry_none_utf8, fresh_done, kind_none_of,
+    name_of_section, none_of_entry_none, rows_none_entry, rows_none_fresh,
+    rows_step, section_length, take_section, drop_section, drop_cons,
+    same_name_false, same_name_refl, utf8_bad_cont, utf8_bad_large,
+    utf8_bad_starter, utf8_done, utf8_owed
+from Rattle.verified_wasm_core.crate.proofs.Invariants use
+    AtCursor, entry_of, fresh_name, kind_of_tag, rows_of, same_name, section_bytes,
+    utf8_from, utf8_ok
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.specs.ExportSection use ExactExportSection
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.types use types-ExportDef as LiveExport, types-ExportKind as Kind
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, drop, false, take, true, ◌++◌, ◌∷◌
+from VerifiedWasmSpec.Validation use decode_uleb32
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use Option as SpecOption, none, some, ◌#◌
+from native.List use get_elem?, length
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The goals of `decode_export_section`
+
+pub exportsection-decode_export_section-returns-then-c-le193 :
+    needs.exportsection-decode_export_section-returns-then-c-le193-goal
+exportsection-decode_export_section-returns-then-c-le193 it =
+    let raw = it.args.bytes.now in
+    let pair = it.in-Some-uleb_prefix.field-0 in
+    let is_pair = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view pair) in
+    let size_read : decode_uleb32 (section_bytes raw it.loop-left.p it.args.end)
+        ≡ some (pair.0, section_bytes raw pair.1 it.args.end) =
+          sym (rw is_pair at it.uleb_prefix-2.ensures.exact) in
+    let fits : pair.0 ≤ it.args.end - pair.1 =
+          omega only (it.if-len-end.is, it.len.is) in
+    let begin_le : pair.1 ≤ it.args.end =
+          (it.uleb_prefix-2.ensures.cursor pair.0 pair.1 is_pair).1 in
+    let stop_is : it.stop.result ≡ pair.1 + pair.0 =
+          grind (it.stop.is, it.len.is) in
+    let utf_false : utf8_ok (section_bytes raw pair.1 it.stop.result) ≡ false =
+          grind (it.loop-i.invariant.at,
+            Start.bytes_next raw it.loop-i.i it.stop.result it.element-bytes.value
+              it.loop-i-test.is it.element-bytes.is,
+            utf8_bad_starter (section_bytes raw (it.loop-i.i + 1) it.stop.result)
+              it.element-bytes.value it.loop-i.lo it.loop-i.hi
+              (omega only (it.if-c-le127.is, it.c.is))
+              (omega only (it.if-c-le193.is, it.c.is)) it.ranges-bytes.value,
+            it.if-need-eq0.is) in
+    none_of_entry_none raw it.args.start it.args.end it.loop-left.p
+      (it.loop-left.left - 1) it.loop-left.out
+      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+        at it.loop-left.invariant.at)
+      (entry_none_utf8 _ _ pair.0 size_read
+        (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
+        (grind (utf_false, take_section raw pair.1 it.args.end pair.0 fits, stop_is)))
+
+pub exportsection-decode_export_section-returns-else-c-le244 :
+    needs.exportsection-decode_export_section-returns-else-c-le244-goal
+exportsection-decode_export_section-returns-else-c-le244 it =
+    let raw = it.args.bytes.now in
+    let pair = it.in-Some-uleb_prefix.field-0 in
+    let is_pair = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view pair) in
+    let size_read : decode_uleb32 (section_bytes raw it.loop-left.p it.args.end)
+        ≡ some (pair.0, section_bytes raw pair.1 it.args.end) =
+          sym (rw is_pair at it.uleb_prefix-2.ensures.exact) in
+    let fits : pair.0 ≤ it.args.end - pair.1 =
+          omega only (it.if-len-end.is, it.len.is) in
+    let begin_le : pair.1 ≤ it.args.end =
+          (it.uleb_prefix-2.ensures.cursor pair.0 pair.1 is_pair).1 in
+    let stop_is : it.stop.result ≡ pair.1 + pair.0 =
+          grind (it.stop.is, it.len.is) in
+    let utf_false : utf8_ok (section_bytes raw pair.1 it.stop.result) ≡ false =
+          grind (it.loop-i.invariant.at,
+            Start.bytes_next raw it.loop-i.i it.stop.result it.element-bytes.value
+              it.loop-i-test.is it.element-bytes.is,
+            utf8_bad_large (section_bytes raw (it.loop-i.i + 1) it.stop.result)
+              it.element-bytes.value it.loop-i.lo it.loop-i.hi
+              (omega only (it.if-c-le244.is, it.c.is)) it.ranges-bytes.value,
+            it.if-need-eq0.is) in
+    none_of_entry_none raw it.args.start it.args.end it.loop-left.p
+      (it.loop-left.left - 1) it.loop-left.out
+      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+        at it.loop-left.invariant.at)
+      (entry_none_utf8 _ _ pair.0 size_read
+        (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
+        (grind (utf_false, take_section raw pair.1 it.args.end pair.0 fits, stop_is)))
+
+pub exportsection-decode_export_section-returns-then-c-hi :
+    needs.exportsection-decode_export_section-returns-then-c-hi-goal
+exportsection-decode_export_section-returns-then-c-hi it =
+    let raw = it.args.bytes.now in
+    let pair = it.in-Some-uleb_prefix.field-0 in
+    let is_pair = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view pair) in
+    let size_read : decode_uleb32 (section_bytes raw it.loop-left.p it.args.end)
+        ≡ some (pair.0, section_bytes raw pair.1 it.args.end) =
+          sym (rw is_pair at it.uleb_prefix-2.ensures.exact) in
+    let fits : pair.0 ≤ it.args.end - pair.1 =
+          omega only (it.if-len-end.is, it.len.is) in
+    let begin_le : pair.1 ≤ it.args.end =
+          (it.uleb_prefix-2.ensures.cursor pair.0 pair.1 is_pair).1 in
+    let stop_is : it.stop.result ≡ pair.1 + pair.0 =
+          grind (it.stop.is, it.len.is) in
+    let outside : (it.element-bytes.value < it.loop-i.lo)
+        ⊎ (it.loop-i.hi < it.element-bytes.value) =
+          elim it.after-if-c-lo-else-need-eq0.branch [
+            | inl way ↦ inl (omega only (way.if-c-lo.is, it.c.is))
+            | inr way ↦ inr (omega only (way.if-c-hi.is, it.c.is))
+          ] in
+    let utf_false : utf8_ok (section_bytes raw pair.1 it.stop.result) ≡ false =
+          grind (it.loop-i.invariant.at,
+            Start.bytes_next raw it.loop-i.i it.stop.result it.element-bytes.value
+              it.loop-i-test.is it.element-bytes.is,
+            utf8_bad_cont (section_bytes raw (it.loop-i.i + 1) it.stop.result)
+              it.element-bytes.value it.loop-i.need it.loop-i.lo it.loop-i.hi
+              it.if-need-eq0.is outside it.ranges-bytes.value) in
+    none_of_entry_none raw it.args.start it.args.end it.loop-left.p
+      (it.loop-left.left - 1) it.loop-left.out
+      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+        at it.loop-left.invariant.at)
+      (entry_none_utf8 _ _ pair.0 size_read
+        (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
+        (grind (utf_false, take_section raw pair.1 it.args.end pair.0 fits, stop_is)))
+
+pub exportsection-decode_export_section-loop-i-preserved :
+    needs.exportsection-decode_export_section-loop-i-preserved-goal
+exportsection-decode_export_section-loop-i-preserved it =
+    record {
+      at = grind (it.loop-i.invariant.at,
+        Start.bytes_next it.args.bytes.now it.loop-i.i it.stop.result
+          it.element-bytes.value it.loop-i-test.is it.element-bytes.is,
+        Start.byte_value it.element-bytes.value it.ranges-bytes.value,
+        it.c.is, it.i.is, it.if-need-eq0.branch);
+      i_le = omega only (it.loop-i-test.is, it.i.is);
+      need_le = grind (it.loop-i.invariant.need_le, it.if-need-eq0.branch);
+    }
+
+pub exportsection-decode_export_section-returns-then-need-ne0 :
+    needs.exportsection-decode_export_section-returns-then-need-ne0-goal
+exportsection-decode_export_section-returns-then-need-ne0 it =
+    let raw = it.args.bytes.now in
+    let pair = it.in-Some-uleb_prefix.field-0 in
+    let is_pair = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view pair) in
+    let size_read : decode_uleb32 (section_bytes raw it.loop-left.p it.args.end)
+        ≡ some (pair.0, section_bytes raw pair.1 it.args.end) =
+          sym (rw is_pair at it.uleb_prefix-2.ensures.exact) in
+    let fits : pair.0 ≤ it.args.end - pair.1 =
+          omega only (it.if-len-end.is, it.len.is) in
+    let begin_le : pair.1 ≤ it.args.end =
+          (it.uleb_prefix-2.ensures.cursor pair.0 pair.1 is_pair).1 in
+    let stop_is : it.stop.result ≡ pair.1 + pair.0 =
+          grind (it.stop.is, it.len.is) in
+    let utf_false : utf8_ok (section_bytes raw pair.1 it.stop.result) ≡ false =
+          utf8_owed raw pair.1 it.stop.result it.loop-i.i it.loop-i.need
+            it.loop-i.lo it.loop-i.hi it.loop-i.invariant.at
+            (omega only (it.loop-i-test.is, it.loop-i.invariant.i_le))
+            it.if-need-ne0.is in
+    none_of_entry_none raw it.args.start it.args.end it.loop-left.p
+      (it.loop-left.left - 1) it.loop-left.out
+      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+        at it.loop-left.invariant.at)
+      (entry_none_utf8 _ _ pair.0 size_read
+        (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
+        (grind (utf_false, take_section raw pair.1 it.args.end pair.0 fits, stop_is)))
+
+pub exportsection-decode_export_section-returns-then-stop-end :
+    needs.exportsection-decode_export_section-returns-then-stop-end-goal
+exportsection-decode_export_section-returns-then-stop-end it =
+    let raw = it.args.bytes.now in
+    let pair = it.in-Some-uleb_prefix.field-0 in
+    let is_pair = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view pair) in
+    let size_read : decode_uleb32 (section_bytes raw it.loop-left.p it.args.end)
+        ≡ some (pair.0, section_bytes raw pair.1 it.args.end) =
+          sym (rw is_pair at it.uleb_prefix-2.ensures.exact) in
+    let fits : pair.0 ≤ it.args.end - pair.1 =
+          omega only (it.if-len-end.is, it.len.is) in
+    let begin_le : pair.1 ≤ it.args.end =
+          (it.uleb_prefix-2.ensures.cursor pair.0 pair.1 is_pair).1 in
+    let stop_is : it.stop.result ≡ pair.1 + pair.0 =
+          grind (it.stop.is, it.len.is) in
+    let utf_true : utf8_ok (section_bytes raw pair.1 it.stop.result) ≡ true =
+          utf8_done raw pair.1 it.stop.result it.loop-i.i it.loop-i.need
+            it.loop-i.lo it.loop-i.hi it.loop-i.invariant.at
+            (omega only (it.loop-i-test.is, it.loop-i.invariant.i_le))
+            it.if-need-ne0.is in
+    none_of_entry_none raw it.args.start it.args.end it.loop-left.p
+      (it.loop-left.left - 1) it.loop-left.out
+      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+        at it.loop-left.invariant.at)
+      (entry_none_no_tag _ _ pair.0 size_read
+        (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
+        (grind (utf_true, take_section raw pair.1 it.args.end pair.0 fits, stop_is))
+        (grind (drop_section raw pair.1 it.args.end pair.0 fits, stop_is,
+          it.if-stop-end.is)))
+
+pub exportsection-decode_export_section-returns-in_default :
+    needs.exportsection-decode_export_section-returns-in_default-goal
+exportsection-decode_export_section-returns-in_default it =
+    let raw = it.args.bytes.now in
+    let pair = it.in-Some-uleb_prefix.field-0 in
+    let is_pair = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view pair) in
+    let size_read : decode_uleb32 (section_bytes raw it.loop-left.p it.args.end)
+        ≡ some (pair.0, section_bytes raw pair.1 it.args.end) =
+          sym (rw is_pair at it.uleb_prefix-2.ensures.exact) in
+    let fits : pair.0 ≤ it.args.end - pair.1 =
+          omega only (it.if-len-end.is, it.len.is) in
+    let begin_le : pair.1 ≤ it.args.end =
+          (it.uleb_prefix-2.ensures.cursor pair.0 pair.1 is_pair).1 in
+    let stop_is : it.stop.result ≡ pair.1 + pair.0 =
+          grind (it.stop.is, it.len.is) in
+    let utf_true : utf8_ok (section_bytes raw pair.1 it.stop.result) ≡ true =
+          utf8_done raw pair.1 it.stop.result it.loop-i.i it.loop-i.need
+            it.loop-i.lo it.loop-i.hi it.loop-i.invariant.at
+            (omega only (it.loop-i-test.is, it.loop-i.invariant.i_le))
+            it.if-need-ne0.is in
+    let stop_lt : it.stop.result < it.args.end =
+          omega only (it.if-stop-end.is, stop_is, fits, begin_le) in
+    none_of_entry_none raw it.args.start it.args.end it.loop-left.p
+      (it.loop-left.left - 1) it.loop-left.out
+      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+        at it.loop-left.invariant.at)
+      (entry_none_tag _ _ _ pair.0 it.element-bytes.value size_read
+        (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
+        (grind (utf_true, take_section raw pair.1 it.args.end pair.0 fits, stop_is))
+        (grind (drop_section raw pair.1 it.args.end pair.0 fits, stop_is,
+          Start.bytes_next raw it.stop.result it.args.end it.element-bytes.value
+            stop_lt it.element-bytes.is))
+        (kind_none_of it.element-bytes.value
+          (grind only it.in_default.is) (grind only it.in_default.is)
+          (grind only it.in_default.is) (grind only it.in_default.is))
+        it.ranges-bytes.value)
+
+pub exportsection-decode_export_section-returns-in-None-3 :
+    needs.exportsection-decode_export_section-returns-in-None-3-goal
+exportsection-decode_export_section-returns-in-None-3 it =
+    let raw = it.args.bytes.now in
+    let pair = it.in-Some-uleb_prefix.field-0 in
+    let is_pair = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view pair) in
+    let size_read : decode_uleb32 (section_bytes raw it.loop-left.p it.args.end)
+        ≡ some (pair.0, section_bytes raw pair.1 it.args.end) =
+          sym (rw is_pair at it.uleb_prefix-2.ensures.exact) in
+    let fits : pair.0 ≤ it.args.end - pair.1 =
+          omega only (it.if-len-end.is, it.len.is) in
+    let begin_le : pair.1 ≤ it.args.end =
+          (it.uleb_prefix-2.ensures.cursor pair.0 pair.1 is_pair).1 in
+    let stop_is : it.stop.result ≡ pair.1 + pair.0 =
+          grind (it.stop.is, it.len.is) in
+    let utf_true : utf8_ok (section_bytes raw pair.1 it.stop.result) ≡ true =
+          utf8_done raw pair.1 it.stop.result it.loop-i.i it.loop-i.need
+            it.loop-i.lo it.loop-i.hi it.loop-i.invariant.at
+            (omega only (it.loop-i-test.is, it.loop-i.invariant.i_le))
+            it.if-need-ne0.is in
+    let stop_lt : it.stop.result < it.args.end =
+          omega only (it.if-stop-end.is, stop_is, fits, begin_le) in
+    let index_read : decode_uleb32 (section_bytes raw (it.stop.result + 1) it.args.end)
+        ≡ none =
+          sym (rw it.in-None-uleb_prefix-2.is at it.uleb_prefix-3.ensures.exact) in
+    none_of_entry_none raw it.args.start it.args.end it.loop-left.p
+      (it.loop-left.left - 1) it.loop-left.out
+      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+        at it.loop-left.invariant.at)
+      (entry_none_index _ _ _ pair.0 it.element-bytes.value size_read
+        (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
+        (grind (utf_true, take_section raw pair.1 it.args.end pair.0 fits, stop_is))
+        (grind (drop_section raw pair.1 it.args.end pair.0 fits, stop_is,
+          Start.bytes_next raw it.stop.result it.args.end it.element-bytes.value
+            stop_lt it.element-bytes.is))
+        index_read)
+
