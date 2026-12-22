@@ -15,7 +15,7 @@ from std.Bool use cond
 -- result can expose a prefix if any later interval fails.
 abbrev pub ValidInitialMemory : LiveModule → ℕ → Result (List ℕ) TrapCode → Type 0
 ValidInitialMemory m cap result =
-    result ≡ (let write : List ℕ → ℕ → List ℕ → List ℕ = elim [
+    result ≡ (let write : List ℕ → List ℕ → ℕ → List ℕ = elim [
         | [] ↦ λ mem off. mem
         | b ∷ (bs → recur) ↦ λ mem off. recur (set mem off b) (suc off)
       ] in
@@ -23,7 +23,7 @@ ValidInitialMemory m cap result =
         | [] ↦ λ mem. Ok mem
         | seg ∷ (tail → recur) ↦ λ mem.
             cond (Nat.ble (seg.offset + length seg.bytes) (length mem))
-              (recur (write mem seg.offset seg.bytes))
+              (recur (write seg.bytes mem seg.offset))
               (Err TrapCode.OutOfBoundsMemory)
       ] in
       elim m.memory [
