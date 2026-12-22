@@ -1,0 +1,198 @@
+-- Each division chunk computes its Wasm operator, trap exits included.
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use reaches
+from Rattle.verified_wasm_core.crate.proofs.DivRemChunks use
+    Wanted, compare_jumps, compare_stays, landed, least, nonzero_stays, on_unequal, ones, remainder_by_ones,
+    signed_part, small, unsigned_part, zero_leaves, zero_part
+from Rattle.verified_wasm_core.crate.proofs.DivRemExtremes use least_leaves, least_stays
+from Rattle.verified_wasm_core.crate.proofs.DivRemLayout use
+    ahead, cmp_len, div_len, fill_len, guard_bytes, guard_layout, least_len, quotient_bytes, quotient_divide, quotient_tests,
+    remainder_bytes, remainder_layout, remainder_room, unsigned_room, quotient_guard, quotient_room, least_end,  test_len, unsigned_bytes, unsigned_layout
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.DivRemMachine use low, width
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Runs, pos, regs_at
+from Rattle.verified_wasm_core.crate.proofs.DivRemTails use Keeps, Leaves, Safe, signed_quotient, signed_remainder
+from VerifiedWasmSpec.Syntax use U32
+from VerifiedWasmSpec.X86JitSpec use RegTable, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte, toNat
+from X86.Init use
+    Bool, List, [], Nat, addBits, eqBits, true, false, refl, ◌&&◌, ◌#◌, ◌++◌, ◌==◌, ◌≡◌, ◌+◌ as add_bits
+from X86.Proofs.Encode.Feed use bits
+from X86.Proofs.Basics use beq_self, by_cases, eq_of_beq
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr
+use X86.Std.List
+use X86.Std.BitVec
+from X86.Std.BitVec use udiv, umod
+from X86.Syntax.Operand use Cond
+from std.Bool use cond
+from std.Path use ap, subst, sym, ◌∙◌
+
+positive : {n : Nat} (b : Bits n) → (b == 0 # n) ≡ false → 0 < toNat b
+unfolding BitVec.toNat BitVec.ofNat
+positive b nonzero = grind_qf nonzero
+
+and_left : (x y : Bool) → y ≡ true → (x && y) ≡ false → x ≡ false
+and_left true y holds both = sym holds ∙ both
+and_left false y holds both = refl
+
+least_short : (wide : Bool) → least_len wide + 6 < 128
+least_short true = omega
+least_short false = omega
+
+safe_if : (wide : Bool) (a b : Bits (width wide)) → ((a == least wide) && (b == ones wide)) ≡ false → Safe wide a b
+unfolding BitVec.toNat BitVec.ofNat
+safe_if true a b differs ha hb = grind_qf (differs, ha, hb)
+safe_if false a b differs ha hb = grind_qf (differs, ha, hb)
+
+tail_short : (wide : Bool) → cond wide 8 5 < 128
+tail_short true = omega
+tail_short false = omega
+
+and_false : (x : Bool) → (x && false) ≡ false
+and_false true = refl
+and_false false = refl
+
+ahead_is : (n : Nat) → n < 128 → ahead n ≡ Bits.ofNat 64 n
+unfolding bits Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt Bits.ofBytes Bits.ofList Bits.zext
+    BitVec.setWidth BitVec.ofNat BitVec.toNat
+ahead_is n small_n = BitVec.ext _ _ (grind_qf only small_n)
+
+module _ (C : Frame) (wide : Bool) (g : RegTable) (f : Flags) (a b : Bits (width wide))
+    (ax : low wide g Gpr.rax ≡ a) (cx : low wide g Gpr.rcx ≡ b) (short : C.stop < 2 ^ 31) where
+  abbrev pub stop_at : RegTable → Flags → X86MachineState
+  stop_at g' f' = record { regs = record C.r { rip = Bits.ofNat 64 (C.sb.code_base + C.stop); gpr = g'; flags = f' }; mem = C.m }
+
+  -- What a run to a trap exit has to show.
+  abbrev pub Out : Type 0
+  Out = (g' : RegTable) (f' : Flags) → f'.df ≡ f.df → Leaves g g' → C.Q (stop_at g' f') []
+
+  below : C.sb.code_base + C.stop < 2 ^ 47
+  below = omega (C.near, C.inside)
+
+  -- A jump whose displacement was linked for the stopping point.
+  linked : (field : Nat) → field + 4 ≤ C.size →
+      add_bits (pos C (field + 4)) (Bits.sext 64 (rel32 (C.start + field) C.stop)) ≡ Bits.ofNat 64 (C.sb.code_base + C.stop)
+  linked field fits =
+      let p : C.start + (field + 4) ≡ C.start + field + 4 = omega in
+      rw p (reaches C.sb.code_base (C.start + field) C.stop (omega (C.room, fits, short)) short below)
+
+  -- The same for a jump that ends at `last`.
+  linked_at : (last : Nat) → 4 ≤ last → last ≤ C.size →
+      add_bits (pos C last) (Bits.sext 64 (rel32 (C.start + (last - 4)) C.stop)) ≡ Bits.ofNat 64 (C.sb.code_base + C.stop)
+  linked_at last least_last fits =
+      let whole : last - 4 + 4 ≡ last = omega least_last in
+      ap (λ n. add_bits (pos C n) (Bits.sext 64 (rel32 (C.start + (last - 4)) C.stop))) (sym whole)
+      ∙ linked (last - 4) (rw whole fits)
+
+  -- A constant forward jump inside the chunk.
+  skips : (o n : Nat) → n < 128 → o + n ≤ C.size → add_bits (pos C o) (ahead n) ≡ pos C (o + n)
+  unfolding BitVec.add BitVec.ofNat BitVec.toNat
+  skips o n small_n fits =
+      rw (ahead_is n small_n) (BitVec.ext _ _ (omega (C.near, C.inside, C.room, fits, small_n)))
+
+  pub zero_exits : (more : List Byte) →
+      C.body ≡ guard_bytes wide (rel32 (C.start + (0 + test_len wide + 6 - 4)) C.stop) ++ more → test_len wide + 6 ≤ C.size →
+      b ≡ 0 # width wide → Out → Runs C 2 (regs_at C 0 g f)
+  zero_exits more is fits zero_b out =
+      zero_leaves C wide g f b cx 0 0 (test_len wide) _ (guard_layout C wide _ more is fits) zero_b
+        (Bits.ofNat 64 (C.sb.code_base + C.stop))
+        (linked_at (0 + test_len wide + 6) omega (omega fits)) (rw (small below) below)
+        (λ f' df. landed C g f' (out g f' df (refl, λ _ _ _. refl)))
+
+  pub unsigned_runs : (rem : Bool) (z : U32) →
+      C.body ≡ unsigned_bytes wide rem z → C.size ≡ List.length (unsigned_bytes wide rem z) → C.start + C.size ≡ C.stop →
+      (b == 0 # width wide) ≡ false → Wanted C wide g f a b ax cx (cond rem (umod a b) (udiv a b)) →
+      Runs C 5 (regs_at C 0 g f)
+  unsigned_runs rem z is sized stops nonzero wanted =
+      let (clears, divides, ending) = unsigned_layout C wide rem z is sized stops in
+      nonzero_stays C wide g f b cx 3 0 (test_len wide) _
+        (guard_layout C wide z _ is (rw sized (unsigned_room wide rem z))) nonzero λ f' df.
+        unsigned_part C wide g f a b ax cx rem _ 2 (div_len wide) f' (positive b nonzero) clears divides ending wanted df
+
+  pub remainder_runs : (z : U32) →
+      C.body ≡ remainder_bytes wide z → C.size ≡ List.length (remainder_bytes wide z) → C.start + C.size ≡ C.stop →
+      (b == 0 # width wide) ≡ false → Wanted C wide g f a b ax cx (signed_remainder a b) →
+      (k : Nat) × Runs C k (regs_at C 0 g f)
+  remainder_runs z is sized stops nonzero wanted =
+      let room = sized ∙ sym (remainder_room wide z) in
+      let ((compares, unequal), (clears, leaves), fills, divides, ending) = remainder_layout C wide z is sized stops in
+      let guard = guard_layout C wide z _ is (omega room) in
+      let o = 0 + test_len wide + 6 in
+      let e = o + cmp_len wide + 6 in
+      by_cases (b == ones wide)
+        (λ minus_one.
+          let is_ones = eq_of_beq b (ones wide) minus_one in
+          (6, nonzero_stays C wide g f b cx 4 0 (test_len wide) _ guard nonzero λ f1 df1.
+            compare_stays C wide g f1 Gpr.rcx 0 b (ones wide) cx 2 o (cmp_len wide) (ahead 7) compares
+              Cond.notEqual true unequal minus_one (λ f' h. on_unequal true f' h) λ f2 df2.
+              zero_part C wide g f a b ax cx e (ahead (cond wide 8 5)) f2 clears leaves
+                (skips (e + 7) (cond wide 8 5) (tail_short wide) (omega room) ∙ ap (λ n. Bits.ofNat 64 (C.sb.code_base + n)) (omega (room, stops)))
+                below (subst (λ v. Wanted C wide g f a b ax cx v) (ap (signed_remainder a) is_ones ∙ remainder_by_ones wide a) wanted) (df2 ∙ df1)))
+        (λ other_b.
+          (7, nonzero_stays C wide g f b cx 5 0 (test_len wide) _ guard nonzero λ f1 df1.
+            compare_jumps C wide g f1 Gpr.rcx 0 b (ones wide) cx 3 o (cmp_len wide) (ahead 7) compares
+              Cond.notEqual false unequal other_b (λ f' h. on_unequal false f' h) (pos C (e + 7))
+              (skips e 7 omega (omega room)) (rw (small (omega (C.near, C.inside, C.room, room))) (omega (C.near, C.inside, C.room, room)))
+              λ f2 df2. signed_part C wide g f a b ax cx true (e + 7) (fill_len wide) (div_len wide) f2 (positive b nonzero)
+                (safe_if wide a b (rw other_b (and_false (a == least wide)))) fills divides ending wanted (df2 ∙ df1)))
+
+  same_state : {g2 : RegTable} (f1 f2 : Flags) → Keeps g g2 → f2.df ≡ f1.df → f1.df ≡ f.df → (v : Bits (width wide)) →
+      (ax2 : low wide g2 Gpr.rax ≡ a) (cx2 : low wide g2 Gpr.rcx ≡ b) →
+      Wanted C wide g f a b ax cx v → Wanted C wide g2 f2 a b ax2 cx2 v
+  same_state f1 f2 kept df2 df1 v ax2 cx2 wanted g' f' df rax_is kept' =
+      wanted g' f' (df ∙ df2 ∙ df1) rax_is (λ x nax ndx. kept' x nax ndx ∙ kept x nax ndx)
+
+  pub quotient_runs : (z v : U32) →
+      C.body ≡ quotient_bytes wide z v → C.size ≡ List.length (quotient_bytes wide z v) → C.start + C.size ≡ C.stop →
+      (b == 0 # width wide) ≡ false → ((a == least wide) && (b == ones wide)) ≡ false →
+      Wanted C wide g f a b ax cx (signed_quotient a b) → (k : Nat) × Runs C k (regs_at C 0 g f)
+  quotient_runs z v is sized stops nonzero not_both wanted =
+      let (room, ends) = quotient_room wide z v in
+      let room = subst (λ n. 0 + test_len wide + 6 + cmp_len wide + 6 + least_len wide + 6 ≤ n) (sym sized) room in
+      let ((compares, unequal), loads, leaves) = quotient_tests C wide z v is sized in
+      let (fills, divides, ending) = quotient_divide C wide z v is sized stops in
+      let guard = quotient_guard C wide z v is (omega room) in
+      let o = 0 + test_len wide + 6 in
+      let e = o + cmp_len wide + 6 in
+      by_cases (b == ones wide)
+        (λ minus_one.
+          let not_least : (a == least wide) ≡ false = and_left (a == least wide) (b == ones wide) minus_one not_both in
+          (_, nonzero_stays C wide g f b cx _ 0 (test_len wide) _ guard nonzero λ f1 df1.
+            compare_stays C wide g f1 Gpr.rcx 0 b (ones wide) cx _ o (cmp_len wide) _ compares
+              Cond.notEqual true unequal minus_one (λ f' h. on_unequal true f' h) λ f2 df2.
+              least_stays C wide g f2 a b ax cx 3 e (Bits.sext 64 v) loads leaves not_least λ g3 f3 df3 kept ax3 cx3.
+                signed_part C wide g3 f3 a b ax3 cx3 false (least_end wide e + 6) (fill_len wide) (div_len wide) f3 (positive b nonzero)
+                  (safe_if wide a b not_both) fills divides ending
+                  (same_state f3 f3 kept refl (df3 ∙ df2 ∙ df1) (signed_quotient a b) ax3 cx3 wanted) refl))
+        (λ other_b.
+          (7, nonzero_stays C wide g f b cx 5 0 (test_len wide) _ guard nonzero λ f1 df1.
+            compare_jumps C wide g f1 Gpr.rcx 0 b (ones wide) cx 3 o (cmp_len wide) _ compares
+              Cond.notEqual false unequal other_b (λ f' h. on_unequal false f' h) (pos C (least_end wide e + 6))
+              (skips e (least_len wide + 6) (least_short wide) (omega room) ∙ ap (pos C) (omega ends))
+              (rw (small (omega (C.near, C.inside, C.room, room, ends))) (omega (C.near, C.inside, C.room, room, ends)))
+              λ f2 df2. signed_part C wide g f a b ax cx false (least_end wide e + 6) (fill_len wide) (div_len wide) f2 (positive b nonzero)
+                (safe_if wide a b not_both) fills divides ending wanted (df2 ∙ df1)))
+
+  -- INT_MIN / -1 never gets to the divide.
+  pub overflow_exits : (z : U32) (last : Nat) → last ≡ least_end wide (0 + test_len wide + 6 + cmp_len wide + 6) + 6 →
+      let v = rel32 (C.start + (last - 4)) C.stop in
+      C.body ≡ quotient_bytes wide z v → C.size ≡ List.length (quotient_bytes wide z v) →
+      a ≡ least wide → b ≡ ones wide → (b == 0 # width wide) ≡ false → Out →
+      (k : Nat) × Runs C k (regs_at C 0 g f)
+  overflow_exits z last last_is is sized a_least b_ones nonzero out =
+      let v = rel32 (C.start + (last - 4)) C.stop in
+      let (room, ends) = quotient_room wide z v in
+      let room = subst (λ n. 0 + test_len wide + 6 + cmp_len wide + 6 + least_len wide + 6 ≤ n) (sym sized) room in
+      let ((compares, unequal), loads, leaves) = quotient_tests C wide z v is sized in
+      let o = 0 + test_len wide + 6 in
+      let e = o + cmp_len wide + 6 in
+      let there = Bits.ofNat 64 (C.sb.code_base + C.stop) in
+      (_, nonzero_stays C wide g f b cx _ 0 (test_len wide) _ (quotient_guard C wide z v is (omega room)) nonzero λ f1 df1.
+        compare_stays C wide g f1 Gpr.rcx 0 b (ones wide) cx _ o (cmp_len wide) _ compares
+          Cond.notEqual true unequal (rw b_ones (beq_self (ones wide))) (λ f' h. on_unequal true f' h) λ f2 df2.
+          least_leaves C wide g f2 a b ax cx 0 e (Bits.sext 64 v) loads leaves (rw a_least (beq_self (least wide)))
+            there (ap (λ n. add_bits (pos C n) (Bits.sext 64 v)) (sym last_is) ∙ linked_at last (omega last_is) (omega (last_is, ends, room)))
+            (rw (small below) below)
+            λ g3 f3 df3 kept. landed C g3 f3 (out g3 f3 (df3 ∙ df2 ∙ df1) kept))

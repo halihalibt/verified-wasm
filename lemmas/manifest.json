@@ -10,7 +10,12 @@
       "path": "lemmas/src/SfiBounds.antt",
       "author": "day0-core",
       "status": "proved_day0",
-      "exports": ["u32_zero_ext_sum_below_8gib", "sfi_4gib_guard_window_bound", "lemma_guest_sfi_contained", "lemma_scratch_sfi_contained"]
+      "exports": [
+        "u32_zero_ext_sum_below_8gib",
+        "sfi_4gib_guard_window_bound",
+        "lemma_guest_sfi_contained",
+        "lemma_scratch_sfi_contained"
+      ]
     },
     {
       "id": "lemma-x86-frame",
@@ -18,7 +23,12 @@
       "path": "lemmas/src/X86Frame.antt",
       "author": "day0-core",
       "status": "proved_day0",
-      "exports": ["vstack_push_pop_roundtrip", "vstack_binop_net_delta", "call_frame_disjoint_from_caller_locals", "sysv_callee_saved_trans"]
+      "exports": [
+        "vstack_push_pop_roundtrip",
+        "vstack_binop_net_delta",
+        "call_frame_disjoint_from_caller_locals",
+        "sysv_callee_saved_trans"
+      ]
     },
     {
       "id": "lemma-leb128-bits",
@@ -26,7 +36,10 @@
       "path": "lemmas/src/Leb128Bits.antt",
       "author": "day0-core",
       "status": "proved_day0",
-      "exports": ["uleb_1byte_bound", "uleb_5byte_u32_bound"]
+      "exports": [
+        "uleb_1byte_bound",
+        "uleb_5byte_u32_bound"
+      ]
     },
     {
       "id": "lemma-fuel-monotone",
@@ -34,7 +47,172 @@
       "path": "lemmas/src/FuelMonotone.antt",
       "author": "day0-core",
       "status": "proved_day0",
-      "exports": ["two_step_fuel_decrease", "loop_backedge_variant_decreases"]
+      "exports": [
+        "two_step_fuel_decrease",
+        "loop_backedge_variant_decreases"
+      ]
+    },
+    {
+      "id": "lemma-signed-division",
+      "module": "VerifiedWasmLemmas.SignedDivision",
+      "path": "lemmas/src/SignedDivision.antt",
+      "author": "__BASE_AUTHOR_LEMMA_SIGNED_DIVISION__",
+      "status": "proved_swarm",
+      "exports": [
+        "sdiv_ok",
+        "sdiv_by_zero",
+        "sdiv_overflow",
+        "overflow_corner",
+        "toInt_injective"
+      ]
+    },
+    {
+      "id": "lemma-signed-remainder",
+      "module": "VerifiedWasmLemmas.SignedRemainder",
+      "path": "lemmas/src/SignedRemainder.antt",
+      "author": "__BASE_AUTHOR_LEMMA_SIGNED_REMAINDER__",
+      "status": "proved_swarm",
+      "exports": [
+        "srem_ok",
+        "srem_by_zero",
+        "div_rem",
+        "trunc_rem_pos",
+        "trunc_rem_neg"
+      ]
+    },
+    {
+      "id": "lemma-jit-sfi-compose",
+      "module": "VerifiedWasmLemmas.JitSfiCompose",
+      "path": "lemmas/src/JitSfiCompose.antt",
+      "author": "__BASE_AUTHOR_LEMMA_JIT_SFI_COMPOSE__",
+      "status": "proved_swarm",
+      "exports": [
+        "all_accesses_contained_insert",
+        "access_contained_at_split",
+        "access_contained_monotone_width",
+        "guest_subaccess_contained",
+        "scratch_subaccess_contained"
+      ]
+    },
+    {
+      "id": "lemma-sandbox-perm",
+      "module": "VerifiedWasmLemmas.SandboxPerm",
+      "path": "lemmas/src/SandboxPerm.antt",
+      "author": "__BASE_AUTHOR_LEMMA_SANDBOX_PERM__",
+      "status": "proved_swarm",
+      "exports": [
+        "mem_perm_no_wx",
+        "sysv_callee_saved_refl",
+        "sysv_callee_saved_sym",
+        "sysv_return_preserves_after_callee_saved",
+        "decode_trap_code_zero_none"
+      ]
+    },
+    {
+      "id": "lemma-exec-model-props",
+      "module": "VerifiedWasmLemmas.ExecModelProps",
+      "path": "lemmas/src/ExecModelProps.antt",
+      "author": "__BASE_AUTHOR_LEMMA_EXEC_MODEL_PROPS__",
+      "status": "proved_swarm",
+      "exports": [
+        "all_accesses_contained_append",
+        "all_accesses_contained_split_left",
+        "all_accesses_contained_split_right",
+        "valid_sandbox_mem_fits_canonical",
+        "read_code_loc_nil"
+      ]
+    },
+    {
+      "id": "lemma-sysv-call-stack",
+      "module": "VerifiedWasmLemmas.SysVCallStack",
+      "path": "lemmas/src/SysVCallStack.antt",
+      "author": "__BASE_AUTHOR_LEMMA_SYSV_CALL_STACK__",
+      "status": "proved_swarm",
+      "exports": [
+        "balanced_nested_call",
+        "sysv_call_chain_return",
+        "ordered_frame_bounds",
+        "sandbox_frame_access",
+        "split_call_encoding",
+        "extend_call_trace"
+      ]
+    },
+    {
+      "id": "lemma-fuel-trace-algebra",
+      "module": "VerifiedWasmLemmas.FuelTraceAlgebra",
+      "path": "lemmas/src/FuelTraceAlgebra.antt",
+      "author": "__BASE_AUTHOR_LEMMA_FUEL_TRACE_ALGEBRA__",
+      "status": "proved_swarm",
+      "exports": [
+        "charged_compose",
+        "charged_replay",
+        "charged_budget_exhausted",
+        "charged_fuel_exhausted",
+        "charged_trap_stable",
+        "charged_return"
+      ]
+    },
+    {
+      "id": "lemma-stack-poly-algebra",
+      "module": "VerifiedWasmLemmas.StackPolyAlgebra",
+      "path": "lemmas/src/StackPolyAlgebra.antt",
+      "author": "__BASE_AUTHOR_LEMMA_STACK_POLY_ALGEBRA__",
+      "status": "proved_swarm",
+      "exports": [
+        "pop_list_append",
+        "push_list_append",
+        "pop_one_preserves_poly",
+        "pop_list_preserves_poly",
+        "pop_list_on_poly_empty",
+        "pop_list_reverse_push_list"
+      ]
+    },
+    {
+      "id": "lemma-uleb-prefix",
+      "module": "VerifiedWasmLemmas.UlebPrefix",
+      "path": "lemmas/src/UlebPrefix.antt",
+      "author": "__BASE_AUTHOR_LEMMA_ULEB_PREFIX__",
+      "status": "proved_swarm",
+      "exports": [
+        "uleb_prefix_cut",
+        "uleb_append",
+        "uleb_cursor_bounds",
+        "uleb_cursor_slice",
+        "uleb_truncated",
+        "uleb32_pair"
+      ]
+    },
+    {
+      "id": "lemma-index-vector",
+      "module": "VerifiedWasmLemmas.IndexVector",
+      "path": "lemmas/src/IndexVector.antt",
+      "author": "__BASE_AUTHOR_LEMMA_INDEX_VECTOR__",
+      "status": "proved_swarm",
+      "exports": [
+        "decode_indices_cons",
+        "decode_indices_split",
+        "decode_indices_join",
+        "decode_indices_cut",
+        "decode_indices_bounds",
+        "decode_indices_append"
+      ]
+    },
+    {
+      "id": "lemma-index-section",
+      "module": "VerifiedWasmLemmas.IndexSection",
+      "path": "lemmas/src/IndexSection.antt",
+      "author": "__BASE_AUTHOR_LEMMA_INDEX_SECTION__",
+      "status": "proved_swarm",
+      "exports": [
+        "index_section_complete",
+        "index_section_parts",
+        "index_section_build",
+        "index_section_cut",
+        "index_section_bounds",
+        "index_section_trailing",
+        "index_section_truncated",
+        "index_section_short_body"
+      ]
     }
   ]
 }

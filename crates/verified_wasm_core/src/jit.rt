@@ -10,11 +10,18 @@
 //! - Every guest linear-memory access zero-extends 32-bit `base` and `offset` to 64-bit, checks `ea + width <= [RBX + 8]`,
 //!   and accesses `[RDX + RAX]` (`RDX = [RBX + 0]`) using the `x86-model`-proved SIB encodings.
 
+use crate::jit_divrem::{
+    JitFuncState, TrapPadKind, TrapReloc, lower_i32_div_s, lower_i32_rem_s, lower_i32_udiv_urem,
+    lower_i64_div_rem,
+};
 use crate::types::{
     IntBinKind, IntRelKind, IntUnKind, MemLoadKind, MemStoreKind, TrapCode, VerifiedFunc,
     VerifiedModule, WasmOp,
 };
 use crate::x86_enc::*;
+
+ghost { from Rattle.verified_wasm_core.specs.DivEnc use DecodesOnX86ModelDiv };
+ghost { from Rattle.verified_wasm_core.types use x86_enc-Reg as DivisorReg };
 
 pub const CTX_OFF_MEM_BASE: i32 = 0;
 pub const CTX_OFF_MEM_LEN: i32 = 8;
@@ -41,26 +48,29 @@ struct PcReloc {
 }
 
 #[derive(Clone, Copy)]
-enum TrapPadKind {
-    Unreachable,
-    OutOfFuel,
-    OutOfBounds,
-    DivByZero,
-    IntOverflow,
-    CallDepth,
-    AbortPropagate,
-}
-
-#[derive(Clone, Copy)]
-struct TrapReloc {
-    patch_pos: usize,
-    kind: TrapPadKind,
-}
-
-#[derive(Clone, Copy)]
 struct CallReloc {
     patch_pos: usize,
     callee_idx: usize,
+}
+
+// A relocation record is an offset into the image already emitted.
+// Check both inputs before handing the slice to the contracted writer.
+fn link_rel32(code: &mut [u8], pos: usize, target: usize) -> bool {
+    let Some(after) = pos.checked_add(4) else {
+        return false;
+    };
+    if after > code.len() || target > code.len() {
+        return false;
+    }
+    patch_rel32(code, pos, target)
+}
+
+/// The divide of every lowered division: the divisor is in `rcx`, as the operand pops leave it.
+#[total]
+pub fn emit_div_rcx(code: &mut Vec<u8>, is_64: bool, signed: bool)
+    ensures { DecodesOnX86ModelDiv code.old code.new is_64 signed DivisorReg.Rcx }
+{
+    emit_div(code, is_64, signed, Reg::Rcx);
 }
 
 fn emit_vpush_rax(code: &mut Vec<u8>) {
@@ -126,7 +136,8 @@ fn emit_sfi_addr_check(
 ) {
     // `rax` holds 32-bit zero-extended guest base address (`mov32` zero-extended upper 32 bits!).
     if offset != 0 {
-        emit_mov_imm32(code, Reg::Rdx, offset);
+        code.push(0xBA); // `mov edx, offset` via proved s3-x86-le-imm emitter
+        emit_u32_le(code, offset);
         emit_alu64_rr(code, 0x01, Reg::Rax, Reg::Rdx); // `add rax, rdx` (64-bit, zero 32-bit wraparound!)
     }
     emit_mov64_rr(code, Reg::Rdi, Reg::Rax);
@@ -265,7 +276,7 @@ fn compile_internal_func(
                 let p_nz = emit_jcc_rel32_placeholder(code, CondCode::Ne);
                 emit_mov64_rr(code, Reg::Rax, Reg::Rdx);
                 let done_pos = code.len();
-                if !patch_rel32(code, p_nz, done_pos) {
+                if !link_rel32(code, p_nz, done_pos) {
                     return false;
                 }
                 emit_vpush_rax(code);
@@ -320,7 +331,7 @@ fn compile_internal_func(
                         emit_mov_imm32(code, Reg::Rcx, 31);
                         emit_alu32_rr(code, 0x31, Reg::Rax, Reg::Rcx); // xor eax, 31
                         let done_pos = code.len();
-                        if !patch_rel32(code, p_nz, nz_pos) || !patch_rel32(code, p_done, done_pos)
+                        if !link_rel32(code, p_nz, nz_pos) || !link_rel32(code, p_done, done_pos)
                         {
                             return false;
                         }
@@ -333,7 +344,7 @@ fn compile_internal_func(
                         let nz_pos = code.len();
                         emit_bsf32_eax(code);
                         let done_pos = code.len();
-                        if !patch_rel32(code, p_nz, nz_pos) || !patch_rel32(code, p_done, done_pos)
+                        if !link_rel32(code, p_nz, nz_pos) || !link_rel32(code, p_done, done_pos)
                         {
                             return false;
                         }
@@ -356,7 +367,7 @@ fn compile_internal_func(
                         emit_mov_imm32(code, Reg::Rcx, 63);
                         emit_alu64_rr(code, 0x31, Reg::Rax, Reg::Rcx); // xor rax, 63
                         let done_pos = code.len();
-                        if !patch_rel32(code, p_nz, nz_pos) || !patch_rel32(code, p_done, done_pos)
+                        if !link_rel32(code, p_nz, nz_pos) || !link_rel32(code, p_done, done_pos)
                         {
                             return false;
                         }
@@ -369,7 +380,7 @@ fn compile_internal_func(
                         let nz_pos = code.len();
                         emit_bsf64_rax(code);
                         let done_pos = code.len();
-                        if !patch_rel32(code, p_nz, nz_pos) || !patch_rel32(code, p_done, done_pos)
+                        if !link_rel32(code, p_nz, nz_pos) || !link_rel32(code, p_done, done_pos)
                         {
                             return false;
                         }
@@ -397,65 +408,19 @@ fn compile_internal_func(
                     }
                     IntBinKind::Rotl => emit_shift_cl32(code, 0, Reg::Rax),
                     IntBinKind::Rotr => emit_shift_cl32(code, 1, Reg::Rax),
-                    IntBinKind::DivU | IntBinKind::RemU => {
-                        emit_test32(code, Reg::Rcx, Reg::Rcx);
-                        let pz = emit_jcc_rel32_placeholder(code, CondCode::Eq);
-                        trap_relocs.push(TrapReloc {
-                            patch_pos: pz,
-                            kind: TrapPadKind::DivByZero,
-                        });
-                        emit_alu32_rr(code, 0x31, Reg::Rdx, Reg::Rdx); // xor edx, edx
-                        emit_div32(code, Reg::Rcx);
-                        if kind == IntBinKind::RemU {
-                            emit_mov32_rr(code, Reg::Rax, Reg::Rdx);
+                    IntBinKind::DivS | IntBinKind::DivU | IntBinKind::RemS | IntBinKind::RemU => {
+                        let mut st = JitFuncState {
+                            code: core::mem::take(code),
+                            traps: core::mem::take(&mut trap_relocs),
+                            sp: 2,
+                        };
+                        match kind {
+                            IntBinKind::DivS => lower_i32_div_s(&mut st),
+                            IntBinKind::RemS => lower_i32_rem_s(&mut st),
+                            _ => lower_i32_udiv_urem(&mut st, kind == IntBinKind::RemU),
                         }
-                    }
-                    IntBinKind::DivS => {
-                        emit_test32(code, Reg::Rcx, Reg::Rcx);
-                        let pz = emit_jcc_rel32_placeholder(code, CondCode::Eq);
-                        trap_relocs.push(TrapReloc {
-                            patch_pos: pz,
-                            kind: TrapPadKind::DivByZero,
-                        });
-                        // Guard `INT32_MIN / -1` before `idiv` so host CPU never raises `#DE` (`SIGFPE`)!
-                        emit_cmp32_imm32(code, Reg::Rcx, 0xFFFF_FFFF);
-                        let p_not_neg1 = emit_jcc_rel32_placeholder(code, CondCode::Ne);
-                        emit_cmp32_imm32(code, Reg::Rax, 0x8000_0000);
-                        let p_ovf = emit_jcc_rel32_placeholder(code, CondCode::Eq);
-                        trap_relocs.push(TrapReloc {
-                            patch_pos: p_ovf,
-                            kind: TrapPadKind::IntOverflow,
-                        });
-                        let safe_pos = code.len();
-                        if !patch_rel32(code, p_not_neg1, safe_pos) {
-                            return false;
-                        }
-                        emit_cdq(code);
-                        emit_idiv32(code, Reg::Rcx);
-                        emit_mov32_rr(code, Reg::Rax, Reg::Rax);
-                    }
-                    IntBinKind::RemS => {
-                        emit_test32(code, Reg::Rcx, Reg::Rcx);
-                        let pz = emit_jcc_rel32_placeholder(code, CondCode::Eq);
-                        trap_relocs.push(TrapReloc {
-                            patch_pos: pz,
-                            kind: TrapPadKind::DivByZero,
-                        });
-                        // `INT32_MIN % -1 == 0` without executing `idiv`!
-                        emit_cmp32_imm32(code, Reg::Rcx, 0xFFFF_FFFF);
-                        let p_do_idiv = emit_jcc_rel32_placeholder(code, CondCode::Ne);
-                        emit_alu32_rr(code, 0x31, Reg::Rax, Reg::Rax); // rem is always 0 when rhs == -1!
-                        let p_done = emit_jmp_rel32_placeholder(code);
-                        let idiv_pos = code.len();
-                        emit_cdq(code);
-                        emit_idiv32(code, Reg::Rcx);
-                        emit_mov32_rr(code, Reg::Rax, Reg::Rdx);
-                        let done_pos = code.len();
-                        if !patch_rel32(code, p_do_idiv, idiv_pos)
-                            || !patch_rel32(code, p_done, done_pos)
-                        {
-                            return false;
-                        }
+                        *code = st.code;
+                        trap_relocs = st.traps;
                     }
                 }
                 emit_vpush_rax(code);
@@ -476,63 +441,17 @@ fn compile_internal_func(
                     IntBinKind::ShrS => emit_shift_cl64(code, 7, Reg::Rax),
                     IntBinKind::Rotl => emit_shift_cl64(code, 0, Reg::Rax),
                     IntBinKind::Rotr => emit_shift_cl64(code, 1, Reg::Rax),
-                    IntBinKind::DivU | IntBinKind::RemU => {
-                        emit_test64(code, Reg::Rcx, Reg::Rcx);
-                        let pz = emit_jcc_rel32_placeholder(code, CondCode::Eq);
-                        trap_relocs.push(TrapReloc {
-                            patch_pos: pz,
-                            kind: TrapPadKind::DivByZero,
-                        });
-                        emit_alu32_rr(code, 0x31, Reg::Rdx, Reg::Rdx);
-                        emit_div64(code, Reg::Rcx);
-                        if kind == IntBinKind::RemU {
-                            emit_mov64_rr(code, Reg::Rax, Reg::Rdx);
-                        }
-                    }
-                    IntBinKind::DivS => {
-                        emit_test64(code, Reg::Rcx, Reg::Rcx);
-                        let pz = emit_jcc_rel32_placeholder(code, CondCode::Eq);
-                        trap_relocs.push(TrapReloc {
-                            patch_pos: pz,
-                            kind: TrapPadKind::DivByZero,
-                        });
-                        emit_cmp64_imm32(code, Reg::Rcx, -1);
-                        let p_not_neg1 = emit_jcc_rel32_placeholder(code, CondCode::Ne);
-                        emit_mov_imm64(code, Reg::Rdx, 0x8000_0000_0000_0000);
-                        emit_cmp64(code, Reg::Rax, Reg::Rdx);
-                        let p_ovf = emit_jcc_rel32_placeholder(code, CondCode::Eq);
-                        trap_relocs.push(TrapReloc {
-                            patch_pos: p_ovf,
-                            kind: TrapPadKind::IntOverflow,
-                        });
-                        let safe_pos = code.len();
-                        if !patch_rel32(code, p_not_neg1, safe_pos) {
-                            return false;
-                        }
-                        emit_cqo(code);
-                        emit_idiv64(code, Reg::Rcx);
-                    }
-                    IntBinKind::RemS => {
-                        emit_test64(code, Reg::Rcx, Reg::Rcx);
-                        let pz = emit_jcc_rel32_placeholder(code, CondCode::Eq);
-                        trap_relocs.push(TrapReloc {
-                            patch_pos: pz,
-                            kind: TrapPadKind::DivByZero,
-                        });
-                        emit_cmp64_imm32(code, Reg::Rcx, -1);
-                        let p_do_idiv = emit_jcc_rel32_placeholder(code, CondCode::Ne);
-                        emit_alu32_rr(code, 0x31, Reg::Rax, Reg::Rax);
-                        let p_done = emit_jmp_rel32_placeholder(code);
-                        let idiv_pos = code.len();
-                        emit_cqo(code);
-                        emit_idiv64(code, Reg::Rcx);
-                        emit_mov64_rr(code, Reg::Rax, Reg::Rdx);
-                        let done_pos = code.len();
-                        if !patch_rel32(code, p_do_idiv, idiv_pos)
-                            || !patch_rel32(code, p_done, done_pos)
-                        {
-                            return false;
-                        }
+                    IntBinKind::DivS | IntBinKind::DivU | IntBinKind::RemS | IntBinKind::RemU => {
+                        let mut st = JitFuncState {
+                            code: core::mem::take(code),
+                            traps: core::mem::take(&mut trap_relocs),
+                            sp: 2,
+                        };
+                        let signed = kind == IntBinKind::DivS || kind == IntBinKind::RemS;
+                        let is_rem = kind == IntBinKind::RemS || kind == IntBinKind::RemU;
+                        lower_i64_div_rem(&mut st, signed, is_rem);
+                        *code = st.code;
+                        trap_relocs = st.traps;
                     }
                 }
                 emit_vpush_rax(code);
@@ -630,9 +549,9 @@ fn compile_internal_func(
                         emit_sfi_load16u_eax(code);
                         emit_movsx_rax_ax(code);
                     }
-                    MemLoadKind::I32Load | MemLoadKind::I64Load32U => emit_sfi_load32_eax(code),
+                    MemLoadKind::I32Load | MemLoadKind::I64Load32U => emit_sfi_load32(code),
                     MemLoadKind::I64Load32S => {
-                        emit_sfi_load32_eax(code);
+                        emit_sfi_load32(code);
                         emit_movsxd_64_32(code, Reg::Rax, Reg::Rax);
                     }
                     MemLoadKind::I64Load => emit_sfi_load64_rax(code),
@@ -682,7 +601,7 @@ fn compile_internal_func(
                 let fail_pos = code.len();
                 emit_mov_imm32(code, Reg::Rax, 0xFFFF_FFFF);
                 let done_pos = code.len();
-                if !patch_rel32(code, p_fail, fail_pos) || !patch_rel32(code, p_done, done_pos) {
+                if !link_rel32(code, p_fail, fail_pos) || !link_rel32(code, p_done, done_pos) {
                     return false;
                 }
                 emit_vpush_rax(code);
@@ -738,7 +657,7 @@ fn compile_internal_func(
                     target_pc: target_pc as usize,
                 });
                 let skip_pos = code.len();
-                if !patch_rel32(code, p_skip, skip_pos) {
+                if !link_rel32(code, p_skip, skip_pos) {
                     return false;
                 }
             }
@@ -869,7 +788,7 @@ fn compile_internal_func(
         if r.target_pc >= op_offsets.len() {
             return false;
         }
-        if !patch_rel32(code, r.patch_pos, op_offsets[r.target_pc]) {
+        if !link_rel32(code, r.patch_pos, op_offsets[r.target_pc]) {
             return false;
         }
         i += 1;
@@ -888,7 +807,7 @@ fn compile_internal_func(
             TrapPadKind::CallDepth => pad_depth,
             TrapPadKind::AbortPropagate => pad_abort,
         };
-        if !patch_rel32(code, tr.patch_pos, target) {
+        if !link_rel32(code, tr.patch_pos, target) {
             return false;
         }
         ti += 1;
@@ -939,7 +858,7 @@ pub fn compile_module_x86_64(module: &VerifiedModule) -> Option<CompiledJitImage
             return None;
         }
         let target = internal_offsets[cr.callee_idx] as usize;
-        if !patch_rel32(&mut code, cr.patch_pos, target) {
+        if !link_rel32(&mut code, cr.patch_pos, target) {
             return None;
         }
         ci += 1;

@@ -1,0 +1,219 @@
+-- The eight division chunks at either width, from the encodings that each one holds.
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemMachine use clear, cmp_const, low, test_self, width
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here, hops, Runs, falls_through, jumps, one, pos, regs_at
+from RattleX86Words.Proofs.Words use zext-ofNat_of_lt
+from native.Bits use two-pow-pos
+from Rattle.verified_wasm_core.crate.proofs.DivRemTails use
+    Divided, Keeps, Safe, extract, other, signed_quotient, signed_remainder, signed_tail, top,
+    unsigned_tail
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    x86_alu32, x86_cdq, x86_cqo, x86_div32, x86_div64, x86_jcc_rel32, x86_jmp_rel32, x86_mov32, x86_mov64,
+    x86_test32, x86_test64
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use ModelWp, RegTable
+from X86.Arith.Scalar use Cond-holds, negateIf
+from X86.Base.Size use Size
+from X86.Syntax.Operand use Reg, RegMemImm, TwoOperands
+from VerifiedWasmSpec.Semantics use abs_twos_comp
+use X86.Base.Bits
+from X86.Base.Bits use Bits, msb, toNat
+from X86.Base.Table use get, get_set, set
+from X86.Proofs.Basics use beq_self
+from X86.Init use Bool, Nat, [], addBits, eqBits, true, false, refl, !◌, ◌#◌, ◌==◌, ◌≡◌, ◌+◌ as add_bits
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.BitVec
+from X86.Std.BitVec use udiv, umod
+from X86.Syntax.General use AluOp, Arithmetic, Sign
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Cond
+from native.Nat use mod-one, mod_self, sub-zero, zero-mod
+from std.Bool use cond
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- An address in the lower half is its own number.
+pub small : {v : Nat} → v < 2 ^ 47 → toNat (Bits.ofNat 64 v) ≡ v
+unfolding BitVec.ofNat BitVec.toNat
+small near = omega
+
+-- At the stopping point.
+pub done : (C : Frame) (k o : Nat) (g : RegTable) (f : Flags) → C.start + o ≡ C.stop →
+    C.Q (record { regs = regs_at C o g f; mem = C.m }) [] → Runs C k (regs_at C o g f)
+unfolding ModelWp
+done C zero o g f at_stop good = (ap (λ n. Bits.ofNat 64 (C.sb.code_base + n)) at_stop, good)
+done C (suc k) o g f at_stop good =
+    let stops : (pos C o == Bits.ofNat 64 (C.sb.code_base + C.stop)) ≡ true = 
+      ap (λ n. Bits.ofNat 64 (C.sb.code_base + n) == Bits.ofNat 64 (C.sb.code_base + C.stop)) at_stop
+      ∙ beq_self (Bits.ofNat 64 (C.sb.code_base + C.stop)) in
+    rw stops good
+
+pub landed : (C : Frame) (g : RegTable) (f : Flags) →
+    C.Q (record { regs = record C.r { rip = Bits.ofNat 64 (C.sb.code_base + C.stop); gpr = g; flags = f }; mem = C.m }) [] →
+    Runs C 0 (record C.r { rip = Bits.ofNat 64 (C.sb.code_base + C.stop); gpr = g; flags = f })
+unfolding ModelWp
+landed C g f good = (refl, good)
+
+module _ (C : Frame) (wide : Bool) (g : RegTable) (f : Flags) (b : Bits (width wide))
+    (cx : low wide g Gpr.rcx ≡ b) (k o len : Nat) (off : U64) where
+  abbrev Tests : Type 0
+  Tests =
+      Here C o len (cond wide (x86_test64 Gpr.rcx Gpr.rcx) (x86_test32 Gpr.rcx Gpr.rcx))
+      × Here C (o + len) 6 (x86_jcc_rel32 Cond.equal off)
+
+  -- `test rcx, rcx; je`: a zero divisor leaves for the trap exit, any other goes on.
+  pub zero_leaves : Tests → b ≡ 0 # width wide → (target : U64) →
+      add_bits (pos C (o + len + 6)) off ≡ target → toNat target < 2 ^ 47 →
+      ((f' : Flags) → f'.df ≡ f.df → Runs C k (record C.r { rip = target; gpr = g; flags = f' })) →
+      Runs C (suc (suc k)) (regs_at C o g f)
+  unfolding Cond-holds
+  zero_leaves (first, second) is_zero target =
+      jumps C k o len g f _ Cond.equal off true first second
+        (λ Post h. test_self C.sb C.code C.cpu _ _ C.m Post wide (rw (cx, is_zero, beq_self (0 # width wide)) h))
+        target (λ _ e. e)
+
+  pub nonzero_stays : Tests → (b == 0 # width wide) ≡ false →
+      ((f' : Flags) → f'.df ≡ f.df → Runs C k (regs_at C (o + len + 6) g f')) →
+      Runs C (suc (suc k)) (regs_at C o g f)
+  unfolding Cond-holds
+  nonzero_stays (first, second) not_zero =
+      falls_through C k o len g f _ Cond.equal off false first second
+        (λ Post h. test_self C.sb C.code C.cpu _ _ C.m Post wide (rw (cx, not_zero) h))
+        (λ _ e. e)
+
+abbrev pub ones : (wide : Bool) → Bits (width wide)
+ones wide = Bits.ofNat (width wide) (2 ^ width wide - 1)
+
+abbrev pub least : (wide : Bool) → Bits (width wide)
+least wide = Bits.ofNat (width wide) (2 ^ top wide)
+
+abbrev pub cmp_imm : (wide : Bool) → Gpr → Bits (width wide) → Instr
+cmp_imm wide a k = Instr.arithmetic (elim wide as (λ w. Bits (width w) → Arithmetic) [
+      | true ↦ λ v. Arithmetic.cmp Size.b64 (TwoOperands.reg (Reg.low a) (RegMemImm.imm v))
+      | false ↦ λ v. Arithmetic.cmp Size.b32 (TwoOperands.reg (Reg.low a) (RegMemImm.imm v))
+    ] k)
+
+module _ (C : Frame) (wide : Bool) (g : RegTable) (f : Flags) (x : Gpr) (k : Nat)
+    (v c : Bits (width wide)) (holds : low wide g x ≡ v)
+    (n o len : Nat) (off : U64) (first : Here C o len (cmp_imm wide x c)) where
+  -- A comparison with a constant, and a conditional jump taken on `cond`.
+  pub compare_jumps : (on : Cond) (z : Bool) → Here C (o + len) 6 (x86_jcc_rel32 on off) → (v == c) ≡ z →
+      ((f' : Flags) → f'.zf ≡ z → Cond-holds f' on ≡ true) → (target : U64) →
+      add_bits (pos C (o + len + 6)) off ≡ target → toNat target < 2 ^ 47 →
+      ((f' : Flags) → f'.df ≡ f.df → Runs C n (record C.r { rip = target; gpr = g; flags = f' })) →
+      Runs C (suc (suc n)) (regs_at C o g f)
+  compare_jumps on z second equal taken target =
+      jumps C n o len g f _ on off z first second
+        (λ Post h. cmp_const C.sb C.code C.cpu _ _ C.m Post wide x c (rw (holds, equal) h))
+        target taken
+
+  pub compare_stays : (on : Cond) (z : Bool) → Here C (o + len) 6 (x86_jcc_rel32 on off) → (v == c) ≡ z →
+      ((f' : Flags) → f'.zf ≡ z → Cond-holds f' on ≡ false) →
+      ((f' : Flags) → f'.df ≡ f.df → Runs C n (regs_at C (o + len + 6) g f')) →
+      Runs C (suc (suc n)) (regs_at C o g f)
+  compare_stays on z second equal stays =
+      falls_through C n o len g f _ on off z first second
+        (λ Post h. cmp_const C.sb C.code C.cpu _ _ C.m Post wide x c (rw (holds, equal) h))
+        stays
+
+pub on_equal : (z : Bool) (f : Flags) → f.zf ≡ z → Cond-holds f Cond.equal ≡ z
+unfolding Cond-holds
+on_equal z f e = e
+
+pub on_unequal : (z : Bool) (f : Flags) → f.zf ≡ z → Cond-holds f Cond.notEqual ≡ ! z
+unfolding Cond-holds
+on_unequal z f e = ap (λ b. ! b) e
+
+one_from_ones : (wide : Bool) → abs_twos_comp (ones wide) ≡ 1
+unfolding abs_twos_comp msb Bits.bit BitVec.getLsbD BitVec.◌>>>◌ BitVec.ofNat BitVec.toNat
+one_from_ones true = refl
+one_from_ones false = refl
+
+minus_zero : (n : Nat) (s : Bool) → negateIf s (0 # n) ≡ 0 # n
+unfolding negateIf BitVec.neg BitVec.ofNat BitVec.toNat
+minus_zero n true = BitVec.ext _ _ (rw (zero-mod (2 ^ n), sub-zero (2 ^ n)) (mod_self (2 ^ n)))
+minus_zero n false = refl
+
+-- |x| mod |-1| is 0 whatever x is, so a remainder by -1 needs no divide.
+pub remainder_by_ones : (wide : Bool) (a : Bits (width wide)) → signed_remainder a (ones wide) ≡ 0 # width wide
+remainder_by_ones wide a =
+    ap (λ d. negateIf (msb a) (Bits.ofNat (width wide) (abs_twos_comp a % d))) (one_from_ones wide)
+    ∙ ap (λ d. negateIf (msb a) (Bits.ofNat (width wide) d)) (mod-one (abs_twos_comp a))
+    ∙ minus_zero (width wide) (msb a)
+
+-- Where the result is once the divide is over, and how it gets to RAX at the stopping point.
+pub data Ending (C : Frame) (wide : Bool) (o : Nat) (x : Gpr) : Type 0 where
+  moved : (len : Nat) → Here C o len (cond wide (x86_mov64 Gpr.rax x) (x86_mov32 Gpr.rax x)) →
+      C.start + (o + len) ≡ C.stop → Ending C wide o x
+  already : x ≡ Gpr.rax → C.start + o ≡ C.stop → Ending C wide o x
+
+abbrev pub result_reg : Bool → Gpr
+result_reg rem = cond rem Gpr.rdx Gpr.rax
+
+module _ (C : Frame) (wide : Bool) (g : RegTable) (f : Flags) (a b : Bits (width wide))
+    (ax : low wide g Gpr.rax ≡ a) (cx : low wide g Gpr.rcx ≡ b) where
+  -- `v` in RAX, and nothing but RAX, RDX and the flags touched, is all that the run has to show.
+  abbrev pub Wanted : Bits (width wide) → Type 0
+  Wanted v =
+      (g' : RegTable) (f' : Flags) → f'.df ≡ f.df → get g' Gpr.rax ≡ Bits.zext 64 v → Keeps g g' →
+      C.Q (record { regs = record C.r { rip = Bits.ofNat 64 (C.sb.code_base + C.stop); gpr = g'; flags = f' }; mem = C.m }) []
+
+  at_end : (n o : Nat) (g' : RegTable) (f' : Flags) → C.start + o ≡ C.stop →
+      C.Q (record { regs = record C.r { rip = Bits.ofNat 64 (C.sb.code_base + C.stop); gpr = g'; flags = f' }; mem = C.m }) [] →
+      Runs C n (regs_at C o g' f')
+  at_end n o g' f' stops good =
+      done C n o g' f' stops
+        (subst (λ p. C.Q (record { regs = record C.r { rip = Bits.ofNat 64 (C.sb.code_base + p); gpr = g'; flags = f' }; mem = C.m }) [])
+          (sym stops) good)
+
+  settle : (o : Nat) (x : Gpr) (v : Bits (width wide)) (g' : RegTable) (f' : Flags) → Ending C wide o x →
+      f'.df ≡ f.df → get g' x ≡ Bits.zext 64 v → Keeps g g' → Wanted v → Runs C 1 (regs_at C o g' f')
+  settle o x v g' f' (Ending.moved len it stops) df value kept wanted =
+      extract C wide 0 o len g' f' x v value it λ g'' rax_is kept'.
+        at_end 0 (o + len) g'' f' stops
+          (wanted g'' f' df rax_is λ y nax ndx. kept' y nax ndx ∙ kept y nax ndx)
+  settle o x v g' f' (Ending.already is_rax stops) df value kept wanted =
+      at_end 1 o g' f' stops (wanted g' f' df (ap (λ y. get g' y) (sym is_rax) ∙ value) kept)
+
+  chosen : (rem : Bool) (g' : RegTable) (q r : Bits (width wide)) → Divided wide g g' q r →
+      get g' (result_reg rem) ≡ Bits.zext 64 (cond rem r q)
+  chosen true g' q r d = d.remainder_at
+  chosen false g' q r d = d.quotient_at
+
+  -- The divide and what follows it, from offset `o`.
+  pub signed_part : (rem : Bool) (o l1 l2 : Nat) (f' : Flags) → 0 < toNat b → Safe wide a b →
+      Here C o l1 (cond wide x86_cqo x86_cdq) →
+      Here C (o + l1) l2 (cond wide (x86_div64 Sign.signed Gpr.rcx) (x86_div32 Sign.signed Gpr.rcx)) →
+      Ending C wide (o + l1 + l2) (result_reg rem) →
+      Wanted (cond rem (signed_remainder a b) (signed_quotient a b)) →
+      f'.df ≡ f.df → Runs C 3 (regs_at C o g f')
+  signed_part rem o l1 l2 f' some safe first second ending wanted df =
+      signed_tail C wide 1 o l1 l2 g f' a b some ax cx safe first second λ g2 f2 df2 d.
+        settle _ _ _ g2 f2 ending (df2 ∙ df) (chosen rem g2 _ _ d) d.keeps wanted
+
+  pub unsigned_part : (rem : Bool) (o l1 l2 : Nat) (f' : Flags) → 0 < toNat b →
+      Here C o l1 (x86_alu32 AluOp.xor Gpr.rdx Gpr.rdx) →
+      Here C (o + l1) l2 (cond wide (x86_div64 Sign.unsigned Gpr.rcx) (x86_div32 Sign.unsigned Gpr.rcx)) →
+      Ending C wide (o + l1 + l2) (result_reg rem) →
+      Wanted (cond rem (umod a b) (udiv a b)) →
+      f'.df ≡ f.df → Runs C 3 (regs_at C o g f')
+  unsigned_part rem o l1 l2 f' some first second ending wanted df =
+      unsigned_tail C wide 1 o l1 l2 g f' a b some ax cx first second λ g2 f2 df2 d.
+        settle _ _ _ g2 f2 ending (df2 ∙ df) (chosen rem g2 _ _ d) d.keeps wanted
+
+  -- `xor eax, eax; jmp`: the remainder by -1, without the divide that would raise #DE.
+  pub zero_part : (o : Nat) (off : U64) (f' : Flags) →
+      Here C o 2 (x86_alu32 AluOp.xor Gpr.rax Gpr.rax) → Here C (o + 2) 5 (x86_jmp_rel32 off) →
+      add_bits (pos C (o + 7)) off ≡ Bits.ofNat 64 (C.sb.code_base + C.stop) →
+      C.sb.code_base + C.stop < 2 ^ 47 →
+      Wanted (0 # width wide) → f'.df ≡ f.df → Runs C 2 (regs_at C o g f')
+  zero_part o off f' first second reached near wanted df =
+      let target = Bits.ofNat 64 (C.sb.code_base + C.stop) in
+      let p : pos C (o + 2 + 5) ≡ pos C (o + 7) = ap (pos C) omega in
+      let zero_is : 0 # 64 ≡ Bits.zext 64 (0 # width wide) =
+        sym (zext-ofNat_of_lt 64 (width wide) 0 (two-pow-pos (width wide))) in
+      one C 1 o 2 g f' _ first (clear C.sb C.code C.cpu _ _ C.m _ Gpr.rax λ f2 df2.
+        hops C 0 (o + 2) (set g Gpr.rax (0 # 64)) f2 off target second
+          (ap (λ x. add_bits x off) p ∙ reached) (rw (small near) near)
+          (landed C _ f2 (wanted _ f2 (df2 ∙ df) (get_set g Gpr.rax Gpr.rax _ ∙ zero_is)
+            λ y nax _. other g Gpr.rax y _ nax)))

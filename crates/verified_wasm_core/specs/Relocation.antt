@@ -1,0 +1,30 @@
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use write_bytes_at
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions, SimulatesChunkOnModel
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌
+from X86.Init use
+    Bool, List, Nat, addNat, eqNat, false, subNat, true, if◌then◌else◌,
+    ◌#◌, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌==◌, ◌^◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+
+-- All sites get the exact edit, including Jcc and CALL. The execution
+-- clause is the E9 socket, applied to the actual post-image.
+abbrev pub PatchedBranchExecutesToTargetOnX86Model :
+    List Nat → Nat → Nat → List Nat → Bool → Type 0
+PatchedBranchExecutesToTargetOnX86Model old p dst new ok =
+    ((as_bytes new, ok) ≡
+        (if (p + 4 <ᵇ 2 ^ 31) && (dst <ᵇ 2 ^ 31) then
+            (write_bytes_at (as_bytes old) p
+              (Bits.toBytes (Bits.ofNat 32 (dst + 2 ^ 32 - (p + 4)))), true)
+         else (as_bytes old, false)))
+    × ((sb : SandboxRegions) (pre tail : List Byte) (a b c d : Byte)
+        → ok ≡ true
+        → as_bytes old ≡ pre ++ ((0xE9 # 8) ∷ a ∷ b ∷ c ∷ d ∷ tail)
+        → p ≡ List.length pre + 1
+        → (List.length pre == dst) ≡ false
+        → SimulatesChunkOnModel sb (as_bytes new)
+            (λ st. st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length pre))
+            (Bits.ofNat 64 (sb.code_base + dst))
+            (λ final. final.regs.rip ≡ Bits.ofNat 64 (sb.code_base + dst)))

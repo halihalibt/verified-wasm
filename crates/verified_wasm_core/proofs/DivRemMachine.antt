@@ -1,0 +1,157 @@
+-- One rule per instruction of the division chunks, on the x86-model, at both operand widths.
+from Prim.Native.Nat use ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleX86Words.Proofs.Words use toNat-and, toNat-sub, toNat-xor, toNat-zero, zext-eq-ofNat
+from Rattle.verified_wasm_core.crate.proofs.DivRemBridge use faults, quotient, remainder
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    x86_alu32, x86_cdq, x86_cmp64, x86_cqo, x86_div32, x86_div64, x86_mov32, x86_mov64,
+    x86_mov_imm64, x86_test32, x86_test64
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use MemoryAccess, ProgWp, RegTable, SandboxRegions
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte, toNat
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, [], Nat, eqBits, eqNat, true, false, refl, ◌==◌, ◌≡◌, ◌#◌
+from X86.Insn.Instr use dispatch, exec
+use X86.Insn.ExecUnit
+use X86.Insn.General.Arithmetic as ArithmeticSem
+use X86.Insn.General.FlagChange
+use X86.Insn.ReadWrite
+use X86.Machine.Prog
+use X86.Proofs.Unfold
+use X86.Sem.Registers
+use X86.Sem.Sem
+from X86.State.Control use Flags, Flags-set
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+from X86.Syntax.General use AluOp, Arithmetic, Sign
+from X86.Syntax.Instr use Instr
+from X86.Base.Size use Size
+from X86.Syntax.Operand use Reg, RegMemImm, TwoOperands
+from std.Bool use cond
+from native.Nat use mod-eq-sub-mod, mod-eq_of_lt
+from native.Bits use bit_and_self, bit_xor_self
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub width : Bool → Nat
+width wide = cond wide 64 32
+
+-- An operand as an instruction of this width reads it, and a result as it writes it.
+abbrev pub low : (wide : Bool) → RegTable → Gpr → Bits (width wide)
+low wide g x = Bits.zext (width wide) (get g x)
+
+abbrev pub put : (wide : Bool) → RegTable → Gpr → Bits (width wide) → RegTable
+put wide g x v = set g x (Bits.zext 64 v)
+
+abbrev pub with_flags : Regs → Flags → Regs
+with_flags r f = record r { flags = f }
+
+abbrev pub with_gpr : Regs → RegTable → Regs
+with_gpr r g = record r { gpr = g }
+
+pub either : {P : Bool → Type 0} → P true → P false → (b : Bool) → P b
+either t f true = t
+either t f false = f
+
+self_and : {n : Nat} (x : Bits n) → (BitVec.◌&&&◌ x x == 0 # n) ≡ (x == 0 # n)
+self_and x = rw (toNat-and x x, bit_and_self) refl
+
+equal_mod : (k x y : Nat) → x < k → y < k → ((x + k - y) % k == 0) ≡ (x == y)
+equal_mod k x y hx hy =
+    grind_qf (hx, hy, mod-eq_of_lt {n = x + k - y} {m = k}, mod-eq_of_lt {n = x - y} {m = k},
+      mod-eq-sub-mod {n = x + k - y} {m = k})
+
+xor_zero : {n : Nat} (x : Bits n) → Bits.zext 64 (BitVec.◌^^^◌ x x) ≡ 0 # 64
+xor_zero x = zext-eq-ofNat 64 _ ∙ ap (Bits.ofNat 64) (toNat-xor x x ∙ bit_xor_self (toNat x))
+
+sub_zero : {n : Nat} (x y : Bits n) → (BitVec.sub x y == 0 # n) ≡ (x == y)
+sub_zero {n} x y =
+    rw (toNat-sub x y, toNat-zero n) (equal_mod (2 ^ n) (toNat x) (toNat y) (BitVec.toNat_lt x) (BitVec.toNat_lt y))
+
+-- Evaluates the model down to the divider's arithmetic, and leaves that alone.
+unfoldable divider_steps : Unit {0}
+unfolding dispatch exec ExecUnit.Instr-unit ExecUnit.enter ArithmeticSem.run ArithmeticSem.upperHalf
+    ReadWrite.readReg ReadWrite.readGpr ReadWrite.RegMem-read ReadWrite.writeReg ReadWrite.writeGpr
+    Registers.gpr Registers.setGpr Registers.setFlags Registers.setFlag Registers.undefine
+    FlagChange.FlagEffect-write FlagChange.write FlagChange.undefinedFlags
+    Sem.pure Sem.◌>>=◌ Sem.regs Sem.modifyRegs Sem.lift Sem.raiseIf Sem.when Sem.raise Sem.shows
+    Sem.forM Sem.anyBool Sem.cpu Sem.startRegs Sem.ask Sem.void Sem.mapM
+    Prog.bind Prog.request Prog.anyUpTo Prog.anyBool Prog.shows Prog.forM Prog.mapM Flags-set
+divider_steps = tt
+
+module _ (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (s r : Regs) (m : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) where
+  abbrev pub Runs : Instr → Type 0
+  Runs ins = ProgWp sb code (dispatch ins (record { cpu = cpu; start = s }) r) m Post
+
+  -- Every outcome that changes flags only, with ZF as given and DF kept.
+  abbrev pub Compares : Bool → Type 0
+  Compares z = (f : Flags) → f.zf ≡ z → f.df ≡ r.flags.df → Post (with_flags r f) m []
+
+  pub test_self : (wide : Bool) →
+      Compares (low wide r.gpr Gpr.rcx == 0 # width wide) →
+      Runs (cond wide (x86_test64 Gpr.rcx Gpr.rcx) (x86_test32 Gpr.rcx Gpr.rcx))
+  test_self true post =
+      unfold Unfold.all ProgWp in either
+        (λ n h. post _ (self_and (Bits.zext 64 (get r.gpr Gpr.rcx))) refl)
+        (post _ (self_and (Bits.zext 64 (get r.gpr Gpr.rcx))) refl)
+  test_self false post =
+      unfold Unfold.all ProgWp in either
+        (λ n h. post _ (self_and (Bits.zext 32 (get r.gpr Gpr.rcx))) refl)
+        (post _ (self_and (Bits.zext 32 (get r.gpr Gpr.rcx))) refl)
+
+  pub cmp_wide : (a b : Gpr) → Compares (low true r.gpr a == low true r.gpr b) → Runs (x86_cmp64 a b)
+  cmp_wide a b post = unfold Unfold.all ProgWp in post _ (sub_zero (Bits.zext 64 (get r.gpr a)) (Bits.zext 64 (get r.gpr b))) refl
+
+  -- Comparing with a constant of the operand's width.
+  pub cmp_const : (wide : Bool) (a : Gpr) (k : Bits (width wide)) →
+      Compares (low wide r.gpr a == k) →
+      Runs (Instr.arithmetic (elim wide as (λ w. Bits (width w) → Arithmetic) [
+        | true ↦ λ v. Arithmetic.cmp Size.b64 (TwoOperands.reg (Reg.low a) (RegMemImm.imm v))
+        | false ↦ λ v. Arithmetic.cmp Size.b32 (TwoOperands.reg (Reg.low a) (RegMemImm.imm v))
+      ] k))
+  cmp_const true a k post = unfold Unfold.all ProgWp in post _ (sub_zero (Bits.zext 64 (get r.gpr a)) k) refl
+  cmp_const false a k post = unfold Unfold.all ProgWp in post _ (sub_zero (Bits.zext 32 (get r.gpr a)) k) refl
+
+  pub clear : (d : Gpr) →
+      ((f : Flags) → f.df ≡ r.flags.df → Post (with_flags (with_gpr r (set r.gpr d (0 # 64))) f) m []) →
+      Runs (x86_alu32 AluOp.xor d d)
+  clear d post =
+      let y = Bits.zext 32 (get r.gpr d) in
+      let raw : (f : Flags) → f.df ≡ r.flags.df →
+          Post (with_flags (with_gpr r (set r.gpr d (Bits.zext 64 (BitVec.◌^^^◌ y y)))) f) m [] =
+        λ f h. subst (λ v. Post (with_flags (with_gpr r (set r.gpr d v)) f) m []) (sym (xor_zero y)) (post f h) in
+      unfold Unfold.all ProgWp in either (λ n h. raw _ refl) (raw _ refl)
+
+  pub load_const : (d : Gpr) (v : U64) → Post (with_gpr r (set r.gpr d (Bits.zext 64 v))) m [] → Runs (x86_mov_imm64 d v)
+  load_const d v post = unfold Unfold.all ProgWp in post
+
+  pub sign_fill : (wide : Bool) →
+      Post (with_gpr r (put wide r.gpr Gpr.rdx (Bits.sshiftRight (low wide r.gpr Gpr.rax) (width wide)))) m [] →
+      Runs (cond wide x86_cqo x86_cdq)
+  sign_fill true post = unfold Unfold.all ProgWp in post
+  sign_fill false post = unfold Unfold.all ProgWp in post
+
+  pub move : (wide : Bool) (d x : Gpr) →
+      Post (with_gpr r (put wide r.gpr d (low wide r.gpr x))) m [] →
+      Runs (cond wide (x86_mov64 d x) (x86_mov32 d x))
+  move true d x post = unfold Unfold.all ProgWp in post
+  move false d x post = unfold Unfold.all ProgWp in post
+
+  -- The divider, once neither of its causes for #DE holds.
+  pub divide : (wide : Bool) (sg : Sign) →
+      let hi = low wide r.gpr Gpr.rdx in
+      let lo = low wide r.gpr Gpr.rax in
+      let b = low wide r.gpr Gpr.rcx in
+      let n = width wide in
+      faults sg n hi lo b ≡ false →
+      ((f : Flags) → f.df ≡ r.flags.df →
+        Post (with_flags (with_gpr r
+          (put wide (put wide r.gpr Gpr.rax (Bits.zext n (quotient sg n hi lo b)))
+            Gpr.rdx (Bits.zext n (remainder sg n hi lo b)))) f) m []) →
+      Runs (cond wide (x86_div64 sg Gpr.rcx) (x86_div32 sg Gpr.rcx))
+  divide true sg fine post = unfold divider_steps ProgWp in rw fine
+        (either (λ _ _ _ _ _ _ _ _ _ _ _ _. post _ refl) (post _ refl))
+  divide false sg fine post = unfold divider_steps ProgWp in rw fine
+        (either (λ _ _ _ _ _ _ _ _ _ _ _ _. post _ refl) (post _ refl))

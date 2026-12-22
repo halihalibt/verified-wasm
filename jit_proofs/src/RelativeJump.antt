@@ -156,3 +156,62 @@ jump_rel32 src dst hsrc hdst = record {
           (take_jump sb _ cpu st.regs r st.mem (Bits.sext 64 d) tgt _ usr.long_mode reached valid_ip
             (refl, (tt, refl))));
 }
+
+-- Relocation works on an existing image. The four old bytes need not be zero.
+-- Lift a write through a prefix without rearranging the suffix.
+from Prim.Native.Nat use suc
+from VerifiedWasmSpec.Semantics use write_bytes_at
+from VerifiedWasmSpec.X86JitSpec use SimulatesChunkOnModel
+from std.Path use sym
+
+write_under_head : (x : Byte) (xs : List Byte) (i : Nat) (ys : List Byte) →
+    write_bytes_at (x ∷ xs) (suc i) ys ≡ x ∷ write_bytes_at xs i ys
+unfolding write_bytes_at
+write_under_head x xs i [] = refl
+write_under_head x xs i (b ∷ bs) = write_under_head x (List.set xs i b) (suc i) bs
+
+-- One induction handles both directions of travel and any surrounding code.
+pub edit_jump : (pre tail : List Byte) (a b c d : Byte) (word : U32) →
+    write_bytes_at (pre ++ ((0xE9 # 8) ∷ a ∷ b ∷ c ∷ d ∷ tail)) (List.length pre + 1)
+      (Bits.toBytes word) ≡ pre ++ (jump word ++ tail)
+unfolding write_bytes_at Bits.toBytes
+edit_jump [] tail a b c d word = refl
+edit_jump (x ∷ pre) tail a b c d word =
+    let rest = pre ++ ((0xE9 # 8) ∷ a ∷ b ∷ c ∷ d ∷ tail) in
+    let pos : List.length (x ∷ pre) + 1 ≡ suc (List.length pre + 1) = omega in
+    rw pos (write_under_head x rest (List.length pre + 1) (Bits.toBytes word)
+      ∙ ap (λ ys. x ∷ ys) (edit_jump pre tail a b c d word))
+
+-- Publish the connection to the existing socket without changing its statement.
+pub actual_field : (src dst : Nat) (hs : src + 5 < 2 ^ 31) (hd : dst < 2 ^ 31) →
+    (jump_rel32 src dst hs hd).emitted_bytes ≡
+        (0xE9 # 8) ∷ Bits.toBytes (Bits.ofNat 32 (dst + 2 ^ 32 - (src + 5)))
+unfolding jump_rel32
+actual_field src dst hs hd = refl
+
+-- Transport the socket to the entire post-image, including the original tail.
+pub relocated_jump : (sb : SandboxRegions) (old new pre tail : List Byte)
+    (a b c d : Byte) (p dst : Nat) →
+    old ≡ pre ++ ((0xE9 # 8) ∷ a ∷ b ∷ c ∷ d ∷ tail) →
+    p ≡ List.length pre + 1 → p + 4 < 2 ^ 31 → dst < 2 ^ 31 →
+    dst ≤ List.length old → (List.length pre == dst) ≡ false →
+    new ≡ write_bytes_at old p (Bits.toBytes (Bits.ofNat 32 (dst + 2 ^ 32 - (p + 4)))) →
+    SimulatesChunkOnModel sb new
+        (λ st. st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length pre))
+        (Bits.ofNat 64 (sb.code_base + dst))
+        (λ final. final.regs.rip ≡ Bits.ofNat 64 (sb.code_base + dst))
+relocated_jump sb old new pre tail a b c d p dst shape pos hs hd inside distinct edited =
+    let src = List.length pre in
+    let off : p + 4 ≡ src + 5 = omega only pos in
+    let small : src + 5 < 2 ^ 31 = omega only (off, hs) in
+    let br = jump_rel32 src dst small hd in
+    let image : new ≡ (pre ++ br.emitted_bytes) ++ tail =
+        edited ∙ (rw (shape, off, pos, actual_field src dst small hd)
+          (edit_jump pre tail a b c d (displacement src dst)
+           ∙ sym (append_assoc pre (jump (displacement src dst)) tail))) in
+    let len : List.length old ≡ src + (5 + List.length tail) =
+        ap List.length shape ∙ size pre ((0xE9 # 8) ∷ a ∷ b ∷ c ∷ d ∷ tail) ∙ (omega) in
+    let fits : dst ≤ List.length ((pre ++ br.emitted_bytes) ++ tail) =
+        omega only (inside, len, size pre br.emitted_bytes, br.exact_rel32_len,
+                    size (pre ++ br.emitted_bytes) tail) in
+    rw image (br.simulates_branch_on_x86_model sb pre tail refl fits distinct)

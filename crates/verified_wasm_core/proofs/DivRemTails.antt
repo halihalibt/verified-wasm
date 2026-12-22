@@ -1,0 +1,131 @@
+-- The divide proper, `cdq; idiv` or `xor edx, edx; div`, with its result in the W3C operators' terms.
+from Prim.Native.Nat use suc, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemBridge use faults, quotient, remainder, signed_division, unsigned_division
+from Rattle.verified_wasm_core.crate.proofs.DivRemMachine use clear, divide, low, move, sign_fill, width
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here, Runs, one, regs_at
+from RattleX86Words.Proofs.Words use zext-ofNat_of_lt, zext-zext_wider, zext_self
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    x86_alu32, x86_cdq, x86_cqo, x86_div32, x86_div64, x86_mov32, x86_mov64
+from VerifiedWasmSpec.Semantics use abs_twos_comp
+from VerifiedWasmSpec.X86JitSpec use RegTable
+from X86.Arith.Scalar use negateIf
+use X86.Base.Bits
+from X86.Base.Bits use Bits, msb, sshiftRight, toNat
+from X86.Base.Table use get, get_set, set
+from X86.Init use Bool, Nat, eqBool, eqBits, true, false, refl, ◌!=◌, ◌#◌, ◌==◌, ◌≡◌
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, eqGpr
+from X86.Std.BitVec use udiv, umod
+from X86.Syntax.General use AluOp, Sign
+from X86.Proofs.Basics use by_cases, eq_of_beq
+from native.Bits use two-pow-pos
+from std.Bool use cond
+from std.Path use ◌∙◌
+from std.Logic use ◌≢◌
+
+pub rd_wr : (wide : Bool) (v : Bits (width wide)) → Bits.zext (width wide) (Bits.zext 64 v) ≡ v
+rd_wr true v = zext-zext_wider 64 64 v omega ∙ zext_self v
+rd_wr false v = zext-zext_wider 32 64 v omega ∙ zext_self v
+
+-- Only RAX and RDX may differ.
+abbrev pub Keeps : RegTable → RegTable → Type 0
+Keeps g g' = (x : Gpr) → x ≢ Gpr.rax → x ≢ Gpr.rdx → get g' x ≡ get g x
+
+-- A run that leaves through a trap exit has not written RAX either.
+abbrev pub Leaves : RegTable → RegTable → Type 0
+Leaves g g' = (get g' Gpr.rax ≡ get g Gpr.rax) × Keeps g g'
+
+pub record Divided (wide : Bool) (g g' : RegTable) (q r : Bits (width wide)) : Type 0 where
+  pub quotient_at : get g' Gpr.rax ≡ Bits.zext 64 q
+  pub remainder_at : get g' Gpr.rdx ≡ Bits.zext 64 r
+  pub keeps : Keeps g g'
+
+pub other : (g : RegTable) (y x : Gpr) (v : Bits 64) → x ≢ y → get (set g y v) x ≡ get g x
+other g y x v apart =
+    get_set g y x v
+    ∙ by_cases (x == y) (λ h. absurd (apart (eq_of_beq x y h))) (λ h. rw h refl)
+
+keeps_dx_ax_dx : (g : RegTable) (u v w : Bits 64) →
+    Keeps g (set (set (set g Gpr.rdx u) Gpr.rax v) Gpr.rdx w)
+keeps_dx_ax_dx g u v w x ax dx = other _ _ x w dx ∙ other _ _ x v ax ∙ other g _ x u dx
+
+abbrev pub top : Bool → Nat
+top wide = cond wide 63 31
+
+-- Not INT_MIN / -1.
+abbrev pub Safe : (wide : Bool) (a b : Bits (width wide)) → Type 0
+Safe wide a b = toNat a ≡ 2 ^ top wide → toNat b ≡ 2 ^ width wide - 1 → ⊥
+
+abbrev pub signed_quotient : {n : Nat} (a b : Bits n) → Bits n
+signed_quotient {n} a b = negateIf (msb a != msb b) (Bits.ofNat n (abs_twos_comp a / abs_twos_comp b))
+
+abbrev pub signed_remainder : {n : Nat} (a b : Bits n) → Bits n
+signed_remainder {n} a b = negateIf (msb a) (Bits.ofNat n (abs_twos_comp a % abs_twos_comp b))
+
+abbrev Gives : (wide : Bool) (sg : Sign) (hi a b q r : Bits (width wide)) → Type 0
+Gives wide sg hi a b q r =
+    let n = width wide in
+    (faults sg n hi a b ≡ false) × (Bits.zext n (quotient sg n hi a b) ≡ q)
+    × (Bits.zext n (remainder sg n hi a b) ≡ r)
+
+signed_gives : (wide : Bool) (a b : Bits (width wide)) → 0 < toNat b → Safe wide a b →
+    Gives wide Sign.signed (sshiftRight a (width wide)) a b (signed_quotient a b) (signed_remainder a b)
+signed_gives true a b = signed_division 63 a b
+signed_gives false a b = signed_division 31 a b
+
+module _ (C : Frame) (wide : Bool) (k o l1 l2 : Nat) (g : RegTable) (f : Flags) (a b : Bits (width wide))
+    (some : 0 < toNat b) (ax : low wide g Gpr.rax ≡ a) (cx : low wide g Gpr.rcx ≡ b) where
+  -- The divider applied to any upper half for which the bridge gives its result.
+  divided : (sg : Sign) (hi q r : Bits (width wide)) →
+      let n = width wide in
+      Here C (o + l1) l2 (cond wide (x86_div64 sg Gpr.rcx) (x86_div32 sg Gpr.rcx)) →
+      Gives wide sg hi a b q r →
+      ((g' : RegTable) (f' : Flags) → f'.df ≡ f.df → Divided wide g g' q r →
+        Runs C k (regs_at C (o + l1 + l2) g' f')) →
+      (f1 : Flags) → f1.df ≡ f.df →
+      Runs C (suc k) (regs_at C (o + l1) (set g Gpr.rdx (Bits.zext 64 hi)) f1)
+  unfolding get set
+  divided sg hi q r second (fine, qe, re) next f1 df1 =
+      let g1 = set g Gpr.rdx (Bits.zext 64 hi) in
+      one C k (o + l1) l2 g1 f1 _ second
+        (divide C.sb C.code C.cpu _ _ C.m _ wide sg (rw (rd_wr wide hi, ax, cx) fine)
+          λ f' df. next _ f' (df ∙ df1) record {
+            quotient_at = rw (rd_wr wide hi, ax, cx, qe) refl;
+            remainder_at = rw (rd_wr wide hi, ax, cx, re) refl;
+            keeps = keeps_dx_ax_dx g _ _ _;
+          })
+
+  pub signed_tail : Safe wide a b →
+      Here C o l1 (cond wide x86_cqo x86_cdq) →
+      Here C (o + l1) l2 (cond wide (x86_div64 Sign.signed Gpr.rcx) (x86_div32 Sign.signed Gpr.rcx)) →
+      ((g' : RegTable) (f' : Flags) → f'.df ≡ f.df →
+        Divided wide g g' (signed_quotient a b) (signed_remainder a b) →
+        Runs C k (regs_at C (o + l1 + l2) g' f')) →
+      Runs C (suc (suc k)) (regs_at C o g f)
+  signed_tail safe first second next =
+      one C (suc k) o l1 g f _ first
+        (sign_fill C.sb C.code C.cpu _ _ C.m _ wide
+          (rw ax (divided Sign.signed _ _ _ second (signed_gives wide a b some safe) next f refl)))
+
+  pub unsigned_tail :
+      Here C o l1 (x86_alu32 AluOp.xor Gpr.rdx Gpr.rdx) →
+      Here C (o + l1) l2 (cond wide (x86_div64 Sign.unsigned Gpr.rcx) (x86_div32 Sign.unsigned Gpr.rcx)) →
+      ((g' : RegTable) (f' : Flags) → f'.df ≡ f.df → Divided wide g g' (udiv a b) (umod a b) →
+        Runs C k (regs_at C (o + l1 + l2) g' f')) →
+      Runs C (suc (suc k)) (regs_at C o g f)
+  unsigned_tail first second next =
+      let zero : Bits.zext 64 (0 # width wide) ≡ 0 # 64 = zext-ofNat_of_lt 64 (width wide) 0 (two-pow-pos (width wide)) in
+      one C (suc k) o l1 g f _ first
+        (clear C.sb C.code C.cpu _ _ C.m _ Gpr.rdx λ f1 df1.
+          rw (← zero) (divided Sign.unsigned _ _ _ second (unsigned_division (width wide) a b some) next f1 df1))
+
+-- The last move of a chunk puts the result in RAX, its upper half clear.
+pub extract : (C : Frame) (wide : Bool) (k o len : Nat) (g : RegTable) (f : Flags) (x : Gpr) (v : Bits (width wide)) →
+    get g x ≡ Bits.zext 64 v →
+    Here C o len (cond wide (x86_mov64 Gpr.rax x) (x86_mov32 Gpr.rax x)) →
+    ((g' : RegTable) → get g' Gpr.rax ≡ Bits.zext 64 v → Keeps g g' → Runs C k (regs_at C (o + len) g' f)) →
+    Runs C (suc k) (regs_at C o g f)
+extract C wide k o len g f x v holds it next =
+    one C k o len g f _ it
+      (move C.sb C.code C.cpu _ _ C.m _ wide Gpr.rax x
+        (next _ (get_set g Gpr.rax Gpr.rax _ ∙ rw (holds, rd_wr wide v) refl) λ y ax _. other g Gpr.rax y _ ax))
