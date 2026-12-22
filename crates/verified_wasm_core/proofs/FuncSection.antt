@@ -7,6 +7,8 @@ mod FuncSection {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use zero, suc, ℕ, ◌-◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use List, None, Option, Some, [], ◌++◌, ◌∷◌
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+-- The loop invariant and its `AtCursor` model live in proofs.Invariants.
+from Rattle.verified_wasm_core.crate.invariants use AtCursor, body_of, finish
 use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
 use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
 from Rattle.verified_wasm_core.specs.FuncSection use ExactFuncSection
@@ -17,26 +19,6 @@ from X86.Init use none, some
 from native.List use length
 from std.List use append-nil
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
-
-abbrev pub body_of : ℕ → List Byte → Option (List ℕ)
-body_of = elim [
-  | zero ↦ λ bs. elim bs [ [] ↦ Some [] | b ∷ tail ↦ None ]
-  | suc (k → rest) ↦ λ bs. elim (decode_uleb32 bs) [
-      | none ↦ None
-      | some (index, next) ↦ elim (rest next) [
-          | None ↦ None
-          | Some indices ↦ Some (index ∷ indices)
-        ]
-    ]
-]
-
-abbrev pub finish : List ℕ → Option (List ℕ) → Option (List ℕ)
-finish out None = None
-finish out (Some xs) = Some (out ++ xs)
-
-abbrev pub AtCursor : List ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
-AtCursor raw start end cursor left out =
-    ExactFuncSection raw start end (finish out (body_of left (Start.bytes_of raw cursor end)))
 
 pub empty_prefix : (r : Option (List ℕ)) → finish [] r ≡ r
 empty_prefix None = refl

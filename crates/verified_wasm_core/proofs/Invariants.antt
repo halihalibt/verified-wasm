@@ -11,8 +11,8 @@ from X86.Init use none, some, ◌#◌
 from std.List use map
 from std.Path use ◌≡◌
 
--- The same abbreviations as in proofs/FuncSection.antt; both unfold to the
--- counted-read model of specs/FuncSection.antt, so the two `AtCursor`s agree.
+-- These unfold to the
+-- counted-read model of specs/FuncSection.antt.
 abbrev pub body_of : ℕ → List Byte → Option (List ℕ)
 body_of = elim [
   | zero ↦ λ bs. elim bs [ [] ↦ Some [] | b ∷ tail ↦ None ]
