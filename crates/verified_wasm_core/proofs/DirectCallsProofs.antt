@@ -228,7 +228,9 @@ directcalls-link_direct_calls-loop-i-preserved known =
          take_succ known.args.call_sites.now known.loop-i.i site known.element-call_sites.is)
        (pairwise_snoc _ _ inv.2 apart_all),
      λ j q below found.
-       elim (omega only (below, known.i.is) : (j < known.loop-i.i) ⊎ (j ≡ known.loop-i.i)) [
+       let cases : (j < known.loop-i.i) ⊎ (j ≡ known.loop-i.i) =
+           omega only (below, known.i.is) in
+       elim cases [
          | inl before ↦
              elim known.if-high-after.branch [
                | inl way ↦ omega only (inv.3 j q before found, way.high-is,

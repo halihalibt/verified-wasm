@@ -296,8 +296,10 @@ set4_as_bytes code p w =
     let indices : set (set (set (set code p (w % 256)) (p + 1) ((w / 256) % 256))
         (p + 2) (((w / 256) / 256) % 256)) (p + 3) ((((w / 256) / 256) / 256) % 256)
         ≡ write_nat code p (LE.le32_bytes w) =
-      rw ((omega : p + 1 ≡ suc p), (omega : p + 2 ≡ suc (suc p)),
-          (omega : p + 3 ≡ suc (suc (suc p)))) refl in
+      let e1 : p + 1 ≡ suc p = omega in
+      let e2 : p + 2 ≡ suc (suc p) = omega in
+      let e3 : p + 3 ≡ suc (suc (suc p)) = omega in
+      rw (e1, e2, e3) refl in
     ap as_bytes indices ∙ as_bytes_write_nat code (LE.le32_bytes w) p
       ∙ ap (write_bytes_at (as_bytes code) p) (LE.le32_is_toBytes w)
 
