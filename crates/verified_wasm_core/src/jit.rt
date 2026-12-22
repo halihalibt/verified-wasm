@@ -405,7 +405,7 @@ fn compile_internal_func(
                             kind: TrapPadKind::DivByZero,
                         });
                         emit_alu32_rr(code, 0x31, Reg::Rdx, Reg::Rdx); // xor edx, edx
-                        emit_div32(code, Reg::Rcx);
+                        emit_div(code, false, false, Reg::Rcx);
                         if kind == IntBinKind::RemU {
                             emit_mov32_rr(code, Reg::Rax, Reg::Rdx);
                         }
@@ -431,7 +431,7 @@ fn compile_internal_func(
                             return false;
                         }
                         emit_cdq(code);
-                        emit_idiv32(code, Reg::Rcx);
+                        emit_div(code, false, true, Reg::Rcx);
                         emit_mov32_rr(code, Reg::Rax, Reg::Rax);
                     }
                     IntBinKind::RemS => {
@@ -448,7 +448,7 @@ fn compile_internal_func(
                         let p_done = emit_jmp_rel32_placeholder(code);
                         let idiv_pos = code.len();
                         emit_cdq(code);
-                        emit_idiv32(code, Reg::Rcx);
+                        emit_div(code, false, true, Reg::Rcx);
                         emit_mov32_rr(code, Reg::Rax, Reg::Rdx);
                         let done_pos = code.len();
                         if !patch_rel32(code, p_do_idiv, idiv_pos)
@@ -484,7 +484,7 @@ fn compile_internal_func(
                             kind: TrapPadKind::DivByZero,
                         });
                         emit_alu32_rr(code, 0x31, Reg::Rdx, Reg::Rdx);
-                        emit_div64(code, Reg::Rcx);
+                        emit_div(code, true, false, Reg::Rcx);
                         if kind == IntBinKind::RemU {
                             emit_mov64_rr(code, Reg::Rax, Reg::Rdx);
                         }
@@ -510,7 +510,7 @@ fn compile_internal_func(
                             return false;
                         }
                         emit_cqo(code);
-                        emit_idiv64(code, Reg::Rcx);
+                        emit_div(code, true, true, Reg::Rcx);
                     }
                     IntBinKind::RemS => {
                         emit_test64(code, Reg::Rcx, Reg::Rcx);
@@ -525,7 +525,7 @@ fn compile_internal_func(
                         let p_done = emit_jmp_rel32_placeholder(code);
                         let idiv_pos = code.len();
                         emit_cqo(code);
-                        emit_idiv64(code, Reg::Rcx);
+                        emit_div(code, true, true, Reg::Rcx);
                         emit_mov64_rr(code, Reg::Rax, Reg::Rdx);
                         let done_pos = code.len();
                         if !patch_rel32(code, p_do_idiv, idiv_pos)
@@ -630,9 +630,9 @@ fn compile_internal_func(
                         emit_sfi_load16u_eax(code);
                         emit_movsx_rax_ax(code);
                     }
-                    MemLoadKind::I32Load | MemLoadKind::I64Load32U => emit_sfi_load32_eax(code),
+                    MemLoadKind::I32Load | MemLoadKind::I64Load32U => emit_sfi_load32(code),
                     MemLoadKind::I64Load32S => {
-                        emit_sfi_load32_eax(code);
+                        emit_sfi_load32(code);
                         emit_movsxd_64_32(code, Reg::Rax, Reg::Rax);
                     }
                     MemLoadKind::I64Load => emit_sfi_load64_rax(code),

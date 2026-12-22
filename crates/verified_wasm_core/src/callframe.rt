@@ -1,0 +1,15 @@
+//! s2-call-frame-stack. The root frame has depth zero.
+use crate::interp::MAX_CALL_DEPTH;
+use crate::types::TrapCode;
+
+ghost { from Rattle.verified_wasm_core.specs.CallFrame use MatchesCallDepth };
+
+#[total]
+pub fn push_call_frame(depth: usize) -> Result<usize, TrapCode>
+    ensures { MatchesCallDepth depth result }
+{
+    if depth >= MAX_CALL_DEPTH {
+        return Err(TrapCode::CallStackExhausted);
+    }
+    Ok(depth + 1)
+}

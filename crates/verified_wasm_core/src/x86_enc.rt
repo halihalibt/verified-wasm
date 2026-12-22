@@ -3,7 +3,10 @@
 //! Every emitted encoding matches the universal Intel + AMD + APX `X86.Decode.Decoder.decode`
 //! theorems machine-checked in `jit_proofs/src/X86EncoderProofs.antt`.
 
+ghost { from Rattle.verified_wasm_core.types use x86_enc-Reg as GprCode };
 ghost { from Rattle.verified_wasm_core.specs.Contracts use ModRmBounded };
+ghost { from Rattle.verified_wasm_core.specs.DivEnc use DecodesOnX86ModelDiv };
+ghost { from Rattle.verified_wasm_core.specs.SfiSibEncoder use DecodesOnX86ModelSfiLoad32 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Reg {
@@ -17,8 +20,18 @@ pub enum Reg {
     Rdi,
 }
 
+pub type X86Reg = Reg;
+
 impl Reg {
-    pub fn code(self) -> u8 {
+    #[total]
+    pub fn code(self) -> u8
+        ensures {
+            (result ≡ elim self [
+                | GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3
+                | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6 | GprCode.Rdi ↦ 7
+            ]) × (result < 8)
+        }
+    {
         match self {
             Reg::Rax => 0,
             Reg::Rcx => 1,
@@ -65,6 +78,7 @@ impl CondCode {
 
 pub const REX_W: u8 = 0x48;
 
+#[total]
 pub fn modrm_checked(mode: u8, reg: u8, rm: u8) -> u8
     requires { (mode < 4) × (reg < 8) × (rm < 8) }
     ensures { ModRmBounded mode reg rm result }
@@ -208,20 +222,45 @@ pub fn emit_cqo(code: &mut Vec<u8>) {
     code.extend_from_slice(&[REX_W, 0x99]);
 }
 
-pub fn emit_div32(code: &mut Vec<u8>, src: Reg) {
-    code.extend_from_slice(&[0xF7, modrm_checked(3, 6, src.code() & 7)]);
+/// s3-x86-enc-div-idiv. F7 /6 selects DIV and F7 /7 selects IDIV.
+/// REX.W changes the operand size. All eight register codes fit in r/m.
+#[total]
+pub fn emit_div(buf: &mut Vec<u8>, is_64: bool, signed: bool, src: X86Reg)
+    ensures { DecodesOnX86ModelDiv buf.old buf.new is_64 signed src }
+{
+    let ext = if signed { 7 } else { 6 };
+    let m = modrm_checked(3, ext, src.code());
+    if is_64 {
+        buf.extend_from_bytes(&[REX_W, 0xF7, m]);
+    } else {
+        buf.extend_from_bytes(&[0xF7, m]);
+    }
 }
 
-pub fn emit_idiv32(code: &mut Vec<u8>, src: Reg) {
-    code.extend_from_slice(&[0xF7, modrm_checked(3, 7, src.code() & 7)]);
+// Retain the four typed entry points with the same guarantees.
+#[total]
+pub fn emit_div32(code: &mut Vec<u8>, src: Reg)
+    ensures { DecodesOnX86ModelDiv code.old code.new false false src }
+{
+    emit_div(code, false, false, src);
 }
-
-pub fn emit_div64(code: &mut Vec<u8>, src: Reg) {
-    code.extend_from_slice(&[REX_W, 0xF7, modrm_checked(3, 6, src.code() & 7)]);
+#[total]
+pub fn emit_idiv32(code: &mut Vec<u8>, src: Reg)
+    ensures { DecodesOnX86ModelDiv code.old code.new false true src }
+{
+    emit_div(code, false, true, src);
 }
-
-pub fn emit_idiv64(code: &mut Vec<u8>, src: Reg) {
-    code.extend_from_slice(&[REX_W, 0xF7, modrm_checked(3, 7, src.code() & 7)]);
+#[total]
+pub fn emit_div64(code: &mut Vec<u8>, src: Reg)
+    ensures { DecodesOnX86ModelDiv code.old code.new true false src }
+{
+    emit_div(code, true, false, src);
+}
+#[total]
+pub fn emit_idiv64(code: &mut Vec<u8>, src: Reg)
+    ensures { DecodesOnX86ModelDiv code.old code.new true true src }
+{
+    emit_div(code, true, true, src);
 }
 
 pub fn emit_shift_cl32(code: &mut Vec<u8>, subop: u8, dst: Reg) {
@@ -286,21 +325,16 @@ pub fn emit_bsf64_rax(code: &mut Vec<u8>) {
 }
 
 /// SFI SIB `[rdx + rax]` Guest Linear-Memory Accessors (`X86EncoderProofs.sfi_*_rdx_rax_decodes`).
-pub fn emit_sfi_load8u_eax(code: &mut Vec<u8>) {
-    code.extend_from_slice(&[0x0F, 0xB6, 0x04, 0x02]);
+pub fn emit_sfi_load8u_eax(code: &mut Vec<u8>) { code.extend_from_slice(&[0x0F, 0xB6, 0x04, 0x02]); }
+pub fn emit_sfi_load16u_eax(code: &mut Vec<u8>) { code.extend_from_slice(&[0x0F, 0xB7, 0x04, 0x02]); }
+#[total]
+pub fn emit_sfi_load32(buf: &mut Vec<u8>)
+    ensures { DecodesOnX86ModelSfiLoad32 buf.old buf.new }
+{
+    buf.extend_from_bytes(&[0x8B, 0x04, 0x02]);
 }
-
-pub fn emit_sfi_load16u_eax(code: &mut Vec<u8>) {
-    code.extend_from_slice(&[0x0F, 0xB7, 0x04, 0x02]);
-}
-
-pub fn emit_sfi_load32_eax(code: &mut Vec<u8>) {
-    code.extend_from_slice(&[0x8B, 0x04, 0x02]);
-}
-
-pub fn emit_sfi_load64_rax(code: &mut Vec<u8>) {
-    code.extend_from_slice(&[REX_W, 0x8B, 0x04, 0x02]);
-}
+pub fn emit_sfi_load32_eax(code: &mut Vec<u8>) { emit_sfi_load32(code); }
+pub fn emit_sfi_load64_rax(code: &mut Vec<u8>) { code.extend_from_slice(&[REX_W, 0x8B, 0x04, 0x02]); }
 
 pub fn emit_sfi_store8_cl(code: &mut Vec<u8>) {
     code.extend_from_slice(&[0x88, 0x0C, 0x02]);

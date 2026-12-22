@@ -1,0 +1,18 @@
+-- The depth guard of exec_instr on Instr.call precedes function lookup.
+-- Model the guard alone. Success gives the next depth, before any frame allocation.
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from VerifiedWasmSpec.Semantics use MAX_CALL_DEPTH, Result, Trap
+from native.Bool use leb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+abbrev pub MatchesCallDepth : ℕ → Actual ℕ TrapCode → Type 0
+MatchesCallDepth depth (Ok next) =
+    cond (leb MAX_CALL_DEPTH depth) (Result.trap Trap.CallStackExhausted) (Result.ok (depth + 1))
+      ≡ Result.ok next
+MatchesCallDepth depth (Err e) =
+    (let pair : TrapCode × Result ℕ =
+       (e, cond (leb MAX_CALL_DEPTH depth) (Result.trap Trap.CallStackExhausted) (Result.ok (depth + 1))) in
+      pair) ≡ (TrapCode.CallStackExhausted, Result.trap Trap.CallStackExhausted)
