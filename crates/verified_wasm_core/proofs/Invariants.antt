@@ -2,7 +2,6 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌%◌
-use Rattle.verified_wasm_core.crate.needs as needs
 from Rattle.verified_wasm_core.crate.given use
   membulk-exec_memory_copy-given, membulk-exec_memory_fill-given
 from native.List use length, take, drop, replicate
