@@ -11,8 +11,7 @@ from native.List use length, take, drop, replicate
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from std.Logic use inl, inr
 use X86.Std.Nat
-use Rattle.verified_wasm_core.crate.invariants as proofs.Invariants
-from Rattle.verified_wasm_core.crate.invariants use
+from Rattle.verified_wasm_core.crate.proofs.Invariants use
   membulk-exec_memory_copy as copy_invariant,
   membulk-exec_memory_fill as fill_invariant
 
