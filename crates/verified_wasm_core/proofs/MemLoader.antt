@@ -22,16 +22,16 @@ load_segments (seg ∷ rest) mem =
       (Err TrapCode.OutOfBoundsMemory)
 
 pub write_inline_eq : (bs : List ℕ) (mem : List ℕ) (off : ℕ)
-    → (let write : List ℕ → ℕ → List ℕ → List ℕ = elim [
+    → (let write : List ℕ → List ℕ → ℕ → List ℕ = elim [
         | [] ↦ λ mem off. mem
         | b ∷ (bs → recur) ↦ λ mem off. recur (set mem off b) (suc off)
-      ] in write mem off bs)
+      ] in write bs mem off)
       ≡ write_segment mem off bs
 write_inline_eq [] mem off = refl
 write_inline_eq (b ∷ bs) mem off = write_inline_eq bs (set mem off b) (suc off)
 
 pub load_inline_eq : (segs : List Segment) (mem : List ℕ)
-    → (let write : List ℕ → ℕ → List ℕ → List ℕ = elim [
+    → (let write : List ℕ → List ℕ → ℕ → List ℕ = elim [
         | [] ↦ λ mem off. mem
         | b ∷ (bs → recur) ↦ λ mem off. recur (set mem off b) (suc off)
       ] in
@@ -39,7 +39,7 @@ pub load_inline_eq : (segs : List Segment) (mem : List ℕ)
         | [] ↦ λ mem. Ok mem
         | seg ∷ (tail → recur) ↦ λ mem.
             cond (Nat.ble (seg.offset + length seg.bytes) (length mem))
-              (recur (write mem seg.offset seg.bytes))
+              (recur (write seg.bytes mem seg.offset))
               (Err TrapCode.OutOfBoundsMemory)
       ] in load segs mem)
       ≡ load_segments segs mem
