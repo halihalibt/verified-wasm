@@ -3,7 +3,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod MemoryGrowth {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌, ◌++◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Traits.Clone use equal_copies
 from Rattle.verified_wasm_core.specs.MemoryGrowth use MatchesSpecMemGrow
 from VerifiedWasmSpec.Semantics use zero_bytes
