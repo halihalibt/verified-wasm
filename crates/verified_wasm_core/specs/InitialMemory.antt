@@ -1,38 +1,43 @@
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌*◌
 from Rattle.verified_wasm_core.types use
     types-DataSegmentDef as Segment, types-TrapCode as TrapCode, types-VerifiedModule as LiveModule
-from RattleGenerated.Prelude use List, None, Some, Result, Ok, Err, [], ◌∷◌, ◌≡◌
+from RattleGenerated.Prelude use List, None, Some, Option, Result, Ok, Err, [], ◌∷◌, ◌≡◌
 from VerifiedWasmSpec.Syntax use Limits
 from VerifiedWasmSpec.Validation use limits_valid
-from VerifiedWasmSpec.Semantics use zero_bytes, write_bytes_at
-use X86.Base.Bits
-from X86.Base.Bits use Byte
-from X86.Init use Option as SpecOption, none, some, ◌#◌
+from X86.Init use Option as SpecOption, none, some
 use X86.Std.Nat
-from native.List use length
+from native.List use length, replicate, set
 from std.Bool use cond
-from std.List use map
 
--- A pure sequential loader is the reference for the two-pass implementation.
--- No successful result can expose a prefix if any later interval fails.
+-- The reference loader, stated on the same List ℕ model as Vec<u8>:
+-- replicate n 0 is the zeroed memory and set is the byte write, so this is
+-- exactly zero_bytes/write_bytes_at read through Bits.toNat. Segments load
+-- in order; the first segment that does not fit traps, and no successful
+-- result can expose a prefix if any later interval fails.
+abbrev pub write_segment : List ℕ → ℕ → List ℕ → List ℕ
+write_segment mem _ [] = mem
+write_segment mem off (b ∷ bs) = write_segment (set mem off b) (suc off) bs
+
+abbrev pub load_segments : List Segment → List ℕ → Result (List ℕ) TrapCode
+load_segments [] mem = Ok mem
+load_segments (seg ∷ rest) mem =
+    cond (Nat.ble (seg.offset + length seg.bytes) (length mem))
+      (load_segments rest (write_segment mem seg.offset seg.bytes))
+      (Err TrapCode.OutOfBoundsMemory)
+
+abbrev pub spec_max : Option ℕ → SpecOption ℕ
+spec_max None = none
+spec_max (Some n) = some n
+
 abbrev pub ValidInitialMemory : LiveModule → ℕ → Result (List ℕ) TrapCode → Type 0
 ValidInitialMemory m cap result =
-    result ≡ (let load : (List Segment → List Byte → Result (List ℕ) TrapCode) = elim [
-        | [] ↦ λ mem. Ok (map (λ b. Bits.toNat b) mem)
-        | seg ∷ (tail → recur) ↦ λ mem.
-            cond (Nat.ble (seg.offset + length seg.bytes) (length mem))
-              (recur (write_bytes_at mem seg.offset (map (λ b. b # 8) seg.bytes)))
-              (Err TrapCode.OutOfBoundsMemory)
-      ] in
-      elim m.memory [
+    result ≡ elim m.memory [
         | None ↦ elim m.datas [
             | [] ↦ Ok []
             | seg ∷ rest ↦ Err TrapCode.InvalidModule
           ]
         | Some lim ↦
-            let hi : SpecOption ℕ = elim lim.max_pages [ None ↦ none | Some n ↦ some n ] in
-            let limits : Limits = record { min = lim.min_pages; max = hi } in
-            cond (limits_valid cap limits)
-              (load m.datas (zero_bytes (lim.min_pages * 65536)))
+            cond (limits_valid cap (record { min = lim.min_pages; max = spec_max lim.max_pages }))
+              (load_segments m.datas (replicate (lim.min_pages * 65536) 0))
               (Err TrapCode.OutOfBoundsMemory)
-      ])
+      ]
