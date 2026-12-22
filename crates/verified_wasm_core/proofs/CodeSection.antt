@@ -11,16 +11,18 @@ from Rattle.verified_wasm_core.crate.invariants use
     AtCopies, AtLeft, AtTodo, bodies_of, body_finish, bytes_of, copies_live,
     copies_of, finish, framed_of, live_of, prepend, runs_of, scalar_of
 from Rattle.verified_wasm_core.specs.CodeSection use ExactCodeSection
+from Rattle.verified_wasm_core.types use codesection-WasmCodeBody as Body
+from RattleGenerated.Prelude use List
 
 
 -- The invariant bundle, named for the module that defines it.
-abbrev pub InvariantBundle : Type 2
+abbrev pub InvariantBundle : Type 1
 InvariantBundle = record {
-  Invariants : Type 1
+  Invariants : List ℕ → ℕ → ℕ → ℕ → ℕ → List Body → Type 0
 }
 pub proofs : InvariantBundle
-proofs = record { Invariants = Model.codesection-decode_code_section {𝓁} }
-pub invariants-link : proofs.Invariants ≡ Model.codesection-decode_code_section {𝓁}
+proofs = record { Invariants = Model.AtLeft }
+pub invariants-link : proofs.Invariants ≡ Model.AtLeft
 unfolding proofs
 invariants-link = refl
 
