@@ -3,6 +3,7 @@ use crate::prefix::uleb_prefix;
 use crate::types::{GlobalDef, ValType};
 
 ghost { from Rattle.verified_wasm_core.specs.GlobalSection use EntryAt, ExactGlobalSection, FloatAt, SignedAt };
+ghost { from Rattle.verified_wasm_core.types use types-GlobalDef as types_GlobalDef };
 
 pub type WasmGlobal = GlobalDef;
 
@@ -59,9 +60,9 @@ fn decode_sleb(bytes: &[u8], start: usize, end: usize, narrow: bool) -> Option<(
 /// A fixed-width float payload, accumulated little-endian. All bits are
 /// preserved, including negative zero and NaN payloads.
 fn decode_float_bits(bytes: &[u8], start: usize, end: usize, width: u32) -> Option<(u64, usize)>
-    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    requires { (start ≤ end) × (end ≤ length bytes.now) × ((width ≡ 4) ⊎ (width ≡ 8)) }
     ensures exact { FloatAt bytes.now start end width result }
-    ensures cursor { (v q : ℕ) → result ≡ Some (v, q) → (start ≤ q) × (q ≤ end) }
+    ensures cursor { (v q : ℕ) → result ≡ Some (v, q) → q ≡ start + width }
 {
     if (width as usize) > end - start {
         return None;
@@ -83,7 +84,7 @@ fn decode_float_bits(bytes: &[u8], start: usize, end: usize, width: u32) -> Opti
 fn decode_one_global(bytes: &[u8], start: usize, end: usize) -> Option<(GlobalDef, usize)>
     requires { (start ≤ end) × (end ≤ length bytes.now) }
     ensures exact { EntryAt bytes.now start end result }
-    ensures cursor { (row : GlobalDef) (q : ℕ) → result ≡ Some (row, q) → (start < q) × (q ≤ end) }
+    ensures cursor { (row : types_GlobalDef) (q : ℕ) → result ≡ Some (row, q) → (start < q) × (q ≤ end) }
 {
     if end - start < 3 {
         return None;

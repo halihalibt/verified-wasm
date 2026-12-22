@@ -1,0 +1,360 @@
+-- Entry decomposition for brick `s1-global-section`: one declaration
+-- at its three head bytes, and the cursor predicates of the spec
+-- restated over the model in proofs.Invariants.
+from RattleGenerated.Prelude use ThisTarget
+mod GlobalEntry {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.proofs.GlobalModel {𝓁} as Facts
+use Rattle.verified_wasm_core.crate.invariants as Model
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.specs.GlobalSection use EntryAt, FloatAt, SignedAt
+from Rattle.verified_wasm_core.types use types-GlobalDef as GlobalDef, types-ValType as LiveType
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, drop, ◌∷◌
+from VerifiedWasmSpec.Semantics use WasmVal
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.X86JitSpec use encode_wasm_val64, val_has_type
+use X86.Base.Bits
+use X86.Std.Nat
+from X86.Base.Bits use Byte
+from X86.Init use some, ◌#◌
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from native.Nat use mod-eq_of_lt
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- One entry, decomposed at its three head bytes.
+pub section_head : (raw : List ℕ) (p end tag flag op : ℕ)
+    → p + 2 < end
+    → get_elem? raw p ≡ some tag → get_elem? raw (p + 1) ≡ some flag
+    → get_elem? raw (p + 2) ≡ some op
+    → Model.section_bytes raw p end ≡ tag # 8 ∷ flag # 8 ∷ op # 8 ∷ Model.section_bytes raw (p + 3) end
+section_head raw p end tag flag op before ht hf ho =
+    let a : Model.section_bytes raw p end ≡ tag # 8 ∷ Model.section_bytes raw (p + 1) end =
+          Model.section_next raw p end tag (omega only before) ht in
+    let b : Model.section_bytes raw (p + 1) end ≡ flag # 8 ∷ Model.section_bytes raw (p + 1 + 1) end =
+          Model.section_next raw (p + 1) end flag (omega only before) hf in
+    let c : Model.section_bytes raw (p + 2) end ≡ op # 8 ∷ Model.section_bytes raw (p + 2 + 1) end =
+          Model.section_next raw (p + 2) end op before ho in
+    let e1 : p + 1 + 1 ≡ p + 2 = omega in
+    let e2 : p + 2 + 1 ≡ p + 3 = omega in
+    rw (a, b, ap (λ q. Model.section_bytes raw q end) e1, c,
+        ap (λ q. Model.section_bytes raw q end) e2) refl
+
+pub entry_cons : (tag flag op : ℕ) (payload : List Byte)
+    → tag < 256 → flag < 256 → op < 256
+    → Model.entry_bytes (tag # 8 ∷ flag # 8 ∷ op # 8 ∷ payload) ≡
+        elim (Model.decl_type tag) [
+          | None ↦ None
+          | Some (live, expected) ↦ cond (leb flag 1)
+              (elim (Model.literal_bytes op payload) [
+                | None ↦ None
+                | Some (v, rest) ↦ cond (val_has_type v expected)
+                    (elim rest [
+                      | [] ↦ None
+                      | stop ∷ next ↦ cond (eqb (Bits.toNat stop) 11)
+                          (Some (record {
+                            val_type = live;
+                            mutable = eqb flag 1;
+                            init_bits = Bits.toNat (encode_wasm_val64 v)
+                          }, next)) None
+                    ]) None
+              ]) None
+        ]
+entry_cons tag flag op payload ht hf ho =
+    rw (Start.byte_value tag ht, Start.byte_value flag hf, Start.byte_value op ho) refl
+
+pub entry_none_decl : (tag flag op : ℕ) (payload : List Byte)
+    → tag < 256 → flag < 256 → op < 256 → Model.decl_type tag ≡ None
+    → Model.entry_bytes (tag # 8 ∷ flag # 8 ∷ op # 8 ∷ payload) ≡ None
+entry_none_decl tag flag op payload ht hf ho decl =
+    rw (entry_cons tag flag op payload ht hf ho, decl) refl
+
+pub entry_none_flag : (tag flag op : ℕ) (payload : List Byte)
+    → tag < 256 → flag < 256 → op < 256 → 1 < flag
+    → Model.entry_bytes (tag # 8 ∷ flag # 8 ∷ op # 8 ∷ payload) ≡ None
+entry_none_flag tag flag op payload ht hf ho bad =
+    go (Model.decl_type tag) refl
+  where
+    go : (d : Option (LiveType × ValType)) → Model.decl_type tag ≡ d
+        → Model.entry_bytes (tag # 8 ∷ flag # 8 ∷ op # 8 ∷ payload) ≡ None
+    go None decl = entry_none_decl tag flag op payload ht hf ho decl
+    go (Some (live, expected)) decl =
+        rw (entry_cons tag flag op payload ht hf ho, decl, Start.not_ble flag 1 bad) refl
+
+pub entry_none_literal : (tag flag op : ℕ) (payload : List Byte)
+    (live : LiveType) (expected : ValType)
+    → tag < 256 → flag < 256 → op < 256
+    → Model.decl_type tag ≡ Some (live, expected) → flag ≤ 1
+    → Model.literal_bytes op payload ≡ None
+    → Model.entry_bytes (tag # 8 ∷ flag # 8 ∷ op # 8 ∷ payload) ≡ None
+entry_none_literal tag flag op payload live expected ht hf ho decl flag_ok lit =
+    rw (entry_cons tag flag op payload ht hf ho, decl, Model.leb_true flag 1 flag_ok, lit) refl
+
+pub entry_none_typed : (tag flag op : ℕ) (payload : List Byte)
+    (live : LiveType) (expected : ValType)
+    → tag < 256 → flag < 256 → op < 256
+    → Model.decl_type tag ≡ Some (live, expected) → flag ≤ 1
+    → ((v : WasmVal) (rest : List Byte) → Model.literal_bytes op payload ≡ Some (v, rest)
+        → val_has_type v expected ≡ false)
+    → Model.entry_bytes (tag # 8 ∷ flag # 8 ∷ op # 8 ∷ payload) ≡ None
+entry_none_typed tag flag op payload live expected ht hf ho decl flag_ok typed =
+    go (Model.literal_bytes op payload) refl
+  where
+    go : (r : Option (WasmVal × List Byte)) → Model.literal_bytes op payload ≡ r
+        → Model.entry_bytes (tag # 8 ∷ flag # 8 ∷ op # 8 ∷ payload) ≡ None
+    go None lit = entry_none_literal tag flag op payload live expected ht hf ho decl flag_ok lit
+    go (Some (v, rest)) lit =
+        rw (entry_cons tag flag op payload ht hf ho, decl, Model.leb_true flag 1 flag_ok, lit,
+            typed v rest lit) refl
+
+pub entry_none_stop_empty : (tag flag op : ℕ) (payload : List Byte)
+    (live : LiveType) (expected : ValType) (v : WasmVal)
+    → tag < 256 → flag < 256 → op < 256
+    → Model.decl_type tag ≡ Some (live, expected) → flag ≤ 1
+    → Model.literal_bytes op payload ≡ Some (v, [])
+    → val_has_type v expected ≡ true
+    → Model.entry_bytes (tag # 8 ∷ flag # 8 ∷ op # 8 ∷ payload) ≡ None
+entry_none_stop_empty tag flag op payload live expected v ht hf ho decl flag_ok lit typed =
+    rw (entry_cons tag flag op payload ht hf ho, decl, Model.leb_true flag 1 flag_ok, lit,
+        typed) refl
+
+pub entry_none_stop_bad : (tag flag op stop : ℕ) (payload next : List Byte)
+    (live : LiveType) (expected : ValType) (v : WasmVal)
+    → tag < 256 → flag < 256 → op < 256 → stop < 256 → stop ≢ 11
+    → Model.decl_type tag ≡ Some (live, expected) → flag ≤ 1
+    → Model.literal_bytes op payload ≡ Some (v, stop # 8 ∷ next)
+    → val_has_type v expected ≡ true
+    → Model.entry_bytes (tag # 8 ∷ flag # 8 ∷ op # 8 ∷ payload) ≡ None
+entry_none_stop_bad tag flag op stop payload next live expected v ht hf ho hs bad decl flag_ok lit typed =
+    let ne : eqb stop 11 ≡ false = grind only bad in
+    rw (entry_cons tag flag op payload ht hf ho, decl, Model.leb_true flag 1 flag_ok, lit,
+        typed, Start.byte_value stop hs, ne) refl
+
+pub entry_some_stop : (tag flag op : ℕ) (payload next : List Byte)
+    (live : LiveType) (expected : ValType) (v : WasmVal)
+    → tag < 256 → flag < 256 → op < 256
+    → Model.decl_type tag ≡ Some (live, expected) → flag ≤ 1
+    → Model.literal_bytes op payload ≡ Some (v, 11 # 8 ∷ next)
+    → val_has_type v expected ≡ true
+    → Model.entry_bytes (tag # 8 ∷ flag # 8 ∷ op # 8 ∷ payload) ≡
+        Some (record {
+          val_type = live;
+          mutable = eqb flag 1;
+          init_bits = Bits.toNat (encode_wasm_val64 v)
+        }, next)
+entry_some_stop tag flag op payload next live expected v ht hf ho decl flag_ok lit typed =
+    rw (entry_cons tag flag op payload ht hf ho, decl, Model.leb_true flag 1 flag_ok, lit,
+        typed, Start.byte_value 11 (omega)) refl
+
+-- The four literal forms, and rejection of every other opcode.
+pub literal_65 : (xs : List Byte) → Model.literal_bytes 65 xs ≡
+    elim (Model.signed_bytes 5 32 xs) [
+      | None ↦ None
+      | Some (v, rest) ↦ Some (WasmVal.v32 (v # 32), rest)
+    ]
+literal_65 xs = refl
+
+pub literal_66 : (xs : List Byte) → Model.literal_bytes 66 xs ≡
+    elim (Model.signed_bytes 10 64 xs) [
+      | None ↦ None
+      | Some (v, rest) ↦ Some (WasmVal.v64 (v # 64), rest)
+    ]
+literal_66 xs = refl
+
+pub literal_67 : (xs : List Byte) → Model.literal_bytes 67 xs ≡
+    cond (leb 4 (length xs))
+      (Some (WasmVal.vf32 (Model.float_value 4 xs # 32), drop 4 xs)) None
+literal_67 xs = refl
+
+pub literal_68 : (xs : List Byte) → Model.literal_bytes 68 xs ≡
+    cond (leb 8 (length xs))
+      (Some (WasmVal.vf64 (Model.float_value 8 xs # 64), drop 8 xs)) None
+literal_68 xs = refl
+
+pub literal_other : (op : ℕ) (xs : List Byte)
+    → op ≢ 65 → op ≢ 66 → op ≢ 67 → op ≢ 68 → Model.literal_bytes op xs ≡ None
+literal_other op xs a b c d = grind only (a, b, c, d)
+
+-- The spec's cursor predicates, restated over the model. The lets in
+-- specs/GlobalSection.antt and the model definitions unfold to the
+-- same parse; only the slot encoding needs the payload bounds.
+pub entryAt_model : (raw : List ℕ) (p end : ℕ) (result : Option (GlobalDef × ℕ))
+    → EntryAt raw p end result
+    → elim result [
+        | None ↦ None
+        | Some (row, q) ↦ Some (row, Model.section_bytes raw q end)
+      ] ≡ Model.entry_bytes (Model.section_bytes raw p end)
+entryAt_model raw p end result is = is
+
+pub model_entryAt : (raw : List ℕ) (p end : ℕ) (result : Option (GlobalDef × ℕ))
+    → elim result [
+        | None ↦ None
+        | Some (row, q) ↦ Some (row, Model.section_bytes raw q end)
+      ] ≡ Model.entry_bytes (Model.section_bytes raw p end)
+    → EntryAt raw p end result
+model_entryAt raw p end result is = is
+
+pub signedAt_model : (raw : List ℕ) (p end : ℕ) (narrow : Bool) (result : Option (ℕ × ℕ))
+    → SignedAt raw p end narrow result
+    → elim result [
+        | None ↦ None
+        | Some (v, q) ↦ Some (v, Model.section_bytes raw q end)
+      ] ≡ Model.signed_bytes (cond narrow 5 10) (cond narrow 32 64)
+            (Model.section_bytes raw p end)
+signedAt_model raw p end true result is =
+    go (Model.signed_bytes 5 32 (Model.section_bytes raw p end)) refl is
+  where
+    go : (r : Option (ℕ × List Byte))
+        → Model.signed_bytes 5 32 (Model.section_bytes raw p end) ≡ r
+        → SignedAt raw p end true result
+        → elim result [
+            | None ↦ None
+            | Some (v, q) ↦ Some (v, Model.section_bytes raw q end)
+          ] ≡ Model.signed_bytes 5 32 (Model.section_bytes raw p end)
+    go None eq is = rw (literal_65, eq) at is ∙ sym eq
+    go (Some (v, rest)) eq is =
+        let bound : v < 2 ^ 32 =
+              Facts.signed_bound 5 32 (Model.section_bytes raw p end) v rest eq in
+        rw (literal_65, eq, Facts.slot_i32 v, mod-eq_of_lt bound) at is ∙ sym eq
+signedAt_model raw p end false result is =
+    go (Model.signed_bytes 10 64 (Model.section_bytes raw p end)) refl is
+  where
+    go : (r : Option (ℕ × List Byte))
+        → Model.signed_bytes 10 64 (Model.section_bytes raw p end) ≡ r
+        → SignedAt raw p end false result
+        → elim result [
+            | None ↦ None
+            | Some (v, q) ↦ Some (v, Model.section_bytes raw q end)
+          ] ≡ Model.signed_bytes 10 64 (Model.section_bytes raw p end)
+    go None eq is = rw (literal_66, eq) at is ∙ sym eq
+    go (Some (v, rest)) eq is =
+        let bound : v < 2 ^ 64 =
+              Facts.signed_bound 10 64 (Model.section_bytes raw p end) v rest eq in
+        rw (literal_66, eq, Facts.slot_i64 v, mod-eq_of_lt bound) at is ∙ sym eq
+
+pub model_signedAt : (raw : List ℕ) (p end : ℕ) (narrow : Bool) (result : Option (ℕ × ℕ))
+    → elim result [
+        | None ↦ None
+        | Some (v, q) ↦ Some (v, Model.section_bytes raw q end)
+      ] ≡ Model.signed_bytes (cond narrow 5 10) (cond narrow 32 64)
+            (Model.section_bytes raw p end)
+    → SignedAt raw p end narrow result
+model_signedAt raw p end true result is =
+    go (Model.signed_bytes 5 32 (Model.section_bytes raw p end)) refl is
+  where
+    go : (r : Option (ℕ × List Byte))
+        → Model.signed_bytes 5 32 (Model.section_bytes raw p end) ≡ r
+        → elim result [
+            | None ↦ None
+            | Some (v, q) ↦ Some (v, Model.section_bytes raw q end)
+          ] ≡ Model.signed_bytes 5 32 (Model.section_bytes raw p end)
+        → SignedAt raw p end true result
+    go None eq is = is ∙ eq ∙ sym (rw (literal_65, eq) refl)
+    go (Some (v, rest)) eq is =
+        let bound : v < 2 ^ 32 =
+              Facts.signed_bound 5 32 (Model.section_bytes raw p end) v rest eq in
+        is ∙ eq ∙ sym (rw (literal_65, eq, Facts.slot_i32 v, mod-eq_of_lt bound) refl)
+model_signedAt raw p end false result is =
+    go (Model.signed_bytes 10 64 (Model.section_bytes raw p end)) refl is
+  where
+    go : (r : Option (ℕ × List Byte))
+        → Model.signed_bytes 10 64 (Model.section_bytes raw p end) ≡ r
+        → elim result [
+            | None ↦ None
+            | Some (v, q) ↦ Some (v, Model.section_bytes raw q end)
+          ] ≡ Model.signed_bytes 10 64 (Model.section_bytes raw p end)
+        → SignedAt raw p end false result
+    go None eq is = is ∙ eq ∙ sym (rw (literal_66, eq) refl)
+    go (Some (v, rest)) eq is =
+        let bound : v < 2 ^ 64 =
+              Facts.signed_bound 10 64 (Model.section_bytes raw p end) v rest eq in
+        is ∙ eq ∙ sym (rw (literal_66, eq, Facts.slot_i64 v, mod-eq_of_lt bound) refl)
+
+pub floatAt_model : (raw : List ℕ) (p end width : ℕ) (result : Option (ℕ × ℕ))
+    → p ≤ end → end ≤ length raw → (width ≡ 4) ⊎ (width ≡ 8)
+    → FloatAt raw p end width result
+    → (let decoded : Option (ℕ × List Byte) = elim result [
+        | None ↦ None
+        | Some (v, q) ↦ Some (v, Model.section_bytes raw q end)
+      ] in decoded ≡ cond (leb width (end - p))
+            (Some (Model.float_value width (Model.section_bytes raw p end),
+                   drop width (Model.section_bytes raw p end))) None)
+floatAt_model raw p end width result before inside width_is is =
+    elim width_is [
+      | inl four ↦ rw four (
+          let len : length (Model.section_bytes raw p end) ≡ end - p =
+                Model.section_length raw p end before inside in
+          let bound : Model.float_value 4 (Model.section_bytes raw p end) < 2 ^ 32 =
+                Facts.float_bound 4 (Model.section_bytes raw p end) in
+          let room : (4 ≤ end - p) ⊎ (end - p < 4) = omega only in
+          elim room [
+            | inl fits ↦
+                rw (four, literal_67, len, Model.leb_true 4 (end - p) fits,
+                    Facts.slot_f32 _, mod-eq_of_lt bound) at is ∙
+                sym (rw (Model.leb_true 4 (end - p) fits) refl)
+            | inr short ↦
+                rw (four, literal_67, len, Model.not_ble 4 (end - p) short) at is ∙
+                sym (rw (Model.not_ble 4 (end - p) short) refl)
+          ])
+      | inr eight ↦ rw eight (
+          let len : length (Model.section_bytes raw p end) ≡ end - p =
+                Model.section_length raw p end before inside in
+          let bound : Model.float_value 8 (Model.section_bytes raw p end) < 2 ^ 64 =
+                Facts.float_bound 8 (Model.section_bytes raw p end) in
+          let room : (8 ≤ end - p) ⊎ (end - p < 8) = omega only in
+          elim room [
+            | inl fits ↦
+                rw (eight, literal_68, len, Model.leb_true 8 (end - p) fits,
+                    Facts.slot_f64 _, mod-eq_of_lt bound) at is ∙
+                sym (rw (Model.leb_true 8 (end - p) fits) refl)
+            | inr short ↦
+                rw (eight, literal_68, len, Model.not_ble 8 (end - p) short) at is ∙
+                sym (rw (Model.not_ble 8 (end - p) short) refl)
+          ])
+    ]
+
+pub model_floatAt : (raw : List ℕ) (p end width : ℕ) (result : Option (ℕ × ℕ))
+    → p ≤ end → end ≤ length raw → (width ≡ 4) ⊎ (width ≡ 8)
+    → (let decoded : Option (ℕ × List Byte) = elim result [
+        | None ↦ None
+        | Some (v, q) ↦ Some (v, Model.section_bytes raw q end)
+      ] in decoded ≡ cond (leb width (end - p))
+            (Some (Model.float_value width (Model.section_bytes raw p end),
+                   drop width (Model.section_bytes raw p end))) None)
+    → FloatAt raw p end width result
+model_floatAt raw p end width result before inside width_is is =
+    elim width_is [
+      | inl four ↦ rw four (
+          let len : length (Model.section_bytes raw p end) ≡ end - p =
+                Model.section_length raw p end before inside in
+          let bound : Model.float_value 4 (Model.section_bytes raw p end) < 2 ^ 32 =
+                Facts.float_bound 4 (Model.section_bytes raw p end) in
+          let room : (4 ≤ end - p) ⊎ (end - p < 4) = omega only in
+          elim room [
+            | inl fits ↦
+                rw (four, Model.leb_true 4 (end - p) fits) at is ∙
+                sym (rw (literal_67, len, Model.leb_true 4 (end - p) fits,
+                         Facts.slot_f32 _, mod-eq_of_lt bound) refl)
+            | inr short ↦
+                rw (four, Model.not_ble 4 (end - p) short) at is ∙
+                sym (rw (literal_67, len, Model.not_ble 4 (end - p) short) refl)
+          ])
+      | inr eight ↦ rw eight (
+          let len : length (Model.section_bytes raw p end) ≡ end - p =
+                Model.section_length raw p end before inside in
+          let bound : Model.float_value 8 (Model.section_bytes raw p end) < 2 ^ 64 =
+                Facts.float_bound 8 (Model.section_bytes raw p end) in
+          let room : (8 ≤ end - p) ⊎ (end - p < 8) = omega only in
+          elim room [
+            | inl fits ↦
+                rw (eight, Model.leb_true 8 (end - p) fits) at is ∙
+                sym (rw (literal_68, len, Model.leb_true 8 (end - p) fits,
+                         Facts.slot_f64 _, mod-eq_of_lt bound) refl)
+            | inr short ↦
+                rw (eight, Model.not_ble 8 (end - p) short) at is ∙
+                sym (rw (literal_68, len, Model.not_ble 8 (end - p) short) refl)
+          ])
+    ]

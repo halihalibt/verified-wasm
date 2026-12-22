@@ -1,16 +1,184 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.verified_wasm_core.crate.given use
     globalsection-decode_float_bits-given, globalsection-decode_global_section-given,
     globalsection-decode_sleb-given
-from Rattle.verified_wasm_core.specs.GlobalSection use
-    ExactGlobalSection, float_value, rows_bytes, section_bytes, signed_bytes
-from Rattle.verified_wasm_core.types use types-GlobalDef as GlobalDef
-from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, ◌++◌, ◌∷◌
+from Rattle.verified_wasm_core.specs.GlobalSection use ExactGlobalSection
+from Rattle.verified_wasm_core.types use types-GlobalDef as GlobalDef, types-ValType as LiveType
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, drop, take, ⊤, ◌++◌, ◌∷◌
+from VerifiedWasmSpec.Semantics use WasmVal
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.X86JitSpec use encode_wasm_val64, val_has_type
+use X86.Base.Bits
 from X86.Base.Bits use Byte
-from std.Path use ◌≡◌
+from X86.Init use some, ◌#◌
+use X86.Std.BitVec
+use X86.Std.Nat
+from native.Bool use eqb, leb, leb-eq-true_iff
+from native.List use get_elem?, length, length-drop, length-take_of_le
+from std.Bool use false, true
+from std.List use map
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The parse model, mirroring the lets inside specs/GlobalSection.antt.
+abbrev pub section_bytes : List ℕ → ℕ → ℕ → List Byte
+section_bytes raw start end = map (λ b. b # 8) (take (end - start) (drop start raw))
+
+abbrev pub signed_bytes : ℕ → ℕ → List Byte → Option (ℕ × List Byte)
+signed_bytes zero w xs = None
+signed_bytes (suc k) w [] = None
+signed_bytes (suc k) w (digit ∷ tail) =
+    let b = Bits.toNat digit in
+    cond (leb 128 b)
+      (cond (leb 8 w)
+        (elim (signed_bytes k (w - 7) tail) [
+          | None ↦ None
+          | Some (hi, rest) ↦ Some (b % 128 + 128 * hi, rest)
+        ]) None)
+      (cond (leb 7 w)
+        (Some (cond (leb 64 b) (b + 2 ^ w - 128) b, tail))
+        (let half = 2 ^ (w - 1) in
+         let kept = Some (b % (2 ^ w), tail) in
+         cond (leb half b) (cond (leb (128 - half) b) kept None) kept))
+
+abbrev pub float_value : ℕ → List Byte → ℕ
+float_value zero xs = 0
+float_value (suc k) [] = 0
+float_value (suc k) (b ∷ tail) = Bits.toNat b + 256 * float_value k tail
+
+abbrev pub literal_bytes : ℕ → List Byte → Option (WasmVal × List Byte)
+literal_bytes op xs =
+    cond (eqb op 65)
+      (elim (signed_bytes 5 32 xs) [
+        | None ↦ None
+        | Some (v, rest) ↦ Some (WasmVal.v32 (v # 32), rest)
+      ])
+    (cond (eqb op 66)
+      (elim (signed_bytes 10 64 xs) [
+        | None ↦ None
+        | Some (v, rest) ↦ Some (WasmVal.v64 (v # 64), rest)
+      ])
+    (cond (eqb op 67)
+      (cond (leb 4 (length xs))
+        (Some (WasmVal.vf32 (float_value 4 xs # 32), drop 4 xs)) None)
+    (cond (eqb op 68)
+      (cond (leb 8 (length xs))
+        (Some (WasmVal.vf64 (float_value 8 xs # 64), drop 8 xs)) None)
+      None)))
+
+abbrev pub decl_type : ℕ → Option (LiveType × ValType)
+decl_type t =
+    cond (eqb t 127) (Some (LiveType.I32, ValType.i32))
+    (cond (eqb t 126) (Some (LiveType.I64, ValType.i64))
+    (cond (eqb t 125) (Some (LiveType.F32, ValType.f32))
+    (cond (eqb t 124) (Some (LiveType.F64, ValType.f64)) None)))
+
+abbrev pub entry_bytes : List Byte → Option (GlobalDef × List Byte)
+entry_bytes [] = None
+entry_bytes (tag ∷ afterTag) = elim (decl_type (Bits.toNat tag)) [
+  | None ↦ None
+  | Some (live, expected) ↦ elim afterTag [
+    | [] ↦ None
+    | mut ∷ afterFlag ↦
+      let flag = Bits.toNat mut in
+      cond (leb flag 1) (elim afterFlag [
+        | [] ↦ None
+        | code ∷ payload ↦ elim (literal_bytes (Bits.toNat code) payload) [
+          | None ↦ None
+          | Some (v, rest) ↦ cond (val_has_type v expected)
+            (elim rest [
+              | [] ↦ None
+              | stop ∷ next ↦
+                let row : GlobalDef = record {
+                  val_type = live;
+                  mutable = eqb flag 1;
+                  init_bits = Bits.toNat (encode_wasm_val64 v)
+                } in
+                cond (eqb (Bits.toNat stop) 11) (Some (row, next)) None
+            ]) None
+        ]
+      ]) None
+  ]
+]
+
+abbrev pub rows_bytes : ℕ → List Byte → Option (List GlobalDef)
+rows_bytes zero xs = elim xs [ [] ↦ Some [] | b ∷ rest ↦ None ]
+rows_bytes (suc k) xs = elim (entry_bytes xs) [
+  | None ↦ None
+  | Some (item, tail) ↦ elim (rows_bytes k tail) [
+    | None ↦ None
+    | Some later ↦ Some (item ∷ later)
+  ]
+]
+
+pub not_ble : (a b : ℕ) → b < a → leb a b ≡ false
+not_ble a b above = go (leb a b) refl
+  where
+    go : (way : Bool) → leb a b ≡ way → leb a b ≡ false
+    go true is = absurd (omega (Nat.le_of_ble a b is, above))
+    go false is = is
+
+pub leb_true : (a b : ℕ) → a ≤ b → leb a b ≡ true
+leb_true a b le = (leb-eq-true_iff a b).1 le
+
+pub byte_value : (b : ℕ) → b < 256 → Bits.toNat (b # 8) ≡ b
+byte_value b small = BitVec.toNat_ofNat 8 b ∙ (grind only small)
+
+pub drop_here : (raw : List ℕ) (p b : ℕ) → get_elem? raw p ≡ some b
+    → drop p raw ≡ b ∷ drop (suc p) raw
+drop_here [] p b found = absurd (grind only found)
+drop_here (x ∷ raw) zero b found = grind only found
+drop_here (x ∷ raw) (suc p) b found = drop_here raw p b found
+
+pub has_some : (list : List ℕ) (i : ℕ) → i < length list
+    → (x : ℕ) × (get_elem? list i ≡ some x)
+has_some [] _ below = absurd (omega only below)
+has_some (x ∷ _) zero _ = (x, refl)
+has_some (_ ∷ list) (suc i) below = has_some list i (omega only below)
+
+pub fewer : (n : ℕ) → n ≢ 0 → suc (n - 1) ≡ n
+fewer n some_left = omega only some_left
+
+pub section_next : (raw : List ℕ) (p end b : ℕ) → p < end → get_elem? raw p ≡ some b
+    → section_bytes raw p end ≡ b # 8 ∷ section_bytes raw (p + 1) end
+section_next raw p end b before found =
+    let count : end - p ≡ suc (end - (p + 1)) = omega only before in
+    let next : p + 1 ≡ suc p = omega in
+    rw (count, drop_here raw p b found, next) refl
+
+pub section_empty : (raw : List ℕ) (p end : ℕ) → end ≤ p → section_bytes raw p end ≡ []
+section_empty raw p end past =
+    let z : end - p ≡ zero = omega only past in
+    rw z refl
+
+pub length_map_byte : (raw : List ℕ) → length (map (λ b. b # 8) raw) ≡ length raw
+length_map_byte [] = refl
+length_map_byte (x ∷ raw) = ap suc (length_map_byte raw)
+
+pub section_length : (raw : List ℕ) (p end : ℕ) → p ≤ end → end ≤ length raw
+    → length (section_bytes raw p end) ≡ end - p
+section_length raw p end before inside =
+    length_map_byte (take (end - p) (drop p raw))
+    ∙ length-take_of_le (end - p) (drop p raw)
+        (omega only (before, inside, length-drop p raw))
+
+pub drop_section : (k : ℕ) (raw : List ℕ) (p end : ℕ) → p + k ≤ end → end ≤ length raw
+    → drop k (section_bytes raw p end) ≡ section_bytes raw (p + k) end
+drop_section zero raw p end before inside =
+    let z : p + zero ≡ p = omega in
+    rw z refl
+drop_section (suc k) raw p end before inside =
+    let (b, hit) = has_some raw p (omega only (before, inside)) in
+    let step : drop (suc k) (section_bytes raw p end) ≡ drop k (section_bytes raw (p + 1) end) =
+          rw (section_next raw p end b (omega only before) hit) refl in
+    let rest : drop k (section_bytes raw (p + 1) end) ≡ section_bytes raw (p + 1 + k) end =
+          drop_section k raw (p + 1) end (omega only before) inside in
+    let same : p + suc k ≡ p + 1 + k = omega in
+    step ∙ rest ∙ ap (λ q. section_bytes raw q end) (sym same)
+
 
 -- The whole section equals the emitted prefix followed by the exact
 -- parse of the remaining count at the current cursor.
@@ -52,6 +220,7 @@ globalsection-decode_sleb = record {
     p_le : now.p ≤ now.args.end;
     bits_lt : cond now.pending (now.bits < 2 ^ (7 * now.group)) ⊤;
     group_le : cond now.pending (now.group ≤ cond now.args.narrow 4 9) ⊤;
+    done_pos : cond now.pending ⊤ (0 < now.group);
   };
 }
 

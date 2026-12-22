@@ -1,0 +1,189 @@
+-- Bounds and slot facts for brick `s1-global-section`, over the parse
+-- model in proofs.Invariants (which cites no goal, so the loop
+-- invariants can share it).
+from RattleGenerated.Prelude use ThisTarget
+mod GlobalModel {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.invariants use
+    float_value, leb_true, not_ble, section_bytes, signed_bytes
+from RattleGenerated.Prelude use List, None, Option, Some, [], cond, ◌∷◌
+from VerifiedWasmSpec.Semantics use WasmVal
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.X86JitSpec use encode_wasm_val64, val_has_type
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use ◌#◌
+use X86.Std.BitVec
+use X86.Std.Nat
+from native.Bits use bit_or_comm, mul-two-pow-bit_or, two-pow-pos
+from native.Bool use leb
+from native.Nat use mod-lt, pow-add, pow-le-pow_right
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+pub pow7_step : (g : ℕ) → 2 ^ (7 * (g + 1)) ≡ 128 * 2 ^ (7 * g)
+pow7_step g =
+    let split : 7 * (g + 1) ≡ 7 + 7 * g = omega in
+    ap (λ n. 2 ^ n) split ∙ pow-add 2 7 (7 * g)
+
+pub pow8_step : (j : ℕ) → 2 ^ (8 * (j + 1)) ≡ 256 * 2 ^ (8 * j)
+pow8_step j =
+    let split : 8 * (j + 1) ≡ 8 + 8 * j = omega in
+    ap (λ n. 2 ^ n) split ∙ pow-add 2 8 (8 * j)
+
+pub pow_ge : (a w : ℕ) → a ≤ w → 2 ^ a ≤ 2 ^ w
+pow_ge a w le = pow-le-pow_right {n = 2} (omega) le
+
+-- Disjoint fields add: the low field sits below the shifted one.
+pub or_shift : (bits c k : ℕ) → bits < 2 ^ k → bit_or bits (c * 2 ^ k) ≡ bits + c * 2 ^ k
+or_shift bits c k small = omega only (bit_or_comm bits (c * 2 ^ k) ∙ mul-two-pow-bit_or k c bits small)
+
+pub signed_step : (k w : ℕ) (digit : Byte) (tail : List Byte) (v : ℕ) (rest : List Byte)
+    → 8 ≤ w
+    → ((hi : ℕ) (more : List Byte) → signed_bytes k (w - 7) tail ≡ Some (hi, more)
+        → hi < 2 ^ (w - 7))
+    → (let r : Option (ℕ × List Byte) = elim (signed_bytes k (w - 7) tail) [
+        | None ↦ None
+        | Some (hi, more) ↦ Some (Bits.toNat digit % 128 + 128 * hi, more)
+      ] in r ≡ Some (v, rest))
+    → v < 2 ^ w
+signed_step k w digit tail v rest wide ih is = go (signed_bytes k (w - 7) tail) refl is
+  where
+    go : (r : Option (ℕ × List Byte)) → signed_bytes k (w - 7) tail ≡ r
+        → (let s : Option (ℕ × List Byte) = elim r [ None ↦ None
+                 | Some (hi, more) ↦ Some (Bits.toNat digit % 128 + 128 * hi, more) ]
+            in s ≡ Some (v, rest))
+        → v < 2 ^ w
+    go None eq step = absurd (cc only step)
+    go (Some (hi, more)) eq step =
+        let same : v ≡ Bits.toNat digit % 128 + 128 * hi = cc only step in
+        let below : hi < 2 ^ (w - 7) = ih hi more eq in
+        let whole : 2 ^ w ≡ 128 * 2 ^ (w - 7) =
+              let split : w ≡ 7 + (w - 7) = omega only wide in
+              ap (λ n. 2 ^ n) split ∙ pow-add 2 7 (w - 7) in
+        let low : Bits.toNat digit % 128 < 128 = mod-lt _ (omega) in
+        omega only (same, below, whole, low)
+
+pub signed_bound : (fuel w : ℕ) (xs : List Byte) (v : ℕ) (rest : List Byte)
+    → signed_bytes fuel w xs ≡ Some (v, rest) → v < 2 ^ w
+signed_bound zero w xs v rest is = absurd (cc only is)
+signed_bound (suc k) w [] v rest is = absurd (cc only is)
+signed_bound (suc k) w (digit ∷ tail) v rest is =
+    let b = Bits.toNat digit in
+    let cases : (128 ≤ b) ⊎ (b < 128) = omega only in
+    elim cases [
+      | inl large ↦
+          let room : (8 ≤ w) ⊎ (w < 8) = omega only in
+          elim room [
+            | inl wide ↦
+                let step : signed_bytes (suc k) w (digit ∷ tail) ≡
+                      elim (signed_bytes k (w - 7) tail) [
+                        | None ↦ None
+                        | Some (hi, more) ↦ Some (b % 128 + 128 * hi, more)
+                      ] = rw (leb_true 128 b large, leb_true 8 w wide) refl in
+                signed_step k w digit tail v rest wide
+                  (λ hi more eq. signed_bound k (w - 7) tail hi more eq) (sym step ∙ is)
+            | inr narrow ↦
+                let step : signed_bytes (suc k) w (digit ∷ tail) ≡ None =
+                      rw (leb_true 128 b large, not_ble 8 w narrow) refl in
+                absurd (cc only (step, is))
+          ]
+      | inr small ↦
+          let room : (7 ≤ w) ⊎ (w < 7) = omega only in
+          elim room [
+            | inl wide ↦
+                let step : signed_bytes (suc k) w (digit ∷ tail) ≡
+                      Some (cond (leb 64 b) (b + 2 ^ w - 128) b, tail) =
+                      rw (not_ble 128 b small, leb_true 7 w wide) refl in
+                let same : v ≡ cond (leb 64 b) (b + 2 ^ w - 128) b = cc only (step, is) in
+                let big : 128 ≤ 2 ^ w = pow_ge 7 w wide in
+                let sign : (64 ≤ b) ⊎ (b < 64) = omega only in
+                elim sign [
+                  | inl neg ↦ rw (same, leb_true 64 b neg) (omega only (small, big))
+                  | inr pos ↦ rw (same, not_ble 64 b pos) (omega only (pos, big))
+                ]
+            | inr narrow ↦
+                let half = 2 ^ (w - 1) in
+                let step : signed_bytes (suc k) w (digit ∷ tail) ≡
+                      cond (leb half b) (cond (leb (128 - half) b)
+                        (Some (b % (2 ^ w), tail)) None)
+                        (Some (b % (2 ^ w), tail)) =
+                      rw (not_ble 128 b small, not_ble 7 w narrow) refl in
+                let sign : (half ≤ b) ⊎ (b < half) = omega only in
+                elim sign [
+                  | inl neg ↦
+                      let pad : (128 - half ≤ b) ⊎ (b < 128 - half) = omega only in
+                      elim pad [
+                        | inl ok ↦
+                            let step' : signed_bytes (suc k) w (digit ∷ tail) ≡
+                                  Some (b % (2 ^ w), tail) =
+                                  rw (not_ble 128 b small, not_ble 7 w narrow,
+                                      leb_true half b neg,
+                                      leb_true (128 - half) b ok) refl in
+                            let kept : v ≡ b % (2 ^ w) = cc only (step', is) in
+                            rw kept (mod-lt b (two-pow-pos w))
+                        | inr bad ↦
+                            let step' : signed_bytes (suc k) w (digit ∷ tail) ≡ None =
+                                  rw (not_ble 128 b small, not_ble 7 w narrow,
+                                      leb_true half b neg,
+                                      not_ble (128 - half) b bad) refl in
+                            absurd (cc only (step', is))
+                      ]
+                  | inr pos ↦
+                      let step' : signed_bytes (suc k) w (digit ∷ tail) ≡
+                            Some (b % (2 ^ w), tail) =
+                            rw (not_ble 128 b small, not_ble 7 w narrow,
+                                not_ble half b pos) refl in
+                      let kept : v ≡ b % (2 ^ w) = cc only (step', is) in
+                      rw kept (mod-lt b (two-pow-pos w))
+                ]
+          ]
+    ]
+
+pub float_bound : (k : ℕ) (xs : List Byte) → float_value k xs < 2 ^ (8 * k)
+float_bound zero xs = omega
+float_bound (suc k) [] =
+    let pos : 0 < 2 ^ (8 * suc k) = two-pow-pos _ in
+    omega only pos
+float_bound (suc k) (b ∷ tail) =
+    let byte : Bits.toNat b < 256 = BitVec.toNat_lt b in
+    let below : float_value k tail < 2 ^ (8 * k) = float_bound k tail in
+    let whole : 2 ^ (8 * suc k) ≡ 256 * 2 ^ (8 * k) =
+          let split : 8 * suc k ≡ 8 + 8 * k = omega in
+          ap (λ n. 2 ^ n) split ∙ pow-add 2 8 (8 * k) in
+    omega only (byte, below, whole)
+
+-- The slot encoding of each literal form is its payload value.
+pub slot_i32 : (v : ℕ) → Bits.toNat (encode_wasm_val64 (WasmVal.v32 (v # 32))) ≡ v % 2 ^ 32
+unfolding encode_wasm_val64 BitVec.toNat Bits.zext BitVec.ofNat BitVec.setWidth
+slot_i32 v = grind (BitVec.toNat_ofNat)
+
+pub slot_i64 : (v : ℕ) → Bits.toNat (encode_wasm_val64 (WasmVal.v64 (v # 64))) ≡ v % 2 ^ 64
+unfolding encode_wasm_val64
+slot_i64 v = BitVec.toNat_ofNat 64 v
+
+pub slot_f32 : (v : ℕ) → Bits.toNat (encode_wasm_val64 (WasmVal.vf32 (v # 32))) ≡ v % 2 ^ 32
+unfolding encode_wasm_val64 BitVec.toNat Bits.zext BitVec.ofNat BitVec.setWidth
+slot_f32 v = grind (BitVec.toNat_ofNat)
+
+pub slot_f64 : (v : ℕ) → Bits.toNat (encode_wasm_val64 (WasmVal.vf64 (v # 64))) ≡ v % 2 ^ 64
+unfolding encode_wasm_val64
+slot_f64 v = BitVec.toNat_ofNat 64 v
+
+pub typed_i32 : (v : ℕ) → val_has_type (WasmVal.v32 (v # 32)) ValType.i32 ≡ true
+unfolding val_has_type
+typed_i32 v = refl
+
+pub typed_i64 : (v : ℕ) → val_has_type (WasmVal.v64 (v # 64)) ValType.i64 ≡ true
+unfolding val_has_type
+typed_i64 v = refl
+
+pub typed_f32 : (v : ℕ) → val_has_type (WasmVal.vf32 (v # 32)) ValType.f32 ≡ true
+unfolding val_has_type
+typed_f32 v = refl
+
+pub typed_f64 : (v : ℕ) → val_has_type (WasmVal.vf64 (v # 64)) ValType.f64 ≡ true
+unfolding val_has_type
+typed_f64 v = refl
+

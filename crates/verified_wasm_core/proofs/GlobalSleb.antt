@@ -1,0 +1,362 @@
+-- Signed LEB128 stage of brick `s1-global-section`: one group step of
+-- The loop invariants and the section model live in proofs.Invariants.
+-- the loop against the signed model, and the stage's goals.
+from RattleGenerated.Prelude use ThisTarget
+mod GlobalSleb {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.invariants as Model
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.GlobalEntry {𝓁} as Entry
+use Rattle.verified_wasm_core.crate.proofs.GlobalModel {𝓁} as Facts
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, ⊤, ◌∷◌
+from X86.Base.Bits use Byte
+from X86.Init use some, ◌#◌
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from native.Bool use leb
+from native.List use get_elem?, length
+from native.Nat use add-mul-mod_self_right, mod-eq_of_lt, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-add, mul-sub, mul_comm, pow-add
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The partial terminal group at each width.
+pub signed_last_narrow : (b : ℕ) (tail : List Byte)
+    → b ≤ 7 ⊎ ((120 ≤ b) × (b ≤ 127))
+    → Model.signed_bytes 1 4 (b # 8 ∷ tail) ≡ Some (b % 16, tail)
+signed_last_narrow b tail cases =
+    elim cases [
+      | inl small ↦
+          rw (Model.byte_value b (omega only small), Model.not_ble 128 b (omega only small),
+              Model.not_ble 8 b (omega only small)) refl
+      | inr large ↦
+          rw (Model.byte_value b (omega only large), Model.not_ble 128 b (omega only large),
+              Model.leb_true 8 b (omega only large), Model.leb_true 120 b large.0) refl
+    ]
+
+pub signed_last_narrow_none : (b : ℕ) (tail : List Byte)
+    → 8 ≤ b → b < 120 → Model.signed_bytes 1 4 (b # 8 ∷ tail) ≡ None
+signed_last_narrow_none b tail past short =
+    rw (Model.byte_value b (omega only short), Model.not_ble 128 b (omega only short),
+        Model.leb_true 8 b past, Model.not_ble 120 b short) refl
+
+pub signed_last_narrow_none_large : (b : ℕ) (tail : List Byte)
+    → 128 ≤ b → b < 256 → Model.signed_bytes 1 4 (b # 8 ∷ tail) ≡ None
+signed_last_narrow_none_large b tail large byte =
+    rw (Model.byte_value b byte, Model.leb_true 128 b large) refl
+
+pub signed_last_wide : (b : ℕ) (tail : List Byte)
+    → (b ≡ 0) ⊎ (b ≡ 127)
+    → Model.signed_bytes 1 1 (b # 8 ∷ tail) ≡ Some (b % 2, tail)
+unfolding X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+signed_last_wide b tail cases =
+    elim cases [
+      | inl zero_b ↦ rw (zero_b, Model.byte_value 0 (omega)) refl
+      | inr top ↦ rw top refl
+    ]
+
+pub signed_last_wide_none : (b : ℕ) (tail : List Byte)
+    → b < 256 → b ≢ 0 → b ≢ 127 → Model.signed_bytes 1 1 (b # 8 ∷ tail) ≡ None
+signed_last_wide_none b tail byte ne0 ne127 =
+    let cases : (b < 128) ⊎ (128 ≤ b) = omega only in
+    elim cases [
+      | inl small ↦
+          rw (Model.byte_value b byte, Model.not_ble 128 b small,
+              Model.leb_true 1 b (omega only (small, ne0)),
+              Model.not_ble 127 b (omega only (small, ne127))) refl
+      | inr large ↦
+          rw (Model.byte_value b byte, Model.leb_true 128 b large) refl
+    ]
+
+-- A terminal group finishes the parse: the accumulated low bits plus
+-- the partial digit are the whole residue.
+pub sleb_terminal_narrow : (raw : List ℕ) (start end p bits b : ℕ)
+    → p < end → get_elem? raw p ≡ some b
+    → b ≤ 7 ⊎ ((120 ≤ b) × (b ≤ 127)) → bits < 2 ^ 28
+    → Model.SlebAt raw start end true p bits 4 true
+    → Model.SlebAt raw start end true (p + 1)
+        (bit_or bits ((b % 16) * 2 ^ 28)) 5 false
+sleb_terminal_narrow raw start end p bits b before found valid small at =
+    let head : Model.section_bytes raw p end ≡ b # 8 ∷ Model.section_bytes raw (p + 1) end =
+          Model.section_next raw p end b before found in
+    let step : Model.signed_bytes 1 4 (Model.section_bytes raw p end) ≡
+          Some (b % 16, Model.section_bytes raw (p + 1) end) =
+          rw head (signed_last_narrow b (Model.section_bytes raw (p + 1) end) valid) in
+    let bits_eq : bit_or bits ((b % 16) * 2 ^ 28) ≡ bits + (b % 16) * 2 ^ 28 =
+          Facts.or_shift bits (b % 16) 28 small in
+    let bound : bits + (b % 16) * 2 ^ 28 < 2 ^ 32 = omega only small in
+    let val : (bit_or bits ((b % 16) * 2 ^ 28)) % 2 ^ 32 ≡ bits + 2 ^ 28 * (b % 16) =
+          rw bits_eq (omega only (mod-eq_of_lt bound)) in
+    rw val (rw step at at)
+
+pub sleb_terminal_wide : (raw : List ℕ) (start end p bits b : ℕ)
+    → p < end → get_elem? raw p ≡ some b
+    → (b ≡ 0) ⊎ (b ≡ 127) → bits < 2 ^ 63
+    → Model.SlebAt raw start end false p bits 9 true
+    → Model.SlebAt raw start end false (p + 1)
+        (bit_or bits ((b % 2) * 2 ^ 63)) 10 false
+sleb_terminal_wide raw start end p bits b before found valid small at =
+    let head : Model.section_bytes raw p end ≡ b # 8 ∷ Model.section_bytes raw (p + 1) end =
+          Model.section_next raw p end b before found in
+    let step : Model.signed_bytes 1 1 (Model.section_bytes raw p end) ≡
+          Some (b % 2, Model.section_bytes raw (p + 1) end) =
+          rw head (signed_last_wide b (Model.section_bytes raw (p + 1) end) valid) in
+    let bits_eq : bit_or bits ((b % 2) * 2 ^ 63) ≡ bits + (b % 2) * 2 ^ 63 =
+          Facts.or_shift bits (b % 2) 63 small in
+    let bound : bits + (b % 2) * 2 ^ 63 < 2 ^ 64 = omega only small in
+    let val : (bit_or bits ((b % 2) * 2 ^ 63)) % 2 ^ 64 ≡ bits + 2 ^ 63 * (b % 2) =
+          rw bits_eq (omega only (mod-eq_of_lt bound)) in
+    rw val (rw step at at)
+
+-- A continuing group splices its seven bits below the remaining parse.
+pub combine_step : (bits group b : ℕ) (r : Option (ℕ × List Byte))
+    → Model.sleb_combine bits group
+        (elim r [
+          | None ↦ None
+          | Some (hi, rest) ↦ Some (b % 128 + 128 * hi, rest)
+        ])
+      ≡ Model.sleb_combine (bits + (b % 128) * 2 ^ (7 * group)) (group + 1) r
+combine_step bits group b None = refl
+combine_step bits group b (Some (hi, rest)) =
+    ap (λ v. Some (v, rest)) (grind only (Facts.pow7_step group))
+
+pub sleb_continue_gen : (raw : List ℕ) (start end fuel width p bits group b : ℕ)
+    → p < end → get_elem? raw p ≡ some b → 128 ≤ b → b < 256
+    → group < fuel → 8 ≤ width - 7 * group → bits < 2 ^ (7 * group)
+    → Model.signed_bytes fuel width (Model.section_bytes raw start end) ≡
+        Model.sleb_combine bits group
+          (Model.signed_bytes (fuel - group) (width - 7 * group)
+            (Model.section_bytes raw p end))
+    → Model.signed_bytes fuel width (Model.section_bytes raw start end) ≡
+        Model.sleb_combine (bit_or bits ((b % 128) * 2 ^ (7 * group))) (group + 1)
+          (Model.signed_bytes (fuel - (group + 1)) (width - 7 * (group + 1))
+            (Model.section_bytes raw (p + 1) end))
+sleb_continue_gen raw start end fuel width p bits group b before found large byte room wide small at =
+    let head : Model.section_bytes raw p end ≡ b # 8 ∷ Model.section_bytes raw (p + 1) end =
+          Model.section_next raw p end b before found in
+    let e1 : fuel - (group + 1) ≡ (fuel - group) - 1 = omega only room in
+    let e2 : width - 7 * (group + 1) ≡ (width - 7 * group) - 7 = omega only wide in
+    let step : Model.signed_bytes (fuel - group) (width - 7 * group)
+          (Model.section_bytes raw p end) ≡
+        elim (Model.signed_bytes (fuel - (group + 1)) (width - 7 * (group + 1))
+                (Model.section_bytes raw (p + 1) end)) [
+          | None ↦ None
+          | Some (hi, rest) ↦ Some (b % 128 + 128 * hi, rest)
+        ] =
+          rw (head, sym (Model.fewer (fuel - group) (omega only room)), e1, e2,
+              Model.byte_value b byte, Model.leb_true 128 b large,
+              Model.leb_true 8 (width - 7 * group) wide) refl in
+    let bits_eq : bit_or bits ((b % 128) * 2 ^ (7 * group)) ≡
+          bits + (b % 128) * 2 ^ (7 * group) =
+          Facts.or_shift bits (b % 128) (7 * group) small in
+    rw bits_eq (rw (step, combine_step bits group b _) at at)
+
+-- An early terminal group: positive digits finish below the width,
+-- negative digits sign-extend above it.
+pub sleb_final_pos_gen : (raw : List ℕ) (start end fuel width p bits group b : ℕ)
+    → p < end → get_elem? raw p ≡ some b → b < 64
+    → group < fuel → 7 ≤ width - 7 * group → 7 * group + 7 ≤ width
+    → bits < 2 ^ (7 * group)
+    → Model.signed_bytes fuel width (Model.section_bytes raw start end) ≡
+        Model.sleb_combine bits group
+          (Model.signed_bytes (fuel - group) (width - 7 * group)
+            (Model.section_bytes raw p end))
+    → Model.signed_bytes fuel width (Model.section_bytes raw start end) ≡
+        Some ((bit_or bits (b * 2 ^ (7 * group))) % 2 ^ width,
+              Model.section_bytes raw (p + 1) end)
+sleb_final_pos_gen raw start end fuel width p bits group b before found small_b room wide fits small at =
+    let head : Model.section_bytes raw p end ≡ b # 8 ∷ Model.section_bytes raw (p + 1) end =
+          Model.section_next raw p end b before found in
+    let step : Model.signed_bytes (fuel - group) (width - 7 * group)
+          (Model.section_bytes raw p end) ≡
+        Some (b, Model.section_bytes raw (p + 1) end) =
+          rw (head, sym (Model.fewer (fuel - group) (omega only room)),
+              Model.byte_value b (omega only small_b),
+              Model.not_ble 128 b (omega only small_b),
+              Model.leb_true 7 (width - 7 * group) wide,
+              Model.not_ble 64 b small_b) refl in
+    let bits_eq : bit_or bits (b * 2 ^ (7 * group)) ≡ bits + b * 2 ^ (7 * group) =
+          Facts.or_shift bits b (7 * group) small in
+    let bound : bits + b * 2 ^ (7 * group) < 2 ^ width =
+          let split : 2 ^ (7 * group + 7) ≡ 128 * 2 ^ (7 * group) =
+                let e : 7 * group + 7 ≡ 7 * (group + 1) = omega in
+                ap (λ n. 2 ^ n) e ∙ Facts.pow7_step group in
+          let prod : b * 2 ^ (7 * group) < 64 * 2 ^ (7 * group) =
+                mul-lt-mul_of_pos_right small_b (two-pow-pos (7 * group)) in
+          omega only (small, prod, split, two-pow-pos (7 * group),
+                      Facts.pow_ge (7 * group + 7) width fits) in
+    let val : (bit_or bits (b * 2 ^ (7 * group))) % 2 ^ width ≡
+          bits + 2 ^ (7 * group) * b =
+          rw bits_eq (omega only (mod-eq_of_lt bound)) in
+    rw val (rw step at at)
+
+pub mod_sign : (low s width : ℕ) → low < 2 ^ s → s ≤ width → (width ≡ 32) ⊎ (width ≡ 64)
+    → (low + 2 ^ 64 - 2 ^ s) % 2 ^ width ≡ low + 2 ^ width - 2 ^ s
+mod_sign low s width small fits width_is =
+    elim width_is [
+      | inl w32 ↦
+          let ge : 2 ^ s ≤ 2 ^ 32 = Facts.pow_ge s 32 (omega only (fits, w32)) in
+          let eq : low + 2 ^ 64 - 2 ^ s ≡
+                (low + 2 ^ 32 - 2 ^ s) + (2 ^ 32 - 1) * 2 ^ 32 =
+                omega only (small, ge) in
+          let bound : low + 2 ^ 32 - 2 ^ s < 2 ^ 32 = omega only (small, ge) in
+          rw (w32, eq, add-mul-mod_self_right, mod-eq_of_lt bound) refl
+      | inr w64 ↦
+          let ge : 2 ^ s ≤ 2 ^ 64 = Facts.pow_ge s 64 (omega only (fits, w64)) in
+          let bound : low + 2 ^ 64 - 2 ^ s < 2 ^ 64 = omega only (small, ge) in
+          rw (w64, mod-eq_of_lt bound) refl
+    ]
+
+pub mul_add_sub : (a b c d : ℕ) → d ≤ b + c → a * (b + c - d) ≡ a * b + a * c - a * d
+mul_add_sub a b c d fits =
+    let e : b + c - d + d ≡ b + c = omega only fits in
+    let step : a * (b + c - d) + a * d ≡ a * b + a * c =
+          sym (mul-add a (b + c - d) d) ∙ ap (λ n. a * n) e ∙ mul-add a b c in
+    omega only step
+
+pub sleb_final_neg_gen : (raw : List ℕ) (start end fuel width p bits group b : ℕ)
+    → p < end → get_elem? raw p ≡ some b → 64 ≤ b → b < 128
+    → group < fuel → 7 ≤ width - 7 * group → 7 * group + 7 ≤ width
+    → (width ≡ 32) ⊎ (width ≡ 64)
+    → bits < 2 ^ (7 * group)
+    → Model.signed_bytes fuel width (Model.section_bytes raw start end) ≡
+        Model.sleb_combine bits group
+          (Model.signed_bytes (fuel - group) (width - 7 * group)
+            (Model.section_bytes raw p end))
+    → Model.signed_bytes fuel width (Model.section_bytes raw start end) ≡
+        Some ((bit_or (bit_or bits (b * 2 ^ (7 * group)))
+                (2 ^ 64 - 2 ^ (7 * group + 7))) % 2 ^ width,
+              Model.section_bytes raw (p + 1) end)
+sleb_final_neg_gen raw start end fuel width p bits group b before found neg small_b room wide fits width_is small at =
+    let head : Model.section_bytes raw p end ≡ b # 8 ∷ Model.section_bytes raw (p + 1) end =
+          Model.section_next raw p end b before found in
+    let step : Model.signed_bytes (fuel - group) (width - 7 * group)
+          (Model.section_bytes raw p end) ≡
+        Some (b + 2 ^ (width - 7 * group) - 128, Model.section_bytes raw (p + 1) end) =
+          rw (head, sym (Model.fewer (fuel - group) (omega only room)),
+              Model.byte_value b (omega only small_b),
+              Model.not_ble 128 b small_b,
+              Model.leb_true 7 (width - 7 * group) wide,
+              Model.leb_true 64 b neg) refl in
+    let low_lt : bits + b * 2 ^ (7 * group) < 2 ^ (7 * group + 7) =
+          let split : 2 ^ (7 * group + 7) ≡ 128 * 2 ^ (7 * group) =
+                let e : 7 * group + 7 ≡ 7 * (group + 1) = omega in
+                ap (λ n. 2 ^ n) e ∙ Facts.pow7_step group in
+          let prod : b * 2 ^ (7 * group) ≤ 127 * 2 ^ (7 * group) =
+                mul-le-mul_right (2 ^ (7 * group)) (omega only small_b) in
+          omega only (small, prod, split, two-pow-pos (7 * group)) in
+    let width_le : width ≤ 64 =
+          elim width_is [
+            | inl w32 ↦ omega only w32
+            | inr w64 ↦ omega only w64
+          ] in
+    let bits_eq : bit_or (bit_or bits (b * 2 ^ (7 * group)))
+          (2 ^ 64 - 2 ^ (7 * group + 7)) ≡ bits + b * 2 ^ (7 * group) + 2 ^ 64 - 2 ^ (7 * group + 7) =
+          let inner : bit_or bits (b * 2 ^ (7 * group)) ≡ bits + b * 2 ^ (7 * group) =
+                Facts.or_shift bits b (7 * group) small in
+          let outer : bit_or (bits + b * 2 ^ (7 * group)) (2 ^ 64 - 2 ^ (7 * group + 7)) ≡
+                bits + b * 2 ^ (7 * group) + 2 ^ 64 - 2 ^ (7 * group + 7) =
+                let form : 2 ^ 64 - 2 ^ (7 * group + 7) ≡
+                      (2 ^ (64 - (7 * group + 7)) - 1) * 2 ^ (7 * group + 7) =
+                      let whole : 2 ^ (64 - (7 * group + 7)) * 2 ^ (7 * group + 7) ≡ 2 ^ 64 =
+                            let e : 64 - (7 * group + 7) + (7 * group + 7) ≡ 64 =
+                                  omega only (fits, width_le) in
+                            sym (pow-add 2 (64 - (7 * group + 7)) (7 * group + 7)) ∙
+                            ap (λ n. 2 ^ n) e in
+                      grind only (whole, two-pow-pos (64 - (7 * group + 7)),
+                                  two-pow-pos (7 * group + 7),
+                                  Facts.pow_ge (7 * group + 7) 64
+                                    (omega only (fits, width_le))) in
+                rw form (omega only
+                  (Facts.or_shift (bits + b * 2 ^ (7 * group))
+                     (2 ^ (64 - (7 * group + 7)) - 1) (7 * group + 7) low_lt,
+                   form,
+                   Facts.pow_ge (7 * group + 7) 64 (omega only (fits, width_le)))) in
+          rw inner outer in
+    let value : bits + 2 ^ (7 * group) * (b + 2 ^ (width - 7 * group) - 128) ≡
+          bits + b * 2 ^ (7 * group) + 2 ^ width - 2 ^ (7 * group + 7) =
+          let whole : 2 ^ (7 * group) * 2 ^ (width - 7 * group) ≡ 2 ^ width =
+                let e : 7 * group + (width - 7 * group) ≡ width = omega only fits in
+                sym (pow-add 2 (7 * group) (width - 7 * group)) ∙
+                ap (λ n. 2 ^ n) e in
+          let split : 2 ^ (7 * group + 7) ≡ 128 * 2 ^ (7 * group) =
+                let e : 7 * group + 7 ≡ 7 * (group + 1) = omega in
+                ap (λ n. 2 ^ n) e ∙ Facts.pow7_step group in
+          let c_ge : 128 ≤ 2 ^ (width - 7 * group) =
+                Facts.pow_ge 7 (width - 7 * group) wide in
+          rw (mul_add_sub (2 ^ (7 * group)) b (2 ^ (width - 7 * group)) 128
+                (omega only (neg, c_ge)),
+              whole, mul_comm b (2 ^ (7 * group)),
+              mul_comm (2 ^ (7 * group)) 128, sym split)
+            (omega only (Facts.pow_ge (7 * group + 7) width fits)) in
+    let val : (bit_or (bit_or bits (b * 2 ^ (7 * group)))
+                (2 ^ 64 - 2 ^ (7 * group + 7))) % 2 ^ width ≡
+          bits + 2 ^ (7 * group) * (b + 2 ^ (width - 7 * group) - 128) =
+          rw (bits_eq, mod_sign (bits + b * 2 ^ (7 * group)) (7 * group + 7) width
+                low_lt fits width_is, sym value) refl in
+    rw val (rw step at at)
+
+-- ---- The goals of `decode_sleb`
+
+pub globalsection-decode_sleb-returns-then-b-gt127-clause-exact :
+    needs.globalsection-decode_sleb-returns-then-b-gt127-clause-exact-goal
+globalsection-decode_sleb-returns-then-b-gt127-clause-exact it =
+    let group_eq : it.loop-pending.group ≡ 4 = elim it.if-narrow.branch [
+          | inl way ↦ omega only (way.last-is, it.if-group-last-2.is)
+          | inr way ↦ absurd (cc only (way.if-narrow.is, it.if-narrow-then-group-last.is))
+        ] in
+    let at = it.loop-pending.invariant.at in
+    let head : Model.section_bytes it.args.bytes.now it.loop-pending.p it.args.end ≡
+          it.element-bytes.value # 8 ∷
+            Model.section_bytes it.args.bytes.now (it.loop-pending.p + 1) it.args.end =
+          Model.section_next _ _ _ _ it.if-p-end.is it.element-bytes.is in
+    let step : Model.signed_bytes 1 4
+          (Model.section_bytes it.args.bytes.now it.loop-pending.p it.args.end) ≡ None =
+          rw head (elim it.after-if-b-lt120.branch [
+            | inl way ↦ signed_last_narrow_none _ _ it.if-b-gt7.is way.if-b-lt120.is
+            | inr way ↦ signed_last_narrow_none_large _ _
+                          (omega only way.if-b-gt127.is) (omega only it.ranges-b.b)
+          ]) in
+    rw it.if-narrow-then-group-last.is
+      (Entry.model_signedAt it.args.bytes.now it.args.start it.args.end true None
+        (sym (rw (it.if-narrow-then-group-last.is, group_eq, it.loop-pending-test.is, step) at at)))
+
+pub globalsection-decode_sleb-returns-then-b-ne127-clause-exact :
+    needs.globalsection-decode_sleb-returns-then-b-ne127-clause-exact-goal
+globalsection-decode_sleb-returns-then-b-ne127-clause-exact it =
+    let group_eq : it.loop-pending.group ≡ 9 = elim it.if-narrow.branch [
+          | inl way ↦ absurd (cc only (way.if-narrow.is, it.if-narrow-then-group-last.is))
+          | inr way ↦ omega only (way.last-is, it.if-group-last-2.is)
+        ] in
+    let at = it.loop-pending.invariant.at in
+    let head : Model.section_bytes it.args.bytes.now it.loop-pending.p it.args.end ≡
+          it.element-bytes.value # 8 ∷
+            Model.section_bytes it.args.bytes.now (it.loop-pending.p + 1) it.args.end =
+          Model.section_next _ _ _ _ it.if-p-end.is it.element-bytes.is in
+    let step : Model.signed_bytes 1 1
+          (Model.section_bytes it.args.bytes.now it.loop-pending.p it.args.end) ≡ None =
+          rw head (signed_last_wide_none _ _ (omega only it.ranges-b.b)
+                     it.if-b-ne0.is it.if-b-ne127.is) in
+    rw it.if-narrow-then-group-last.is
+      (Entry.model_signedAt it.args.bytes.now it.args.start it.args.end false None
+        (sym (rw (it.if-narrow-then-group-last.is, group_eq, it.loop-pending-test.is, step) at at)))
+
+pub globalsection-decode_sleb-returns-clause-exact :
+    needs.globalsection-decode_sleb-returns-clause-exact-goal
+globalsection-decode_sleb-returns-clause-exact it =
+    elim it.if-narrow-2.branch [
+      | inl way ↦
+          let at = it.loop-pending.invariant.at in
+          rw (way.if-narrow-2.is, way.bits-is, way.bits.is)
+            (Entry.model_signedAt it.args.bytes.now it.args.start it.args.end true
+                (Some (bit_and it.loop-pending.bits 4294967295, it.loop-pending.p))
+              (sym (rw (way.if-narrow-2.is, it.loop-pending-test.is,
+                        ← bit_and-two-pow-sub-one 32 it.loop-pending.bits) at at)))
+      | inr way ↦
+          let at = it.loop-pending.invariant.at in
+          rw (way.if-narrow-2.is, way.bits-is)
+            (Entry.model_signedAt it.args.bytes.now it.args.start it.args.end false
+                (Some (it.loop-pending.bits, it.loop-pending.p))
+              (sym (rw (way.if-narrow-2.is, it.loop-pending-test.is,
+                        mod-eq_of_lt it.ranges-loop-pending.bits) at at)))
+    ]
