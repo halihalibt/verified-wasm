@@ -12,13 +12,18 @@ from Rattle.verified_wasm_core.crate.proofs.DirectCallsModel {𝓁} use
 from Rattle.verified_wasm_core.crate.proofs.DirectCallsBuild {𝓁} use
     apart_from_true, apart_from_inv, build_some, apart_from_all_of_inv, build_inv, reject,
     reject_of_not_valid, reject_of_overlap, get_elem_lt, mapped_get, mapped_size, take_drop,
-    length_take, take_all, get_take
+    length_take, take_all, get_take, get_of_take, take_succ, allvalid_snoc, pairwise_snoc,
+    apply_calls_snoc, set4_as_bytes
 from Rattle.verified_wasm_core.crate.proofs.DirectCallsWindow {𝓁} use
     write_at_get, outside_window, apply_window_get, list4, apply_window_drop, join_length,
     length_eq, mapped_size_native, take_call, accept
 from Rattle.verified_wasm_core.types use directcalls-CallPatch as Patch
 from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
-from X86.Init use List, Option, [], false, none, some, true, ◌∷◌, ◌≡◌
+from X86.Init use List, Option, [], false, none, some, true, ◌#◌, ◌∷◌, ◌≡◌
+from VerifiedWasmJitProofs.LinkedCall use call_word
+use X86.Std.BitVec
+use X86.Base.Bits
+from VerifiedWasmSpec.Semantics use write_bytes_at
 from native.List use get_elem?, length, take, drop, set
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, sym, ◌∙◌
@@ -90,7 +95,7 @@ directcalls-link_direct_calls-overflow_add-q known =
         known.loop-j.j known.element-call_sites-2.value
         known.loop-j.invariant.2
         (get_take _ _ _ _ known.loop-j-test.is known.element-call_sites-2.is) in
-    omega only (qvalid.1.0, known.ranges.code-length)
+    omega only (qvalid.1, known.ranges.code-length)
 
 pub directcalls-link_direct_calls-overflow_sub-q :
     needs.directcalls-link_direct_calls-overflow_sub-q-goal
@@ -165,3 +170,105 @@ directcalls-link_direct_calls-returns known =
         omega only (inv.0, known.loop-k-test.is, known.len-3.ensures.value) in
     let image_eq = rw (k_eq, take_all known.args.call_sites.now) at inv.3 in
     rw known.end-code (accept _ _ _ inv.1 inv.2 image_eq inv.4)
+
+pub directcalls-link_direct_calls-loop-k-init :
+    needs.directcalls-link_direct_calls-loop-k-init-goal
+directcalls-link_direct_calls-loop-k-init known =
+    let inv = known.loop-i.invariant in
+    let i_eq : known.loop-i.i ≡ length known.args.call_sites.now =
+        omega only (inv.0, known.loop-i-test.is, known.len.ensures.value) in
+    (omega, rw (i_eq, take_all known.args.call_sites.now) at inv.1,
+     rw (i_eq, take_all known.args.call_sites.now) at inv.2, refl, refl)
+
+pub directcalls-link_direct_calls-loop-i-preserved :
+    needs.directcalls-link_direct_calls-loop-i-preserved-goal
+directcalls-link_direct_calls-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let site = known.element-call_sites.value in
+    let dst = known.element-func_offsets.value in
+    let bounds : (site.patch_pos + 4 ≤ dst + 2 ^ 31)
+        × (dst < site.patch_pos + 4 + 2 ^ 31) =
+      elim known.if-target-after.branch [
+        | inl way ↦ (omega only (way.if-target-after.is, known.after.is),
+            omega only (way.if-target-gt2147483647.is, known.after.is))
+        | inr way ↦ (omega only (way.if-after-gt2147483648.is, known.after.is),
+            omega only (way.if-target-after.is, known.after.is)) ] in
+    let sv : SiteValid known.args.code.old known.args.func_offsets.now site =
+        (omega only known.if-p-eq0.is,
+         omega only (known.if-len-lt4.is, known.len-else-p-len.ensures.value),
+         cc only (known.element-code.is, known.if-code-ne232.is, known.opcode.is),
+         dst, known.element-func_offsets.is,
+         omega only (known.if-target-len.is, known.len-2.ensures.value),
+         bounds.0, bounds.1) in
+    let apart_all : (j : ℕ) (q : Patch)
+        → get_elem? (take known.loop-i.i known.args.call_sites.now) j ≡ some q
+        → Apart q site =
+      elim known.if-opcode-high.branch [
+        | inl way ↦ λ j q found.
+            let below : j < known.loop-i.i =
+                omega only (get_elem_lt _ _ _ found, length_take _ _
+                  (omega only (inv.0, known.loop-i-test.is, known.len.ensures.value))) in
+            elim (way.loop-j.invariant.6 j q
+                (omega only (below, way.loop-j.invariant.0, way.loop-j-test.is))
+                (get_of_take _ _ _ _ found)) [
+              | inl left ↦ inr (omega only (left, known.opcode.is, known.if-p-eq0.is))
+              | inr right ↦ inl (omega only (right, known.after.is)) ]
+        | inr way ↦ λ j q found.
+            let below : j < known.loop-i.i =
+                omega only (get_elem_lt _ _ _ found, length_take _ _
+                  (omega only (inv.0, known.loop-i-test.is, known.len.ensures.value))) in
+            inr (omega only (inv.3 j q below (get_of_take _ _ _ _ found),
+              way.if-opcode-high.is, known.opcode.is, known.if-p-eq0.is)) ] in
+    let succ_eq : known.loop-i.i + 1 ≡ suc known.loop-i.i = omega in
+    (omega only (known.i.is, known.loop-i-test.is, known.len.ensures.value),
+     rw (known.i.is, succ_eq,
+         take_succ known.args.call_sites.now known.loop-i.i site known.element-call_sites.is)
+       (allvalid_snoc _ _ _ _ inv.1 sv),
+     rw (known.i.is, succ_eq,
+         take_succ known.args.call_sites.now known.loop-i.i site known.element-call_sites.is)
+       (pairwise_snoc _ _ inv.2 apart_all),
+     λ j q below found.
+       elim (omega only (below, known.i.is) : (j < known.loop-i.i) ⊎ (j ≡ known.loop-i.i)) [
+         | inl before ↦
+             elim known.if-high-after.branch [
+               | inl way ↦ omega only (inv.3 j q before found, way.high-is,
+                   way.if-high-after.is)
+               | inr way ↦ omega only (inv.3 j q before found, way.high-is) ]
+         | inr same ↦
+             let q_eq : q.patch_pos ≡ site.patch_pos =
+                 ap (λ s. s.patch_pos) (cc only (rw same at found,
+                   known.element-call_sites.is)) in
+             elim known.if-high-after.branch [
+               | inl way ↦ omega only (q_eq, known.after.is, way.high-is)
+               | inr way ↦ omega only (q_eq, known.after.is, way.high-is,
+                   way.if-high-after.is) ] ],
+     elim known.if-high-after.branch [
+       | inl way ↦ omega only (way.high-is, known.after.is, sv.1)
+       | inr way ↦ omega only (way.high-is, inv.4) ],
+     refl)
+
+pub directcalls-link_direct_calls-loop-k-preserved :
+    needs.directcalls-link_direct_calls-loop-k-preserved-goal
+unfolding call_word
+directcalls-link_direct_calls-loop-k-preserved known =
+    let inv = known.loop-k.invariant in
+    let site = known.element-call_sites.value in
+    let succ_eq : known.loop-k.k + 1 ≡ suc known.loop-k.k = omega in
+    let word_eq : (known.wrapping_sub-word.result # 32)
+        ≡ call_word site.patch_pos known.element-func_offsets.value =
+        BitVec.ext _ _ (grind_qf only (known.wrapping_sub-word.ensures.value,
+          known.after.is)) in
+    (omega only (known.k.is, known.loop-k-test.is, known.len-3.ensures.value),
+     inv.1, inv.2,
+     rw (known.k.is, succ_eq,
+         take_succ known.args.call_sites.now known.loop-k.k site known.element-call_sites.is,
+         apply_calls_snoc (take known.loop-k.k known.args.call_sites.now) site
+           known.args.func_offsets.now (as_bytes known.args.code.old),
+         known.element-func_offsets.is, ← inv.3)
+       (set4_as_bytes known.loop-k.code site.patch_pos known.wrapping_sub-word.result
+         ∙ ap (λ word. write_bytes_at (as_bytes known.loop-k.code) site.patch_pos
+               (Bits.toBytes word)) word_eq),
+     omega only (inv.4, set_length_nat known.loop-k.code _ _,
+       set_length_nat (set known.loop-k.code _ _) _ _,
+       set_length_nat (set (set known.loop-k.code _ _) _ _) _ _,
+       set_length_nat (set (set (set known.loop-k.code _ _) _ _) _ _) _ _))

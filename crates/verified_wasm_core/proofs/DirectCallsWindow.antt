@@ -49,7 +49,8 @@ from X86.State.Translation use Access-isFetch, Access-isShadow, Access-isUser
 from Rattle.verified_wasm_core.crate.proofs.DirectCallsModel {𝓁} use
     apart_from, Apart, SiteValid, build_calls, AllValid, ApartFromAll, PairwiseApart, apply_calls,
     valid_at, apart_from_all_at, apart_at, set_length, write_length, apply_length, get_set_same,
-    get_set_other, write_outside, apply_outside, word_length, apply_commute_write
+    get_set_other, write_outside, apply_outside, word_length, apply_commute_write,
+    apply_calls_cons
 from Rattle.verified_wasm_core.crate.proofs.DirectCallsBuild {𝓁} use
     apart_from_true, apart_from_inv, build_some, apart_from_all_of_inv, build_inv, reject,
     reject_of_not_valid, reject_of_overlap, get_elem_lt, mapped_get, mapped_size, take_drop,
@@ -93,22 +94,23 @@ apply_window_get old offsets [] i s dst bytes valid apart found lookup size opco
     absurd (grind only found)
 apply_window_get old offsets (r ∷ tail) zero s dst bytes valid apart found lookup size opcode =
     let same : s ≡ r = grind only found in
-    rw same
-      (let sv = valid.0 in
-       let p = r.patch_pos in
-       let wordbytes = Bits.toBytes (call_word p dst) in
+    let sv = valid.0 in
+    let dst_eq : dst ≡ sv.3.0 = cc only (lookup, sv.3.1) in
+    rw (same, dst_eq, apply_calls_cons r tail offsets bytes sv.3.0 sv.3.1)
+      (let p = r.patch_pos in
+       let wordbytes = Bits.toBytes (call_word p sv.3.0) in
        let written = write_bytes_at bytes p wordbytes in
        let tail_outside : (x : ℕ) → p - 1 ≤ x → x < p + 4
            → get_elem? (apply_calls tail offsets written) x ≡ get_elem? written x =
          λ x low high. apply_outside tail offsets written x
            (λ t q qfound. outside_window r q x
              (apart_from_all_at r tail t q apart.0 qfound) low high) in
-       (tail_outside (p - 1) omega (omega only sv.0)
+       (tail_outside (p - 1) (omega) (omega only sv.0)
           ∙ write_outside bytes wordbytes p (p - 1) (inl (omega only sv.0))
           ∙ opcode,
         λ j b byte_at.
-          let jsmall : j < 4 = omega only (get_elem_lt wordbytes j b byte_at, word_length p dst) in
-          tail_outside (p + j) omega (omega only jsmall)
+          let jsmall : j < 4 = omega only (get_elem_lt wordbytes j b byte_at, word_length p sv.3.0) in
+          tail_outside (p + j) (omega) (omega only jsmall)
             ∙ write_at_get bytes wordbytes p j b byte_at
                 (omega only (sv.1, size, word_length p dst))))
 apply_window_get old offsets (r ∷ tail) (suc i) s dst bytes valid apart found lookup size opcode =
@@ -221,7 +223,8 @@ pub take_call : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (st :
           × SysVReturnPreserved regs.gpr st.regs.gpr
           × AllAccessesContained sb accesses)
 unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter
-    BranchSem.run BranchSem.taken BranchSem.jumpIf BranchSem.jumpTo BranchSem.relativeTarget
+    BranchSem.run BranchSem.taken BranchSem.jumpIf BranchSem.jumpTo BranchSem.callTo
+    BranchSem.relativeTarget
     BranchSem.popReturn BranchSem.pushReturn FlagChange.FlagEffect-write FlagChange.write
     ReadWrite.TwoOperands-left ReadWrite.TwoOperands-readRight ReadWrite.RegMem-read
     ReadWrite.RegMem-write ReadWrite.RegMemImm-read ReadWrite.RegImm-read

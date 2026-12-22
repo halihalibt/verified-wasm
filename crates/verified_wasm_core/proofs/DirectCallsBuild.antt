@@ -136,7 +136,7 @@ build_inv old offsets (s ∷ tail) bytes found =
         elim (get_elem? offsets s.callee_idx) as (λ way. way ≡ get_elem? offsets s.callee_idx
             → get_elem? offsets s.callee_idx ≡ some dst) [
           | none ↦ λ is. absurd (cc only (rw (c1, c2, opcode, sym is) at found))
-          | some target ↦ λ is. sym is ] refl in
+          | some target ↦ λ is. rw (← is) refl ] refl in
     let c3 : ltb dst (length old) ≡ true = by_cases (ltb dst (length old)) (λ h. h)
         (λ h. absurd (cc only (rw (c1, c2, opcode, lookup, h) at found))) in
     let c4 : leb (p + 4) (dst + 2 ^ 31) ≡ true = by_cases (leb (p + 4) (dst + 2 ^ 31)) (λ h. h)
@@ -152,7 +152,7 @@ build_inv old offsets (s ∷ tail) bytes found =
         elim (build_calls old offsets tail) as (λ way. way ≡ build_calls old offsets tail
             → build_calls old offsets tail ≡ some tail_bytes) [
           | none ↦ λ is. absurd (cc only (rw (c1, c2, opcode, lookup, c3, c4, c5, c6, sym is) at found))
-          | some image ↦ λ is. sym is ] refl in
+          | some image ↦ λ is. rw (← is) refl ] refl in
     let rest = build_inv old offsets tail tail_bytes tail_build in
     let sv : SiteValid old offsets s =
         (Nat.le_of_ble 1 p c1, Nat.le_of_ble (p + 4) (length old) c2, opcode,
@@ -232,3 +232,87 @@ get_take (x ∷ xs) (suc n) zero v below found = grind only found
 get_take (x ∷ xs) (suc n) (suc i) v below found =
     get_take xs n i v (omega only below) (grind only found)
 
+
+pub get_of_take : {A : Type 0} (xs : List A) (n i : ℕ) (v : A)
+    → get_elem? (take n xs) i ≡ some v → get_elem? xs i ≡ some v
+get_of_take [] n i v found = absurd (grind only found)
+get_of_take (x ∷ xs) zero i v found = absurd (grind only found)
+get_of_take (x ∷ xs) (suc n) zero v found = grind only found
+get_of_take (x ∷ xs) (suc n) (suc i) v found = get_of_take xs n i v (grind only found)
+
+pub take_succ : {A : Type 0} (xs : List A) (i : ℕ) (x : A)
+    → get_elem? xs i ≡ some x → take (suc i) xs ≡ take i xs ++ x ∷ []
+take_succ [] i x found = absurd (grind only found)
+take_succ (y ∷ xs) zero x found = grind only found
+take_succ (y ∷ xs) (suc i) x found =
+    ap (λ tail. y ∷ tail) (take_succ xs i x (grind only found))
+
+pub allvalid_snoc : (old offsets : List ℕ) (sites : List Patch) (s : Patch)
+    → AllValid old offsets sites → SiteValid old offsets s
+    → AllValid old offsets (sites ++ s ∷ [])
+allvalid_snoc old offsets [] s valid sv = (sv, tt)
+allvalid_snoc old offsets (r ∷ tail) s valid sv =
+    (valid.0, allvalid_snoc old offsets tail s valid.1 sv)
+
+pub apart_from_all_append : (s : Patch) (xs ys : List Patch)
+    → ApartFromAll s xs → ApartFromAll s ys → ApartFromAll s (xs ++ ys)
+apart_from_all_append s [] ys apart_xs apart_ys = apart_ys
+apart_from_all_append s (r ∷ tail) ys apart_xs apart_ys =
+    (apart_xs.0, apart_from_all_append s tail ys apart_xs.1 apart_ys)
+
+pub pairwise_snoc : (sites : List Patch) (s : Patch)
+    → PairwiseApart sites
+    → ((i : ℕ) (q : Patch) → get_elem? sites i ≡ some q → Apart q s)
+    → PairwiseApart (sites ++ s ∷ [])
+pairwise_snoc [] s apart separated = ((tt), tt)
+pairwise_snoc (r ∷ tail) s apart separated =
+    (apart_from_all_append r tail (s ∷ []) apart.0 (separated zero r refl, tt),
+     pairwise_snoc tail s apart.1 (λ i q found. separated (suc i) q (grind only found)))
+
+pub as_bytes_set : (xs : List ℕ) (i v : ℕ)
+    → as_bytes (set xs i v) ≡ List.set (as_bytes xs) i (Bits.ofNat 8 v)
+unfolding as_bytes
+as_bytes_set [] i v = refl
+as_bytes_set (x ∷ xs) zero v = refl
+as_bytes_set (x ∷ xs) (suc i) v = ap (λ tail. Bits.ofNat 8 x ∷ tail) (as_bytes_set xs i v)
+
+abbrev pub write_nat : List ℕ → ℕ → List ℕ → List ℕ
+write_nat xs _ [] = xs
+write_nat xs p (b ∷ bs) = write_nat (set xs p b) (suc p) bs
+
+pub as_bytes_write_nat : (xs bs : List ℕ) (p : ℕ)
+    → as_bytes (write_nat xs p bs) ≡ write_bytes_at (as_bytes xs) p (as_bytes bs)
+unfolding write_bytes_at as_bytes
+as_bytes_write_nat xs [] p = refl
+as_bytes_write_nat xs (b ∷ bs) p =
+    as_bytes_write_nat (set xs p b) bs (suc p)
+      ∙ ap (λ image. write_bytes_at image (suc p) (as_bytes bs)) (as_bytes_set xs p b)
+
+pub set4_as_bytes : (code : List ℕ) (p w : ℕ)
+    → as_bytes (set (set (set (set code p (w % 256)) (p + 1) ((w / 256) % 256))
+        (p + 2) (((w / 256) / 256) % 256)) (p + 3) ((((w / 256) / 256) / 256) % 256))
+       ≡ write_bytes_at (as_bytes code) p (Bits.toBytes (w # 32))
+set4_as_bytes code p w =
+    let indices : set (set (set (set code p (w % 256)) (p + 1) ((w / 256) % 256))
+        (p + 2) (((w / 256) / 256) % 256)) (p + 3) ((((w / 256) / 256) / 256) % 256)
+        ≡ write_nat code p (LE.le32_bytes w) =
+      rw ((omega : p + 1 ≡ suc p), (omega : p + 2 ≡ suc (suc p)),
+          (omega : p + 3 ≡ suc (suc (suc p)))) refl in
+    ap as_bytes indices ∙ as_bytes_write_nat code (LE.le32_bytes w) p
+      ∙ ap (write_bytes_at (as_bytes code) p) (LE.le32_is_toBytes w)
+
+pub apply_calls_snoc : (sites : List Patch) (s : Patch) (offsets : List ℕ)
+    (bytes : List Byte)
+    → apply_calls (sites ++ s ∷ []) offsets bytes
+       ≡ elim (get_elem? offsets s.callee_idx) [
+           | none ↦ apply_calls sites offsets bytes
+           | some dst ↦ write_bytes_at (apply_calls sites offsets bytes) s.patch_pos
+               (Bits.toBytes (call_word s.patch_pos dst)) ]
+unfolding apply_calls
+apply_calls_snoc [] s offsets bytes = refl
+apply_calls_snoc (r ∷ tail) s offsets bytes =
+    apply_calls_snoc tail s offsets
+      (elim (get_elem? offsets r.callee_idx) [
+        | none ↦ bytes
+        | some dst ↦ write_bytes_at bytes r.patch_pos
+            (Bits.toBytes (call_word r.patch_pos dst)) ])

@@ -222,3 +222,12 @@ apply_commute_write s (q ∷ tail) offsets bytes bs size apart =
                 (write_bytes_at bytes q.patch_pos qbytes) bs size
                 (λ i r found. apart (suc i) r (grind only found))) ] refl
 
+
+pub apply_calls_cons : (s : Patch) (tail : List Patch) (offsets : List ℕ)
+    (bytes : List Byte) (dst : ℕ)
+    → get_elem? offsets s.callee_idx ≡ some dst
+    → apply_calls (s ∷ tail) offsets bytes
+       ≡ apply_calls tail offsets
+           (write_bytes_at bytes s.patch_pos (Bits.toBytes (call_word s.patch_pos dst)))
+unfolding apply_calls
+apply_calls_cons s tail offsets bytes dst lookup = rw lookup refl
