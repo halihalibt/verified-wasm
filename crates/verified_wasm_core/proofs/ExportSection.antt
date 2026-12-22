@@ -26,6 +26,12 @@ from std.List use map
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
+-- The loop invariant record lives in the special invariants module
+-- (`crate.invariants`); name its cursor type here by the file's path.
+mod proofs where
+  abbrev pub Invariants : List ℕ → ℕ → ℕ → ℕ → ℕ → List LiveExport → Type 0
+  Invariants = AtCursor
+
 -- ---- Name equality and freshness
 
 pub same_name_refl : (name : List ℕ) → same_name name name ≡ true
@@ -266,7 +272,7 @@ name_of_section raw begin stop small =
 
 pub none_of_entry_none : (raw : List ℕ) (start end p k : ℕ)
     (out : List LiveExport)
-    → AtCursor raw start end p (suc k) out
+    → proofs.Invariants raw start end p (suc k) out
     → entry_of (section_bytes raw p end) ≡ None
     → ExactExportSection raw start end None
 none_of_entry_none raw start end p k out inv entry =
