@@ -57,3 +57,5 @@ pub mod CanonNan
 pub mod GlobalModel
 pub mod GlobalEntry
 pub mod GlobalSleb
+pub mod GlobalSlebStep
+pub mod GlobalSection

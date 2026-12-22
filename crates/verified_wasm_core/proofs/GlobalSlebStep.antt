@@ -1,0 +1,278 @@
+-- The preserved goal of the signed LEB128 stage.
+-- the loop against the signed model, and the stage's goals.
+from RattleGenerated.Prelude use ThisTarget
+mod GlobalSlebStep {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.proofs.GlobalSleb {𝓁} as Sleb
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.GlobalModel {𝓁} as Facts
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, ⊤, ◌∷◌
+from X86.Base.Bits use Byte
+from X86.Init use some, ◌#◌
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from native.Bool use leb
+from native.List use get_elem?, length
+from native.Nat use add-mul-mod_self_right, mod-eq_of_lt, mod-lt, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-lt-mul_of_pos_right, mul-add, mul-sub, mul_comm, pow-add
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub globalsection-decode_sleb-loop-pending-preserved :
+    needs.globalsection-decode_sleb-loop-pending-preserved-goal
+globalsection-decode_sleb-loop-pending-preserved it =
+    let inv = it.loop-pending.invariant in
+    let bits_lt : it.loop-pending.bits < 2 ^ (7 * it.loop-pending.group) =
+          rw it.loop-pending-test.is at inv.bits_lt in
+    let group_le : it.loop-pending.group ≤ cond it.args.narrow 4 9 =
+          rw it.loop-pending-test.is at inv.group_le in
+    elim it.if-group-last-2.branch [
+      | inl way ↦ elim way.if-narrow-then-group-last.branch [
+          | inl w ↦
+              let group_eq : it.loop-pending.group ≡ 4 = elim it.if-narrow.branch [
+                    | inl x ↦ omega only (x.last-is, way.if-group-last-2.is)
+                    | inr x ↦ absurd (cc only (x.if-narrow.is, w.if-narrow-then-group-last.is))
+                  ] in
+              let valid : it.element-bytes.value ≤ 7 ⊎
+                    ((120 ≤ it.element-bytes.value) × (it.element-bytes.value ≤ 127)) =
+                    elim w.not-then-b-gt7.branch [
+                      | inl x ↦ inl x.if-b-gt7.is
+                      | inr x ↦ inr (x.if-b-lt120.is, x.if-b-gt127.is)
+                    ] in
+              let shl : w.wrapping_shl.result ≡ (it.element-bytes.value % 16) * 2 ^ 28 =
+                    grind only (w.wrapping_shl.ensures.value, it.wide_words.address_space,
+                                bit_and-two-pow-sub-one 4 it.element-bytes.value) in
+              let bits_eq : it.if-group-last-2.bits ≡
+                    bit_or it.loop-pending.bits ((it.element-bytes.value % 16) * 2 ^ 28) =
+                    way.bits-is ∙ w.bits-is ∙ w.bits.is ∙ ap (bit_or _) shl in
+              let at = inv.at in
+              let at' = Sleb.sleb_terminal_narrow _ _ _ _ _ _ it.if-p-end.is it.element-bytes.is
+                    valid (rw group_eq at bits_lt)
+                    (rw (w.if-narrow-then-group-last.is, group_eq,
+                         it.loop-pending-test.is) at at) in
+              let group_result : it.group.result ≡ 5 = omega only (it.group.is, group_eq) in
+              record {
+                at = rw (w.if-narrow-then-group-last.is, it.p.is, bits_eq,
+                         group_result, way.pending-is) at';
+                p_eq = omega only (it.p.is, it.group.is, inv.p_eq);
+                p_le = omega only (it.p.is, it.if-p-end.is);
+                bits_lt = rw way.pending-is tt;
+                group_le = rw way.pending-is tt;
+                done_pos = rw way.pending-is (omega only it.group.is);
+              }
+          | inr w ↦
+              let group_eq : it.loop-pending.group ≡ 9 = elim it.if-narrow.branch [
+                    | inl x ↦ absurd (cc only (x.if-narrow.is, w.if-narrow-then-group-last.is))
+                    | inr x ↦ omega only (x.last-is, way.if-group-last-2.is)
+                  ] in
+              let valid : (it.element-bytes.value ≡ 0) ⊎ (it.element-bytes.value ≡ 127) =
+                    elim w.not-then-b-ne0.branch [
+                      | inl x ↦ inl x.if-b-ne0.is
+                      | inr x ↦ inr x.if-b-ne127.is
+                    ] in
+              let shl : w.wrapping_shl-else-narrow.result ≡
+                    (it.element-bytes.value % 2) * 2 ^ 63 =
+                    grind only (w.wrapping_shl-else-narrow.ensures.value,
+                                it.wide_words.address_space,
+                                bit_and-two-pow-sub-one 1 it.element-bytes.value) in
+              let bits_eq : it.if-group-last-2.bits ≡
+                    bit_or it.loop-pending.bits ((it.element-bytes.value % 2) * 2 ^ 63) =
+                    way.bits-is ∙ w.bits-is ∙ w.bits.is ∙ ap (bit_or _) shl in
+              let at = inv.at in
+              let at' = Sleb.sleb_terminal_wide _ _ _ _ _ _ it.if-p-end.is it.element-bytes.is
+                    valid (rw group_eq at bits_lt)
+                    (rw (w.if-narrow-then-group-last.is, group_eq,
+                         it.loop-pending-test.is) at at) in
+              let group_result : it.group.result ≡ 10 = omega only (it.group.is, group_eq) in
+              record {
+                at = rw (w.if-narrow-then-group-last.is, it.p.is, bits_eq,
+                         group_result, way.pending-is) at';
+                p_eq = omega only (it.p.is, it.group.is, inv.p_eq);
+                p_le = omega only (it.p.is, it.if-p-end.is);
+                bits_lt = rw way.pending-is tt;
+                group_le = rw way.pending-is tt;
+                done_pos = rw way.pending-is (omega only it.group.is);
+              }
+        ]
+      | inr way ↦
+          let room : it.loop-pending.group < cond it.args.narrow 5 10 =
+                elim it.if-narrow.branch [
+                  | inl x ↦ rw x.if-narrow.is
+                      (let gl = rw x.if-narrow.is at group_le in
+                       omega only (gl, way.if-group-last-2.is, x.last-is))
+                  | inr x ↦ rw x.if-narrow.is
+                      (let gl = rw x.if-narrow.is at group_le in
+                       omega only (gl, way.if-group-last-2.is, x.last-is))
+                ] in
+          let wide : 8 ≤ cond it.args.narrow 32 64 - 7 * it.loop-pending.group =
+                elim it.if-narrow.branch [
+                  | inl x ↦ rw x.if-narrow.is
+                      (let gl = rw x.if-narrow.is at group_le in
+                       omega only (gl, way.if-group-last-2.is, x.last-is))
+                  | inr x ↦ rw x.if-narrow.is
+                      (let gl = rw x.if-narrow.is at group_le in
+                       omega only (gl, way.if-group-last-2.is, x.last-is))
+                ] in
+          let fits : 7 * it.loop-pending.group + 7 ≤ cond it.args.narrow 32 64 =
+                elim it.if-narrow.branch [
+                  | inl x ↦ rw x.if-narrow.is
+                      (let gl = rw x.if-narrow.is at group_le in
+                       omega only (gl, way.if-group-last-2.is, x.last-is))
+                  | inr x ↦ rw x.if-narrow.is
+                      (let gl = rw x.if-narrow.is at group_le in
+                       omega only (gl, way.if-group-last-2.is, x.last-is))
+                ] in
+          let width_is : (cond it.args.narrow 32 64 ≡ 32) ⊎
+                (cond it.args.narrow 32 64 ≡ 64) =
+                elim it.if-narrow.branch [
+                  | inl x ↦ inl (rw x.if-narrow.is refl)
+                  | inr x ↦ inr (rw x.if-narrow.is refl)
+                ] in
+          let shift_lt : it.shift.result < 64 =
+                elim it.if-narrow.branch [
+                  | inl x ↦ let gl = rw x.if-narrow.is at group_le in
+                      omega only (it.shift.is, gl)
+                  | inr x ↦ let gl = rw x.if-narrow.is at group_le in
+                      omega only (it.shift.is, gl)
+                ] in
+          let shl : way.wrapping_shl-else-group-last.result ≡
+                (it.element-bytes.value % 128) * 2 ^ (7 * it.loop-pending.group) =
+                let bound : (it.element-bytes.value % 128) *
+                      2 ^ (7 * it.loop-pending.group) < 2 ^ 64 =
+                      let prod : (it.element-bytes.value % 128) *
+                            2 ^ (7 * it.loop-pending.group) <
+                            128 * 2 ^ (7 * it.loop-pending.group) =
+                            mul-lt-mul_of_pos_right
+                              (mod-lt it.element-bytes.value {m = 128} omega)
+                              (two-pow-pos (7 * it.loop-pending.group)) in
+                      omega only (prod, Facts.pow7_step it.loop-pending.group,
+                                  Facts.pow_ge (7 * (it.loop-pending.group + 1)) 64
+                                    (let group_le8 : it.loop-pending.group ≤ 8 =
+                                           elim it.if-narrow.branch [
+                                             | inl x ↦ let gl = rw x.if-narrow.is at group_le in
+                                                 omega only gl
+                                             | inr x ↦ let gl = rw x.if-narrow.is at group_le in
+                                                 omega only (gl, way.if-group-last-2.is,
+                                                             x.last-is)
+                                           ] in
+                                     omega only group_le8)) in
+                grind only (way.wrapping_shl-else-group-last.ensures.value,
+                            it.wide_words.address_space, it.shift.is, shift_lt,
+                            bit_and-two-pow-sub-one 7 it.element-bytes.value,
+                            bound, mod-eq_of_lt bound) in
+          let bits_base : way.bits.result ≡
+                bit_or it.loop-pending.bits
+                  ((it.element-bytes.value % 128) * 2 ^ (7 * it.loop-pending.group)) =
+                way.bits.is ∙ ap (bit_or _) shl in
+          let at = inv.at in
+          let at_in = rw it.loop-pending-test.is at at in
+          elim way.if-b-lt128.branch [
+            | inl x ↦
+                let bits_small : way.bits.result ≡
+                      bit_or it.loop-pending.bits
+                        (it.element-bytes.value * 2 ^ (7 * it.loop-pending.group)) =
+                      rw (mod-eq_of_lt x.if-b-lt128.is) at bits_base in
+                elim x.if-b-ge64.branch [
+                  | inl y ↦
+                      let group_le8 : it.loop-pending.group ≤ 8 =
+                            elim it.if-narrow.branch [
+                              | inl z ↦ let gl = rw z.if-narrow.is at group_le in
+                                  omega only gl
+                              | inr z ↦ let gl = rw z.if-narrow.is at group_le in
+                                  omega only (gl, way.if-group-last-2.is, z.last-is)
+                            ] in
+                      let shl_sign : y.wrapping_shl-then-b-ge64.result ≡
+                            2 ^ 64 - 2 ^ (7 * it.loop-pending.group + 7) =
+                            grind only (y.wrapping_shl-then-b-ge64.ensures.value,
+                                        it.wide_words.address_space, it.shift.is,
+                                        shift_lt, group_le8,
+                                        Facts.pow_ge (7 * it.loop-pending.group + 7) 64
+                                          (omega only group_le8)) in
+                      let bits_eq : it.if-group-last-2.bits ≡
+                            bit_or (bit_or it.loop-pending.bits
+                                      (it.element-bytes.value *
+                                         2 ^ (7 * it.loop-pending.group)))
+                              (2 ^ 64 - 2 ^ (7 * it.loop-pending.group + 7)) =
+                            way.bits-is ∙ x.bits-is ∙ y.bits-is ∙ y.bits-2.is ∙
+                            ap (λ v. bit_or v y.wrapping_shl-then-b-ge64.result) bits_small ∙ ap (bit_or _) shl_sign in
+                      let at' = Sleb.sleb_final_neg_gen _ _ _ _ _ _ _ _ _ it.if-p-end.is
+                            it.element-bytes.is y.if-b-ge64.is x.if-b-lt128.is room
+                            (omega only wide) fits width_is bits_lt at_in in
+                      record {
+                        at = rw (way.pending-is, x.pending-is, it.p.is, bits_eq) at';
+                        p_eq = omega only (it.p.is, it.group.is, inv.p_eq);
+                        p_le = omega only (it.p.is, it.if-p-end.is);
+                        bits_lt = rw (way.pending-is, x.pending-is) tt;
+                        group_le = rw (way.pending-is, x.pending-is) tt;
+                        done_pos = rw (way.pending-is, x.pending-is)
+                                     (omega only it.group.is);
+                      }
+                  | inr y ↦
+                      let bits_eq : it.if-group-last-2.bits ≡
+                            bit_or it.loop-pending.bits
+                              (it.element-bytes.value * 2 ^ (7 * it.loop-pending.group)) =
+                            way.bits-is ∙ x.bits-is ∙ y.bits-is ∙ bits_small in
+                      let at' = Sleb.sleb_final_pos_gen _ _ _ _ _ _ _ _ _ it.if-p-end.is
+                            it.element-bytes.is y.if-b-ge64.is room (omega only wide)
+                            fits bits_lt at_in in
+                      record {
+                        at = rw (way.pending-is, x.pending-is, it.p.is, bits_eq) at';
+                        p_eq = omega only (it.p.is, it.group.is, inv.p_eq);
+                        p_le = omega only (it.p.is, it.if-p-end.is);
+                        bits_lt = rw (way.pending-is, x.pending-is) tt;
+                        group_le = rw (way.pending-is, x.pending-is) tt;
+                        done_pos = rw (way.pending-is, x.pending-is)
+                                     (omega only it.group.is);
+                      }
+                ]
+            | inr x ↦
+                let bits_eq : it.if-group-last-2.bits ≡
+                      bit_or it.loop-pending.bits
+                        ((it.element-bytes.value % 128) *
+                           2 ^ (7 * it.loop-pending.group)) =
+                      way.bits-is ∙ x.bits-is ∙ bits_base in
+                let at' = Sleb.sleb_continue_gen _ _ _ _ _ _ _ _ _ it.if-p-end.is
+                      it.element-bytes.is x.if-b-lt128.is (omega only it.ranges-b.b)
+                      room wide bits_lt at_in in
+                let bits_lt' : it.if-group-last-2.bits <
+                      2 ^ (7 * it.group.result) =
+                      let or_eq : bit_or it.loop-pending.bits
+                            ((it.element-bytes.value % 128) *
+                               2 ^ (7 * it.loop-pending.group)) ≡
+                            it.loop-pending.bits + (it.element-bytes.value % 128) *
+                              2 ^ (7 * it.loop-pending.group) =
+                            Facts.or_shift _ _ _ bits_lt in
+                      let prod : (it.element-bytes.value % 128) *
+                            2 ^ (7 * it.loop-pending.group) ≤
+                            127 * 2 ^ (7 * it.loop-pending.group) =
+                            mul-le-mul_right _
+                              (omega only (mod-lt it.element-bytes.value {m = 128} omega)) in
+                      let e : 7 * it.group.result ≡ 7 * (it.loop-pending.group + 1) =
+                            omega only it.group.is in
+                      rw (bits_eq, or_eq, e)
+                        (omega only (bits_lt, prod, Facts.pow7_step it.loop-pending.group,
+                                     two-pow-pos (7 * it.loop-pending.group))) in
+                let group_le' : it.group.result ≤ cond it.args.narrow 4 9 =
+                      elim it.if-narrow.branch [
+                        | inl z ↦ rw z.if-narrow.is
+                            (let gl = rw z.if-narrow.is at group_le in
+                             omega only (it.group.is, gl, way.if-group-last-2.is,
+                                         z.last-is))
+                        | inr z ↦ rw z.if-narrow.is
+                            (let gl = rw z.if-narrow.is at group_le in
+                             omega only (it.group.is, gl, way.if-group-last-2.is,
+                                         z.last-is))
+                      ] in
+                record {
+                  at = rw (way.pending-is, x.pending-is, it.loop-pending-test.is,
+                           it.p.is, bits_eq, it.group.is) at';
+                  p_eq = omega only (it.p.is, it.group.is, inv.p_eq);
+                  p_le = omega only (it.p.is, it.if-p-end.is);
+                  bits_lt = rw (way.pending-is, x.pending-is, it.loop-pending-test.is)
+                              bits_lt';
+                  group_le = rw (way.pending-is, x.pending-is, it.loop-pending-test.is)
+                               group_le';
+                  done_pos = rw (way.pending-is, x.pending-is, it.loop-pending-test.is) tt;
+                }
+          ]
+    ]

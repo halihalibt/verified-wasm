@@ -1,0 +1,164 @@
+-- Float stage and outer loop goals of brick s1-global-section.
+from RattleGenerated.Prelude use ThisTarget
+mod GlobalSection {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.invariants as Model
+use Rattle.verified_wasm_core.crate.proofs.GlobalEntry {𝓁} as Entry
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.GlobalModel {𝓁} as Facts
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, drop, ⊤, ◌++◌, ◌∷◌
+from Rattle.verified_wasm_core.specs.GlobalSection use ExactGlobalSection
+from Rattle.verified_wasm_core.types use types-GlobalDef as GlobalDef
+from native.Bool use leb
+from std.List use append-nil, append_assoc
+from X86.Base.Bits use Byte
+from X86.Init use some, ◌#◌
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from native.Bool use leb
+from native.List use get_elem?, length
+from native.Nat use add-mul-mod_self_right, mod-eq_of_lt, mod-lt, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-add, mul-sub, mul_comm, pow-add
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The invariant bundle, named for the module that defines it.
+abbrev pub InvariantBundle : Type 1
+InvariantBundle = record {
+  Invariants : List ℕ → ℕ → ℕ → ℕ → ℕ → List GlobalDef → Type 0
+}
+pub proofs : InvariantBundle
+proofs = record { Invariants = Model.AtCursor }
+
+-- Advancing the outer cursor by one proved entry.
+pub advance : (raw : List ℕ) (start end p q k : ℕ) (out : List GlobalDef)
+    (row : GlobalDef)
+    → proofs.Invariants raw start end p (suc k) out
+    → Model.entry_bytes (Model.section_bytes raw p end) ≡
+        Some (row, Model.section_bytes raw q end)
+    → proofs.Invariants raw start end q k (out ++ [ row ])
+unfolding proofs
+advance raw start end p q k out row at entry =
+    go (Model.rows_bytes k (Model.section_bytes raw q end)) refl
+  where
+    go : (rest : Option (List GlobalDef))
+        → Model.rows_bytes k (Model.section_bytes raw q end) ≡ rest
+        → proofs.Invariants raw start end q k (out ++ [ row ])
+    go None rest = rw rest (rw (entry, rest) at at)
+    go (Some xs) rest =
+        rw rest (rw (entry, rest, ← append_assoc out [ row ] xs) at at)
+
+pub at_end : (raw : List ℕ) (start end : ℕ) (out : List GlobalDef)
+    → proofs.Invariants raw start end end 0 out
+    → ExactGlobalSection raw start end (Some out)
+unfolding proofs
+at_end raw start end out at =
+    rw (Model.section_empty raw end end (omega), append-nil out) at at
+
+pub globalsection-decode_float_bits-loop-j-preserved :
+    needs.globalsection-decode_float_bits-loop-j-preserved-goal
+globalsection-decode_float_bits-loop-j-preserved it =
+    let inv = it.loop-j.invariant in
+    let head : Model.section_bytes it.args.bytes.now it.loop-j.p it.args.end ≡
+          it.element-bytes.value # 8 ∷
+            Model.section_bytes it.args.bytes.now (it.loop-j.p + 1) it.args.end =
+          Model.section_next it.args.bytes.now it.loop-j.p it.args.end it.element-bytes.value (omega only (inv.p_eq, inv.j_le, inv.width_le,
+            it.loop-j-test.is, it.requires.0)) it.element-bytes.is in
+    let step : Model.float_value (it.args.width - it.loop-j.j)
+          (Model.section_bytes it.args.bytes.now it.loop-j.p it.args.end) ≡
+          it.element-bytes.value + 256 * Model.float_value
+            (it.args.width - (it.loop-j.j + 1))
+            (Model.section_bytes it.args.bytes.now (it.loop-j.p + 1) it.args.end) =
+          let e1 : it.args.width - it.loop-j.j ≡ suc (it.args.width - (it.loop-j.j + 1)) =
+                omega only it.loop-j-test.is in
+          rw (e1, head, Model.byte_value _ (omega only it.ranges-bytes.value)) refl in
+    let shl : it.wrapping_shl.result ≡
+          it.element-bytes.value * 2 ^ (8 * it.loop-j.j) =
+          let bound : it.element-bytes.value * 2 ^ (8 * it.loop-j.j) < 2 ^ 64 =
+                let prod : it.element-bytes.value * 2 ^ (8 * it.loop-j.j) <
+                      256 * 2 ^ (8 * it.loop-j.j) =
+                      mul-lt-mul_of_pos_right it.ranges-bytes.value
+                        (two-pow-pos (8 * it.loop-j.j)) in
+                omega only (prod, Facts.pow8_step it.loop-j.j,
+                            Facts.pow_ge (8 * (it.loop-j.j + 1)) 64
+                              (omega only (inv.j_le, it.loop-j-test.is,
+                                           it.requires.2))) in
+          grind only (it.wrapping_shl.ensures.value, it.wide_words.address_space,
+                      inv.j_le, it.loop-j-test.is, it.requires.2, bound,
+                      mod-eq_of_lt bound) in
+    let bits_eq : it.bits.result ≡
+          it.loop-j.bits + it.element-bytes.value * 2 ^ (8 * it.loop-j.j) =
+          it.bits.is ∙ ap (bit_or _) shl ∙ Facts.or_shift _ _ _ inv.bits_lt in
+    let at = inv.at in
+    let at' : Model.FloatAtCursor it.args.bytes.now it.args.start it.args.end
+          it.args.width it.p.result it.bits.result it.j.result =
+          rw (it.p.is, it.j.is, bits_eq)
+            (rw step at at ∙ grind only (Facts.pow8_step it.loop-j.j)) in
+    record {
+      at = at';
+      p_eq = omega only (it.p.is, it.j.is, inv.p_eq);
+      bits_lt = rw (it.j.is, bits_eq)
+                  (let prod : it.element-bytes.value * 2 ^ (8 * it.loop-j.j) ≤
+                        255 * 2 ^ (8 * it.loop-j.j) =
+                        mul-le-mul_right _ (omega only it.ranges-bytes.value) in
+                   omega only (inv.bits_lt, prod, Facts.pow8_step it.loop-j.j,
+                               two-pow-pos (8 * it.loop-j.j)));
+      j_le = omega only (it.j.is, it.loop-j-test.is);
+      width_le = inv.width_le;
+    }
+
+pub globalsection-decode_float_bits-returns-clause-exact :
+    needs.globalsection-decode_float_bits-returns-clause-exact-goal
+globalsection-decode_float_bits-returns-clause-exact it =
+    let inv = it.loop-j.invariant in
+    let j_eq : it.loop-j.j ≡ it.args.width = omega only (inv.j_le, it.loop-j-test.is) in
+    let at = inv.at in
+    let value : Model.float_value it.args.width
+          (Model.section_bytes it.args.bytes.now it.args.start it.args.end) ≡
+          it.loop-j.bits =
+          let z : it.args.width - it.args.width ≡ 0 = omega in
+          rw (j_eq, z) at at ∙ omega only at in
+    let q_eq : it.args.start + it.args.width ≡ it.loop-j.p =
+          omega only (inv.p_eq, j_eq) in
+    Entry.model_floatAt _ _ _ _ (Some (it.loop-j.bits, it.loop-j.p))
+      it.requires.0 it.requires.1 it.requires.2
+      (rw (Model.leb_true _ _ inv.width_le, value,
+           Model.drop_section it.args.width it.args.bytes.now it.args.start it.args.end
+             (omega only (inv.p_eq, j_eq, inv.width_le, it.requires.0))
+             it.requires.1,
+           ap (λ q. Model.section_bytes it.args.bytes.now q it.args.end) q_eq)
+         refl)
+
+pub globalsection-decode_global_section-loop-left-preserved :
+    needs.globalsection-decode_global_section-loop-left-preserved-goal
+unfolding proofs
+globalsection-decode_global_section-loop-left-preserved it =
+    let inv = it.loop-left.invariant in
+    let entry : Model.entry_bytes
+          (Model.section_bytes it.args.bytes.now it.loop-left.p it.args.end) ≡
+          Some (it.in-Some-decode_one_global.field-0.0,
+                Model.section_bytes it.args.bytes.now
+                  it.in-Some-decode_one_global.field-0.1 it.args.end) =
+          sym (Entry.entryAt_model _ _ _ _ it.decode_one_global.ensures.exact) ∙
+          ap (λ r. elim r [ | None ↦ None
+                            | Some (row, q) ↦ Some (row, Model.section_bytes
+                                it.args.bytes.now q it.args.end) ])
+            it.in-Some-decode_one_global.is in
+    let at = inv.at in
+    let at' = advance it.args.bytes.now it.args.start it.args.end it.loop-left.p
+          it.in-Some-decode_one_global.field-0.1 (it.loop-left.left - 1)
+          it.loop-left.out it.in-Some-decode_one_global.field-0.0
+          (rw (← Model.fewer _ it.loop-left-test.is) at at)
+          entry in
+    record {
+      at = rw (it.push.ensures.value, it.left.is) at';
+      cursor_le = (it.decode_one_global.ensures.cursor _ _
+                     it.in-Some-decode_one_global.is).1;
+    }
+
+pub globalsection-decode_global_section-returns :
+    needs.globalsection-decode_global_section-returns-goal
+unfolding proofs
+globalsection-decode_global_section-returns it =
+    let at = it.loop-left.invariant.at in
+    at_end it.args.bytes.now it.args.start it.args.end it.loop-left.out (rw (it.loop-left-test.is, it.if-p-end.is) at at)

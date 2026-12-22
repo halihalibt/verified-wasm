@@ -360,3 +360,4 @@ globalsection-decode_sleb-returns-clause-exact it =
               (sym (rw (way.if-narrow-2.is, it.loop-pending-test.is,
                         mod-eq_of_lt it.ranges-loop-pending.bits) at at)))
     ]
+
