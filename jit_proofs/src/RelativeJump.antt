@@ -34,6 +34,10 @@ use X86.Std.BitVec
 use X86.Std.List
 from std.List use append_assoc
 from std.Path use ap, ◌∙◌
+from Prim.Native.Nat use suc
+from VerifiedWasmSpec.Semantics use write_bytes_at
+from VerifiedWasmSpec.X86JitSpec use SimulatesChunkOnModel
+from std.Path use sym
 
 abbrev jump : U32 → List Byte
 jump d = (0xE9 # 8) ∷ Bits.toBytes d
@@ -159,10 +163,6 @@ jump_rel32 src dst hsrc hdst = record {
 
 -- Relocation works on an existing image. The four old bytes need not be zero.
 -- Lift a write through a prefix without rearranging the suffix.
-from Prim.Native.Nat use suc
-from VerifiedWasmSpec.Semantics use write_bytes_at
-from VerifiedWasmSpec.X86JitSpec use SimulatesChunkOnModel
-from std.Path use sym
 
 write_under_head : (x : Byte) (xs : List Byte) (i : Nat) (ys : List Byte) →
     write_bytes_at (x ∷ xs) (suc i) ys ≡ x ∷ write_bytes_at xs i ys
