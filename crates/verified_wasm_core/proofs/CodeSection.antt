@@ -12,12 +12,20 @@ from Rattle.verified_wasm_core.crate.invariants use
     AtCopies, AtLeft, AtTodo, bodies_of, body_finish, bytes_of, copies_live,
     copies_of, finish, framed_of, live_of, prepend, runs_of, scalar_of
 from Rattle.verified_wasm_core.specs.CodeSection use ExactCodeSection
-from Rattle.verified_wasm_core.types use codesection-WasmCodeBody as Body
-from RattleGenerated.Prelude use List, ℕ
-from Prim.Native.Nat use suc, zero
+from Rattle.verified_wasm_core.types use codesection-WasmCodeBody as Body, types-ValType
+from RattleGenerated.Prelude use List, ℕ, []
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
 from VerifiedWasmSpec.Syntax use ValType
-from native.List use elements, lengths
+from native.List use drop, elements, get_elem?, length, lengths, take
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use none, some, ◌#◌
+from native.Bool use eqb, leb
+from std.Bool use cond, false, true
+from std.Path use sym
+from std.Logic use ◌≢◌
 from std.List use append-nil, append_assoc, map, map-append
 from std.Path use ap
 from X86.Init use ◌∷◌
@@ -27,6 +35,198 @@ pub copies_map : (n : ℕ) (t : ValType)
 unfolding copies_of copies_live
 copies_map zero t = refl
 copies_map (suc n) t = ap (λ xs. live_of t ∷ xs) (copies_map n t)
+
+
+pub bytes_length : (raw : List ℕ) (start end : ℕ)
+    → start ≤ end → end ≤ length raw
+    → length (bytes_of raw start end) ≡ end - start
+unfolding bytes_of
+bytes_length raw start end a b = grind (lengths)
+
+pub bytes_empty : (raw : List ℕ) (start end : ℕ)
+    → end ≤ start → bytes_of raw start end ≡ []
+unfolding bytes_of
+bytes_empty raw start end a = grind (lengths, elements)
+
+pub bytes_take : (raw : List ℕ) (start end n : ℕ)
+    → n ≤ end - start
+    → take n (bytes_of raw start end) ≡ bytes_of raw start (start + n)
+unfolding bytes_of
+bytes_take raw start end n fits = grind (lengths, elements)
+
+pub bytes_drop : (raw : List ℕ) (start end n : ℕ)
+    → drop n (bytes_of raw start end) ≡ bytes_of raw (start + n) end
+unfolding bytes_of
+bytes_drop raw start end n = grind (lengths, elements)
+
+pub bytes_get : (raw : List ℕ) (start end i b : ℕ)
+    → get_elem? raw (start + i) ≡ some b → start + i < end
+    → get_elem? (bytes_of raw start end) i ≡ some (b # 8)
+unfolding bytes_of
+bytes_get raw start end i b found inside = grind (elements, found)
+
+pub bytes_next : (raw : List ℕ) (start end b : ℕ)
+    → start < end → get_elem? raw start ≡ some b
+    → bytes_of raw start end ≡ b # 8 ∷ bytes_of raw (start + 1) end
+bytes_next raw start end b inside found =
+    Start.bytes_next raw start end b inside found
+
+pub finish_nil : (y : Option (List Body)) → finish [] y ≡ y
+unfolding finish
+finish_nil None = refl
+finish_nil (Some xs) = refl
+
+pub finish_append : (out : List Body) (body : Body)
+    (rest : Option (List Body))
+    → finish (out ++ [ body ]) rest ≡ finish out (prepend (Some body) rest)
+unfolding finish prepend
+finish_append out body None = refl
+finish_append out body (Some xs) = grind (append_assoc)
+
+pub exact_bodies : (raw : List ℕ) (start end count pos : ℕ)
+    → decode_uleb32 (bytes_of raw start end)
+        ≡ some (count, bytes_of raw pos end)
+    → ExactCodeSection raw start end
+        (finish [] (bodies_of end count (bytes_of raw pos end)))
+unfolding ExactCodeSection
+exact_bodies raw start end count pos decoded =
+    rw (decoded, finish_nil (bodies_of end count (bytes_of raw pos end)))
+
+pub bodies_step : (raw : List ℕ) (end left pos payload size : ℕ)
+    → 0 < left → payload + size ≤ end → end ≤ length raw
+    → decode_uleb32 (bytes_of raw pos end)
+        ≡ some (size, bytes_of raw payload end)
+    → bodies_of end left (bytes_of raw pos end)
+        ≡ prepend (framed_of (bytes_of raw payload (payload + size))
+              (payload + size))
+            (bodies_of end (left - 1)
+              (bytes_of raw (payload + size) end))
+unfolding bodies_of prepend
+bodies_step raw end left pos payload size left_pos fits inside decoded =
+    grind (decoded, bytes_take raw payload end size (omega only fits),
+      bytes_drop raw payload end size,
+      bytes_length raw payload end (omega only fits) inside,
+      bytes_length raw (payload + size) end fits inside,
+      Start.fewer left (omega only left_pos))
+
+pub bodies_none : (raw : List ℕ) (end left pos : ℕ)
+    → 0 < left
+    → decode_uleb32 (bytes_of raw pos end) ≡ none
+    → bodies_of end left (bytes_of raw pos end) ≡ None
+unfolding bodies_of
+bodies_none raw end left pos left_pos decoded =
+    rw (Start.fewer left (omega only left_pos), decoded)
+
+pub framed_step : (raw : List ℕ) (payload limit groups p : ℕ)
+    → decode_uleb32 (bytes_of raw payload limit)
+        ≡ some (groups, bytes_of raw p limit)
+    → framed_of (bytes_of raw payload limit) limit
+        ≡ body_finish [] (runs_of groups 4096 (bytes_of raw p limit)) limit
+unfolding framed_of
+framed_step raw payload limit groups p decoded = rw decoded
+
+pub framed_none : (raw : List ℕ) (payload limit : ℕ)
+    → decode_uleb32 (bytes_of raw payload limit) ≡ none
+    → framed_of (bytes_of raw payload limit) limit ≡ None
+unfolding framed_of
+framed_none raw payload limit decoded = rw decoded
+
+pub scalar_of_byte : (b : ℕ) → b < 256
+    → scalar_of (b # 8) ≡ cond (eqb b 127) (Some ValType.i32)
+        (cond (eqb b 126) (Some ValType.i64)
+        (cond (eqb b 125) (Some ValType.f32)
+        (cond (eqb b 124) (Some ValType.f64) None)))
+unfolding scalar_of
+scalar_of_byte b small = rw (Start.byte_value b small)
+
+pub runs_step : (raw : List ℕ) (todo budget p limit rep tag_pos b : ℕ)
+    (t : ValType)
+    → 0 < todo → tag_pos < limit → rep ≤ budget → b < 256
+    → get_elem? raw tag_pos ≡ some b
+    → scalar_of (b # 8) ≡ Some t
+    → decode_uleb32 (bytes_of raw p limit)
+        ≡ some (rep, bytes_of raw tag_pos limit)
+    → runs_of todo budget (bytes_of raw p limit)
+        ≡ elim (runs_of (todo - 1) (budget - rep)
+              (bytes_of raw (tag_pos + 1) limit)) [
+            | None ↦ None
+            | Some (later, expr) ↦ Some (copies_of rep t ++ later, expr)
+          ]
+unfolding runs_of
+runs_step raw todo budget p limit rep tag_pos b t todo_pos inside fits
+    small found scalar decoded =
+    grind (decoded, scalar, bytes_next raw tag_pos limit b inside found,
+      Start.fewer todo (omega only todo_pos))
+
+pub runs_bad : (raw : List ℕ) (todo budget p limit rep tag_pos b : ℕ)
+    → 0 < todo → tag_pos < limit → b < 256
+    → get_elem? raw tag_pos ≡ some b
+    → scalar_of (b # 8) ≡ None
+    → decode_uleb32 (bytes_of raw p limit)
+        ≡ some (rep, bytes_of raw tag_pos limit)
+    → runs_of todo budget (bytes_of raw p limit) ≡ None
+unfolding runs_of
+runs_bad raw todo budget p limit rep tag_pos b todo_pos inside small
+    found scalar decoded =
+    grind (decoded, scalar, bytes_next raw tag_pos limit b inside found,
+      Start.fewer todo (omega only todo_pos))
+
+pub runs_empty_tail : (raw : List ℕ) (todo budget p limit rep tag_pos : ℕ)
+    → 0 < todo → limit ≤ tag_pos
+    → decode_uleb32 (bytes_of raw p limit)
+        ≡ some (rep, bytes_of raw tag_pos limit)
+    → runs_of todo budget (bytes_of raw p limit) ≡ None
+unfolding runs_of
+runs_empty_tail raw todo budget p limit rep tag_pos todo_pos past decoded =
+    grind (decoded, bytes_empty raw tag_pos limit past,
+      Start.fewer todo (omega only todo_pos))
+
+pub body_finish_copies : (locals : List (types-ValType))
+    (rep : ℕ) (t : ValType) (later : List ValType)
+    (expr : List Byte) (stop : ℕ)
+    → body_finish locals (Some (copies_of rep t ++ later, expr)) stop
+        ≡ body_finish (locals ++ copies_live rep (live_of t))
+            (Some (later, expr)) stop
+unfolding body_finish
+body_finish_copies locals rep t later expr stop =
+    grind (copies_map, map-append, append_assoc)
+
+pub body_finish_done : (raw : List ℕ) (locals : List (types-ValType))
+    (p limit : ℕ)
+    → p < limit → limit ≤ length raw
+    → get_elem? raw (limit - 1) ≡ some 11
+    → body_finish locals (Some ([], bytes_of raw p limit)) limit
+        ≡ Some (record { locals = locals; expr_start = p;
+            expr_end = limit })
+unfolding body_finish
+body_finish_done raw locals p limit inside fits found =
+    let index_eq : p + (limit - p - 1) ≡ limit - 1 = omega only inside in
+    grind (bytes_length raw p limit (omega only inside) fits,
+      bytes_get raw p limit (limit - p - 1) 11
+        (rw (sym index_eq) at found) (omega only inside),
+      Start.byte_value 11 (omega), append-nil)
+
+pub body_finish_bad : (raw : List ℕ) (locals : List (types-ValType))
+    (p limit b : ℕ)
+    → p < limit → limit ≤ length raw → b < 256 → b ≢ 11
+    → get_elem? raw (limit - 1) ≡ some b
+    → body_finish locals (Some ([], bytes_of raw p limit)) limit ≡ None
+unfolding body_finish
+body_finish_bad raw locals p limit b inside fits small bad found =
+    let index_eq : p + (limit - p - 1) ≡ limit - 1 = omega only inside in
+    grind (bytes_length raw p limit (omega only inside) fits,
+      bytes_get raw p limit (limit - p - 1) b
+        (rw (sym index_eq) at found) (omega only inside),
+      Start.byte_value b small, append-nil)
+
+pub body_finish_empty : (raw : List ℕ) (locals : List (types-ValType))
+    (p limit : ℕ)
+    → limit ≤ p
+    → body_finish locals (Some ([], bytes_of raw p limit)) limit ≡ None
+unfolding body_finish
+body_finish_empty raw locals p limit past =
+    grind (bytes_empty raw p limit past, append-nil, elements, lengths)
+
 
 
 -- The invariant bundle, named for the module that defines it.
@@ -42,7 +242,7 @@ invariants-link = refl
 
 pub codesection-decode_code_section-loop-left-init : needs.codesection-decode_code_section-loop-left-init-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-left-init it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix.ensures.exact)
+codesection-decode_code_section-loop-left-init it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix.ensures.exact, bytes_length, bytes_empty, bytes_take, bytes_drop, bytes_get, bytes_next, finish_nil, finish_append, exact_bodies, bodies_step, bodies_none, framed_step, framed_none, scalar_of_byte, runs_step, runs_bad, runs_empty_tail, body_finish_copies, body_finish_done, body_finish_bad, body_finish_empty)
 
 pub codesection-decode_code_section-uleb_prefix-2-requires : needs.codesection-decode_code_section-uleb_prefix-2-requires-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
@@ -66,11 +266,11 @@ codesection-decode_code_section-uleb_prefix-3-requires it = grind
 
 pub codesection-decode_code_section-returns-in-None-3 : needs.codesection-decode_code_section-returns-in-None-3-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-in-None-3 it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-2.ensures.exact, it.uleb_prefix-3.ensures.exact, it.loop-left.invariant.at)
+codesection-decode_code_section-returns-in-None-3 it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-2.ensures.exact, it.uleb_prefix-3.ensures.exact, it.loop-left.invariant.at, bytes_length, bytes_empty, bytes_take, bytes_drop, bytes_get, bytes_next, finish_nil, finish_append, exact_bodies, bodies_step, bodies_none, framed_step, framed_none, scalar_of_byte, runs_step, runs_bad, runs_empty_tail, body_finish_copies, body_finish_done, body_finish_bad, body_finish_empty)
 
 pub codesection-decode_code_section-loop-todo-init : needs.codesection-decode_code_section-loop-todo-init-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-todo-init it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-2.ensures.exact, it.uleb_prefix-3.ensures.exact, it.loop-left.invariant.at)
+codesection-decode_code_section-loop-todo-init it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-2.ensures.exact, it.uleb_prefix-3.ensures.exact, it.loop-left.invariant.at, bytes_length, bytes_empty, bytes_take, bytes_drop, bytes_get, bytes_next, finish_nil, finish_append, exact_bodies, bodies_step, bodies_none, framed_step, framed_none, scalar_of_byte, runs_step, runs_bad, runs_empty_tail, body_finish_copies, body_finish_done, body_finish_bad, body_finish_empty)
 
 pub codesection-decode_code_section-uleb_prefix-4-requires : needs.codesection-decode_code_section-uleb_prefix-4-requires-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
@@ -86,11 +286,11 @@ codesection-decode_code_section-returns-then-rep-budget it = grind_qf
 
 pub codesection-decode_code_section-returns-in_default : needs.codesection-decode_code_section-returns-in_default-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-in_default it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-4.ensures.exact, it.loop-todo.invariant.at)
+codesection-decode_code_section-returns-in_default it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-4.ensures.exact, it.loop-todo.invariant.at, bytes_length, bytes_empty, bytes_take, bytes_drop, bytes_get, bytes_next, finish_nil, finish_append, exact_bodies, bodies_step, bodies_none, framed_step, framed_none, scalar_of_byte, runs_step, runs_bad, runs_empty_tail, body_finish_copies, body_finish_done, body_finish_bad, body_finish_empty)
 
 pub codesection-decode_code_section-loop-copies-init : needs.codesection-decode_code_section-loop-copies-init-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-copies-init it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-4.ensures.exact, it.loop-todo.invariant.at)
+codesection-decode_code_section-loop-copies-init it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.uleb_prefix-4.ensures.exact, it.loop-todo.invariant.at, bytes_length, bytes_empty, bytes_take, bytes_drop, bytes_get, bytes_next, finish_nil, finish_append, exact_bodies, bodies_step, bodies_none, framed_step, framed_none, scalar_of_byte, runs_step, runs_bad, runs_empty_tail, body_finish_copies, body_finish_done, body_finish_bad, body_finish_empty)
 
 pub codesection-decode_code_section-loop-copies-preserved : needs.codesection-decode_code_section-loop-copies-preserved-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
@@ -102,11 +302,11 @@ codesection-decode_code_section-loop-todo-preserved it = grind (append-nil, appe
 
 pub codesection-decode_code_section-returns-then-bytes-ne11 : needs.codesection-decode_code_section-returns-then-bytes-ne11-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-then-bytes-ne11 it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.loop-todo.invariant.at)
+codesection-decode_code_section-returns-then-bytes-ne11 it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.loop-todo.invariant.at, bytes_length, bytes_empty, bytes_take, bytes_drop, bytes_get, bytes_next, finish_nil, finish_append, exact_bodies, bodies_step, bodies_none, framed_step, framed_none, scalar_of_byte, runs_step, runs_bad, runs_empty_tail, body_finish_copies, body_finish_done, body_finish_bad, body_finish_empty)
 
 pub codesection-decode_code_section-loop-left-preserved : needs.codesection-decode_code_section-loop-left-preserved-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-left-preserved it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.loop-todo.invariant.at)
+codesection-decode_code_section-loop-left-preserved it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.loop-todo.invariant.at, bytes_length, bytes_empty, bytes_take, bytes_drop, bytes_get, bytes_next, finish_nil, finish_append, exact_bodies, bodies_step, bodies_none, framed_step, framed_none, scalar_of_byte, runs_step, runs_bad, runs_empty_tail, body_finish_copies, body_finish_done, body_finish_bad, body_finish_empty)
 
 pub codesection-decode_code_section-returns-then-pos-end : needs.codesection-decode_code_section-returns-then-pos-end-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
