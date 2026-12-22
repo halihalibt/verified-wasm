@@ -48,7 +48,7 @@ exportsection-decode_export_section-returns-then-eq it =
     let stop_is : it.stop.result ≡ pair.1 + pair.0 =
           grind (it.stop.is, it.len.is) in
     let utf_true : utf8_ok (section_bytes raw pair.1 it.stop.result) ≡ true =
-          utf8_done raw pair.1 it.stop.result it.loop-i.i it.loop-i.need
+          utf8_done {𝓁} raw pair.1 it.stop.result it.loop-i.i it.loop-i.need
             it.loop-i.lo it.loop-i.hi it.loop-i.invariant.at
             (omega only (it.loop-i-test.is, it.loop-i.invariant.i_le))
             it.if-need-ne0.is in
@@ -74,7 +74,7 @@ exportsection-decode_export_section-returns-then-eq it =
             same_name_refl (take (it.stop.result - pair.1) (drop pair.1 raw)),
             it.eq.ensures.value, it.if-eq.is, it.as_slice.ensures.value,
             it.index.ensures.value, with_elements, with_lists,
-            drop_take pair.1 it.stop.result raw) in
+            drop_take {𝓁} pair.1 it.stop.result raw) in
     let inv = rw (sym (Start.fewer it.loop-left.left (omega only it.loop-left-test.is)))
           at it.loop-left.invariant.at in
     elim it.match-bytes.branch [
@@ -135,7 +135,7 @@ exportsection-decode_export_section-loop-row-preserved it =
             (drop it.in-Some-uleb_prefix.field-0.1 it.args.bytes.now))
           it.element-value.value.name (grind (it.eq.ensures.value, it.if-eq.is,
           it.as_slice.ensures.value, it.index.ensures.value, with_elements, with_lists,
-            drop_take it.in-Some-uleb_prefix.field-0.1 it.stop.result it.args.bytes.now)),
+            drop_take {𝓁} it.in-Some-uleb_prefix.field-0.1 it.stop.result it.args.bytes.now)),
         it.row.is);
       row_le = omega only (it.loop-row-test.is, it.len-2.ensures.value, it.row.is);
     }
@@ -156,7 +156,7 @@ exportsection-decode_export_section-loop-left-preserved it =
     let stop_is : it.stop.result ≡ pair.1 + pair.0 =
           grind (it.stop.is, it.len.is) in
     let utf_true : utf8_ok (section_bytes raw pair.1 it.stop.result) ≡ true =
-          utf8_done raw pair.1 it.stop.result it.loop-i.i it.loop-i.need
+          utf8_done {𝓁} raw pair.1 it.stop.result it.loop-i.i it.loop-i.need
             it.loop-i.lo it.loop-i.hi it.loop-i.invariant.at
             (omega only (it.loop-i-test.is, it.loop-i.invariant.i_le))
             it.if-need-ne0.is in
