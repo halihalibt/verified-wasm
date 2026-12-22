@@ -1,0 +1,66 @@
+-- Answer for memgrow goal: success appends exactly delta zero pages.
+from RattleGenerated.Prelude use ThisTarget
+mod MemoryGrowth {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_copies
+from Rattle.verified_wasm_core.specs.MemoryGrowth use MatchesSpecMemGrow
+from VerifiedWasmSpec.Semantics use zero_bytes
+use X86.Base.Bits
+use X86.Std.Nat
+use X86.Std.BitVec
+from X86.Init use List, [], ◌++◌, ◌∷◌
+from native.List use length, replicate, take
+from std.Bool use cond
+from std.List use append-nil, map
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌≡◌
+
+abbrev pub pad : ℕ → List ℕ
+pad n = map (λ b. Bits.toNat b) (zero_bytes n)
+
+pub pad_step : (n : ℕ) → pad (suc n) ≡ 0 ∷ pad n
+unfolding zero_bytes BitVec.ofNat BitVec.toNat
+pad_step n = refl
+
+pub pad_rep : (n : ℕ) → pad n ≡ replicate n 0
+pad_rep zero = refl
+pad_rep (suc n) = rw (pad_step n) (ap (λ ys. 0 ∷ ys) (pad_rep n))
+
+pub take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) = ap (λ ys. x ∷ ys) (take_all xs)
+
+pub commit : (xs ys : List ℕ) (d c : ℕ) → length xs / 65536 + d ≤ c
+    → ys ≡ xs ++ pad (d * 65536)
+    → MatchesSpecMemGrow xs d c ys (length xs / 65536)
+commit xs ys d c fits wrote =
+    rw (Nat.ble_of_le (length xs / 65536 + d) c fits, wrote) refl
+
+pub memgrow-exec_memory_grow-returns : needs.memgrow-exec_memory_grow-returns-goal
+memgrow-exec_memory_grow-returns known =
+    let fits : length known.args.mem.old / 65536 + known.args.delta_pages
+            ≤ known.args.max_pages =
+        omega only (known.if-pages-cap.is, known.if-delta-cap.is, known.cap.is,
+            known.delta.is, known.memory_pages-pages.ensures.value,
+            known.deref.ensures.value) in
+    elim known.if-delta-ne0.branch [
+      | inl way ↦
+        let wrote : known.args.mem.new
+                ≡ known.args.mem.old ++ pad (known.args.delta_pages * 65536) =
+            grind (way.resize.ensures.value, way.new_len.is, way.len.ensures.value,
+                pad_rep (known.args.delta_pages * 65536), known.delta.is,
+                take_all known.args.mem.old, equal_copies) in
+        grind (commit known.args.mem.old known.args.mem.new known.args.delta_pages
+            known.args.max_pages fits wrote,
+          known.memory_pages-pages.ensures.value, known.deref.ensures.value)
+      | inr way ↦
+        let wrote : known.args.mem.new
+                ≡ known.args.mem.old ++ pad (known.args.delta_pages * 65536) =
+            grind (way.end-mem, way.if-delta-ne0.is, known.delta.is,
+                append-nil known.args.mem.old) in
+        grind (commit known.args.mem.old known.args.mem.new known.args.delta_pages
+            known.args.max_pages fits wrote,
+          known.memory_pages-pages.ensures.value, known.deref.ensures.value)
+    ]

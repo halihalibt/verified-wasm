@@ -34,3 +34,4 @@ pub mod DivRemComputes
 pub mod DivRemLink
 pub mod DivRemStep
 pub mod DivRemLowering
+pub mod MemoryGrowth
