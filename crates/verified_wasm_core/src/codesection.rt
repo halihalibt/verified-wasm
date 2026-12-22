@@ -1,5 +1,8 @@
 //! Section 10. Coordinates are absolute in the supplied slice. The caller
 //! borrows the expression only after all declared bodies have been framed.
+//! The parse mirrors the exact model: frame `size` payload bytes first,
+//! read the local runs inside that frame, then require a nonempty
+//! expression remainder whose last byte is the 0x0B delimiter.
 use crate::prefix::uleb_prefix;
 use crate::types::ValType;
 
@@ -26,25 +29,15 @@ pub fn decode_code_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec
     let mut pos = header.1;
     let mut bodies = Vec::new();
     while left > 0 {
-        // At least a size byte, a group count and a delimiter per body.
-        if (left as usize) > (end - pos) / 3 {
-            return None;
-        }
         let (size, payload) = match uleb_prefix(bytes, pos, end, 5, 32) {
             Some(pair) => pair,
             None => return None,
         };
-        let span = size as usize;
-        if span < 2 || span > end - payload {
+        if (size as usize) > end - payload {
             return None;
         }
-        let limit = payload + span;
-        let delimiter = limit - 1;
-        if bytes[delimiter] != 0x0B {
-            return None;
-        }
-        // The last byte cannot serve as a group count, run length or tag.
-        let groups = match uleb_prefix(bytes, payload, delimiter, 5, 32) {
+        let limit = payload + (size as usize);
+        let groups = match uleb_prefix(bytes, payload, limit, 5, 32) {
             Some(pair) => pair,
             None => return None,
         };
@@ -53,14 +46,11 @@ pub fn decode_code_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec
         let mut budget = 4096u32;
         let mut locals = Vec::new();
         while todo > 0 {
-            if (todo as usize) > (delimiter - p) / 2 {
-                return None;
-            }
-            let (rep, tag_pos) = match uleb_prefix(bytes, p, delimiter, 5, 32) {
+            let (rep, tag_pos) = match uleb_prefix(bytes, p, limit, 5, 32) {
                 Some(pair) => pair,
                 None => return None,
             };
-            if tag_pos >= delimiter || rep > budget {
+            if tag_pos >= limit || rep > budget {
                 return None;
             }
             let ty = match bytes[tag_pos] {
@@ -78,6 +68,9 @@ pub fn decode_code_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec
             }
             p = tag_pos + 1;
             todo -= 1;
+        }
+        if p >= limit || bytes[limit - 1] != 0x0B {
+            return None;
         }
         bodies.push(WasmCodeBody { locals, expr_start: p, expr_end: limit });
         pos = limit;
