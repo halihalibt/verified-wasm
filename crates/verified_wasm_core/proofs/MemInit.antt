@@ -18,9 +18,9 @@ from std.Path use refl, sym, ◌≡◌
 
 
 -- The invariant bundle, named for the module that defines it.
-abbrev pub InvariantBundle : Type 1
+abbrev pub InvariantBundle : Type 2
 InvariantBundle = record {
-  Invariants : Type 0
+  Invariants : Type 1
 }
 pub proofs : InvariantBundle
 proofs = record { Invariants = Model.meminit-init_linear_memory }
