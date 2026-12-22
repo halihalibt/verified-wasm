@@ -3,7 +3,7 @@ from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
 from RattleGenerated.Prelude use List, Err, Ok, Result as Actual, ◌++◌, ◌≡◌
 from VerifiedWasmSpec.Semantics use Result, Trap
 from X86.Init use []
-from X86.Std.Nat use Nat
+use X86.Std.Nat
 from native.List use length, take, drop, replicate
 from std.Bool use cond
 
