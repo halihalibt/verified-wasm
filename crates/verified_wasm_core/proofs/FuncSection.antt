@@ -8,7 +8,7 @@ from Prim.Native.Nat use zero, suc, ℕ, ◌-◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use List, None, Option, Some, [], ◌++◌, ◌∷◌
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
 -- The loop invariant and its `AtCursor` model live in proofs.Invariants.
-from Rattle.verified_wasm_core.crate.invariants use AtCursor, body_of, finish
+from Rattle.verified_wasm_core.crate.proofs.Invariants use AtCursor, body_of, finish
 use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
 use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
 from Rattle.verified_wasm_core.specs.FuncSection use ExactFuncSection
