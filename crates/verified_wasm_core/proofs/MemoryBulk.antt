@@ -23,7 +23,7 @@ pub copy_ok : (before : List ℕ) (dst src count : ℕ) →
     dst + count ≤ length before → src + count ≤ length before →
     MatchesSpecMemoryCopy before dst src count
       (take dst before ++ take count (drop src before) ++
-        drop (dst + count) before) (Ok ())
+        drop (dst + count) before) (Ok tt)
 copy_ok before dst src count dst_ok src_ok =
     rw (Nat.ble_of_le dst_ok, Nat.ble_of_le src_ok) refl
 
@@ -61,7 +61,7 @@ pub fill_ok : (before : List ℕ) (dst value count : ℕ) →
     dst + count ≤ length before →
     MatchesSpecMemoryFill before dst value count
       (take dst before ++ replicate count (value % 256) ++
-        drop (dst + count) before) (Ok ())
+        drop (dst + count) before) (Ok tt)
 fill_ok before dst value count bound =
     rw (Nat.ble_of_le bound) refl
 
