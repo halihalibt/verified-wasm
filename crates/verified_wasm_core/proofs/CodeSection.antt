@@ -12,7 +12,7 @@ from Rattle.verified_wasm_core.crate.invariants use
     copies_of, finish, framed_of, live_of, prepend, runs_of, scalar_of
 from Rattle.verified_wasm_core.specs.CodeSection use ExactCodeSection
 from Rattle.verified_wasm_core.types use codesection-WasmCodeBody as Body
-from RattleGenerated.Prelude use List
+from RattleGenerated.Prelude use List, ℕ
 
 
 -- The invariant bundle, named for the module that defines it.
