@@ -47,3 +47,6 @@ directcalls-link_direct_calls = record {
                 (as_bytes now.args.code.old))
         × (length now.code ≡ length now.args.code.old);
 }
+
+abbrev pub AtCalls : ℕ → ℕ → Type 0
+AtCalls i n = i ≤ n
