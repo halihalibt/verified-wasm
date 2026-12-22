@@ -157,26 +157,26 @@ abbrev pub codesection-decode_code_section {𝓁} :
     codesection-decode_code_section-given {𝓁, _}
 codesection-decode_code_section = record {
     loop-left = λ now. record {
-        at = AtLeft now.args.bytes.now now.args.start now.args.end
+        at : AtLeft now.args.bytes.now now.args.start now.args.end
             now.pos now.left now.bodies;
-        pos_le = now.pos ≤ now.args.end;
+        pos_le : now.pos ≤ now.args.end;
     };
     loop-todo = λ now. record {
-        at = AtTodo now.args.bytes.now now.args.start now.args.end
+        at : AtTodo now.args.bytes.now now.args.start now.args.end
             now.left now.bodies now.limit now.todo now.p now.budget now.locals;
-        p_le = now.p ≤ now.limit;
-        limit_le = now.limit ≤ now.args.end;
-        left_pos = 0 < now.left;
+        p_le : now.p ≤ now.limit;
+        limit_le : now.limit ≤ now.args.end;
+        left_pos : 0 < now.left;
     };
     loop-copies = λ now. record {
-        at = AtCopies now.args.bytes.now now.args.start now.args.end
+        at : AtCopies now.args.bytes.now now.args.start now.args.end
             now.left now.bodies now.limit now.todo now.p now.budget
             now.locals now.tag_pos now.ty now.copies;
-        p_le = now.p ≤ now.limit;
-        limit_le = now.limit ≤ now.args.end;
-        left_pos = 0 < now.left;
-        todo_pos = 0 < now.todo;
-        tag_lt = now.tag_pos < now.limit;
+        p_le : now.p ≤ now.limit;
+        limit_le : now.limit ≤ now.args.end;
+        left_pos : 0 < now.left;
+        todo_pos : 0 < now.todo;
+        tag_lt : now.tag_pos < now.limit;
     };
 }
 

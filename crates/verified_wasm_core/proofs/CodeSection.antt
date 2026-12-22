@@ -2,6 +2,7 @@
 -- The loop invariants join the emitted prefix to the exact parse of the
 -- remaining bodies/runs/copies at the current cursor.
 from RattleGenerated.Prelude use ThisTarget, ◌≡◌
+from std.Path use refl
 mod CodeSection {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
