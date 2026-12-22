@@ -1,85 +1,25 @@
-from RattleGenerated.Prelude use ThisTarget, Err, List, None, Ok, Option, Some, [], ◌∷◌
+from RattleGenerated.Prelude use ThisTarget, None, Option, Some
 mod MemInit {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
 use Rattle.verified_wasm_core.crate.proofs.Limits {𝓁} as Limits
-from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
-from Rattle.verified_wasm_core.specs.InitialMemory use
-    load_segments, spec_max, write_segment
-from Rattle.verified_wasm_core.types use
-    types-DataSegmentDef as Segment, types-TrapCode as TrapCode
+from Rattle.verified_wasm_core.crate.invariants use
+    meminit-init_linear_memory as meminit_invariant
+from Rattle.verified_wasm_core.crate.proofs.MemLoader use
+    drop_cons, drop_past, load_inline_eq, load_segments, load_segments_err
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
 from VerifiedWasmSpec.Validation use limits_valid
-from X86.Init use false, true
+from X86.Init use false, none, some
 use X86.Std.Nat
-from native.List use drop, elements, get_elem?, length, lengths, set, take
+from native.List use drop, length, replicate
 from std.Logic use inl, inr
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
-
-pub length_set : {A : Type 0} (xs : List A) (i : ℕ) (v : A)
-    → length (set xs i v) ≡ length xs
-length_set xs i v = grind (lengths)
-
-pub length_write_segment : (mem : List ℕ) (off : ℕ) (bs : List ℕ)
-    → length (write_segment mem off bs) ≡ length mem
-length_write_segment mem off [] = refl
-length_write_segment mem off (b ∷ bs) =
-    length_write_segment (set mem off b) (suc off) bs ∙ length_set mem off b
-
-pub drop_cons : {A : Type 0} (xs : List A) (i : ℕ) (x : A)
-    → get_elem? xs i ≡ Some x → drop i xs ≡ x ∷ drop (suc i) xs
-drop_cons [] i x found = grind only found
-drop_cons (y ∷ ys) zero x found = ap (λ z. z ∷ ys) (grind only found)
-drop_cons (y ∷ ys) (suc i) x found = drop_cons ys i x found
-
-pub drop_past : {A : Type 0} (xs : List A) (i : ℕ)
-    → length xs ≤ i → drop i xs ≡ []
-drop_past [] i past = refl
-drop_past (x ∷ xs) zero past = absurd (omega only past)
-drop_past (x ∷ xs) (suc i) past = drop_past xs i (omega only past)
-
-pub take_ge : {A : Type 0} (xs : List A) (i : ℕ)
-    → length xs ≤ i → take i xs ≡ xs
-take_ge [] i past = refl
-take_ge (x ∷ xs) zero past = absurd (omega only past)
-take_ge (x ∷ xs) (suc i) past = ap (λ ys. x ∷ ys) (take_ge xs i (omega only past))
-
-pub write_segment_split : (bs : List ℕ) (k : ℕ) (mem : List ℕ) (off : ℕ)
-    → write_segment mem off bs
-      ≡ write_segment (write_segment mem off (take k bs)) (off + k) (drop k bs)
-write_segment_split bs zero mem off =
-    ap (λ n. write_segment mem n bs) (omega)
-write_segment_split [] (suc k) mem off = refl
-write_segment_split (b ∷ bs) (suc k) mem off =
-    write_segment_split bs k (set mem off b) (suc off)
-      ∙ ap (λ n. write_segment (write_segment (set mem off b) (suc off) (take k bs))
-              n (drop k bs)) (omega)
-
-pub write_segment_take_suc : (bs : List ℕ) (k : ℕ) (mem : List ℕ) (off : ℕ) (b : ℕ)
-    → get_elem? bs k ≡ Some b
-    → write_segment mem off (take (suc k) bs)
-      ≡ set (write_segment mem off (take k bs)) (off + k) b
-write_segment_take_suc [] k mem off b found = grind only found
-write_segment_take_suc (head ∷ bs) zero mem off b found =
-    grind only found
-write_segment_take_suc (head ∷ bs) (suc k) mem off b found =
-    write_segment_take_suc bs k (set mem off head) (suc off) b found
-      ∙ ap (λ n. set (write_segment (set mem off head) (suc off) (take k bs)) n b)
-          (omega)
-
-pub load_segments_err : (seg : Segment) (rest : List Segment) (mem : List ℕ)
-    → length mem < seg.offset + length seg.bytes
-    → load_segments (seg ∷ rest) mem ≡ Err TrapCode.OutOfBoundsMemory
-load_segments_err seg rest mem bad = rw (Nat.not_ble_of_gt bad) refl
-
-pub load_segments_ok : (seg : Segment) (rest : List Segment) (mem : List ℕ)
-    → seg.offset + length seg.bytes ≤ length mem
-    → load_segments (seg ∷ rest) mem
-      ≡ load_segments rest (write_segment mem seg.offset seg.bytes)
-load_segments_ok seg rest mem fits = rw (Nat.ble_of_le fits) refl
+from std.Path use refl, sym, ◌≡◌
 
 pub limits_false_min_high : (cap lo : ℕ) (hi : Option ℕ)
     → cap < lo
-    → limits_valid cap (record { min = lo; max = spec_max hi }) ≡ false
+    → limits_valid cap
+        (record { min = lo; max = elim hi [ None ↦ none | Some n ↦ some n ] })
+      ≡ false
 limits_false_min_high cap lo None high = Limits.limits_none_min_high cap lo high
 limits_false_min_high cap lo (Some n) high = Limits.limits_some_min_high cap lo n high
 
@@ -119,12 +59,14 @@ meminit-init_linear_memory-returns-then-len-size known =
               way.len-else-start-size.ensures.value, known.start.is,
               known.size.is, inv.1)
         ] in
-    rw (known.in-Some.is, inv.3, sym inv.4,
+    grind (known.in-Some.is, inv.3, sym inv.4,
+        load_inline_eq known.args.mod_ref.now.datas
+          (replicate (known.in-Some.field-0.min_pages * 65536) 0),
         drop_cons known.args.mod_ref.now.datas known.loop-di.di seg
           known.element-value.is,
         load_segments_err seg
           (drop (suc known.loop-di.di) known.args.mod_ref.now.datas)
-          known.loop-di.memory bad) refl
+          known.loop-di.memory bad)
 
 pub meminit-init_linear_memory-returns :
     needs.meminit-init_linear_memory-returns-goal
@@ -133,4 +75,6 @@ meminit-init_linear_memory-returns known =
     let past : drop known.loop-di.di known.args.mod_ref.now.datas ≡ [] =
         drop_past known.args.mod_ref.now.datas known.loop-di.di
           (omega only (known.loop-di-test.is, known.len.ensures.value)) in
-    rw (known.in-Some.is, inv.3, sym inv.4, past) refl
+    grind (known.in-Some.is, inv.3, sym inv.4, past,
+        load_inline_eq known.args.mod_ref.now.datas
+          (replicate (known.in-Some.field-0.min_pages * 65536) 0))
