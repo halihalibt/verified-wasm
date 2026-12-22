@@ -25,13 +25,13 @@ from std.Path use ap, refl, sym, ◌∙◌
 
 
 -- The invariant bundle, named for the module that defines it.
-abbrev pub InvariantBundle : Type 1
+abbrev pub InvariantBundle : Type 2
 InvariantBundle = record {
-  Invariants : Type 0
+  Invariants : Type 1
 }
 pub proofs : InvariantBundle
-proofs = record { Invariants = Model.directcalls-link_direct_calls }
-pub invariants-link : proofs.Invariants ≡ Model.directcalls-link_direct_calls
+proofs = record { Invariants = Model.directcalls-link_direct_calls {𝓁} }
+pub invariants-link : proofs.Invariants ≡ Model.directcalls-link_direct_calls {𝓁}
 unfolding proofs
 invariants-link = refl
 
