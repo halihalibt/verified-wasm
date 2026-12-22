@@ -2,6 +2,7 @@ from RattleGenerated.Prelude use ThisTarget, Err, Ok, ◌>◌
 mod MemoryBulk {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.invariants as Model
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌%◌
 from Rattle.verified_wasm_core.specs.MemoryBulk use
   MatchesSpecMemoryCopy, MatchesSpecMemoryFill
@@ -11,9 +12,21 @@ from native.List use length, take, drop, replicate
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from std.Logic use inl, inr
 use X86.Std.Nat
-from Rattle.verified_wasm_core.crate.proofs.Invariants {𝓁} use
+from Rattle.verified_wasm_core.crate.invariants use
   membulk-exec_memory_copy as copy_invariant,
   membulk-exec_memory_fill as fill_invariant
+
+
+-- The invariant bundle, named for the module that defines it.
+abbrev pub InvariantBundle : Type 1
+InvariantBundle = record {
+  Invariants : Type 0
+}
+pub proofs : InvariantBundle
+proofs = record { Invariants = Model.membulk-exec_memory_copy }
+pub invariants-link : proofs.Invariants ≡ Model.membulk-exec_memory_copy
+unfolding proofs
+invariants-link = refl
 
 pub take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
 take_all [] = refl
