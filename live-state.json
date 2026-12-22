@@ -1,0 +1,171 @@
+{
+  "schema": "verifiedwasm-live-state-v1",
+  "repository": "MuncleUscles/verified-wasm",
+  "updated_at": "2026-12-22T16:06:34Z",
+  "total_bricks": 180,
+  "proved_count": 12,
+  "proved_day0_count": 4,
+  "proved_swarm_count": 8,
+  "refuted_count": 0,
+  "open_stubs": 156,
+  "stage4_ratchets": 12,
+  "l3_open_ratchets": 24,
+  "pct_proved": "6.7",
+  "day0_proved_brick_ids": [
+    "s1-leb128-u32",
+    "s2-fuel-meter",
+    "s2-mem-ea-guard",
+    "s3-x86-reg-modrm"
+  ],
+  "swarm_proved_brick_ids": [
+    "s1-start-section",
+    "s2-i32-div-s",
+    "s2-i32-div-u",
+    "s2-i64-div-rem-s",
+    "s2-i64-div-rem-u",
+    "s2-i64-bitwise-shifts",
+    "s3-x86-enc-div-idiv",
+    "s3-x86-enc-sfi-sib"
+  ],
+  "refuted_brick_ids": [],
+  "in_flight_by_brick": {},
+  "stage_counts": {
+    "1": {
+      "total": 37,
+      "proved": 2,
+      "ratchets": 0,
+      "stubs": 35,
+      "refuted": 0,
+      "pct_proved": 5.4
+    },
+    "2": {
+      "total": 56,
+      "proved": 7,
+      "ratchets": 0,
+      "stubs": 49,
+      "refuted": 0,
+      "pct_proved": 12.5
+    },
+    "3": {
+      "total": 55,
+      "proved": 3,
+      "ratchets": 0,
+      "stubs": 52,
+      "refuted": 0,
+      "pct_proved": 5.5
+    },
+    "4": {
+      "total": 32,
+      "proved": 0,
+      "ratchets": 12,
+      "stubs": 20,
+      "refuted": 0,
+      "pct_proved": 0.0
+    }
+  },
+  "ratchet_standings": {
+    "wasm-core20-x86-64-universal-9w-v2": 28072,
+    "verified-wasm-stage1-validator-x86": 3473,
+    "verified-wasm-stage3-core-jit-x86": 5830,
+    "verified-wasm-lemmas": 6,
+    "verified-wasm-def-extensions": 0,
+    "verified-wasm-bricks-180": 12
+  },
+  "swarm_activity": {
+    "accepted_count": 12,
+    "rejected_on_merit_count": 2,
+    "unique_contributor_wallets": 3,
+    "recent_accepted": [
+      {
+        "id": "pr-8-2ceca27efe4d-c500f3fe97ae",
+        "pr": 8,
+        "title": "VerifiedWasm start section: Section 8 accepted exactly when it is one ULEB128 u32 function index, checked as [] -> [] and run once",
+        "target": "verified-wasm-bricks-180",
+        "metric_value": 5,
+        "points": "325",
+        "decided_at": "2026-12-21T22:42:46.562Z"
+      },
+      {
+        "id": "pr-16-424e3c7ccbba-a9198b8cd823",
+        "pr": 16,
+        "title": "Prove WebAssembly i64.div_u and i64.rem_u in the interpreter",
+        "target": "verified-wasm-bricks-180",
+        "metric_value": 6,
+        "points": "150",
+        "decided_at": "2026-12-22T00:08:58.406Z"
+      },
+      {
+        "id": "pr-18-4b4676b3fb02-6b0f70b6ba21",
+        "pr": 18,
+        "title": "Prove WebAssembly i64.div_s and i64.rem_s in the interpreter",
+        "target": "verified-wasm-bricks-180",
+        "metric_value": 7,
+        "points": "150",
+        "decided_at": "2026-12-22T01:06:00.054Z"
+      },
+      {
+        "id": "pr-20-8f21f0442c2b-ac24ad9ae6ab",
+        "pr": 20,
+        "title": "VerifiedWasm i32.div_s: the interpreter returns exactly the frozen result, and that result is W3C signed division at every width",
+        "target": "verified-wasm-bricks-180",
+        "metric_value": 8,
+        "points": "150",
+        "decided_at": "2026-12-22T01:52:22.617Z"
+      },
+      {
+        "id": "pr-21-39142d65476e-de64eea3deb9",
+        "pr": 21,
+        "title": "Prove the eight WebAssembly i64 logical, shift and rotate instructions in the interpreter",
+        "target": "verified-wasm-bricks-180",
+        "metric_value": 9,
+        "points": "150",
+        "decided_at": "2026-12-22T02:32:54.282Z"
+      },
+      {
+        "id": "pr-22-1f2f1437e3ba-bcd689429168",
+        "pr": 22,
+        "title": "Prove that the x86 DIV and IDIV emitter preserves surrounding code and decodes at the expected offset",
+        "target": "verified-wasm-bricks-180",
+        "metric_value": 10,
+        "points": "325",
+        "decided_at": "2026-12-22T03:46:35.472Z"
+      },
+      {
+        "id": "pr-25-e81540669c1b-02452718f578",
+        "pr": 25,
+        "title": "Prove SFI [rdx + rax] 32-bit guest linear-memory load encoder against x86-model",
+        "target": "verified-wasm-bricks-180",
+        "metric_value": 11,
+        "points": "150",
+        "decided_at": "2026-12-22T06:34:56.026Z"
+      },
+      {
+        "id": "pr-26-1e066813c532-2507c7f1a28e",
+        "pr": 26,
+        "title": "Batched non-trapping fuel checks and in-place virtual-stack slot reuse for Stage-3 baseline JIT",
+        "target": "verified-wasm-stage3-core-jit-x86",
+        "metric_value": 13133,
+        "points": "650",
+        "decided_at": "2026-12-22T06:54:56.641Z"
+      },
+      {
+        "id": "pr-28-dd24cf860c6c-e5669d34c5f4",
+        "pr": 28,
+        "title": "TOS RAX register caching, immediate folding, LEA SFI checks, and fast LEB128 for 4.0x Architectural Universal-9w speedup",
+        "target": "wasm-core20-x86-64-universal-9w-v2",
+        "metric_value": 28072,
+        "points": "475",
+        "decided_at": "2026-12-22T07:02:24.267Z"
+      },
+      {
+        "id": "pr-30-7be58ae94a4a-088d7bbc041f",
+        "pr": 30,
+        "title": "Prove unsigned 32-bit division exec_i32_div_u against W3C eval_i32_binop (s2-i32-div-u, 11 -> 12)",
+        "target": "verified-wasm-bricks-180",
+        "metric_value": 12,
+        "points": "150",
+        "decided_at": "2026-12-22T07:20:27.921Z"
+      }
+    ]
+  }
+}
