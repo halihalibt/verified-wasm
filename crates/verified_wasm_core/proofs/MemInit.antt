@@ -3,6 +3,7 @@ mod MemInit {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
 use Rattle.verified_wasm_core.crate.proofs.Limits {𝓁} as Limits
+use Rattle.verified_wasm_core.crate.invariants as proofs.Invariants
 from Rattle.verified_wasm_core.crate.invariants use
     meminit-init_linear_memory as meminit_invariant
 from Rattle.verified_wasm_core.crate.proofs.MemLoader use
