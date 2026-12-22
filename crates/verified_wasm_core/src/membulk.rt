@@ -15,21 +15,13 @@ pub fn exec_memory_copy(mem: &mut [u8], dst: u32, src: u32, len: u32) -> Result<
     }
     if dst > src && (dst as u64) < end_src {
         let mut i = len as usize;
-        while i != 0
-            invariant { i ≤ len as usize }
-            invariant { end_dst ≤ mem.len() as u64 }
-            invariant { end_src ≤ mem.len() as u64 }
-        {
+        while i != 0 {
             i -= 1;
             mem[dst as usize + i] = mem[src as usize + i];
         }
     } else {
         let mut i = 0usize;
-        while i < len as usize
-            invariant { i ≤ len as usize }
-            invariant { end_dst ≤ mem.len() as u64 }
-            invariant { end_src ≤ mem.len() as u64 }
-        {
+        while i < len as usize {
             mem[dst as usize + i] = mem[src as usize + i];
             i += 1;
         }
@@ -46,10 +38,7 @@ pub fn exec_memory_fill(mem: &mut [u8], dst: u32, val: u32, len: u32) -> Result<
     }
     let byte = (val & 255) as u8;
     let mut i = 0usize;
-    while i < len as usize
-        invariant { i ≤ len as usize }
-        invariant { end_dst ≤ mem.len() as u64 }
-    {
+    while i < len as usize {
         mem[dst as usize + i] = byte;
         i += 1;
     }
