@@ -43,7 +43,7 @@ pub memgrow-exec_memory_grow-returns : needs.memgrow-exec_memory_grow-returns-go
 memgrow-exec_memory_grow-returns known =
     let pages_eq : known.memory_pages-pages.result
             ≡ length known.args.mem.old / 65536 =
-        grind (pages_eq) in
+        grind (known.memory_pages-pages.ensures.value, known.deref.ensures.value) in
     let fits : length known.args.mem.old / 65536 + known.args.delta_pages
             ≤ known.args.max_pages =
         omega only (known.if-pages-cap.is, known.if-delta-cap.is, known.cap.is,
