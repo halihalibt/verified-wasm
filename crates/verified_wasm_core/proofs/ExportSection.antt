@@ -31,7 +31,7 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 pub record InvariantBundle : Type 1 where
   pub Invariants : List ℕ → ℕ → ℕ → ℕ → ℕ → List LiveExport → Type 0
 
-pub proofs : InvariantBundle
+abbrev pub proofs : InvariantBundle
 proofs = record { Invariants = AtCursor }
 
 -- ---- Name equality and freshness
@@ -90,7 +90,7 @@ drop_take zero n xs =
     let z : n - 0 ≡ n = omega in rw z refl
 drop_take (suc m) zero xs = grind
 drop_take (suc m) (suc n) [] = grind
-drop_take (suc m) (suc n) (x ∷ xs) = drop_take m n xs
+drop_take (suc m) (suc n) (x ∷ xs) = grind (drop_take m n xs)
 
 pub get_elem_drop : {A : Type 0} (xs : List A) (begin i : ℕ) (b : A)
     → get_elem? (drop begin xs) i ≡ Some b
