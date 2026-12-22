@@ -74,10 +74,12 @@ memgrow-exec_memory_grow-returns known =
             known.args.max_pages fits wrote,
           pages_eq)
       | inr way ↦
+        let pad0 : pad (known.args.delta_pages * 65536) ≡ [] =
+            rw (known.delta.is, way.if-delta-ne0.is) refl in
         let wrote : known.args.mem.new
                 ≡ known.args.mem.old ++ pad (known.args.delta_pages * 65536) =
-            grind (way.end-mem, way.if-delta-ne0.is, known.delta.is,
-                append-nil known.args.mem.old) in
+            way.end-mem ∙ sym (ap (λ ys. known.args.mem.old ++ ys) pad0
+                ∙ append-nil known.args.mem.old) in
         grind (commit known.args.mem.old known.args.mem.new known.args.delta_pages
             known.args.max_pages fits wrote,
           pages_eq)
