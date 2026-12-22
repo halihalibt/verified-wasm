@@ -6,7 +6,6 @@ from Rattle.verified_wasm_core.crate.given use
   membulk-exec_memory_copy-given, membulk-exec_memory_fill-given
 from native.List use length, take, drop, replicate
 from X86.Init use List, [], ◌∷◌, ◌++◌
-from std.Logic use ◌∧◌
 from std.Path use ◌≡◌
 
 abbrev pub membulk-exec_memory_copy {𝓁} :
@@ -15,9 +14,9 @@ membulk-exec_memory_copy =
   record {
     loop-i =
       λ s.
-        s.i ≤ s.len ∧
-        s.dst + s.len ≤ length s.mem-initial ∧
-        s.src + s.len ≤ length s.mem-initial ∧
+        s.i ≤ s.len ×
+        s.dst + s.len ≤ length s.mem-initial ×
+        s.src + s.len ≤ length s.mem-initial ×
         s.mem ≡
           take s.dst s.mem-initial ++
           take s.i (drop s.src s.mem-initial) ++
@@ -25,9 +24,9 @@ membulk-exec_memory_copy =
           drop (s.dst + s.len) s.mem-initial;
     loop-i-else-dst-src =
       λ s.
-        s.i ≤ s.len ∧
-        s.dst + s.len ≤ length s.mem-initial ∧
-        s.src + s.len ≤ length s.mem-initial ∧
+        s.i ≤ s.len ×
+        s.dst + s.len ≤ length s.mem-initial ×
+        s.src + s.len ≤ length s.mem-initial ×
         s.mem ≡
           take (s.dst + s.len - s.i) s.mem-initial ++
           take s.i (drop (s.src + s.len - s.i) s.mem-initial) ++
@@ -40,8 +39,8 @@ membulk-exec_memory_fill =
   record {
     loop-i =
       λ s.
-        s.i ≤ s.len ∧
-        s.dst + s.len ≤ length s.mem-initial ∧
+        s.i ≤ s.len ×
+        s.dst + s.len ≤ length s.mem-initial ×
         s.mem ≡
           take s.dst s.mem-initial ++
           replicate s.i (s.byte % 256) ++
