@@ -54,3 +54,5 @@ pub mod Framing
 pub mod FramingGoals
 pub mod ExtendCwdProofs
 pub mod CanonNan
+pub mod Invariants
+pub mod CodeSection
