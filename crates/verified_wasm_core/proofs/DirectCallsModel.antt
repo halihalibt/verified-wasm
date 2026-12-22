@@ -2,7 +2,7 @@
 -- linker in src/directcalls.rt against LinkedDirectCallsExecuteCalleeEntryOnX86Model.
 -- The reference build/apart functions are restated here as named definitions
 -- (the spec keeps them let-bound); SiteValid/Apart are the per-site facts.
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, ⊤
 mod DirectCallsModel {𝓁} ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
@@ -15,7 +15,7 @@ from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes, x86_call_rel32
 from VerifiedWasmSpec.Semantics use write_bytes_at
 use X86.Base.Bits
 from X86.Base.Bits use Byte
-from X86.Init use List, Option, [], addBits, false, none, some, true, ◌#◌, ◌++◌, ◌+◌ as add_bits, ◌∷◌, ◌≡◌
+from X86.Init use Bool, List, Option, [], addBits, false, none, some, true, ◌#◌, ◌++◌, ◌+◌ as add_bits, ◌∷◌, ◌≡◌
 from X86.Base.Table use get
 from X86.Config.Config use CpuModel
 from X86.Insn.Instr use dispatch, exec
@@ -124,20 +124,23 @@ set_length (x ∷ xs) (suc i) v = ap suc (set_length xs i v)
 
 pub write_length : (bytes bs : List Byte) (p : ℕ)
     → List.length (write_bytes_at bytes p bs) ≡ List.length bytes
+unfolding write_bytes_at
 write_length bytes [] p = refl
 write_length bytes (b ∷ bs) p =
     write_length (List.set bytes p b) bs (suc p) ∙ set_length bytes p b
 
 pub apply_length : (sites : List Patch) (offsets : List ℕ) (bytes : List Byte)
     → List.length (apply_calls sites offsets bytes) ≡ List.length bytes
+unfolding apply_calls
 apply_length [] offsets bytes = refl
 apply_length (s ∷ tail) offsets bytes =
-    elim (get_elem? offsets s.callee_idx) [
-      | none ↦ apply_length tail offsets bytes
-      | some dst ↦
-          apply_length tail offsets
+    elim (get_elem? offsets s.callee_idx) as (λ way. way ≡ get_elem? offsets s.callee_idx
+        → List.length (apply_calls (s ∷ tail) offsets bytes) ≡ List.length bytes) [
+      | none ↦ λ is. rw (← is) (apply_length tail offsets bytes)
+      | some dst ↦ λ is. rw (← is)
+          (apply_length tail offsets
               (write_bytes_at bytes s.patch_pos (Bits.toBytes (call_word s.patch_pos dst)))
-            ∙ write_length bytes (Bits.toBytes (call_word s.patch_pos dst)) s.patch_pos ]
+            ∙ write_length bytes (Bits.toBytes (call_word s.patch_pos dst)) s.patch_pos) ] refl
 
 pub get_set_same : {A : Type 0} (xs : List A) (i : ℕ) (v : A)
     → i < List.length xs → get_elem? (List.set xs i v) i ≡ some v
@@ -157,6 +160,7 @@ get_set_other (x ∷ xs) (suc i) (suc j) v different =
 pub write_outside : (bytes bs : List Byte) (p x : ℕ)
     → (x < p) ⊎ (p + List.length bs ≤ x)
     → get_elem? (write_bytes_at bytes p bs) x ≡ get_elem? bytes x
+unfolding write_bytes_at
 write_outside bytes [] p x outside = refl
 write_outside bytes (b ∷ bs) p x outside =
     write_outside (List.set bytes p b) bs (suc p) x
@@ -172,17 +176,19 @@ pub apply_outside : (sites : List Patch) (offsets : List ℕ) (bytes : List Byte
     → ((i : ℕ) (q : Patch) → get_elem? sites i ≡ some q
         → (x < q.patch_pos) ⊎ (q.patch_pos + 4 ≤ x))
     → get_elem? (apply_calls sites offsets bytes) x ≡ get_elem? bytes x
+unfolding apply_calls
 apply_outside [] offsets bytes x outside = refl
 apply_outside (s ∷ tail) offsets bytes x outside =
-    elim (get_elem? offsets s.callee_idx) [
-      | none ↦ apply_outside tail offsets bytes x
-          (λ i q found. outside (suc i) q (grind only found))
-      | some dst ↦
-          apply_outside tail offsets
+    elim (get_elem? offsets s.callee_idx) as (λ way. way ≡ get_elem? offsets s.callee_idx
+        → get_elem? (apply_calls (s ∷ tail) offsets bytes) x ≡ get_elem? bytes x) [
+      | none ↦ λ is. rw (← is) (apply_outside tail offsets bytes x
+          (λ i q found. outside (suc i) q (grind only found)))
+      | some dst ↦ λ is. rw (← is)
+          (apply_outside tail offsets
               (write_bytes_at bytes s.patch_pos (Bits.toBytes (call_word s.patch_pos dst))) x
               (λ i q found. outside (suc i) q (grind only found))
             ∙ write_outside bytes (Bits.toBytes (call_word s.patch_pos dst)) s.patch_pos x
-                (outside zero s refl) ]
+                (outside zero s refl)) ] refl
 
 pub word_length : (p dst : ℕ) → List.length (Bits.toBytes (call_word p dst)) ≡ 4
 word_length p dst = length_toBytes 32 _ ∙ omega
@@ -193,12 +199,15 @@ pub apply_commute_write : (s : Patch) (tail : List Patch) (offsets : List ℕ)
     → ((i : ℕ) (q : Patch) → get_elem? tail i ≡ some q → Apart s q)
     → apply_calls tail offsets (write_bytes_at bytes s.patch_pos bs)
        ≡ write_bytes_at (apply_calls tail offsets bytes) s.patch_pos bs
+unfolding apply_calls
 apply_commute_write s [] offsets bytes bs size apart = refl
 apply_commute_write s (q ∷ tail) offsets bytes bs size apart =
-    elim (get_elem? offsets q.callee_idx) [
-      | none ↦ apply_commute_write s tail offsets bytes bs size
-          (λ i r found. apart (suc i) r (grind only found))
-      | some dst ↦
+    elim (get_elem? offsets q.callee_idx) as (λ way. way ≡ get_elem? offsets q.callee_idx
+        → apply_calls (q ∷ tail) offsets (write_bytes_at bytes s.patch_pos bs)
+           ≡ write_bytes_at (apply_calls (q ∷ tail) offsets bytes) s.patch_pos bs) [
+      | none ↦ λ is. rw (← is) (apply_commute_write s tail offsets bytes bs size
+          (λ i r found. apart (suc i) r (grind only found)))
+      | some dst ↦ λ is. rw (← is) (
           let qbytes = Bits.toBytes (call_word q.patch_pos dst) in
           let swap : write_bytes_at (write_bytes_at bytes s.patch_pos bs) q.patch_pos qbytes
               ≡ write_bytes_at (write_bytes_at bytes q.patch_pos qbytes) s.patch_pos bs =
@@ -210,5 +219,5 @@ apply_commute_write s (q ∷ tail) offsets bytes bs size apart =
           ap (λ image. apply_calls tail offsets image) swap
             ∙ apply_commute_write s tail offsets
                 (write_bytes_at bytes q.patch_pos qbytes) bs size
-                (λ i r found. apart (suc i) r (grind only found)) ]
+                (λ i r found. apart (suc i) r (grind only found))) ] refl
 

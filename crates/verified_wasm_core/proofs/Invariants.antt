@@ -11,7 +11,7 @@ from X86.Init use List, Option, some, ◌≡◌
 from native.List use get_elem?, length, take
 from std.Logic use ◌⊎◌
 
-abbrev pub directcalls-link_direct_calls {𝓁} :
+abbrev pub directcalls-link_direct_calls :
     directcalls-link_direct_calls-given {𝓁, _}
 directcalls-link_direct_calls = record {
     loop-i = λ now.

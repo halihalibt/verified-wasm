@@ -121,8 +121,14 @@ apply_window_get old offsets (r ∷ tail) (suc i) s dst bytes valid apart found 
             (write_length bytes (Bits.toBytes (call_word r.patch_pos rdst)) r.patch_pos ∙ size)
             opcode' ] refl
 
+pub drop_here_byte : (image : List Byte) (start : ℕ) (b : Byte)
+    → get_elem? image start ≡ some b → drop start image ≡ b ∷ drop (suc start) image
+drop_here_byte [] start b found = absurd (grind only found)
+drop_here_byte (x ∷ image) zero b found = grind only found
+drop_here_byte (x ∷ image) (suc start) b found = drop_here_byte image start b found
+
 pub list4 : (bs : List Byte) → List.length bs ≡ 4
-    → (b0 b1 b2 b3 : Byte) × bs ≡ [b0, b1, b2, b3]
+    → (b0 b1 b2 b3 : Byte) × bs ≡ b0 ∷ b1 ∷ b2 ∷ b3 ∷ []
 list4 [] size = absurd (omega only size)
 list4 (b0 ∷ []) size = absurd (omega only size)
 list4 (b0 ∷ b1 ∷ []) size = absurd (omega only size)
@@ -151,19 +157,19 @@ apply_window_drop old offsets sites i s dst bytes valid apart found lookup size 
     let at3 : get_elem? image (p + 3) ≡ some b3 = window.1 3 b3 (rw word_is refl) in
     let step0 : drop (p - 1) image ≡ (232 # 8) ∷ drop p image =
         let same : suc (p - 1) ≡ p = omega only sv.0 in
-        Start.drop_here image (p - 1) (232 # 8) window.0 ∙ ap (λ n. (232 # 8) ∷ drop n image) same in
+        drop_here_byte image (p - 1) (232 # 8) window.0 ∙ ap (λ n. (232 # 8) ∷ drop n image) same in
     let step1 : drop p image ≡ b0 ∷ drop (p + 1) image =
         let same : suc p ≡ p + 1 = omega in
-        Start.drop_here image p b0 at0 ∙ ap (λ n. b0 ∷ drop n image) same in
+        drop_here_byte image p b0 at0 ∙ ap (λ n. b0 ∷ drop n image) same in
     let step2 : drop (p + 1) image ≡ b1 ∷ drop (p + 2) image =
         let same : suc (p + 1) ≡ p + 2 = omega in
-        ap (λ n. b1 ∷ drop n image) same ∙ Start.drop_here image (p + 1) b1 at1 in
+        drop_here_byte image (p + 1) b1 at1 ∙ ap (λ n. b1 ∷ drop n image) same in
     let step3 : drop (p + 2) image ≡ b2 ∷ drop (p + 3) image =
         let same : suc (p + 2) ≡ p + 3 = omega in
-        ap (λ n. b2 ∷ drop n image) same ∙ Start.drop_here image (p + 2) b2 at2 in
+        drop_here_byte image (p + 2) b2 at2 ∙ ap (λ n. b2 ∷ drop n image) same in
     let step4 : drop (p + 3) image ≡ b3 ∷ drop (p + 4) image =
         let same : suc (p + 3) ≡ p + 4 = omega in
-        ap (λ n. b3 ∷ drop n image) same ∙ Start.drop_here image (p + 3) b3 at3 in
+        drop_here_byte image (p + 3) b3 at3 ∙ ap (λ n. b3 ∷ drop n image) same in
     step0 ∙ ap (λ tail. (232 # 8) ∷ tail) (step1 ∙ ap (λ tail. b0 ∷ tail) (step2 ∙ ap (λ tail. b1 ∷ tail) (step3 ∙ ap (λ tail. b2 ∷ tail) step4))) ∙ ap (λ bs. (232 # 8) ∷ (bs ++ drop (p + 4) image)) (sym word_is)
 
 
