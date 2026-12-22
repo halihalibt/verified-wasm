@@ -6,8 +6,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod DirectCallsModel {𝓁} ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LE
-use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from X86.Proofs.Encode.Address use length_toBytes
 from Rattle.verified_wasm_core.specs.DirectCalls use
     LinkedDirectCallsExecuteCalleeEntryOnX86Model
 from Rattle.verified_wasm_core.types use directcalls-CallPatch as Patch
@@ -186,7 +185,7 @@ apply_outside (s ∷ tail) offsets bytes x outside =
                 (outside zero s refl) ]
 
 pub word_length : (p dst : ℕ) → List.length (Bits.toBytes (call_word p dst)) ≡ 4
-word_length p dst = LE.length_of 4 (dst + 2 ^ 32 - (p + 4))
+word_length p dst = length_toBytes 32 _ ∙ omega
 
 pub apply_commute_write : (s : Patch) (tail : List Patch) (offsets : List ℕ)
     (bytes bs : List Byte)
