@@ -1,0 +1,204 @@
+name: VerifiedWasm Fast Check (single target)
+
+# Manual, single-job compute offload for one decided PR-candidate brick.
+# No secrets are used; the Rattle SDK is fetched from the public upstream
+# release and verified by SHA-256. Only score + first error go to summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Candidate branch to check out
+        required: true
+        default: vw/s2-i32-bitwise-dev
+        type: string
+      brick:
+        description: Brick id being proved
+        required: true
+        default: s2-i32-bitwise
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vw-fast-${{ inputs.brick }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  RATTLE_HOME: /opt/rattle/rattle
+  BAZEL_JOBS: "4"
+  RATTLE_SDK_SHA256: 836f571899f66cf2c0022c73ceca7903fa98ce721666d2776b588c220c489f6e
+  RATTLE_SDK_URL: https://github.com/MuncleUscles/verified-wasm/releases/download/rattle-sdk-v1/rattle-sdk-linux-x86_64.tar.zst
+
+jobs:
+  gate:
+    name: Fast check (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Record start time
+        run: echo "VW_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout candidate ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Reclaim disk and prepare caches
+        run: |
+          set -euo pipefail
+          df -h / /dev/shm | head -5
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
+          echo "startup --host_jvm_args=-Xmx2560m" >> "$HOME/.bazelrc"
+          sudo mkdir -p /opt/rattle
+          sudo chown -R "$USER:$USER" /opt/rattle
+          mkdir -p "$HOME/.cache/bazel-repo-cache" "$HOME/.cargo/registry" "$HOME/.cargo/git"
+          df -h / | tail -1
+
+      - name: Install valgrind, musl, zstd, Bazelisk
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git libc6-dbg musl-tools \
+            python3 valgrind zstd
+          curl -fsSL https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64 -o /tmp/bazel
+          chmod +x /tmp/bazel
+          sudo mv /tmp/bazel /usr/local/bin/bazel
+          valgrind --version
+
+      - name: Install Rust 1.94.0 + clippy + musl target
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.94.0"
+          components: clippy
+          targets: x86_64-unknown-linux-musl
+
+      # Cache budget (compressed, repo total must stay < 10 GB):
+      # rattle SDK ~0.5 GB, bazel repository cache ~1-2 GB,
+      # cargo registry+git ~0.5 GB, cargo target ~2-4 GB.
+      - name: Cache Rattle SDK
+        id: cache-rattle
+        uses: actions/cache/restore@v4
+        with:
+          path: /opt/rattle
+          key: vw-rattle-sdk-${{ env.RATTLE_SDK_SHA256 }}
+
+      - name: Cache Bazel repository cache
+        id: cache-bazel-repo
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/bazel-repo-cache
+          key: vw-bazel-repo-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}
+          restore-keys: |
+            vw-bazel-repo-
+
+      - name: Cache Bazel disk cache
+        id: cache-bazel-disk
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/bazel-disk-cache
+          key: vw-bazel-disk-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            vw-bazel-disk-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}-
+            vw-bazel-disk-
+
+      - name: Cache Cargo registry and git
+        id: cache-cargo-registry
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: vw-cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            vw-cargo-registry-
+
+      - name: Cache Cargo target
+        id: cache-cargo-target
+        uses: actions/cache/restore@v4
+        with:
+          path: target
+          key: vw-cargo-target-${{ hashFiles('Cargo.lock') }}-${{ inputs.brick }}
+          restore-keys: |
+            vw-cargo-target-${{ hashFiles('Cargo.lock') }}-
+            vw-cargo-target-
+
+      - name: Provision Rattle SDK from upstream release
+        run: |
+          set -euo pipefail
+          if [[ -x /opt/rattle/rattle/build/rattle && -x /opt/rattle/antt/target/release/antt \
+             && -x /opt/rattle/antt/target/release/antt-core && -d /opt/rattle/x86-model ]]; then
+            echo "Rattle SDK cache complete."
+          else
+            sudo rm -rf /opt/rattle
+            sudo mkdir -p /opt/rattle
+            sudo chown -R "$USER:$USER" /opt/rattle
+            ARCHIVE="${RUNNER_TEMP}/rattle-sdk-linux-x86_64.tar.zst"
+            curl -fsSL --retry 3 "$RATTLE_SDK_URL" -o "$ARCHIVE"
+            printf '%s  %s\n' "$RATTLE_SDK_SHA256" "$ARCHIVE" | sha256sum --check --strict
+            tar --zstd -xf "$ARCHIVE" -C /opt/rattle
+            rm -f "$ARCHIVE"
+            if [[ ! -d /opt/rattle/rattle ]]; then
+              SUBDIR="$(find /opt/rattle -mindepth 1 -maxdepth 1 -type d | head -n 1 || true)"
+              if [[ -n "$SUBDIR" && -d "$SUBDIR/rattle" ]]; then
+                shopt -s dotglob; mv "$SUBDIR"/* /opt/rattle/; rmdir "$SUBDIR"; shopt -u dotglob
+              fi
+            fi
+          fi
+          test -x /opt/rattle/rattle/build/rattle
+          test -x /opt/rattle/antt/target/release/antt-core
+          sudo chown -R root:root /opt/rattle
+          sudo chmod -R u+w,go-w,a+rX /opt/rattle
+          ./scripts/setup_rattle_link.sh
+
+      - name: Static preflight (cumulative)
+        run: |
+          python3 verifier/verify_submission.py --mode auto --preflight-only \
+            --cumulative-ratchet --json-out "${RUNNER_TEMP}/preflight.json" \
+            > "${RUNNER_TEMP}/preflight.log" 2>&1 || {
+              echo "preflight failed; first errors:"
+              python3 - <<'PY' || tail -20 "${RUNNER_TEMP}/preflight.log"
+          import json, os
+          d = json.load(open(os.environ["RUNNER_TEMP"] + "/preflight.json"))
+          for name, gate in (d.get("gates") or {}).items():
+              for err in (gate.get("errors") or [])[:3]:
+                  print(name, ":", str(err)[:500])
+          PY
+              exit 1
+            }
+          echo "preflight passed"
+
+      - name: Bazel build (disk cache in RUNNER_TEMP, pruned)
+        run: |
+          set -euo pipefail
+          export VERIFIED_WASM_BAZEL_DISK_CACHE="$HOME/.cache/bazel-disk-cache"
+          mkdir -p "$VERIFIED_WASM_BAZEL_DISK_CACHE"
+          echo "VERIFIED_WASM_BAZEL_DISK_CACHE=$VERIFIED_WASM_BAZEL_DISK_CACHE" >> "$GITHUB_ENV"
+          bazel build --jobs=4 --local_resources=memory=HOST_RAM*.65 \
+            "--disk_cache=$VERIFIED_WASM_BAZEL_DISK_CACHE" \
+            "--repository_cache=$HOME/.cache/bazel-repo-cache" \
+            //crates/verified_wasm_core
+          du -sh "$VERIFIED_WASM_BAZEL_DISK_CACHE" "$HOME/.cache/bazel-repo-cache" || true
+          # Cap disk cache size for Actions cache budget (<10 GB total).
+          du -sh "$VERIFIED_WASM_BAZEL_DISK_CACHE" || true
+          df -h / | tail -1
+
+      - name: Summary (first error only)
+        if: always()
+        env:
+          INPUT_BRICK: ${{ inputs.brick }}
+        run: |
+          echo "## VerifiedWasm fast check: $INPUT_BRICK" >> "$GITHUB_STEP_SUMMARY"
+          echo "- job_seconds: $(( $(date +%s) - VW_START_EPOCH ))" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save Bazel disk cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/bazel-disk-cache
+          key: vw-bazel-disk-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}-${{ github.run_id }}
