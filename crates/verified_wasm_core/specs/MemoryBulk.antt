@@ -8,7 +8,7 @@ from native.List use length, take, drop, replicate
 from std.Bool use cond
 
 abbrev pub MatchesSpecMemoryCopy :
-    List ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
+    List ℕ → ℕ → ℕ → ℕ → List ℕ → Actual (Unit {0}) TrapCode → Type 0
 MatchesSpecMemoryCopy before dst src count after (Ok unit) =
     ◌≡◌ {A = List ℕ × Result ℕ}
         (after, Result.ok 0)
@@ -32,7 +32,7 @@ MatchesSpecMemoryCopy before dst src count after (Err e) =
         (before, Result.trap Trap.OutOfBoundsMemory))
 
 abbrev pub MatchesSpecMemoryFill :
-    List ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
+    List ℕ → ℕ → ℕ → ℕ → List ℕ → Actual (Unit {0}) TrapCode → Type 0
 MatchesSpecMemoryFill before dst value count after (Ok unit) =
     ◌≡◌ {A = List ℕ × Result ℕ}
         (after, Result.ok 0)
