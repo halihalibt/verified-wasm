@@ -1,0 +1,282 @@
+-- From the runs of a linked chunk to what the specification says of one step of the frozen interpreter.
+from RattleGenerated.Prelude use ThisTarget
+mod DivRemStep {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivEnc {𝓁} use drop_prefix
+from Rattle.verified_wasm_core.crate.proofs.DivRemChunks use least, ones
+from Rattle.verified_wasm_core.crate.proofs.DivRemComputes use
+    overflow_field, zero_field, quotient_computes, remainder_computes, unsigned_computes, unsigned_result
+from Rattle.verified_wasm_core.crate.proofs.DivRemLayout use quotient_bytes, remainder_bytes, unsigned_bytes
+from Rattle.verified_wasm_core.crate.proofs.DivRemLink use
+    links_quotient, links_remainder, links_unsigned, patch, patch_in, quotient_code, remainder_code,
+    unsigned_code
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use Computes, rel32
+from Rattle.verified_wasm_core.crate.proofs.DivRemMachine use width
+from Rattle.verified_wasm_core.specs.DivRemLowering use FollowsWasmOutcome, SimulatesWasmChunkOnX86Model
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as JitFuncState, jit_divrem-TrapPadKind as TrapPadKind,
+    jit_divrem-TrapReloc as TrapReloc
+from RattleX86Words.Proofs.Words use zext_self
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use
+    Frame, InstrOutcome, Result, Store, Trap, WasmVal, eqTrap, eval_i32_binop, eval_i64_binop, exec_instr,
+    wasm_sdiv, wasm_srem
+from VerifiedWasmSpec.Syntax use I32BinOp, I64BinOp, Instr, InstrSeq, U32, WasmModule
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions, X86MachineState, encode_wasm_val64
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Init use Bool, List, Nat, [], false, true, refl, if◌then◌else◌, ◌++◌, ◌==◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+from X86.Proofs.Encode.Feed use length_append
+from std.Bool use cond
+from std.Path use ap, sym, ◌∙◌
+
+abbrev pub value : (wide : Bool) → Bits (width wide) → WasmVal
+value true a = WasmVal.v64 a
+value false a = WasmVal.v32 a
+
+encoded : (wide : Bool) (a : Bits (width wide)) → encode_wasm_val64 (value wide a) ≡ Bits.zext 64 a
+unfolding Bits.zext encode_wasm_val64
+encoded true a = sym (zext_self a)
+encoded false a = refl
+
+abbrev stack_of : InstrOutcome → List WasmVal
+stack_of (InstrOutcome.Next _ fr _) = fr.stack
+stack_of _ = []
+
+abbrev top_of : WasmVal → List WasmVal → WasmVal
+top_of _ (v ∷ _) = v
+top_of other [] = other
+
+abbrev trap_of : InstrOutcome → Trap
+trap_of (InstrOutcome.Fail _ t) = t
+trap_of _ = Trap.InvalidModule
+
+next_not_fail : {s s' : Store} {fr : Frame} {rest : InstrSeq} {t : Trap} →
+    InstrOutcome.Next s fr rest ≡ InstrOutcome.Fail s' t → ⊥
+next_not_fail e = cc
+
+invalid : (t : Trap) → Trap.InvalidModule ≡ t → (t == Trap.InvalidModule) ≡ false → ⊥
+invalid t is fine = cc
+
+module _ (wide : Bool) (result : Bits (width wide) → Bits (width wide) → Result (Bits (width wide))) where
+
+  abbrev pub outcome : Result (Bits (width wide)) → Store → Frame → InstrSeq → List WasmVal → InstrOutcome
+  outcome r s fr rest tl = elim r [
+      | Result.ok v ↦ InstrOutcome.Next s (record fr { stack = value wide v ∷ tl }) rest
+      | Result.trap t ↦ InstrOutcome.Fail s t
+    ]
+
+  -- One step of the frozen interpreter is `result`, or the operands are of another type.
+  pub data Stepped (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal) (x y : WasmVal) (o : InstrOutcome) : Type 0 where
+    typed : (a b : Bits (width wide)) → x ≡ value wide a → y ≡ value wide b →
+        o ≡ outcome (result a b) s fr rest tl → Stepped s fr rest tl x y o
+    untyped : o ≡ InstrOutcome.Fail s Trap.InvalidModule → Stepped s fr rest tl x y o
+
+  abbrev pub Steps : Instr → Type 0
+  Steps ins = (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (x y : WasmVal) (tl : List WasmVal) →
+      Stepped s fr rest tl x y (exec_instr m ins rest s (record fr { stack = y ∷ x ∷ tl }))
+
+  -- From the run for a result to what the specification asks of the interpreter's outcome.
+  followed : (r : Result (Bits (width wide))) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal)
+      (sb : SandboxRegions) (image : List Byte) (start stop : Nat) (exits : TrapPadKind → Nat)
+      (a b : Bits (width wide)) (entry : X86MachineState) →
+      Computes r sb image start stop (exits TrapPadKind.DivByZero) (exits TrapPadKind.IntOverflow) entry a b →
+      FollowsWasmOutcome (outcome r s fr rest tl) sb image start stop exits (value wide a) (value wide b) entry
+  followed (Result.ok v) s fr rest tl sb image start stop exits a b entry runs =
+      (λ s2 fr2 rest2 v2 tl2 next top.
+        let same : v2 ≡ value wide v = ap (top_of v2) (sym top ∙ ap stack_of (sym next)) in
+        rw (same) (rw (encoded wide a, encoded wide b, encoded wide v) runs),
+       λ s2 t bad _. absurd (next_not_fail bad))
+  followed (Result.trap Trap.DivByZero) s fr rest tl sb image start stop exits a b entry runs =
+      (λ s2 fr2 rest2 v2 tl2 next _. absurd (next_not_fail (sym next)),
+       λ s2 t bad _. rw (ap trap_of (sym bad)) (rw (encoded wide a, encoded wide b) runs))
+  followed (Result.trap Trap.IntegerOverflow) s fr rest tl sb image start stop exits a b entry runs =
+      (λ s2 fr2 rest2 v2 tl2 next _. absurd (next_not_fail (sym next)),
+       λ s2 t bad _. rw (ap trap_of (sym bad)) (rw (encoded wide a, encoded wide b) runs))
+  followed (Result.trap _) s fr rest tl sb image start stop exits a b entry runs = absurd runs
+
+  left_one : (r : Result (Bits (width wide))) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal)
+      {s' : Store} {fr' : Frame} {rest' : InstrSeq} →
+      outcome r s fr rest tl ≡ InstrOutcome.Next s' fr' rest' → List.length fr'.stack ≡ suc (List.length tl)
+  left_one (Result.ok v) s fr rest tl next = ap (λ o. List.length (stack_of o)) (sym next)
+  left_one (Result.trap t) s fr rest tl next = absurd (next_not_fail (sym next))
+
+  module _ (chunk : List Nat) (added : Nat → List TrapReloc) where
+    abbrev pub Placed : (before after : List Byte) (len : Nat) (exits : TrapPadKind → Nat) → Type 0
+    Placed before after len exits =
+        (k : TrapPadKind) → (List.length before + len ≤ exits k)
+          × (exits k ≤ List.length (before ++ (as_bytes chunk ++ after))) × (exits k < 2 ^ 31)
+
+    abbrev pub linked : (exits : TrapPadKind → Nat) → List Byte → List TrapReloc → List Byte
+    linked exits code traps = List.foldl (λ code t. patch t.patch_pos (rel32 t.patch_pos (exits t.kind)) code) code traps
+
+    abbrev pub ComputesLinked : Type 0
+    ComputesLinked = (sb : SandboxRegions) (before after : List Byte) (exits : TrapPadKind → Nat) (entry : X86MachineState)
+        (a b : Bits (width wide)) → Placed before after (List.length chunk) exits →
+        Computes (result a b) sb (linked exits (before ++ (as_bytes chunk ++ after)) (added (List.length before)))
+          (List.length before) (List.length before + List.length chunk)
+          (exits TrapPadKind.DivByZero) (exits TrapPadKind.IntOverflow) entry a b
+
+    -- What the four contracts share: the bytes that are appended, their runs, and the interpreter's step.
+    pub simulates : (ins : Instr) → Steps ins → ComputesLinked → (old new : JitFuncState) → 2 ≤ old.sp →
+        new ≡ record {
+          code = old.code ++ chunk; traps = old.traps ++ added (List.length old.code); sp = old.sp - 1 } →
+        SimulatesWasmChunkOnX86Model ins (List.drop (List.length old.code) new.code) old new
+    simulates ins steps runs old new held is =
+        rw (is, drop_prefix old.code chunk, drop_prefix old.traps (added (List.length old.code)))
+          ((λ m s s' fr fr' rest rest' x y tl next.
+              let one_left : List.length fr'.stack ≡ suc (List.length tl) = elim (steps m s fr rest x y tl) [
+                  | typed a b _ _ o ↦ left_one (result a b) s fr rest tl (sym o ∙ next)
+                  | untyped o ↦ absurd (next_not_fail (sym next ∙ o))
+                ] in
+              let sp : old.sp - 1 ≡ old.sp + List.length fr'.stack - List.length (y ∷ x ∷ tl) = omega (held, one_left) in
+              ap (λ n. record { code = old.code ++ chunk; traps = old.traps ++ added (List.length old.code); sp = n }) sp),
+           λ m s fr rest x y tl sb before after exits entry sized placed.
+              elim (steps m s fr rest x y tl) [
+                | typed a b xa yb o ↦ rw (o, xa, yb, ← sized)
+                    (followed (result a b) s fr rest tl sb _ _ _ exits a b entry (runs sb before after exits entry a b placed))
+                | untyped o ↦ rw o
+                    (λ s2 fr2 rest2 v2 tl2 next _. absurd (next_not_fail (sym next)),
+                     λ s2 t bad fine. absurd (invalid t (ap trap_of bad) fine))
+              ])
+
+-- The interpreter's steps for the eight operators.
+pub steps32 : (op : I32BinOp) (result : Bits 32 → Bits 32 → Result (Bits 32)) → ((a b : Bits 32) → eval_i32_binop op a b ≡ result a b) →
+    Steps false result (Instr.i32_binop op)
+unfolding exec_instr
+steps32 op result same m s fr rest (WasmVal.v32 a) (WasmVal.v32 b) tl =
+    Stepped.typed a b refl refl (rw (same a b) refl)
+steps32 op result same m s fr rest x (WasmVal.v64 b) tl = Stepped.untyped refl
+steps32 op result same m s fr rest x (WasmVal.vf32 b) tl = Stepped.untyped refl
+steps32 op result same m s fr rest x (WasmVal.vf64 b) tl = Stepped.untyped refl
+steps32 op result same m s fr rest x (WasmVal.vv128 b) tl = Stepped.untyped refl
+steps32 op result same m s fr rest _ (WasmVal.v32 b) tl = Stepped.untyped refl
+
+pub steps64 : (op : I64BinOp) (result : Bits 64 → Bits 64 → Result (Bits 64)) → ((a b : Bits 64) → eval_i64_binop op a b ≡ result a b) →
+    Steps true result (Instr.i64_binop op)
+unfolding exec_instr
+steps64 op result same m s fr rest (WasmVal.v64 a) (WasmVal.v64 b) tl =
+    Stepped.typed a b refl refl (rw (same a b) refl)
+steps64 op result same m s fr rest x (WasmVal.v32 b) tl = Stepped.untyped refl
+steps64 op result same m s fr rest x (WasmVal.vf32 b) tl = Stepped.untyped refl
+steps64 op result same m s fr rest x (WasmVal.vf64 b) tl = Stepped.untyped refl
+steps64 op result same m s fr rest x (WasmVal.vv128 b) tl = Stepped.untyped refl
+steps64 op result same m s fr rest _ (WasmVal.v64 b) tl = Stepped.untyped refl
+
+pub unsigned32 : (rem : Bool) (a b : Bits 32) →
+    eval_i32_binop (if rem then I32BinOp.rem_u else I32BinOp.div_u) a b ≡ unsigned_result rem a b
+unfolding eval_i32_binop
+unsigned32 true a b = refl
+unsigned32 false a b = refl
+
+pub unsigned64 : (rem : Bool) (a b : Bits 64) →
+    eval_i64_binop (if rem then I64BinOp.rem_u else I64BinOp.div_u) a b ≡ unsigned_result rem a b
+unfolding eval_i64_binop
+unsigned64 true a b = refl
+unsigned64 false a b = refl
+
+-- Where the displacements are.
+abbrev pub at_zero : Bool → Nat → List TrapReloc
+at_zero wide n = [ record { patch_pos = n + cond wide 5 4; kind = TrapPadKind.DivByZero } ]
+
+abbrev pub at_both : Bool → Nat → List TrapReloc
+at_both wide n = [
+    record { patch_pos = n + cond wide 5 4; kind = TrapPadKind.DivByZero },
+    record { patch_pos = n + cond wide 37 28; kind = TrapPadKind.IntOverflow } ]
+
+zero_at : (wide : Bool) → cond wide 5 4 ≡ zero_field wide
+zero_at true = refl
+zero_at false = refl
+
+overflow_at : (wide : Bool) → cond wide 37 28 ≡ overflow_field wide
+overflow_at true = refl
+overflow_at false = refl
+
+unsigned_sized : (wide rem : Bool) (z : U32) →
+    (List.length (unsigned_code wide rem) ≡ List.length (unsigned_bytes wide rem z))
+    × (List.length (as_bytes (unsigned_code wide rem)) ≡ List.length (unsigned_bytes wide rem z))
+unfolding Bits.toBytes
+unsigned_sized true true z = (refl, refl)
+unsigned_sized true false z = (refl, refl)
+unsigned_sized false true z = (refl, refl)
+unsigned_sized false false z = (refl, refl)
+
+remainder_sized : (wide : Bool) (z : U32) →
+    (List.length (remainder_code wide) ≡ List.length (remainder_bytes wide z))
+    × (List.length (as_bytes (remainder_code wide)) ≡ List.length (remainder_bytes wide z))
+unfolding Bits.toBytes
+remainder_sized true z = (refl, refl)
+remainder_sized false z = (refl, refl)
+
+quotient_sized : (wide : Bool) (z v : U32) →
+    (List.length (quotient_code wide) ≡ List.length (quotient_bytes wide z v))
+    × (List.length (as_bytes (quotient_code wide)) ≡ List.length (quotient_bytes wide z v))
+unfolding Bits.toBytes
+quotient_sized true z v = (refl, refl)
+quotient_sized false z v = (refl, refl)
+
+-- Linking moves nothing.
+still_placed : (before raw body after : List Byte) (len exit : Nat) → len ≡ List.length body → List.length raw ≡ List.length body →
+    (List.length before + len ≤ exit) × (exit ≤ List.length (before ++ (raw ++ after))) × (exit < 2 ^ 31) →
+    (List.length before + List.length body ≤ exit) × (exit ≤ List.length (before ++ (body ++ after))) × (exit < 2 ^ 31)
+still_placed before raw body after len exit sized same (room, inside, short) =
+    (rw (← sized) room,
+      omega (inside, same, length_append before (raw ++ after), length_append raw after,
+        length_append before (body ++ after), length_append body after),
+      short)
+
+pub unsigned_links : (wide rem : Bool) →
+    ComputesLinked wide (unsigned_result rem) (unsigned_code wide rem) (at_zero wide)
+unsigned_links wide rem sb before after exits entry a b placed =
+    let zero = exits TrapPadKind.DivByZero in
+    let d = rel32 (List.length before + zero_field wide) zero in
+    let (sized, same) = unsigned_sized wide rem d in
+    let image : patch (List.length before + cond wide 5 4) (rel32 (List.length before + cond wide 5 4) zero)
+          (before ++ (as_bytes (unsigned_code wide rem) ++ after)) ≡ before ++ (unsigned_bytes wide rem d ++ after) =
+        ap (λ n. patch (List.length before + cond wide 5 4) (rel32 (List.length before + n) zero)
+          (before ++ (as_bytes (unsigned_code wide rem) ++ after))) (zero_at wide)
+        ∙ patch_in before _ (cond wide 5 4) d ∙ ap (λ l. before ++ l) (links_unsigned wide rem d after) in
+    rw (image, sized)
+      (unsigned_computes wide sb before after entry a b zero (exits TrapPadKind.IntOverflow) rem
+        (still_placed before _ (unsigned_bytes wide rem d) after _ zero sized same (placed TrapPadKind.DivByZero)))
+
+pub remainder_links : (wide : Bool) → ComputesLinked wide (λ a b. wasm_srem a b) (remainder_code wide) (at_zero wide)
+remainder_links wide sb before after exits entry a b placed =
+    let zero = exits TrapPadKind.DivByZero in
+    let d = rel32 (List.length before + zero_field wide) zero in
+    let (sized, same) = remainder_sized wide d in
+    let image : patch (List.length before + cond wide 5 4) (rel32 (List.length before + cond wide 5 4) zero)
+          (before ++ (as_bytes (remainder_code wide) ++ after)) ≡ before ++ (remainder_bytes wide d ++ after) =
+        ap (λ n. patch (List.length before + cond wide 5 4) (rel32 (List.length before + n) zero)
+          (before ++ (as_bytes (remainder_code wide) ++ after))) (zero_at wide)
+        ∙ patch_in before _ (cond wide 5 4) d ∙ ap (λ l. before ++ l) (links_remainder wide d after) in
+    rw (image, sized)
+      (remainder_computes wide sb before after entry a b zero (exits TrapPadKind.IntOverflow)
+        (still_placed before _ (remainder_bytes wide d) after _ zero sized same (placed TrapPadKind.DivByZero)))
+
+pub quotient_links : (wide : Bool) →
+    ComputesLinked wide (λ a b. wasm_sdiv (least wide) (ones wide) a b) (quotient_code wide) (at_both wide)
+quotient_links wide sb before after exits entry a b placed =
+    let zero = exits TrapPadKind.DivByZero in
+    let over = exits TrapPadKind.IntOverflow in
+    let raw = as_bytes (quotient_code wide) ++ after in
+    let d = rel32 (List.length before + zero_field wide) zero in
+    let v = rel32 (List.length before + overflow_field wide) over in
+    let (sized, same) = quotient_sized wide d v in
+    let first : patch (List.length before + cond wide 5 4) (rel32 (List.length before + cond wide 5 4) zero) (before ++ raw)
+          ≡ before ++ patch (cond wide 5 4) d raw =
+        ap (λ n. patch (List.length before + cond wide 5 4) (rel32 (List.length before + n) zero) (before ++ raw)) (zero_at wide)
+        ∙ patch_in before _ (cond wide 5 4) d in
+    let image : patch (List.length before + cond wide 37 28) (rel32 (List.length before + cond wide 37 28) over)
+          (patch (List.length before + cond wide 5 4) (rel32 (List.length before + cond wide 5 4) zero) (before ++ raw))
+          ≡ before ++ (quotient_bytes wide d v ++ after) =
+        ap (λ l. patch (List.length before + cond wide 37 28) (rel32 (List.length before + cond wide 37 28) over) l) first
+        ∙ ap (λ n. patch (List.length before + cond wide 37 28) (rel32 (List.length before + n) over)
+            (before ++ patch (cond wide 5 4) d raw)) (overflow_at wide)
+        ∙ patch_in before _ (cond wide 37 28) v ∙ ap (λ l. before ++ l) (links_quotient wide d v after) in
+    rw (image, sized)
+      (quotient_computes wide sb before after entry a b zero over
+        (still_placed before _ (quotient_bytes wide d v) after _ zero sized same (placed TrapPadKind.DivByZero))
+        (still_placed before _ (quotient_bytes wide d v) after _ over sized same (placed TrapPadKind.IntOverflow)))

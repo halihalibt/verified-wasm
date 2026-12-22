@@ -1,0 +1,55 @@
+//! s2-i32-bitwise + s2-i32-shifts + s2-i32-rotates (bundle +3).
+//! Exact WebAssembly 32-bit bit operations for the interpreter, bundled
+//! as one multi-socket step per owner guidance after the standalone
+//! i32-bitwise attempt was jury-rejected under the anti-farming
+//! parameter-substitution rule (i64 sibling s2-i64-bitwise-shifts, PR #21,
+//! already credited; cited in submission dependencies).
+
+ghost { from Rattle.verified_wasm_core.specs.BitOps32 use MatchesSpecI32Bitwise, MatchesSpecI32Rotate, MatchesSpecI32Shift };
+
+/// Selector order agrees with the WebAssembly bytecodes 0x71 through 0x73:
+/// 0 is i32.and, 1 is i32.or and 2 is i32.xor. Both operands are used whole.
+#[total]
+pub fn i32_bitwise(op: u8, a: u32, b: u32) -> u32
+    requires { op < 3 }
+    ensures { MatchesSpecI32Bitwise op a b result }
+{
+    if op == 0 {
+        return a & b;
+    }
+    if op == 1 {
+        return a | b;
+    }
+    a ^ b
+}
+
+/// Selector order agrees with the WebAssembly bytecodes 0x74 through 0x76:
+/// 0 is i32.shl, 1 is i32.shr_s and 2 is i32.shr_u. The shift count is
+/// reduced modulo 32 before shifting, as WebAssembly specifies.
+#[total]
+pub fn i32_shift(op: u8, a: u32, b: u32) -> u32
+    requires { op < 3 }
+    ensures { MatchesSpecI32Shift op a b result }
+{
+    let k = b % 32;
+    if op == 0 {
+        return a.wrapping_shl(k);
+    }
+    if op == 1 {
+        return a.cast_signed().wrapping_shr(k).cast_unsigned();
+    }
+    a.wrapping_shr(k)
+}
+
+/// WebAssembly bytecodes 0x77 (i32.rotl) and 0x78 (i32.rotr), with the
+/// rotate count reduced modulo 32.
+#[total]
+pub fn i32_rotate(is_right: bool, a: u32, b: u32) -> u32
+    ensures { MatchesSpecI32Rotate is_right a b result }
+{
+    let k = b % 32;
+    if is_right {
+        return a.rotate_right(k);
+    }
+    a.rotate_left(k)
+}

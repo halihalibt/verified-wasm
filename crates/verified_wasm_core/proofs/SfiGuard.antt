@@ -1,0 +1,156 @@
+-- The guard's bytes and their two runs: past the jump when the access is in bounds, and out of the chunk when it is not.
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in, reaches, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Runs, one, regs_at
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use jump_not_taken, jump_taken
+from Rattle.verified_wasm_core.crate.proofs.SfiDecode use decode_above, decode_base, decode_compare, decode_copy, decode_width
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use add_width, copy_address
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use above, compares_length, frame, loads_base, same, small_width
+from VerifiedWasmSpec.Syntax use U32
+from VerifiedWasmSpec.X86JitSpec use
+    IsUserState64, ModelWp, RegTable, SandboxRegions, ValidSandbox, X86MachineState, read_u64_mem
+from X86.Arith.Scalar use Cond-holds, resultFlags, subFlags
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, [], Nat, addBits, true, false, refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌, ◌+◌ as add_bits
+from X86.State.Control use Flags
+from X86.State.Mode use Regs-mode
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Operand use Cond
+from std.Path use ap, sym, ◌∙◌
+
+-- mov rdi, rax; add rdi, width; cmp rdi, [rbx + 8]; ja exit; mov rdx, [rbx]
+abbrev pub base_bytes : List Byte → List Byte
+base_bytes rest = [ 0x48 # 8, 0x8B # 8, 0x93 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ] ++ rest
+
+abbrev pub jump_bytes : U32 → List Byte → List Byte
+jump_bytes field rest = (0x0F # 8 ∷ 0x87 # 8 ∷ Bits.toBytes field) ++ base_bytes rest
+
+abbrev pub compare_bytes : U32 → List Byte → List Byte
+compare_bytes field rest = [ 0x48 # 8, 0x3B # 8, 0xBB # 8, 0x08 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ] ++ jump_bytes field rest
+
+abbrev pub width_bytes : (width field : U32) → List Byte → List Byte
+width_bytes width field rest = (0x48 # 8 ∷ 0x81 # 8 ∷ 0xC7 # 8 ∷ Bits.toBytes width) ++ compare_bytes field rest
+
+abbrev pub guard_bytes : (width field : U32) (rest : List Byte) → List Byte
+guard_bytes width field rest = [ 0x48 # 8, 0x89 # 8, 0xC7 # 8 ] ++ width_bytes width field rest
+
+width_sized : (w : U32) → List.length (0x48 # 8 ∷ 0x81 # 8 ∷ 0xC7 # 8 ∷ Bits.toBytes w) ≡ 7
+unfolding Bits.toBytes
+width_sized w = refl
+
+jump_sized : (field : U32) → List.length (0x0F # 8 ∷ 0x87 # 8 ∷ Bits.toBytes field) ≡ 6
+unfolding Bits.toBytes
+jump_sized field = refl
+
+drop_more : (l : List Byte) (o n : Nat) → List.drop (o + n) l ≡ List.drop n (List.drop o l)
+drop_more l zero n = ap (λ k. List.drop k l) omega
+drop_more [] (suc o) zero = let next : suc o + 0 ≡ suc o = omega in ap (λ k. List.drop {A = Byte} k []) next
+drop_more [] (suc o) (suc n) = let next : suc o + suc n ≡ suc (o + suc n) = omega in ap (λ k. List.drop {A = Byte} k []) next
+drop_more (x ∷ l) (suc o) n =
+    let next : suc o + n ≡ suc (o + n) = omega in ap (λ k. List.drop k (x ∷ l)) next ∙ drop_more l o n
+
+pub further : (l p rest : List Byte) (o n : Nat) → List.length p ≡ n → List.drop o l ≡ p ++ rest → List.drop (o + n) l ≡ rest
+further l p rest o n sized found = drop_more l o n ∙ ap (List.drop n) found
+    ∙ ap (λ k. List.drop k (p ++ rest)) (sym sized ∙ omega) ∙ drop_in p rest 0
+
+module _ (sb : SandboxRegions) (valid : ValidSandbox sb) (cpu : CpuModel) (before body after : List Byte) (stop : Nat)
+    (regs : Regs) (user : IsUserState64 regs) (Good : X86MachineState → Type 0)
+    (fits : List.length (before ++ (body ++ after)) ≤ sb.code_len) (room : List.length before + List.length body ≤ stop)
+    (inside : stop ≤ List.length (before ++ (body ++ after)))
+    (ctx : Nat) (aligned : ctx % 8 ≡ 0) (starts : sb.scratch_base ≤ ctx) (ends : ctx + 80 ≤ sb.scratch_base + sb.scratch_cap)
+    (m : Contents) (len : Nat) (short : len < 2 ^ 47) (held : read_u64_mem m (ctx + 8) ≡ Bits.ofNat 64 len)
+    (w field : U32) (small : toNat w ≤ 16) (rest : List Byte) (o : Nat)
+    (found : List.drop o (body ++ after) ≡ guard_bytes w field rest) (whole : o + 30 ≤ List.length body)
+    (g : RegTable) (f : Flags) (df : f.df ≡ regs.flags.df) (at_ctx : toNat (get g Gpr.rbx) ≡ ctx)
+    (low : toNat (get g Gpr.rax) < 2 ^ 33) where
+  abbrev C : Frame
+  C = frame sb valid cpu before body after stop regs user Good fits room inside m
+
+  abbrev pub summed : RegTable
+  summed = set (set g Gpr.rdi (get g Gpr.rax)) Gpr.rdi (add_bits (get (set g Gpr.rdi (get g Gpr.rax)) Gpr.rdi) (Bits.sext 64 w))
+
+  sum_is : toNat (get summed Gpr.rdi) ≡ toNat (get g Gpr.rax) + toNat w
+  unfolding BitVec.add BitVec.ofNat BitVec.toNat
+  sum_is = rw (same (set g Gpr.rdi (get g Gpr.rax)) Gpr.rdi (add_bits (get (set g Gpr.rdi (get g Gpr.rax)) Gpr.rdi) (Bits.sext 64 w)), same g Gpr.rdi (get g Gpr.rax)) (omega only (small_width w small, small, low))
+
+  still_ctx : toNat (get summed Gpr.rbx) ≡ ctx
+  unfolding get set
+  still_ctx = at_ctx
+
+  measured : (toNat (read_u64_mem m (ctx + 8)) <ᵇ toNat (get summed Gpr.rdi)) ≡ (len <ᵇ toNat (get g Gpr.rax) + toNat w)
+  measured =
+      let same_len : toNat (Bits.ofNat 64 len) ≡ len = unfold BitVec.ofNat BitVec.toNat in omega only short in
+      rw (held, same_len, sum_is) refl
+
+  abbrev Next : Nat → List Byte → Type 0
+  Next at l = List.drop at (body ++ after) ≡ l
+
+  user_at : (at : Nat) (g' : RegTable) (f' : Flags) → f'.df ≡ regs.flags.df → IsUserState64 (regs_at C at g' f')
+  user_at at g' f' same_df = still_user regs _ g' f' same_df user
+
+  second : Next (o + 3) (width_bytes w field rest)
+  second = further _ [ 0x48 # 8, 0x89 # 8, 0xC7 # 8 ] _ o 3 refl found
+  third : Next (o + 3 + 7) (compare_bytes field rest)
+  third = further _ (0x48 # 8 ∷ 0x81 # 8 ∷ 0xC7 # 8 ∷ Bits.toBytes w) _ (o + 3) 7 (width_sized w) second
+  fourth : Next (o + 3 + 7 + 7) (jump_bytes field rest)
+  fourth = further _ [ 0x48 # 8, 0x3B # 8, 0xBB # 8, 0x08 # 8, 0x00 # 8, 0x00 # 8, 0x00 # 8 ] _ (o + 3 + 7) 7 refl third
+  fifth : Next (o + 3 + 7 + 7 + 6) (base_bytes rest)
+  fifth = further _ (0x0F # 8 ∷ 0x87 # 8 ∷ Bits.toBytes field) _ (o + 3 + 7 + 7) 6 (jump_sized field) fourth
+
+  -- Up to the jump, whose condition is that the access ends past the memory.
+  compared : (k : Nat) →
+      ((f' : Flags) → f'.df ≡ regs.flags.df → Cond-holds f' Cond.above ≡ (len <ᵇ toNat (get g Gpr.rax) + toNat w) →
+        Runs C k (regs_at C (o + 3 + 7 + 7) summed f')) →
+      Runs C (suc (suc (suc k))) (regs_at C o g f)
+  unfolding subFlags resultFlags
+  compared k next =
+      one C _ o 3 g f _
+        (record { bytes = _; rest = _; sized = refl; filled = omega; fits = omega only whole; found = found; both = decode_copy })
+        (copy_address sb _ cpu _ _ m _ valid (user_at (o + 3) g f df)
+          (one C _ (o + 3) 7 _ f _
+            (record { bytes = _; rest = _; sized = width_sized w; filled = omega; fits = omega only whole; found = second; both = decode_width w })
+            (add_width sb _ cpu _ _ m _ valid (user_at (o + 3 + 7) _ f df) (Bits.sext 64 w) λ f1 df1.
+              compares_length sb valid cpu before body after stop regs user Good fits room inside ctx aligned starts ends m summed f1
+                (df1 ∙ df) still_ctx k (o + 3 + 7)
+                (record { bytes = _; rest = _; sized = refl; filled = omega; fits = omega only whole; found = third; both = decode_compare })
+                (next _ (df1 ∙ df) (above (get summed Gpr.rdi) (read_u64_mem m (ctx + 8)) f1 ∙ measured)))))
+
+  -- In bounds, the guard ends after its last load, with the memory's address in RDX.
+  pub falls : (k : Nat) → (len <ᵇ toNat (get g Gpr.rax) + toNat w) ≡ false →
+      ((f' : Flags) → f'.df ≡ regs.flags.df →
+        Runs C k (regs_at C (o + 3 + 7 + 7 + 6 + 7) (set summed Gpr.rdx (read_u64_mem m ctx)) f')) →
+      Runs C (suc (suc (suc (suc (suc k))))) (regs_at C o g f)
+  falls k fine next =
+      compared (suc (suc k)) λ f' df' cond.
+        one C _ (o + 3 + 7 + 7) 6 _ f' _
+          (record { bytes = _; rest = _; sized = jump_sized field; filled = omega; fits = omega only whole; found = fourth; both = decode_above field })
+          (jump_not_taken sb _ cpu _ _ m _ Cond.above _ (cond ∙ fine)
+            (loads_base sb valid cpu before body after stop regs user Good fits room inside ctx aligned starts ends m summed f' df'
+              still_ctx k (o + 3 + 7 + 7 + 6)
+              (record { bytes = _; rest = _; sized = refl; filled = omega; fits = omega only whole; found = fifth; both = decode_base })
+              (next f' df')))
+
+  -- Out of bounds, the run is at the exit, with memory as it was.
+  pub leaves : (len <ᵇ toNat (get g Gpr.rax) + toNat w) ≡ true → stop < 2 ^ 31 →
+      field ≡ rel32 (List.length before + (o + 19)) stop →
+      ((f' : Flags) → f'.df ≡ regs.flags.df →
+        Good (record { regs = record regs { rip = Bits.ofNat 64 (sb.code_base + stop); gpr = summed; flags = f' }; mem = m })) →
+      Runs C 4 (regs_at C o g f)
+  unfolding Regs-mode ModelWp
+  leaves out near linked next =
+      let below : sb.code_base + stop < 2 ^ 47 = omega only (inside, fits, valid.code_canonical) in
+      let ends_at : List.length before + (o + 3 + 7 + 7 + 6) ≡ List.length before + (o + 19) + 4 = omega in
+      compared 1 λ f' df' cond.
+        one C 0 (o + 3 + 7 + 7) 6 _ f' _
+          (record { bytes = _; rest = _; sized = jump_sized field; filled = omega; fits = omega only whole; found = fourth; both = decode_above field })
+          (jump_taken sb _ cpu _ _ m _ Cond.above (Bits.sext 64 field) (Bits.ofNat 64 (sb.code_base + stop)) (cond ∙ out) user.long_mode
+            (rw (linked, ends_at) (reaches sb.code_base (List.length before + (o + 19)) stop (omega only (whole, room, near)) near below))
+            (unfold BitVec.ofNat BitVec.toNat in omega only below) (refl, (tt, next f' df')))

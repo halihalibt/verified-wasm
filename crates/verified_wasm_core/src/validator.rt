@@ -7,10 +7,16 @@ use crate::decoder::{RawModule, decode_raw_module, decode_valtype};
 use crate::leb128::{
     decode_s32_leb128, decode_s64_leb128, decode_u32_leb128, read_u32_le, read_u64_le, read_u8,
 };
+use crate::typecheck::{
+    PolyStack, ValContext, WasmInstr, check_alu_or_local, check_mem_instr, load_shape, store_shape,
+};
 use crate::types::{
     DecodeErr, EngineConfig, ExportKind, FuncTypeDef, GlobalDef, IntBinKind, IntRelKind,
     IntUnKind, MemLoadKind, MemStoreKind, ValType, VerifiedFunc, VerifiedModule, WasmOp,
 };
+
+ghost { from native.List use get_elem? };
+ghost { from Rattle.verified_wasm_core.types use types-FuncTypeDef as FuncTypeDef };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CtrlKind {
@@ -74,11 +80,44 @@ fn push_ty(
     max_stack: &mut u32,
 ) -> Result<(), DecodeErr> {
     stack.push(ty);
-    let len_u32 = sat_u32(stack.len())?;
+    note_height(stack.len(), max_stack)
+}
+
+fn note_height(height: usize, max_stack: &mut u32) -> Result<(), DecodeErr> {
+    let len_u32 = sat_u32(height)?;
     if len_u32 > *max_stack {
         *max_stack = len_u32;
     }
     Ok(())
+}
+
+/// Makes `st` show the innermost frame. Every arm that changes `ctrls` has to call this.
+fn enter_frame(st: &mut PolyStack, ctrls: &[CtrlEntry]) -> Result<(), DecodeErr> {
+    if ctrls.is_empty() {
+        return Err(DecodeErr::ControlMismatch);
+    }
+    let top = &ctrls[ctrls.len() - 1];
+    st.base = top.height;
+    st.poly = top.unreachable;
+    Ok(())
+}
+
+/// The error for an instruction that `check_alu_or_local` or `check_mem_instr` refused.
+fn refusal(ctx: &ValContext, ins: &WasmInstr, st: &PolyStack) -> DecodeErr {
+    let (known, max_align) = match ins.op {
+        WasmOp::LocalGet(i) | WasmOp::LocalSet(i) | WasmOp::LocalTee(i) => ((i as usize) < ctx.locals.len(), 0),
+        WasmOp::MemLoad { kind, .. } => (ctx.has_mem, load_shape(kind).1),
+        WasmOp::MemStore { kind, .. } => (ctx.has_mem, store_shape(kind).1),
+        WasmOp::MemorySize | WasmOp::MemoryGrow => (ctx.has_mem, 0),
+        _ => (true, 0),
+    };
+    if !known {
+        return DecodeErr::UnknownIndex;
+    }
+    if ins.align > max_align {
+        return DecodeErr::AlignmentInvalid;
+    }
+    if st.stack.len() <= st.base { DecodeErr::StackUnderflow } else { DecodeErr::TypeMismatch }
 }
 
 fn peek_label_arity(
@@ -138,21 +177,11 @@ fn decode_block_result(
     Ok((res, p2))
 }
 
-fn decode_memarg(
-    bytes: &[u8],
-    pos: usize,
-    max_align_log2: u32,
-    has_mem: bool,
-) -> Result<(u32, usize), DecodeErr> {
-    if !has_mem {
-        return Err(DecodeErr::UnknownIndex);
-    }
+/// The alignment exponent and the offset. `check_mem_instr` judges the alignment.
+fn decode_memarg(bytes: &[u8], pos: usize) -> Result<(u32, u32, usize), DecodeErr> {
     let (align, p1) = decode_u32_leb128(bytes, pos)?;
-    if align > max_align_log2 {
-        return Err(DecodeErr::AlignmentInvalid);
-    }
     let (offset, p2) = decode_u32_leb128(bytes, p1)?;
-    Ok((offset, p2))
+    Ok((align, offset, p2))
 }
 
 fn validate_one_func(
@@ -194,9 +223,10 @@ fn validate_one_func(
         return Err(DecodeErr::TooManyLocals);
     }
 
-    let mut stack: Vec<Option<ValType>> = Vec::new();
+    let ctx = ValContext { locals: local_types, has_mem };
+    let mut st = PolyStack { stack: Vec::new(), base: 0, poly: false };
     let mut max_stack: u32 = 0;
-    let mut ops: Vec<WasmOp> = Vec::new();
+    let mut ops: Vec<WasmOp> = Vec::with_capacity(expr.len() / 2);
     let mut ctrls: Vec<CtrlEntry> = Vec::new();
     ctrls.push(CtrlEntry {
         kind: CtrlKind::Func,
@@ -214,18 +244,21 @@ fn validate_one_func(
         let (op_byte, p1) = read_u8(expr, pos)?;
         pos = p1;
 
-        match op_byte {
+        let (op, align, memory) = match op_byte {
             0x00 => {
                 ops.push(WasmOp::Unreachable);
-                mark_unreachable(&mut stack, &mut ctrls)?;
+                mark_unreachable(&mut st.stack, &mut ctrls)?;
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
             0x01 => {
                 ops.push(WasmOp::Nop);
+                continue;
             }
             0x02 => {
                 let (res_ty, np) = decode_block_result(expr, pos, types, cfg)?;
                 pos = np;
-                let h = stack.len();
+                let h = st.stack.len();
                 let hpc = ops.len();
                 let arity = if res_ty.is_some() { 1 } else { 0 };
                 ops.push(WasmOp::Block {
@@ -243,11 +276,13 @@ fn validate_one_func(
                     else_seen: false,
                     fwd_patches: Vec::new(),
                 });
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
             0x03 => {
                 let (res_ty, np) = decode_block_result(expr, pos, types, cfg)?;
                 pos = np;
-                let h = stack.len();
+                let h = st.stack.len();
                 let hpc = ops.len();
                 let start_pc = sat_u32(hpc)?.checked_add(1).ok_or(DecodeErr::TooManyLocals)?;
                 ops.push(WasmOp::Loop {
@@ -265,12 +300,14 @@ fn validate_one_func(
                     else_seen: false,
                     fwd_patches: Vec::new(),
                 });
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
             0x04 => {
                 let (res_ty, np) = decode_block_result(expr, pos, types, cfg)?;
                 pos = np;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                let h = stack.len();
+                let _ = pop_expect(&mut st.stack, &ctrls, Some(ValType::I32))?;
+                let h = st.stack.len();
                 let hpc = ops.len();
                 let arity = if res_ty.is_some() { 1 } else { 0 };
                 ops.push(WasmOp::If {
@@ -289,6 +326,8 @@ fn validate_one_func(
                     else_seen: false,
                     fwd_patches: Vec::new(),
                 });
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
             0x05 => {
                 let top_idx = ctrls.len() - 1;
@@ -297,9 +336,9 @@ fn validate_one_func(
                 }
                 let expected = ctrls[top_idx].result_ty;
                 if let Some(t) = expected {
-                    let _ = pop_expect(&mut stack, &ctrls, Some(t))?;
+                    let _ = pop_expect(&mut st.stack, &ctrls, Some(t))?;
                 }
-                if stack.len() != ctrls[top_idx].height {
+                if st.stack.len() != ctrls[top_idx].height {
                     return Err(DecodeErr::TypeMismatch);
                 }
                 let ej_pc = ops.len();
@@ -324,6 +363,8 @@ fn validate_one_func(
                 ctrls[top_idx].else_jump_pc = Some(ej_pc);
                 ctrls[top_idx].else_seen = true;
                 ctrls[top_idx].unreachable = false;
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
             0x0B => {
                 let top_idx = ctrls.len() - 1;
@@ -332,9 +373,9 @@ fn validate_one_func(
                     return Err(DecodeErr::TypeMismatch);
                 }
                 if let Some(t) = expected {
-                    let _ = pop_expect(&mut stack, &ctrls, Some(t))?;
+                    let _ = pop_expect(&mut st.stack, &ctrls, Some(t))?;
                 }
-                if stack.len() != ctrls[top_idx].height {
+                if st.stack.len() != ctrls[top_idx].height {
                     return Err(DecodeErr::TypeMismatch);
                 }
                 let Some(frame) = ctrls.pop() else {
@@ -434,18 +475,20 @@ fn validate_one_func(
                     pi += 1;
                 }
 
-                if let Some(t) = frame.result_ty {
-                    if !ctrls.is_empty() {
-                        push_ty(&mut stack, Some(t), &mut max_stack)?;
+                if !ctrls.is_empty() {
+                    if let Some(t) = frame.result_ty {
+                        push_ty(&mut st.stack, Some(t), &mut max_stack)?;
                     }
+                    enter_frame(&mut st, &ctrls)?;
                 }
+                continue;
             }
             0x0C | 0x0D => {
                 let is_cond = op_byte == 0x0D;
                 let (depth, np) = decode_u32_leb128(expr, pos)?;
                 pos = np;
                 if is_cond {
-                    let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
+                    let _ = pop_expect(&mut st.stack, &ctrls, Some(ValType::I32))?;
                 }
                 let d_usize = depth as usize;
                 if d_usize >= ctrls.len() {
@@ -459,13 +502,13 @@ fn validate_one_func(
                 } else {
                     ctrls[target_idx].result_ty
                 };
-                peek_label_arity(&mut stack, &ctrls, label_ty)?;
+                peek_label_arity(&mut st.stack, &ctrls, label_ty)?;
                 let arity = if label_ty.is_some() { 1 } else { 0 };
                 let target_base_sp = sat_u32(ctrls[target_idx].height)?;
 
                 if is_func && !is_cond {
                     ops.push(WasmOp::Return { arity });
-                    mark_unreachable(&mut stack, &mut ctrls)?;
+                    mark_unreachable(&mut st.stack, &mut ctrls)?;
                 } else if is_loop {
                     let loop_start = sat_u32(ctrls[target_idx].header_pc)?.checked_add(1).ok_or(DecodeErr::TooManyLocals)?;
                     if is_cond {
@@ -480,7 +523,7 @@ fn validate_one_func(
                             target_base_sp,
                             arity: 0,
                         });
-                        mark_unreachable(&mut stack, &mut ctrls)?;
+                        mark_unreachable(&mut st.stack, &mut ctrls)?;
                     }
                 } else {
                     let bpc = ops.len();
@@ -498,16 +541,20 @@ fn validate_one_func(
                             arity,
                         });
                         ctrls[target_idx].fwd_patches.push(bpc);
-                        mark_unreachable(&mut stack, &mut ctrls)?;
+                        mark_unreachable(&mut st.stack, &mut ctrls)?;
                     }
                 }
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
             0x0E => return Err(DecodeErr::UnverifiedStubSocket(136)),
             0x0F => {
-                peek_label_arity(&mut stack, &ctrls, func_res)?;
+                peek_label_arity(&mut st.stack, &ctrls, func_res)?;
                 let arity = if func_res.is_some() { 1 } else { 0 };
                 ops.push(WasmOp::Return { arity });
-                mark_unreachable(&mut stack, &mut ctrls)?;
+                mark_unreachable(&mut st.stack, &mut ctrls)?;
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
             0x10 => {
                 let (callee_idx, np) = decode_u32_leb128(expr, pos)?;
@@ -526,24 +573,26 @@ fn validate_one_func(
                 while k > 0 {
                     k -= 1;
                     if k >= csig.params.len() { return Err(DecodeErr::TypeMismatch); }
-                    let _ = pop_expect(&mut stack, &ctrls, Some(csig.params[k]))?;
+                    let _ = pop_expect(&mut st.stack, &ctrls, Some(csig.params[k]))?;
                 }
                 if !csig.results.is_empty() {
-                    push_ty(&mut stack, Some(csig.results[0]), &mut max_stack)?;
+                    push_ty(&mut st.stack, Some(csig.results[0]), &mut max_stack)?;
                 }
                 ops.push(WasmOp::Call {
                     func_idx: callee_idx,
                 });
+                continue;
             }
             0x11 => return Err(DecodeErr::UnverifiedStubSocket(236)),
             0x1A => {
-                let _ = pop_expect(&mut stack, &ctrls, None)?;
+                let _ = pop_expect(&mut st.stack, &ctrls, None)?;
                 ops.push(WasmOp::Drop);
+                continue;
             }
             0x1B => {
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                let t2 = pop_expect(&mut stack, &ctrls, None)?;
-                let t1 = pop_expect(&mut stack, &ctrls, t2)?;
+                let _ = pop_expect(&mut st.stack, &ctrls, Some(ValType::I32))?;
+                let t2 = pop_expect(&mut st.stack, &ctrls, None)?;
+                let t1 = pop_expect(&mut st.stack, &ctrls, t2)?;
                 let res = match (t1, t2) {
                     (Some(a), Some(b)) if a == b => Some(a),
                     (Some(a), None) => Some(a),
@@ -551,40 +600,19 @@ fn validate_one_func(
                     (None, None) => None,
                     _ => return Err(DecodeErr::TypeMismatch),
                 };
-                push_ty(&mut stack, res, &mut max_stack)?;
+                push_ty(&mut st.stack, res, &mut max_stack)?;
                 ops.push(WasmOp::Select);
+                continue;
             }
-            0x20 => {
+            0x20..=0x22 => {
                 let (lidx, np) = decode_u32_leb128(expr, pos)?;
                 pos = np;
-                let lu = lidx as usize;
-                if lu >= local_types.len() {
-                    return Err(DecodeErr::UnknownIndex);
-                }
-                push_ty(&mut stack, Some(local_types[lu]), &mut max_stack)?;
-                ops.push(WasmOp::LocalGet(lidx));
-            }
-            0x21 => {
-                let (lidx, np) = decode_u32_leb128(expr, pos)?;
-                pos = np;
-                let lu = lidx as usize;
-                if lu >= local_types.len() {
-                    return Err(DecodeErr::UnknownIndex);
-                }
-                let _ = pop_expect(&mut stack, &ctrls, Some(local_types[lu]))?;
-                ops.push(WasmOp::LocalSet(lidx));
-            }
-            0x22 => {
-                let (lidx, np) = decode_u32_leb128(expr, pos)?;
-                pos = np;
-                let lu = lidx as usize;
-                if lu >= local_types.len() {
-                    return Err(DecodeErr::UnknownIndex);
-                }
-                let lty = local_types[lu];
-                let _ = pop_expect(&mut stack, &ctrls, Some(lty))?;
-                push_ty(&mut stack, Some(lty), &mut max_stack)?;
-                ops.push(WasmOp::LocalTee(lidx));
+                let op = match op_byte {
+                    0x20 => WasmOp::LocalGet(lidx),
+                    0x21 => WasmOp::LocalSet(lidx),
+                    _ => WasmOp::LocalTee(lidx),
+                };
+                (op, 0, false)
             }
             0x23 => {
                 let (gidx, np) = decode_u32_leb128(expr, pos)?;
@@ -593,8 +621,9 @@ fn validate_one_func(
                 if gu >= globals.len() {
                     return Err(DecodeErr::UnknownIndex);
                 }
-                push_ty(&mut stack, Some(globals[gu].val_type), &mut max_stack)?;
+                push_ty(&mut st.stack, Some(globals[gu].val_type), &mut max_stack)?;
                 ops.push(WasmOp::GlobalGet(gidx));
+                continue;
             }
             0x24 => {
                 let (gidx, np) = decode_u32_leb128(expr, pos)?;
@@ -603,88 +632,80 @@ fn validate_one_func(
                 if gu >= globals.len() || !globals[gu].mutable {
                     return Err(DecodeErr::TypeMismatch);
                 }
-                let _ = pop_expect(&mut stack, &ctrls, Some(globals[gu].val_type))?;
+                let _ = pop_expect(&mut st.stack, &ctrls, Some(globals[gu].val_type))?;
                 ops.push(WasmOp::GlobalSet(gidx));
+                continue;
             }
             0x28..=0x35 => {
-                let (kind, res_ty, max_align) = match op_byte {
-                    0x28 => (MemLoadKind::I32Load, ValType::I32, 2),
-                    0x29 => (MemLoadKind::I64Load, ValType::I64, 3),
+                let kind = match op_byte {
+                    0x28 => MemLoadKind::I32Load,
+                    0x29 => MemLoadKind::I64Load,
                     0x2A | 0x2B => {
                         if !cfg.wasm_floats_enabled {
                             return Err(DecodeErr::FloatsDisabled);
                         }
                         return Err(DecodeErr::UnverifiedStubSocket(224));
                     }
-                    0x2C => (MemLoadKind::I32Load8S, ValType::I32, 0),
-                    0x2D => (MemLoadKind::I32Load8U, ValType::I32, 0),
-                    0x2E => (MemLoadKind::I32Load16S, ValType::I32, 1),
-                    0x2F => (MemLoadKind::I32Load16U, ValType::I32, 1),
-                    0x30 => (MemLoadKind::I64Load8S, ValType::I64, 0),
-                    0x31 => (MemLoadKind::I64Load8U, ValType::I64, 0),
-                    0x32 => (MemLoadKind::I64Load16S, ValType::I64, 1),
-                    0x33 => (MemLoadKind::I64Load16U, ValType::I64, 1),
-                    0x34 => (MemLoadKind::I64Load32S, ValType::I64, 2),
-                    _ => (MemLoadKind::I64Load32U, ValType::I64, 2),
+                    0x2C => MemLoadKind::I32Load8S,
+                    0x2D => MemLoadKind::I32Load8U,
+                    0x2E => MemLoadKind::I32Load16S,
+                    0x2F => MemLoadKind::I32Load16U,
+                    0x30 => MemLoadKind::I64Load8S,
+                    0x31 => MemLoadKind::I64Load8U,
+                    0x32 => MemLoadKind::I64Load16S,
+                    0x33 => MemLoadKind::I64Load16U,
+                    0x34 => MemLoadKind::I64Load32S,
+                    _ => MemLoadKind::I64Load32U,
                 };
-                let (offset, np) = decode_memarg(expr, pos, max_align, has_mem)?;
+                let (align, offset, np) = decode_memarg(expr, pos)?;
                 pos = np;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(res_ty), &mut max_stack)?;
-                ops.push(WasmOp::MemLoad { kind, offset });
+                (WasmOp::MemLoad { kind, offset }, align, true)
             }
             0x36..=0x3E => {
-                let (kind, val_ty, max_align) = match op_byte {
-                    0x36 => (MemStoreKind::I32Store, ValType::I32, 2),
-                    0x37 => (MemStoreKind::I64Store, ValType::I64, 3),
+                let kind = match op_byte {
+                    0x36 => MemStoreKind::I32Store,
+                    0x37 => MemStoreKind::I64Store,
                     0x38 | 0x39 => {
                         if !cfg.wasm_floats_enabled {
                             return Err(DecodeErr::FloatsDisabled);
                         }
                         return Err(DecodeErr::UnverifiedStubSocket(224));
                     }
-                    0x3A => (MemStoreKind::I32Store8, ValType::I32, 0),
-                    0x3B => (MemStoreKind::I32Store16, ValType::I32, 1),
-                    0x3C => (MemStoreKind::I64Store8, ValType::I64, 0),
-                    0x3D => (MemStoreKind::I64Store16, ValType::I64, 1),
-                    _ => (MemStoreKind::I64Store32, ValType::I64, 2),
+                    0x3A => MemStoreKind::I32Store8,
+                    0x3B => MemStoreKind::I32Store16,
+                    0x3C => MemStoreKind::I64Store8,
+                    0x3D => MemStoreKind::I64Store16,
+                    _ => MemStoreKind::I64Store32,
                 };
-                let (offset, np) = decode_memarg(expr, pos, max_align, has_mem)?;
+                let (align, offset, np) = decode_memarg(expr, pos)?;
                 pos = np;
-                let _ = pop_expect(&mut stack, &ctrls, Some(val_ty))?;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                ops.push(WasmOp::MemStore { kind, offset });
+                (WasmOp::MemStore { kind, offset }, align, true)
             }
             0x3F => {
                 let (mem_zero, np) = read_u8(expr, pos)?;
                 pos = np;
-                if mem_zero != 0x00 || !has_mem {
+                if mem_zero != 0x00 {
                     return Err(DecodeErr::UnknownIndex);
                 }
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::MemorySize);
+                (WasmOp::MemorySize, 0, true)
             }
             0x40 => {
                 let (mem_zero, np) = read_u8(expr, pos)?;
                 pos = np;
-                if mem_zero != 0x00 || !has_mem {
+                if mem_zero != 0x00 {
                     return Err(DecodeErr::UnknownIndex);
                 }
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::MemoryGrow);
+                (WasmOp::MemoryGrow, 0, true)
             }
             0x41 => {
                 let (v, np) = decode_s32_leb128(expr, pos)?;
                 pos = np;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I32Const(v.cast_unsigned()));
+                (WasmOp::I32Const(v.cast_unsigned()), 0, false)
             }
             0x42 => {
                 let (v, np) = decode_s64_leb128(expr, pos)?;
                 pos = np;
-                push_ty(&mut stack, Some(ValType::I64), &mut max_stack)?;
-                ops.push(WasmOp::I64Const(v.cast_unsigned()));
+                (WasmOp::I64Const(v.cast_unsigned()), 0, false)
             }
             0x43 => {
                 if !cfg.wasm_floats_enabled {
@@ -692,8 +713,7 @@ fn validate_one_func(
                 }
                 let (v, np) = read_u32_le(expr, pos)?;
                 pos = np;
-                push_ty(&mut stack, Some(ValType::F32), &mut max_stack)?;
-                ops.push(WasmOp::F32Const(v));
+                (WasmOp::F32Const(v), 0, false)
             }
             0x44 => {
                 if !cfg.wasm_floats_enabled {
@@ -701,13 +721,10 @@ fn validate_one_func(
                 }
                 let (v, np) = read_u64_le(expr, pos)?;
                 pos = np;
-                push_ty(&mut stack, Some(ValType::F64), &mut max_stack)?;
-                ops.push(WasmOp::F64Const(v));
+                (WasmOp::F64Const(v), 0, false)
             }
             0x45 => {
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I32Eqz);
+                (WasmOp::I32Eqz, 0, false)
             }
             0x46..=0x4F => {
                 let kind = match op_byte {
@@ -722,15 +739,10 @@ fn validate_one_func(
                     0x4E => IntRelKind::GeS,
                     _ => IntRelKind::GeU,
                 };
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I32Rel(kind));
+                (WasmOp::I32Rel(kind), 0, false)
             }
             0x50 => {
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I64Eqz);
+                (WasmOp::I64Eqz, 0, false)
             }
             0x51..=0x5A => {
                 let kind = match op_byte {
@@ -745,10 +757,7 @@ fn validate_one_func(
                     0x59 => IntRelKind::GeS,
                     _ => IntRelKind::GeU,
                 };
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I64Rel(kind));
+                (WasmOp::I64Rel(kind), 0, false)
             }
             0x5B..=0x66 | 0x8B..=0xA6 | 0xA8..=0xAB | 0xAE..=0xBF => {
                 if !cfg.wasm_floats_enabled {
@@ -762,9 +771,7 @@ fn validate_one_func(
                     0x68 => IntUnKind::Ctz,
                     _ => IntUnKind::Popcnt,
                 };
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I32Un(kind));
+                (WasmOp::I32Un(kind), 0, false)
             }
             0x6A..=0x78 => {
                 let kind = match op_byte {
@@ -784,10 +791,7 @@ fn validate_one_func(
                     0x77 => IntBinKind::Rotl,
                     _ => IntBinKind::Rotr,
                 };
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I32Bin(kind));
+                (WasmOp::I32Bin(kind), 0, false)
             }
             0x79..=0x7B => {
                 let kind = match op_byte {
@@ -795,9 +799,7 @@ fn validate_one_func(
                     0x7A => IntUnKind::Ctz,
                     _ => IntUnKind::Popcnt,
                 };
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                push_ty(&mut stack, Some(ValType::I64), &mut max_stack)?;
-                ops.push(WasmOp::I64Un(kind));
+                (WasmOp::I64Un(kind), 0, false)
             }
             0x7C..=0x8A => {
                 let kind = match op_byte {
@@ -817,25 +819,16 @@ fn validate_one_func(
                     0x89 => IntBinKind::Rotl,
                     _ => IntBinKind::Rotr,
                 };
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                push_ty(&mut stack, Some(ValType::I64), &mut max_stack)?;
-                ops.push(WasmOp::I64Bin(kind));
+                (WasmOp::I64Bin(kind), 0, false)
             }
             0xA7 => {
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I32WrapI64);
+                (WasmOp::I32WrapI64, 0, false)
             }
             0xAC => {
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I64), &mut max_stack)?;
-                ops.push(WasmOp::I64ExtendI32S);
+                (WasmOp::I64ExtendI32S, 0, false)
             }
             0xAD => {
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I64), &mut max_stack)?;
-                ops.push(WasmOp::I64ExtendI32U);
+                (WasmOp::I64ExtendI32U, 0, false)
             }
             0xC0..=0xC4 => return Err(DecodeErr::UnverifiedStubSocket(220)),
             0xD0..=0xD2 => return Err(DecodeErr::UnverifiedStubSocket(104)),
@@ -854,7 +847,20 @@ fn validate_one_func(
             }
             0xFD => return Err(DecodeErr::UnverifiedStubSocket(401)),
             _ => return Err(DecodeErr::InvalidTypeByte),
+        };
+
+        // Every instruction that is left is typed by a proved checker, in the frame that `st` shows.
+        let ins = WasmInstr { op, align, float: false };
+        let typed = if memory {
+            check_mem_instr(&ctx, &ins, &mut st)
+        } else {
+            check_alu_or_local(&ctx, &ins, &mut st)
+        };
+        if !typed {
+            return Err(refusal(&ctx, &ins, &st));
         }
+        note_height(st.stack.len(), &mut max_stack)?;
+        ops.push(op);
     }
 
     if pos != expr.len() {
@@ -865,12 +871,37 @@ fn validate_one_func(
         type_idx: func_type_idx,
         num_params: sat_u32(sig.params.len())?,
         num_extra_locals: sat_u32(extra_locals.len())?,
-        total_locals: sat_u32(local_types.len())?,
+        total_locals: sat_u32(ctx.locals.len())?,
         num_results: (sig.results.len() & 1) as u8,
         max_stack: max_stack.checked_add(4).ok_or(DecodeErr::TooManyLocals)?,
-        local_types,
+        local_types: ctx.locals,
         ops,
     })
+}
+
+/// W3C Core 2.0 §3.4.7: the start function `func_idx` exists and has type `[] -> []`.
+pub fn start_func_is_void(func_types: &[u32], defs: &[FuncTypeDef], func_idx: u32) -> bool
+    ensures exists {
+        result ≡ true → (ti : ℕ) × (def : FuncTypeDef)
+          × (get_elem? func_types.now func_idx ≡ Some ti) × (get_elem? defs.now ti ≡ Some def)
+          × (def.params ≡ []) × (def.results ≡ [])
+    }
+    ensures accepted {
+        (ti : ℕ) (def : FuncTypeDef)
+          → get_elem? func_types.now func_idx ≡ Some ti → get_elem? defs.now ti ≡ Some def
+          → def.params ≡ [] → def.results ≡ [] → result ≡ true
+    }
+{
+    let fi = func_idx as usize;
+    if fi >= func_types.len() {
+        return false;
+    }
+    let ti = func_types[fi] as usize;
+    if ti >= defs.len() {
+        return false;
+    }
+    let def = &defs[ti];
+    def.params.len() == 0 && def.results.len() == 0
 }
 
 pub fn decode_and_validate_module(
@@ -910,6 +941,12 @@ pub fn decode_and_validate_module(
         return Err(DecodeErr::UnknownIndex);
     }
 
+    if let Some(func_idx) = raw.start {
+        if !start_func_is_void(&raw.func_type_indices, &raw.types, func_idx) {
+            return Err(DecodeErr::TypeMismatch);
+        }
+    }
+
     let has_mem = raw.memory.is_some();
     let mut funcs = Vec::new();
     let mut fi: usize = 0;
@@ -937,5 +974,6 @@ pub fn decode_and_validate_module(
         globals: raw.globals,
         exports: raw.exports,
         datas: raw.datas,
+        start: raw.start,
     })
 }

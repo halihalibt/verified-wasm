@@ -1,0 +1,16 @@
+-- s2-i64-div-rem-u. The returned word must be the spec word. An error must
+-- agree with the model on the trap and expose precisely the VM's DivByZero.
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from VerifiedWasmSpec.Semantics use Result, Trap, eval_i64_binop
+from VerifiedWasmSpec.Syntax use I64BinOp, U64
+from X86.Init use ◌#◌
+from std.Path use ◌≡◌
+
+abbrev pub MatchesSpecResult : I64BinOp → ℕ → ℕ → Actual ℕ TrapCode → Type 0
+MatchesSpecResult op a b (Ok v) =
+    eval_i64_binop op (a # 64) (b # 64) ≡ Result.ok (v # 64)
+MatchesSpecResult op a b (Err e) =
+    (let pair : TrapCode × Result U64 = (e, eval_i64_binop op (a # 64) (b # 64)) in
+      pair) ≡ (TrapCode.DivByZero, Result.trap Trap.DivByZero)

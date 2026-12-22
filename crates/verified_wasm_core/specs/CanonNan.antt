@@ -1,0 +1,16 @@
+-- s2-f32-canon-nan + s2-f64-canon-nan (bundle +2).
+-- The postconditions pin every bit of the result to the immutable
+-- WebAssembly specification's canonicalize_f32 / canonicalize_f64 on
+-- the original operand, exactly as the socket contracts state.
+from Prim.Native.Nat use ℕ
+from VerifiedWasmSpec.Semantics use canonicalize_f32, canonicalize_f64
+from X86.Init use ◌#◌
+from std.Path use ◌≡◌
+
+abbrev pub MatchesSpecF32CanonNan : ℕ → ℕ → Type 0
+MatchesSpecF32CanonNan bits out =
+    (out # 32) ≡ canonicalize_f32 (bits # 32)
+
+abbrev pub MatchesSpecF64CanonNan : ℕ → ℕ → Type 0
+MatchesSpecF64CanonNan bits out =
+    (out # 64) ≡ canonicalize_f64 (bits # 64)

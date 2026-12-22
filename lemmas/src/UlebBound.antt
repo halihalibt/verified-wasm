@@ -1,0 +1,118 @@
+-- Value bound for the canonical ULEB128 decoder: any successful decode of a
+-- bounded LEB128 prefix yields a value strictly below 2^rem_bits.
+from VerifiedWasmSpec.Validation use decode_uleb_bounded
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use ◌≤ᵇ◌, ◌<ᵇ◌, leb_iff, ltb_iff, compareNat
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from X86.Init use Nat, Bool, false, true, List, [], Option, none, some, ◌∷◌
+from X86.Proofs.Basics use by_cases
+use X86.Std.Nat
+from native.Nat use pow-add
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+
+pub power_step : (rem : Nat) → 7 < rem → 2 ^ rem ≡ 128 * 2 ^ (rem - 7)
+power_step rem room =
+    let split : rem ≡ 7 + (rem - 7) = omega only room in
+    ap (λ n. 2 ^ n) split ∙ pow-add 2 7 (rem - 7)
+
+pub in_bits : (rem b high : Nat) → 7 < rem → high < 2 ^ (rem - 7) → b % 128 + 128 * high < 2 ^ rem
+in_bits rem b high room below =
+    let low : b % 128 < 128 = grind in
+    let whole : 2 ^ rem ≡ 128 * 2 ^ (rem - 7) = power_step rem room in
+    omega only (low, whole, below)
+
+-- Wrap a 7-bit payload onto a decoded high part.
+pub wrap : Nat → Option (Nat × List Byte) → Option (Nat × List Byte)
+wrap b = elim [ none ↦ none | some (hi, tail) ↦ some (b % 128 + 128 * hi, tail) ]
+
+-- Wrapping preserves the value bound.
+pub wrap_lt :
+    (b rb : Nat) (inner : Option (Nat × List Byte)) (v : Nat) (rest : List Byte)
+    → 7 < rb
+    → ((hi : Nat) → (tail : List Byte) → inner ≡ some (hi, tail) → hi < 2 ^ (rb - 7))
+    → wrap b inner ≡ some (v, rest)
+    → v < 2 ^ rb
+unfolding wrap
+wrap_lt b rb none v rest room ih h = absurd (cc only h)
+wrap_lt b rb (some (hi, tail)) v rest room ih h =
+    let hv : v ≡ b % 128 + 128 * hi = cc only h in
+    let ihv : hi < 2 ^ (rb - 7) = ih hi tail refl in
+    let bound : b % 128 + 128 * hi < 2 ^ rb = in_bits rb b hi room ihv in
+    rw hv bound
+
+-- One-step reductions of the bounded decoder for each branch of its definition.
+pub step_fits :
+    (mb rb : Nat) (b : Byte) (more : List Byte)
+    → (128 ≤ᵇ Bits.toNat b) ≡ false
+    → (Bits.toNat b % 128 <ᵇ 2 ^ rb) ≡ true
+    → decode_uleb_bounded (suc mb) rb (b ∷ more) ≡ some (Bits.toNat b % 128, more)
+unfolding decode_uleb_bounded
+step_fits mb rb b more small fits = rw (small, fits) refl
+
+pub step_last_none :
+    (mb rb : Nat) (b : Byte) (more : List Byte)
+    → (128 ≤ᵇ Bits.toNat b) ≡ false
+    → (Bits.toNat b % 128 <ᵇ 2 ^ rb) ≡ false
+    → decode_uleb_bounded (suc mb) rb (b ∷ more) ≡ none
+unfolding decode_uleb_bounded
+step_last_none mb rb b more small big = rw (small, big) refl
+
+pub step_short :
+    (mb rb : Nat) (b : Byte) (more : List Byte)
+    → (128 ≤ᵇ Bits.toNat b) ≡ true
+    → (rb ≤ᵇ 7) ≡ true
+    → decode_uleb_bounded (suc mb) rb (b ∷ more) ≡ none
+unfolding decode_uleb_bounded
+step_short mb rb b more large short = rw (large, short) refl
+
+pub step_next :
+    (mb rb : Nat) (b : Byte) (more : List Byte)
+    → (128 ≤ᵇ Bits.toNat b) ≡ true
+    → (rb ≤ᵇ 7) ≡ false
+    → decode_uleb_bounded (suc mb) rb (b ∷ more)
+      ≡ wrap (Bits.toNat b) (decode_uleb_bounded mb (rb - 7) more)
+unfolding decode_uleb_bounded wrap
+step_next mb rb b more large room = rw (large, room) refl
+
+-- From a false `≤ᵇ` test, the reverse strict inequality holds.
+pub not_ble_lt : (a b : Nat) → (a ≤ᵇ b) ≡ false → b < a
+not_ble_lt a b h = by_cases (b <ᵇ a)
+    (λ yes. (ltb_iff b a).0 yes)
+    (λ no.
+      let notlt : ¬ (b < a) = λ hlt. absurd (cc only ((ltb_iff b a).1 hlt, no)) in
+      let le : a ≤ b = omega only notlt in
+      absurd (cc only (h, Nat.ble_of_le a b le)))
+
+-- Main theorem: any successful bounded ULEB128 decode yields a value below 2^rem_bits.
+pub decode_uleb_bounded_lt :
+    (mb rb : Nat) (xs : List Byte) (v : Nat) (rest : List Byte)
+    → decode_uleb_bounded mb rb xs ≡ some (v, rest)
+    → v < 2 ^ rb
+unfolding decode_uleb_bounded
+decode_uleb_bounded_lt zero rb xs v rest h = absurd (cc only h)
+decode_uleb_bounded_lt (suc mb) rb [] v rest h = absurd (cc only h)
+decode_uleb_bounded_lt (suc mb) rb (b ∷ more) v rest h =
+    by_cases (128 ≤ᵇ Bits.toNat b)
+      (λ large.
+        by_cases (rb ≤ᵇ 7)
+          (λ short.
+            let e : decode_uleb_bounded (suc mb) rb (b ∷ more) ≡ none = step_short mb rb b more large short in
+            absurd (cc only (e, h)))
+          (λ room.
+            let room' : 7 < rb = not_ble_lt rb 7 room in
+            let e : decode_uleb_bounded (suc mb) rb (b ∷ more) ≡ wrap (Bits.toNat b) (decode_uleb_bounded mb (rb - 7) more) = step_next mb rb b more large room in
+            let h' : wrap (Bits.toNat b) (decode_uleb_bounded mb (rb - 7) more) ≡ some (v, rest) = rw (sym e) h in
+            wrap_lt (Bits.toNat b) rb (decode_uleb_bounded mb (rb - 7) more) v rest room'
+              (decode_uleb_bounded_lt mb (rb - 7) more) h'))
+      (λ small.
+        by_cases (Bits.toNat b % 128 <ᵇ 2 ^ rb)
+          (λ fits.
+            let e : decode_uleb_bounded (suc mb) rb (b ∷ more) ≡ some (Bits.toNat b % 128, more) = step_fits mb rb b more small fits in
+            let hv : v ≡ Bits.toNat b % 128 = cc only (e, h) in
+            let bound : Bits.toNat b % 128 < 2 ^ rb = (ltb_iff (Bits.toNat b % 128) (2 ^ rb)).0 fits in
+            rw hv bound)
+          (λ big.
+            let e : decode_uleb_bounded (suc mb) rb (b ∷ more) ≡ none = step_last_none mb rb b more small big in
+            absurd (cc only (e, h))))

@@ -1,0 +1,111 @@
+//! Section 7. A single name space covers all four kinds of export.
+use crate::prefix::uleb_prefix;
+use crate::types::{ExportDef, ExportKind};
+
+ghost { from Rattle.verified_wasm_core.specs.ExportSection use ExactExportSection };
+
+pub type WasmExport = ExportDef;
+
+/// Accept one complete bounded export vector. No allocation is sized by an
+/// unchecked count. The module validator retains the per-kind index bounds.
+pub fn decode_export_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<WasmExport>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactExportSection bytes.now start end result }
+{
+    let count = match uleb_prefix(bytes, start, end, 5, 32) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let mut left = count.0;
+    let mut p = count.1;
+    let mut out: Vec<ExportDef> = Vec::new();
+    while left > 0 {
+        let (size, begin) = match uleb_prefix(bytes, p, end, 5, 32) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        let len = size as usize;
+        if len > end - begin {
+            return None;
+        }
+        let stop = begin + len;
+        // Decode scalar values within this name only. The reference uses
+        // restricted continuation ranges instead of this scalar accumulator.
+        let mut i = begin;
+        while i < stop {
+            let lead = bytes[i];
+            i += 1;
+            if lead >= 128 {
+                if lead < 194 || lead > 244 {
+                    return None;
+                }
+                let seed = if lead <= 223 {
+                    (1usize, (lead & 31) as u32, 128u32)
+                } else if lead <= 239 {
+                    (2usize, (lead & 15) as u32, 2048u32)
+                } else {
+                    (3usize, (lead & 7) as u32, 65536u32)
+                };
+                let mut need = seed.0;
+                let mut scalar = seed.1;
+                let min = seed.2;
+                if need > stop - i {
+                    return None;
+                }
+                while need != 0 {
+                    let b = bytes[i];
+                    if b < 128 || b > 191 {
+                        return None;
+                    }
+                    scalar = scalar * 64 + ((b - 128) as u32);
+                    i += 1;
+                    need -= 1;
+                }
+                if scalar < min || scalar > 0x10FFFF {
+                    return None;
+                }
+                if scalar >= 0xD800 && scalar <= 0xDFFF {
+                    return None;
+                }
+            }
+        }
+        // Each earlier row has a complete, owned name. A mismatch in
+        // length or one differing byte is sufficient to continue the scan.
+        let mut row = 0usize;
+        while row < out.len() {
+            if out[row].name.len() == len {
+                let mut j = 0usize;
+                while j < len && out[row].name[j] == bytes[begin + j] {
+                    j += 1;
+                }
+                if j == len {
+                    return None;
+                }
+            }
+            row += 1;
+        }
+        if stop == end {
+            return None;
+        }
+        let kind = match bytes[stop] {
+            0 => ExportKind::Func,
+            1 => ExportKind::Table,
+            2 => ExportKind::Mem,
+            3 => ExportKind::Global,
+            _ => return None,
+        };
+        let (index, next) = match uleb_prefix(bytes, stop + 1, end, 5, 32) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        let mut name = Vec::new();
+        name.extend_from_slice(&bytes[begin..stop]);
+        out.push(ExportDef { name, kind, index });
+        p = next;
+        left -= 1;
+    }
+    if p != end {
+        return None;
+    }
+    Some(out)
+}

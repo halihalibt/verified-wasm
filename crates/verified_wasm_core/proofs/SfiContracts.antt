@@ -1,0 +1,86 @@
+-- The contracts of src/jit_sfi.rt: the emitted bytes, then their runs, then the interpreter's step.
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod SfiContracts {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.SfiFollow {𝓁} use guard_simulates, load_simulates, store_simulates
+from Rattle.verified_wasm_core.crate.proofs.SfiStep {𝓁} use access_code
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as JitFuncState, jit_divrem-TrapPadKind as TrapPadKind, jit_divrem-TrapReloc as TrapReloc
+use X86.Base.Bits
+from X86.Init use Bool, List, Nat, [], eqNat, false, true, refl, ◌#◌, ◌++◌, ◌==◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+from std.Bool use cond
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+-- Appending in several goes is appending once.
+flat : (a p q r s : List Nat) → (((a ++ p) ++ q) ++ r) ++ s ≡ a ++ (p ++ (q ++ (r ++ s)))
+flat a p q r s = append_assoc ((a ++ p) ++ q) r s ∙ append_assoc (a ++ p) q (r ++ s) ∙ append_assoc a p (q ++ (r ++ s))
+
+flat_more : (a p q r s t u v : List Nat) →
+    ((((((a ++ p) ++ q) ++ r) ++ s) ++ t) ++ u) ++ v ≡ a ++ (p ++ (q ++ (r ++ (s ++ (t ++ (u ++ v))))))
+flat_more a p q r s t u v = flat (((a ++ p) ++ q) ++ r) s t u v ∙ flat a p q r (s ++ (t ++ (u ++ v)))
+
+pub jit_sfi-emit_guard-returns : needs.jit_sfi-emit_guard-returns-goal
+jit_sfi-emit_guard-returns it =
+    elim it.if-offset-ne0.branch [
+      | inl w ↦ (let some : (it.args.offset == 0) ≡ false = grind_qf only w.if-offset-ne0.is in
+          rw (it.extend_from_bytes-5.ensures.value, it.extend_from_bytes-4.ensures.value, it.extend_from_bytes-3.ensures.value,
+              it.to_le_bytes-2.ensures.value, it.extend_from_bytes-2.ensures.value, w.buf-is,
+              w.extend_from_bytes-then-offset-ne0-2.ensures.value, w.extend_from_bytes-then-offset-ne0.ensures.value,
+              w.to_le_bytes.ensures.value, w.extend_from_bytes.ensures.value, some)
+            (flat_more it.args.buf.old _ _ _ _ _ _ _))
+      | inr w ↦ (let zero : (it.args.offset == 0) ≡ true = rw w.if-offset-ne0.is refl in
+          rw (it.extend_from_bytes-5.ensures.value, it.extend_from_bytes-4.ensures.value, it.extend_from_bytes-3.ensures.value,
+              it.to_le_bytes-2.ensures.value, it.extend_from_bytes-2.ensures.value, w.buf-is, zero)
+            (flat it.args.buf.old _ _ _ _))
+    ]
+
+drop_prefix : (old more : List Nat) → List.drop (List.length old) (old ++ more) ≡ more
+drop_prefix [] more = refl
+drop_prefix (a ∷ old) more = drop_prefix old more
+
+zero_is : (offset : Nat) → (offset == 0) ≡ true → offset # 32 ≡ 0 # 32
+zero_is offset is = (let none : offset ≡ 0 = grind_qf only is in ap (λ n. n # 32) none)
+
+-- The guard's bytes, then the access's.
+followed_by : (offset width : Nat) (old rest : List Nat) →
+    (old ++ access_code (offset == 0) offset width []) ++ rest ≡ old ++ access_code (offset == 0) offset width rest
+followed_by offset width old rest =
+    append_assoc old (access_code (offset == 0) offset width []) rest
+    ∙ ap (λ l. old ++ l) (append_assoc (cond (offset == 0) [] _) _ rest)
+
+pub jit_sfi-emit_sfi_check-returns : needs.jit_sfi-emit_sfi_check-returns-goal
+jit_sfi-emit_sfi_check-returns it =
+    let offset = it.args.offset in
+    let old = it.args.buf.old in
+    rw (it.emit_guard.ensures.value, drop_prefix old (access_code (offset == 0) offset it.args.width []))
+      (guard_simulates (offset == 0) offset it.args.width (List.length old) (zero_is offset) it.requires
+        it.args.patches.old it.args.patches.new it.emit_guard.ensures.unnamed-2)
+
+assembled : {code : List Nat} {traps : List TrapReloc} {sp : Nat} (new : JitFuncState) →
+    {code' : List Nat} {traps' : List TrapReloc} → new ≡ record { code = code'; traps = traps'; sp = sp } →
+    code' ≡ code → traps' ≡ traps → new ≡ record { code = code; traps = traps; sp = sp }
+assembled {sp} new is c t = is ∙ λ i. record { code = c i; traps = t i; sp = sp }
+
+pub jit_sfi-lower_i32_load-returns : needs.jit_sfi-lower_i32_load-returns-goal
+jit_sfi-lower_i32_load-returns it align =
+    let offset = it.args.offset in
+    let old = it.args.st.old in
+    load_simulates (offset == 0) offset align (zero_is offset) omega old it.args.st.new
+      (assembled it.args.st.new it.end-st
+        (it.extend_from_bytes.ensures.value ∙ ap (λ l. l ++ [ 0x8B, 0x04, 0x02 ]) it.emit_guard.ensures.value
+          ∙ followed_by offset 4 old.code [ 0x8B, 0x04, 0x02 ])
+        it.emit_guard.ensures.unnamed-2)
+
+pub jit_sfi-lower_i32_store-returns : needs.jit_sfi-lower_i32_store-returns-goal
+jit_sfi-lower_i32_store-returns it align =
+    let offset = it.args.offset in
+    let old = it.args.st.old in
+    store_simulates (offset == 0) offset align (zero_is offset) omega old it.args.st.new
+      (assembled it.args.st.new it.end-st
+        (it.extend_from_bytes.ensures.value ∙ ap (λ l. l ++ [ 0x89, 0x0C, 0x02 ]) it.emit_guard.ensures.value
+          ∙ followed_by offset 4 old.code [ 0x89, 0x0C, 0x02 ])
+        it.emit_guard.ensures.unnamed-2)

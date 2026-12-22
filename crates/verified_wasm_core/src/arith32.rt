@@ -1,0 +1,20 @@
+//! s2-i32-add-sub-mul. Exact wrapping 32-bit arithmetic for the interpreter.
+
+ghost { from VerifiedWasmSpec.Syntax use I32BinOp };
+ghost { from Rattle.verified_wasm_core.specs.Arith32 use MatchesSpecI32AddSubMul };
+
+/// Selector order agrees with the WebAssembly bytecodes 0x6a through 0x6c:
+/// 0 is i32.add, 1 is i32.sub and 2 is i32.mul. All three wrap modulo 2^32.
+#[total]
+pub fn i32_add_sub_mul(op: u8, a: u32, b: u32) -> u32
+    requires { op < 3 }
+    ensures { MatchesSpecI32AddSubMul op a b result }
+{
+    if op == 0 {
+        return a.wrapping_add(b);
+    }
+    if op == 1 {
+        return a.wrapping_sub(b);
+    }
+    a.wrapping_mul(b)
+}
