@@ -1,0 +1,40 @@
+from RattleGenerated.Prelude use ThisTarget, None, Some
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, suc
+from Rattle.verified_wasm_core.crate.given use meminit-init_linear_memory-given
+from Rattle.verified_wasm_core.specs.InitialMemory use load_segments, spec_max, write_segment
+from VerifiedWasmSpec.Validation use limits_valid
+from X86.Init use true
+use X86.Std.Nat
+from native.List use drop, length, replicate, take
+from std.Path use ◌≡◌
+
+abbrev pub meminit-init_linear_memory {𝓁} : meminit-init_linear_memory-given {𝓁, _}
+meminit-init_linear_memory = record {
+  loop-di = λ now.
+    now.di ≤ length now.mod_ref.now.datas ×
+    length now.memory ≡ now.lim.min_pages * 65536 ×
+    now.mod_ref.now.memory ≡ Some now.lim ×
+    limits_valid now.args.max_pages
+      (record { min = now.lim.min_pages;
+                max = spec_max now.lim.max_pages }) ≡ true ×
+    load_segments (drop now.di now.mod_ref.now.datas) now.memory
+      ≡ load_segments now.mod_ref.now.datas
+          (replicate (now.lim.min_pages * 65536) 0);
+  loop-bi = λ now.
+    now.bi ≤ length now.seg.now.bytes ×
+    length now.memory ≡ now.lim.min_pages * 65536 ×
+    now.start + length now.seg.now.bytes ≤ now.lim.min_pages * 65536 ×
+    now.start ≡ now.seg.now.offset ×
+    now.memory ≡ write_segment now.memory-initial now.start
+      (take now.bi now.seg.now.bytes) ×
+    load_segments (drop (suc now.di) now.mod_ref.now.datas)
+        (write_segment now.memory-initial now.start now.seg.now.bytes)
+      ≡ load_segments now.mod_ref.now.datas
+          (replicate (now.lim.min_pages * 65536) 0) ×
+    now.mod_ref.now.memory ≡ Some now.lim ×
+    limits_valid now.args.max_pages
+      (record { min = now.lim.min_pages;
+                max = spec_max now.lim.max_pages }) ≡ true
+}
