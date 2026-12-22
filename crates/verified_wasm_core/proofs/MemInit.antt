@@ -2,8 +2,9 @@ from RattleGenerated.Prelude use ThisTarget, None, Option, Some
 mod MemInit {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.invariants as Model
 use Rattle.verified_wasm_core.crate.proofs.Limits {𝓁} as Limits
-from Rattle.verified_wasm_core.crate.proofs.Invariants {𝓁} use
+from Rattle.verified_wasm_core.crate.invariants use
     meminit-init_linear_memory as meminit_invariant
 from Rattle.verified_wasm_core.crate.proofs.MemLoader use
     drop_cons, drop_past, load_inline_eq, load_segments, load_segments_err
@@ -14,6 +15,18 @@ use X86.Std.Nat
 from native.List use drop, length, replicate
 from std.Logic use inl, inr
 from std.Path use refl, sym, ◌≡◌
+
+
+-- The invariant bundle, named for the module that defines it.
+abbrev pub InvariantBundle : Type 1
+InvariantBundle = record {
+  Invariants : Type 0
+}
+pub proofs : InvariantBundle
+proofs = record { Invariants = Model.meminit-init_linear_memory }
+pub invariants-link : proofs.Invariants ≡ Model.meminit-init_linear_memory
+unfolding proofs
+invariants-link = refl
 
 pub limits_false_min_high : (cap lo : ℕ) (hi : Option ℕ)
     → cap < lo
