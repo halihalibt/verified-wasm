@@ -1,0 +1,49 @@
+//! s2-i64-bitwise-shifts. Exact WebAssembly bit operations for the interpreter.
+
+ghost { from VerifiedWasmSpec.Syntax use I64BinOp };
+ghost { from Rattle.verified_wasm_core.specs.BitOps64 use MatchesI64Word, MatchesSpecI64Shift };
+
+/// Logical instructions use the entire second word.
+#[total]
+pub fn i64_and(a: u64, b: u64) -> u64
+    ensures { MatchesI64Word I64BinOp.and a b result }
+{
+    a & b
+}
+
+#[total]
+pub fn i64_or(a: u64, b: u64) -> u64
+    ensures { MatchesI64Word I64BinOp.or a b result }
+{
+    a | b
+}
+
+#[total]
+pub fn i64_xor(a: u64, b: u64) -> u64
+    ensures { MatchesI64Word I64BinOp.xor a b result }
+{
+    a ^ b
+}
+
+/// Number the five shift and rotate operations in WebAssembly opcode order.
+/// Reduce the original 64-bit count before converting it for the native methods.
+#[total]
+pub fn i64_shift(op: u8, a: u64, b: u64) -> u64
+    requires { op < 5 }
+    ensures { MatchesSpecI64Shift op a b result }
+{
+    let k = (b % 64) as u32;
+    if op == 0 {
+        return a.wrapping_shl(k);
+    }
+    if op == 1 {
+        return a.cast_signed().wrapping_shr(k).cast_unsigned();
+    }
+    if op == 2 {
+        return a.wrapping_shr(k);
+    }
+    if op == 3 {
+        return a.rotate_left(k);
+    }
+    a.rotate_right(k)
+}

@@ -5,10 +5,13 @@ use crate::leb128::{
     decode_s32_leb128, decode_s64_leb128, decode_u32_leb128, read_slice, read_u32_le, read_u64_le,
     read_u8,
 };
+use crate::limits::decode_limits;
 use crate::types::{
     DataSegmentDef, DecodeErr, EngineConfig, ExportDef, ExportKind, FuncTypeDef, GlobalDef,
     MemLimits, ValType,
 };
+
+ghost { from Rattle.verified_wasm_core.specs.StartSection use UlebFills, ValidStartFunc };
 
 #[derive(Drop)]
 pub struct RawCodeBody<'a> {
@@ -25,6 +28,7 @@ pub struct RawModule<'a> {
     pub exports: Vec<ExportDef>,
     pub codes: Vec<RawCodeBody<'a>>,
     pub datas: Vec<DataSegmentDef>,
+    pub start: Option<u32>,
 }
 
 pub fn decode_valtype(b: u8, cfg: EngineConfig) -> Result<ValType, DecodeErr> {
@@ -68,35 +72,22 @@ pub fn verify_magic_and_version(bytes: &[u8]) -> Result<usize, DecodeErr> {
     }
 }
 
-fn decode_limits(bytes: &[u8], pos: usize, max_cap: u32) -> Result<(MemLimits, usize), DecodeErr> {
-    let (flags, p1) = read_u8(bytes, pos)?;
-    let (min_pages, p2) = decode_u32_leb128(bytes, p1)?;
-    if min_pages > max_cap || min_pages > 65536 {
-        return Err(DecodeErr::MemoryLimitInvalid);
-    }
-    match flags {
-        0x00 => Ok((
-            MemLimits {
-                min_pages,
-                max_pages: None,
-            },
-            p2,
-        )),
-        0x01 => {
-            let (hi, p3) = decode_u32_leb128(bytes, p2)?;
-            if hi < min_pages || hi > max_cap || hi > 65536 {
-                return Err(DecodeErr::MemoryLimitInvalid);
-            }
-            Ok((
-                MemLimits {
-                    min_pages,
-                    max_pages: Some(hi),
-                },
-                p3,
-            ))
+// The pure decoder owns acceptance. Only classify its failures here, in the original order.
+fn limits_error(bytes: &[u8], pos: usize, cap: u32) -> DecodeErr {
+    let (flags, after_flag) = match read_u8(bytes, pos) {
+        Ok(pair) => pair,
+        Err(e) => return e,
+    };
+    let (lo, after_min) = match decode_u32_leb128(bytes, after_flag) {
+        Ok(pair) => pair,
+        Err(e) => return e,
+    };
+    if flags == 0x01 && lo <= cap && lo <= 65536 {
+        if let Err(e) = decode_u32_leb128(bytes, after_min) {
+            return e;
         }
-        _ => Err(DecodeErr::MemoryLimitInvalid),
     }
+    DecodeErr::MemoryLimitInvalid
 }
 
 fn decode_const_init_expr(
@@ -130,6 +121,41 @@ fn decode_const_init_expr(
     Ok((bits, p3))
 }
 
+/// The ULEB128 number of at most `fuel` bytes and `rem` bits that fills `bytes[start..end]` exactly.
+fn uleb_filling(bytes: &[u8], start: usize, end: usize, fuel: u32, rem: u32) -> Option<u32>
+    requires { (start ≤ end) × (end ≤ length bytes.now) × (rem ≤ 32) }
+    ensures exact { UlebFills fuel rem bytes.now start end result }
+    ensures bounded { (idx : ℕ) → result ≡ Some idx → idx < 2 ^ rem }
+{
+    if fuel == 0 || start == end {
+        return None;
+    }
+    let b = bytes[start];
+    let payload = (b % 128) as u32;
+    if b < 128 {
+        if start + 1 != end || (payload as u64) >> rem != 0 {
+            return None;
+        }
+        return Some(payload);
+    }
+    if rem <= 7 {
+        return None;
+    }
+    match uleb_filling(bytes, start + 1, end, fuel - 1, rem - 7) {
+        Some(high) => Some(payload + 128 * high),
+        None => None,
+    }
+}
+
+/// Brick `s1-start-section`: the body of Section 8 is one ULEB128 `u32` function index and nothing else.
+/// `decode_and_validate_module` then checks that the function exists and has type `[] -> []`.
+pub fn decode_start_section(bytes: &[u8], start: usize, end: usize) -> Option<u32>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ValidStartFunc bytes.now start end result }
+{
+    uleb_filling(bytes, start, end, 5, 32)
+}
+
 pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawModule<'a>, DecodeErr> {
     if cfg.max_memory_pages > 65536 {
         return Err(DecodeErr::MemoryLimitInvalid);
@@ -144,6 +170,7 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
     let mut exports: Vec<ExportDef> = Vec::new();
     let mut codes = Vec::new();
     let mut datas = Vec::new();
+    let mut start: Option<u32> = None;
 
     while pos < bytes.len() {
         let (sec_id, p1) = read_u8(bytes, pos)?;
@@ -234,7 +261,12 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
                     return Err(DecodeErr::MemoryLimitInvalid);
                 }
                 if count == 1 {
-                    let (lim, nx) = decode_limits(sec_bytes, sp, cfg.max_memory_pages)?;
+                    if sp > sec_bytes.len() {
+                        return Err(DecodeErr::UnexpectedEof);
+                    }
+                    let Some((lim, nx)) = decode_limits(sec_bytes, sp, cfg.max_memory_pages) else {
+                        return Err(limits_error(sec_bytes, sp, cfg.max_memory_pages));
+                    };
                     memory = Some(lim);
                     sp = nx;
                 }
@@ -298,7 +330,13 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
                     i += 1;
                 }
             }
-            8 => return Err(DecodeErr::UnverifiedStubSocket(108)),
+            8 => {
+                let Some(func_idx) = decode_start_section(sec_bytes, 0, sec_bytes.len()) else {
+                    return Err(DecodeErr::SectionOrderOrBounds);
+                };
+                start = Some(func_idx);
+                sp = sec_bytes.len();
+            }
             9 => return Err(DecodeErr::UnverifiedStubSocket(109)),
             10 => {
                 let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
@@ -383,5 +421,6 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
         exports,
         codes,
         datas,
+        start,
     })
 }

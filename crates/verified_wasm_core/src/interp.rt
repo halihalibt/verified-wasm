@@ -1,17 +1,30 @@
 //! Stage 2 Bricks `s2-fuel-meter` .. `s2-interp-step-engine`:
 //! Verified Deterministic Fuel-Metered WebAssembly Interpreter.
 
+use crate::bitops64::{i64_and, i64_or, i64_shift, i64_xor};
 use crate::types::{
-    ExecReceipt, ExportKind, IntBinKind, IntRelKind, IntUnKind, MemLoadKind, MemStoreKind,
+    DataSegmentDef, ExecReceipt, ExportKind, IntBinKind, IntRelKind, IntUnKind, MemLoadKind, MemStoreKind,
     TrapCode, ValType, VerifiedModule, WasmOp,
 };
 
 ghost {
   from Rattle.verified_wasm_core.specs.Contracts use FuelTickExact, SfiEffectiveAddrExact
 };
+ghost { from Rattle.verified_wasm_core.specs.SpecResult use MatchesSpecResult as MatchesSpec };
+ghost { from VerifiedWasmSpec.Semantics use eval_i32_binop };
+ghost { from VerifiedWasmSpec.Syntax use I32BinOp };
+ghost { from X86.Init use ◌#◌ };
+ghost { from Rattle.verified_wasm_core.types use types-IntBinKind as IntBinKind };
+
+ghost { from Rattle.verified_wasm_core.specs.Unsigned64 use MatchesSpecResult };
+ghost { from VerifiedWasmSpec.Syntax use I64BinOp };
+ghost { from Rattle.verified_wasm_core.specs.Signed64 use MatchesSignedResult };
+ghost { from Rattle.verified_wasm_core.specs.DivI32U use MatchesDivI32U };
 
 pub const WASM_PAGE_BYTES: usize = 65536;
 pub const MAX_CALL_DEPTH: usize = 64;
+/// Fuel for the start function, which runs once at instantiation. It traps when this runs out.
+pub const START_FUEL: u64 = 10_000_000;
 
 #[derive(Drop)]
 pub struct VerifiedInstance {
@@ -93,36 +106,41 @@ fn ctz_u64(x: u64) -> u32 {
     }
 }
 
-pub fn eval_i32_bin(kind: IntBinKind, a: u32, b: u32) -> Result<u32, TrapCode> {
+/// Proved `i32.div_s` (W3C Core §4.3.2 `idiv_s`): the exact value or trap of the frozen `eval_i32_binop`.
+pub fn exec_i32_div_s(a: u32, b: u32) -> Result<u32, TrapCode>
+    ensures { MatchesSpec (eval_i32_binop I32BinOp.div_s (a # 32) (b # 32)) result }
+{
+    let sa = a.cast_signed();
+    let sb = b.cast_signed();
+    if sb == 0 {
+        Err(TrapCode::DivByZero)
+    } else if sa == i32::MIN && sb == -1 {
+        Err(TrapCode::IntegerOverflow)
+    } else {
+        Ok((sa / sb).cast_unsigned())
+    }
+}
+
+#[total]
+pub fn exec_i32_div_u(a: u32, b: u32) -> Result<u32, TrapCode>
+    ensures { MatchesDivI32U a b result }
+{
+    if b == 0 {
+        return Err(TrapCode::DivByZero);
+    }
+    Ok(a / b)
+}
+
+pub fn eval_i32_bin(kind: IntBinKind, a: u32, b: u32) -> Result<u32, TrapCode>
+    ensures { kind ≡ IntBinKind.DivS → MatchesSpec (eval_i32_binop I32BinOp.div_s (a # 32) (b # 32)) result }
+{
     match kind {
         IntBinKind::Add => Ok(a.wrapping_add(b)),
         IntBinKind::Sub => Ok(a.wrapping_sub(b)),
         IntBinKind::Mul => Ok(a.wrapping_mul(b)),
-        IntBinKind::DivU => {
-            if b == 0 {
-                Err(TrapCode::DivByZero)
-            } else {
-                Ok(a / b)
-            }
-        }
-        IntBinKind::RemU => {
-            if b == 0 {
-                Err(TrapCode::DivByZero)
-            } else {
-                Ok(a % b)
-            }
-        }
-        IntBinKind::DivS => {
-            let sa = a.cast_signed();
-            let sb = b.cast_signed();
-            if sb == 0 {
-                Err(TrapCode::DivByZero)
-            } else if sa == i32::MIN && sb == -1 {
-                Err(TrapCode::IntegerOverflow)
-            } else {
-                Ok((sa / sb).cast_unsigned())
-            }
-        }
+        IntBinKind::DivU => exec_i32_div_u(a, b),
+        IntBinKind::RemU => crate::rem32::exec_i32_rem_u(a, b),
+        IntBinKind::DivS => exec_i32_div_s(a, b),
         IntBinKind::RemS => {
             let sa = a.cast_signed();
             let sb = b.cast_signed();
@@ -145,56 +163,72 @@ pub fn eval_i32_bin(kind: IntBinKind, a: u32, b: u32) -> Result<u32, TrapCode> {
     }
 }
 
+/// s2-i64-div-rem-u. Both unsigned instructions trap only for a zero divisor.
+#[total]
+pub fn exec_i64_div_u(a: u64, b: u64) -> Result<u64, TrapCode>
+    ensures { MatchesSpecResult I64BinOp.div_u a b result }
+{
+    if b == 0 {
+        return Err(TrapCode::DivByZero);
+    }
+    Ok(a / b)
+}
+
+#[total]
+pub fn exec_i64_rem_u(a: u64, b: u64) -> Result<u64, TrapCode>
+    ensures { MatchesSpecResult I64BinOp.rem_u a b result }
+{
+    if b == 0 {
+        return Err(TrapCode::DivByZero);
+    }
+    Ok(a % b)
+}
+
+/// s2-i64-div-rem-s. Signed division truncates toward zero. Only MIN / -1
+/// overflows. For the same operands WebAssembly defines the remainder as zero.
+#[total]
+pub fn exec_i64_div_s(a: u64, b: u64) -> Result<u64, TrapCode>
+    ensures { MatchesSignedResult I64BinOp.div_s a b result }
+{
+    if b == 0 {
+        return Err(TrapCode::DivByZero);
+    }
+    if a == 0x8000_0000_0000_0000 && b == 0xffff_ffff_ffff_ffff {
+        return Err(TrapCode::IntegerOverflow);
+    }
+    Ok((a.cast_signed() / b.cast_signed()).cast_unsigned())
+}
+
+#[total]
+pub fn exec_i64_rem_s(a: u64, b: u64) -> Result<u64, TrapCode>
+    ensures { MatchesSignedResult I64BinOp.rem_s a b result }
+{
+    if b == 0 {
+        return Err(TrapCode::DivByZero);
+    }
+    if a == 0x8000_0000_0000_0000 && b == 0xffff_ffff_ffff_ffff {
+        return Ok(0);
+    }
+    Ok((a.cast_signed() % b.cast_signed()).cast_unsigned())
+}
+
 pub fn eval_i64_bin(kind: IntBinKind, a: u64, b: u64) -> Result<u64, TrapCode> {
-    let sh = (b & 63) as u32;
     match kind {
         IntBinKind::Add => Ok(a.wrapping_add(b)),
         IntBinKind::Sub => Ok(a.wrapping_sub(b)),
         IntBinKind::Mul => Ok(a.wrapping_mul(b)),
-        IntBinKind::DivU => {
-            if b == 0 {
-                Err(TrapCode::DivByZero)
-            } else {
-                Ok(a / b)
-            }
-        }
-        IntBinKind::RemU => {
-            if b == 0 {
-                Err(TrapCode::DivByZero)
-            } else {
-                Ok(a % b)
-            }
-        }
-        IntBinKind::DivS => {
-            let sa = a.cast_signed();
-            let sb = b.cast_signed();
-            if sb == 0 {
-                Err(TrapCode::DivByZero)
-            } else if sa == i64::MIN && sb == -1 {
-                Err(TrapCode::IntegerOverflow)
-            } else {
-                Ok((sa / sb).cast_unsigned())
-            }
-        }
-        IntBinKind::RemS => {
-            let sa = a.cast_signed();
-            let sb = b.cast_signed();
-            if sb == 0 {
-                Err(TrapCode::DivByZero)
-            } else if sa == i64::MIN && sb == -1 {
-                Ok(0)
-            } else {
-                Ok((sa % sb).cast_unsigned())
-            }
-        }
-        IntBinKind::And => Ok(a & b),
-        IntBinKind::Or => Ok(a | b),
-        IntBinKind::Xor => Ok(a ^ b),
-        IntBinKind::Shl => Ok(a.wrapping_shl(sh)),
-        IntBinKind::ShrU => Ok(a.wrapping_shr(sh)),
-        IntBinKind::ShrS => Ok(a.cast_signed().wrapping_shr(sh).cast_unsigned()),
-        IntBinKind::Rotl => Ok(a.rotate_left(sh)),
-        IntBinKind::Rotr => Ok(a.rotate_right(sh)),
+        IntBinKind::DivU => exec_i64_div_u(a, b),
+        IntBinKind::RemU => exec_i64_rem_u(a, b),
+        IntBinKind::DivS => exec_i64_div_s(a, b),
+        IntBinKind::RemS => exec_i64_rem_s(a, b),
+        IntBinKind::And => Ok(i64_and(a, b)),
+        IntBinKind::Or => Ok(i64_or(a, b)),
+        IntBinKind::Xor => Ok(i64_xor(a, b)),
+        IntBinKind::Shl => Ok(i64_shift(0, a, b)),
+        IntBinKind::ShrS => Ok(i64_shift(1, a, b)),
+        IntBinKind::ShrU => Ok(i64_shift(2, a, b)),
+        IntBinKind::Rotl => Ok(i64_shift(3, a, b)),
+        IntBinKind::Rotr => Ok(i64_shift(4, a, b)),
     }
 }
 
@@ -390,12 +424,26 @@ pub fn instantiate_verified_module(module: VerifiedModule) -> Result<VerifiedIns
         gi += 1;
     }
 
-    Ok(VerifiedInstance {
+    let start = module.start;
+    let mut inst = VerifiedInstance {
         module,
         memory: mem,
         max_pages,
         globals,
-    })
+    };
+    if let Some(func_idx) = start {
+        let receipt = exec_func_metered(&mut inst, func_idx as usize, &[], START_FUEL);
+        if receipt.trap != TrapCode::None {
+            return Err(receipt.trap);
+        }
+        // The JIT copies its memory from `datas`, so the memory that the start function leaves is the last segment.
+        if !inst.memory.is_empty() {
+            let mut left = Vec::new();
+            left.extend_from_slice(&inst.memory);
+            inst.module.datas.push(DataSegmentDef { offset: 0, bytes: left });
+        }
+    }
+    Ok(inst)
 }
 
 pub fn resolve_exported_func(module: &VerifiedModule, export_name: &[u8]) -> Option<usize> {

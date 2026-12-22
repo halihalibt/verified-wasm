@@ -1,0 +1,61 @@
+//! s1-limits-decoder. A limit consumes a prefix, even inside a longer section.
+use crate::types::MemLimits as WasmLimits;
+
+ghost { from Rattle.verified_wasm_core.specs.LimitsPrefix use UlebPrefix, ValidSpecLimits, ExactLimits };
+
+// The recursive call returns an absolute cursor in the original slice.
+fn uleb_prefix(bytes: &[u8], pos: usize, fuel: u32, rem: u32) -> Option<(u32, usize)>
+    requires { (pos ≤ length bytes.now) × (rem ≤ 32) }
+    ensures exact { UlebPrefix fuel rem bytes.now pos result }
+    ensures cursor { (v q : ℕ) → result ≡ Some (v, q) → (pos < q) × (q ≤ length bytes.now) }
+    ensures bounded { (v q : ℕ) → result ≡ Some (v, q) → v < 2 ^ rem }
+{
+    if fuel == 0 || pos == bytes.len() {
+        return None;
+    }
+    let b = bytes[pos];
+    let payload = (b % 128) as u32;
+    if b < 128 {
+        if (payload as u64) >> rem != 0 {
+            return None;
+        }
+        return Some((payload, pos + 1));
+    }
+    if rem <= 7 {
+        return None;
+    }
+    match uleb_prefix(bytes, pos + 1, fuel - 1, rem - 7) {
+        Some((high, next)) => Some((payload + 128 * high, next)),
+        None => None,
+    }
+}
+
+pub fn decode_limits(bytes: &[u8], pos: usize, max_bound: u32) -> Option<(WasmLimits, usize)>
+    requires { pos ≤ length bytes.now }
+    ensures { ValidSpecLimits max_bound result }
+    ensures { ExactLimits bytes.now pos max_bound result }
+{
+    if pos == bytes.len() {
+        return None;
+    }
+    let flags = bytes[pos];
+    let Some((min_pages, after_min)) = uleb_prefix(bytes, pos + 1, 5, 32) else {
+        return None;
+    };
+    if min_pages > max_bound || min_pages > 65536 {
+        return None;
+    }
+    if flags == 0x00 {
+        return Some((WasmLimits { min_pages, max_pages: None }, after_min));
+    }
+    if flags != 0x01 {
+        return None;
+    }
+    let Some((hi, after_max)) = uleb_prefix(bytes, after_min, 5, 32) else {
+        return None;
+    };
+    if hi < min_pages || hi > max_bound || hi > 65536 {
+        return None;
+    }
+    Some((WasmLimits { min_pages, max_pages: Some(hi) }, after_max))
+}

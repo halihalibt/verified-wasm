@@ -10,7 +10,12 @@
       "path": "lemmas/src/SfiBounds.antt",
       "author": "day0-core",
       "status": "proved_day0",
-      "exports": ["u32_zero_ext_sum_below_8gib", "sfi_4gib_guard_window_bound", "lemma_guest_sfi_contained", "lemma_scratch_sfi_contained"]
+      "exports": [
+        "u32_zero_ext_sum_below_8gib",
+        "sfi_4gib_guard_window_bound",
+        "lemma_guest_sfi_contained",
+        "lemma_scratch_sfi_contained"
+      ]
     },
     {
       "id": "lemma-x86-frame",
@@ -18,7 +23,12 @@
       "path": "lemmas/src/X86Frame.antt",
       "author": "day0-core",
       "status": "proved_day0",
-      "exports": ["vstack_push_pop_roundtrip", "vstack_binop_net_delta", "call_frame_disjoint_from_caller_locals", "sysv_callee_saved_trans"]
+      "exports": [
+        "vstack_push_pop_roundtrip",
+        "vstack_binop_net_delta",
+        "call_frame_disjoint_from_caller_locals",
+        "sysv_callee_saved_trans"
+      ]
     },
     {
       "id": "lemma-leb128-bits",
@@ -26,7 +36,10 @@
       "path": "lemmas/src/Leb128Bits.antt",
       "author": "day0-core",
       "status": "proved_day0",
-      "exports": ["uleb_1byte_bound", "uleb_5byte_u32_bound"]
+      "exports": [
+        "uleb_1byte_bound",
+        "uleb_5byte_u32_bound"
+      ]
     },
     {
       "id": "lemma-fuel-monotone",
@@ -34,7 +47,80 @@
       "path": "lemmas/src/FuelMonotone.antt",
       "author": "day0-core",
       "status": "proved_day0",
-      "exports": ["two_step_fuel_decrease", "loop_backedge_variant_decreases"]
+      "exports": [
+        "two_step_fuel_decrease",
+        "loop_backedge_variant_decreases"
+      ]
+    },
+    {
+      "id": "lemma-signed-division",
+      "module": "VerifiedWasmLemmas.SignedDivision",
+      "path": "lemmas/src/SignedDivision.antt",
+      "author": "__BASE_AUTHOR_lemma-signed-division__",
+      "status": "proved_swarm",
+      "exports": [
+        "sdiv_ok",
+        "sdiv_by_zero",
+        "sdiv_overflow",
+        "overflow_corner",
+        "toInt_injective"
+      ]
+    },
+    {
+      "id": "lemma-signed-remainder",
+      "module": "VerifiedWasmLemmas.SignedRemainder",
+      "path": "lemmas/src/SignedRemainder.antt",
+      "author": "__BASE_AUTHOR_lemma-signed-remainder__",
+      "status": "proved_swarm",
+      "exports": [
+        "srem_ok",
+        "srem_by_zero",
+        "div_rem",
+        "trunc_rem_pos",
+        "trunc_rem_neg"
+      ]
+    },
+    {
+      "id": "lemma-jit-sfi-compose",
+      "module": "VerifiedWasmLemmas.JitSfiCompose",
+      "path": "lemmas/src/JitSfiCompose.antt",
+      "author": "__BASE_AUTHOR_lemma-jit-sfi-compose__",
+      "status": "proved_swarm",
+      "exports": [
+        "all_accesses_contained_insert",
+        "access_contained_at_split",
+        "access_contained_monotone_width",
+        "guest_subaccess_contained",
+        "scratch_subaccess_contained"
+      ]
+    },
+    {
+      "id": "lemma-sandbox-perm",
+      "module": "VerifiedWasmLemmas.SandboxPerm",
+      "path": "lemmas/src/SandboxPerm.antt",
+      "author": "__BASE_AUTHOR_lemma-sandbox-perm__",
+      "status": "proved_swarm",
+      "exports": [
+        "mem_perm_no_wx",
+        "sysv_callee_saved_refl",
+        "sysv_callee_saved_sym",
+        "sysv_return_preserves_after_callee_saved",
+        "decode_trap_code_zero_none"
+      ]
+    },
+    {
+      "id": "lemma-exec-model-props",
+      "module": "VerifiedWasmLemmas.ExecModelProps",
+      "path": "lemmas/src/ExecModelProps.antt",
+      "author": "__BASE_AUTHOR_lemma-exec-model-props__",
+      "status": "proved_swarm",
+      "exports": [
+        "all_accesses_contained_append",
+        "all_accesses_contained_split_left",
+        "all_accesses_contained_split_right",
+        "valid_sandbox_mem_fits_canonical",
+        "read_code_loc_nil"
+      ]
     }
   ]
 }

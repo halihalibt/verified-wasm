@@ -1,0 +1,52 @@
+-- s1-limits-decoder. Every offset is relative to the complete input slice.
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.verified_wasm_core.types use types-MemLimits as Actual
+from RattleGenerated.Prelude use List, None, Option, Some, [], drop, length, ◌∷◌
+from VerifiedWasmSpec.Syntax use Limits
+from VerifiedWasmSpec.Validation use decode_uleb_bounded, decode_uleb32, limits_valid
+from X86.Base.Bits use Byte
+from X86.Init use none, some, ◌#◌, ◌&&◌
+from native.Bool use eqb
+from std.Bool use cond, true
+from std.List use map
+from std.Path use ◌≡◌
+
+-- Failure must be a model failure. On success the whole unconsumed suffix agrees.
+abbrev pub UlebPrefix : ℕ → ℕ → List ℕ → ℕ → Option (ℕ × ℕ) → Type 0
+UlebPrefix fuel rem raw p None =
+    decode_uleb_bounded fuel rem (map (λ b. b # 8) (drop p raw)) ≡ none
+UlebPrefix fuel rem raw p (Some (v, q)) =
+    decode_uleb_bounded fuel rem (map (λ b. b # 8) (drop p raw))
+      ≡ some (v, map (λ b. b # 8) (drop q raw))
+
+-- The manifest's range predicate applies to every successful result.
+abbrev pub ValidSpecLimits : ℕ → Option (Actual × ℕ) → Type 0
+ValidSpecLimits cap out =
+    (lim : Actual) (q : ℕ) → out ≡ Some (lim, q) →
+      (limits_valid cap (record { min = lim.min_pages; max = lim.max_pages }) ≡ true)
+      × (limits_valid 65536 (record { min = lim.min_pages; max = lim.max_pages }) ≡ true)
+
+-- A second, input-sensitive equation fixes acceptance, rejection, both fields and the cursor.
+-- A flag of one decodes the maximum from the exact remainder of the minimum.
+abbrev pub ExactLimits : List ℕ → ℕ → ℕ → Option (Actual × ℕ) → Type 0
+ExactLimits raw pos cap out =
+    (let actual : Option (Limits × ℕ) = elim out [
+       | None ↦ None
+       | Some (m, q) ↦ Some (record { min = m.min_pages; max = m.max_pages }, q)
+     ] in actual) ≡
+    (let accept : Limits → List Byte → Option (Limits × ℕ) =
+       λ lim tail. cond (limits_valid cap lim && limits_valid 65536 lim)
+         (Some (lim, length raw - length tail)) None in
+     elim (drop pos raw) [
+       | [] ↦ None
+       | flag ∷ body ↦ elim (decode_uleb32 (map (λ b. b # 8) body)) [
+           | none ↦ None
+           | some (lo, rest) ↦
+               cond (eqb flag 0) (accept (record { min = lo; max = none }) rest)
+                 (cond (eqb flag 1)
+                   (elim (decode_uleb32 rest) [
+                     | none ↦ None
+                     | some (hi, tail) ↦ accept (record { min = lo; max = some hi }) tail
+                   ]) None)
+         ]
+     ])

@@ -1,0 +1,42 @@
+-- x86-register F7 /6 and /7 in 32-bit and REX.W form.
+from Rattle.verified_wasm_core.types use x86_enc-Reg as Reg
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes, x86_div32, x86_div64
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions, fetch_decode_at_rip, x86_64_user_dialect
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Config.Config use CpuModel
+use X86.Std.List
+from std.Bool use cond
+from X86.Decode.Decoder use decode
+from X86.Proofs.Encode.Feed use Parser-feed
+from X86.Init use Bool, List, Nat, Option, [], addNat, some, ◌++◌, ◌≡◌, ◌+◌, ◌∷◌
+from X86.State.Regs use Gpr-ofNumber, Regs
+from X86.Syntax.General use Sign
+from X86.Syntax.Instr use Instr
+
+-- Decode the actual suffix. Parsing it in a larger stream must return the
+-- trailing bytes untouched. The same equality pins the complete new buffer,
+-- so it also certifies prefix preservation and the exact canonical encoding.
+abbrev pub DivStream : (before after : List Nat) (wide signed : Bool) (n : Nat) → Type 0
+DivStream before after wide signed n =
+    (let m = cond signed 0xF8 0xF0 + n in
+      let bytes = cond wide [ 0x48, 0xF7, m ] [ 0xF7, m ] in
+      let sg = cond signed Sign.signed Sign.unsigned in
+      let ins = cond wide (x86_div64 sg (Gpr-ofNumber n)) (x86_div32 sg (Gpr-ofNumber n)) in
+      let added = List.drop (List.length before) after in
+      let observed : (List Nat × (CpuModel → Bool → List Byte → Option (Instr × List Byte))) =
+        (after, λ cpu apx tail. Parser-feed (decode (x86_64_user_dialect cpu apx)) (as_bytes added ++ tail)) in
+      observed ≡ (before ++ bytes, λ _ _ tail. some (ins, tail)))
+    × ((cpu : CpuModel) (sb : SandboxRegions) (r : Regs) (tail : List Byte)
+        → Bits.toNat r.rip ≡ sb.code_base + List.length (as_bytes before)
+        → let sg = cond signed Sign.signed Sign.unsigned in
+          let ins = cond wide (x86_div64 sg (Gpr-ofNumber n)) (x86_div32 sg (Gpr-ofNumber n)) in
+          fetch_decode_at_rip cpu sb (as_bytes after ++ tail) r ≡ some (ins, cond wide 3 2))
+
+-- The baseline JIT exposes the eight registers that need no REX.B bit.
+abbrev pub DecodesOnX86ModelDiv : List Nat → List Nat → Bool → Bool → Reg → Type 0
+DecodesOnX86ModelDiv before after wide signed src =
+    DivStream before after wide signed (elim src [
+      | Reg.Rax ↦ 0 | Reg.Rcx ↦ 1 | Reg.Rdx ↦ 2 | Reg.Rbx ↦ 3
+      | Reg.Rsp ↦ 4 | Reg.Rbp ↦ 5 | Reg.Rsi ↦ 6 | Reg.Rdi ↦ 7
+    ])
