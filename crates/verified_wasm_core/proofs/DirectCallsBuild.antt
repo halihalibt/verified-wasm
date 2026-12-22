@@ -6,8 +6,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod DirectCallsBuild {𝓁} ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LE
-from Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LE
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
 from Rattle.verified_wasm_core.specs.DirectCalls use
     LinkedDirectCallsExecuteCalleeEntryOnX86Model
 from Rattle.verified_wasm_core.types use directcalls-CallPatch as Patch
