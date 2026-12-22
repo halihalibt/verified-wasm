@@ -1,0 +1,63 @@
+-- The model and the interpreter cast the same unsigned bit patterns to
+-- two's-complement integers before comparing them.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from Rattle.core.specs.Numbers.Int use signed
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ
+from RattleLemmas.Widths use Width, bits, to_ℤ
+from RattleX86Words.Conversions use from_Int
+from RattleX86Words.Proofs.Widths use slt-eq-ltb_ℤ, toInt-eq-to_ℤ
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+use X86.Base.Bits
+from X86.Init use ◌#◌
+use X86.Std.Int
+from native.Bool use leb, leb-eq-false_iff
+from std.Bool use false
+from std.Path use ap₂, refl, ◌∙◌, ◌≡◌
+
+cast32 : (a : ℕ) → a < 2 ^ 32 → to_ℤ Width.w32 a ≡ signed 32 a
+cast32 a ha =
+    let bounded : leb (2 ^ 32) a ≡ false = (leb-eq-false_iff (2 ^ 32) a).1 ha in
+    rw bounded refl
+
+cast64 : (a : ℕ) → a < 2 ^ 64 → to_ℤ Width.w64 a ≡ signed 64 a
+cast64 a ha =
+    let bounded : leb (2 ^ 64) a ≡ false = (leb-eq-false_iff (2 ^ 64) a).1 ha in
+    rw bounded refl
+
+-- This is the non-strict counterpart of the SDK's blt-eq-ltb_ℤ.
+ble-eq-leb_ℤ : (a b : Int.Int) → Int.ble a b ≡ leb_ℤ (from_Int a) (from_Int b)
+ble-eq-leb_ℤ (Int.ofNat a) (Int.ofNat b) = grind_qf
+ble-eq-leb_ℤ (Int.ofNat a) (Int.negSucc b) = grind_qf
+ble-eq-leb_ℤ (Int.negSucc a) (Int.ofNat b) = grind_qf
+ble-eq-leb_ℤ (Int.negSucc a) (Int.negSucc b) = grind_qf
+
+sle-eq-leb_ℤ : (w : Width) {n : ℕ} (width : n ≡ bits w) (a b : Bits.Bits n)
+    → Bits.sle a b ≡ leb_ℤ (to_ℤ w (Bits.toNat a)) (to_ℤ w (Bits.toNat b))
+unfolding Bits.sle
+sle-eq-leb_ℤ w width a b =
+    ble-eq-leb_ℤ (Bits.toInt a) (Bits.toInt b)
+      ∙ ap₂ leb_ℤ (toInt-eq-to_ℤ w width a) (toInt-eq-to_ℤ w width b)
+
+pub slt32 : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → Bits.slt (a # 32) (b # 32) ≡ ltb_ℤ (signed 32 a) (signed 32 b)
+slt32 a b ha hb =
+    rw (slt-eq-ltb_ℤ Width.w32 refl (a # 32) (b # 32),
+        toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb, cast32 a ha, cast32 b hb) refl
+
+pub sle32 : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → Bits.sle (a # 32) (b # 32) ≡ leb_ℤ (signed 32 a) (signed 32 b)
+sle32 a b ha hb =
+    rw (sle-eq-leb_ℤ Width.w32 refl (a # 32) (b # 32),
+        toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb, cast32 a ha, cast32 b hb) refl
+
+pub slt64 : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → Bits.slt (a # 64) (b # 64) ≡ ltb_ℤ (signed 64 a) (signed 64 b)
+slt64 a b ha hb =
+    rw (slt-eq-ltb_ℤ Width.w64 refl (a # 64) (b # 64),
+        toNat-ofNat_of_lt 64 a ha, toNat-ofNat_of_lt 64 b hb, cast64 a ha, cast64 b hb) refl
+
+pub sle64 : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → Bits.sle (a # 64) (b # 64) ≡ leb_ℤ (signed 64 a) (signed 64 b)
+sle64 a b ha hb =
+    rw (sle-eq-leb_ℤ Width.w64 refl (a # 64) (b # 64),
+        toNat-ofNat_of_lt 64 a ha, toNat-ofNat_of_lt 64 b hb, cast64 a ha, cast64 b hb) refl

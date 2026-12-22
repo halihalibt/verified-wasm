@@ -1,0 +1,22 @@
+-- s2-i64-bitwise-shifts. The postcondition pins every bit of the result to
+-- the immutable WebAssembly specification on the two original operands.
+from Prim.Native.Nat use ℕ
+from VerifiedWasmSpec.Semantics use Result, eval_i64_binop
+from VerifiedWasmSpec.Syntax use I64BinOp
+from X86.Init use ◌#◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+abbrev pub MatchesI64Word : I64BinOp → ℕ → ℕ → ℕ → Type 0
+MatchesI64Word op a b out =
+    eval_i64_binop op (a # 64) (b # 64) ≡ Result.ok (out # 64)
+
+-- Selector order agrees with the WebAssembly bytecodes 0x86 through 0x8a.
+abbrev pub MatchesSpecI64Shift : ℕ → ℕ → ℕ → ℕ → Type 0
+MatchesSpecI64Shift op a b out =
+    let kind = cond (eqb op 0) I64BinOp.shl
+                (cond (eqb op 1) I64BinOp.shr_s
+                  (cond (eqb op 2) I64BinOp.shr_u
+                    (cond (eqb op 3) I64BinOp.rotl I64BinOp.rotr))) in
+    eval_i64_binop kind (a # 64) (b # 64) ≡ Result.ok (out # 64)

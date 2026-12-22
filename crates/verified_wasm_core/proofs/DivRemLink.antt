@@ -1,0 +1,70 @@
+-- The bytes as they are emitted, with zeros for the trap displacements, and what linking makes of them.
+from Prim.Native.Nat use suc, ◌+◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in
+from Rattle.verified_wasm_core.crate.proofs.DivRemLayout use quotient_bytes, remainder_bytes, unsigned_bytes
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Syntax use U32
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Nat, [], true, false, refl, ◌++◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+from std.Bool use cond
+from std.List use append_assoc
+from std.Path use ap, ◌∙◌
+
+abbrev pub unsigned_code : (wide rem : Bool) → List Nat
+unsigned_code wide rem = cond wide
+    (cond rem [ 0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x31, 0xD2, 0x48, 0xF7, 0xF1, 0x48, 0x89, 0xD0 ]
+      [ 0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x31, 0xD2, 0x48, 0xF7, 0xF1 ])
+    (cond rem [ 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x31, 0xD2, 0xF7, 0xF1, 0x89, 0xD0 ]
+      [ 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x31, 0xD2, 0xF7, 0xF1 ])
+
+abbrev pub quotient_code : (wide : Bool) → List Nat
+quotient_code wide = cond wide
+    [ 0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x48, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 19, 0, 0, 0,
+      0x48, 0xBA, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x48, 0x39, 0xD0, 0x0F, 0x84, 0, 0, 0, 0, 0x48, 0x99, 0x48, 0xF7, 0xF9 ]
+    [ 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 12, 0, 0, 0,
+      0x81, 0xF8, 0, 0, 0, 0x80, 0x0F, 0x84, 0, 0, 0, 0, 0x99, 0xF7, 0xF9, 0x89, 0xC0 ]
+
+abbrev pub remainder_code : (wide : Bool) → List Nat
+remainder_code wide = cond wide
+    [ 0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x48, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 7, 0, 0, 0,
+      0x31, 0xC0, 0xE9, 8, 0, 0, 0, 0x48, 0x99, 0x48, 0xF7, 0xF9, 0x48, 0x89, 0xD0 ]
+    [ 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 7, 0, 0, 0,
+      0x31, 0xC0, 0xE9, 5, 0, 0, 0, 0x99, 0xF7, 0xF9, 0x89, 0xD0 ]
+
+abbrev pub patch : (field : Nat) (d : U32) (code : List Byte) → List Byte
+patch field d code = List.take field code ++ (Bits.toBytes d ++ List.drop (field + 4) code)
+
+take_in : {A : Type 0} (p rest : List A) (o : Nat) → List.take (List.length p + o) (p ++ rest) ≡ p ++ List.take o rest
+take_in [] rest o = ap (λ n. List.take n rest) omega
+take_in (x ∷ p) rest o =
+    let next : List.length (x ∷ p) + o ≡ suc (List.length p + o) = omega in
+    ap (λ n. List.take n ((x ∷ p) ++ rest)) next ∙ ap (λ l. x ∷ l) (take_in p rest o)
+
+-- Only the code from the chunk on matters.
+pub patch_in : (before rest : List Byte) (o : Nat) (d : U32) →
+    patch (List.length before + o) d (before ++ rest) ≡ before ++ patch o d rest
+patch_in before rest o d =
+    let same : List.length before + o + 4 ≡ List.length before + (o + 4) = omega in
+    rw (same, take_in before rest o, drop_in before rest (o + 4)) (append_assoc before (List.take o rest) _)
+
+pub links_unsigned : (wide rem : Bool) (z : U32) (after : List Byte) →
+    patch (cond wide 5 4) z (as_bytes (unsigned_code wide rem) ++ after) ≡ unsigned_bytes wide rem z ++ after
+unfolding Bits.toBytes
+links_unsigned true true z after = refl
+links_unsigned true false z after = refl
+links_unsigned false true z after = refl
+links_unsigned false false z after = refl
+
+pub links_remainder : (wide : Bool) (z : U32) (after : List Byte) →
+    patch (cond wide 5 4) z (as_bytes (remainder_code wide) ++ after) ≡ remainder_bytes wide z ++ after
+unfolding Bits.toBytes
+links_remainder true z after = refl
+links_remainder false z after = refl
+
+pub links_quotient : (wide : Bool) (z v : U32) (after : List Byte) →
+    patch (cond wide 37 28) v (patch (cond wide 5 4) z (as_bytes (quotient_code wide) ++ after)) ≡ quotient_bytes wide z v ++ after
+unfolding Bits.toBytes
+links_quotient true z v after = refl
+links_quotient false z v after = refl

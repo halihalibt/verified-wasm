@@ -1,0 +1,95 @@
+-- The pieces of a torn 4-byte access. The machine may cut the access between any two bytes and order the pieces as it
+-- likes; together they still cover the four bytes once.
+from Prim.Native.Nat use suc, zero
+from Rattle.verified_wasm_core.crate.proofs.SfiQuiet use Quiet, quiet_any, quiet_bind, quiet_mono, quiet_shows
+from RattleX86Words.Proofs.Bits use bitwise_rules, same_bits
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, Byte
+from X86.Config.Choice use Choice
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, [], Nat, Option, eqNat, true, false, refl, if◌then◌else◌, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌, ◌||◌, ◌|||◌
+use X86.Machine.Prog
+
+use X86.Sem.Physical
+from X86.Sem.Physical use Atomicity, Piece
+from X86.Sem.Interleave use Prog-permute, Prog-reorder, Prog-reorders, Prog-shuffle
+use X86.Std.List
+
+from std.Path use ap, ◌∙◌
+
+module _ {A : Type 0} where
+  -- The values of all items, joined bit by bit.
+  abbrev pub joined : {n : Nat} (f : A → Bits n) → List A → Bits n
+  joined {n} f [] = 0 # n
+  joined f (x ∷ xs) = f x ||| joined f xs
+
+  -- Same items in some order, as far as joins and tests can tell.
+  abbrev pub Shuffled : (xs ys : List A) → Type 0
+  Shuffled xs ys = ((n : Nat) (f : A → Bits n) → joined f ys ≡ joined f xs) × ((p : A → Bool) → List.any ys p ≡ List.any xs p)
+
+  or_swap : {n : Nat} (x y z : Bits n) → x ||| (y ||| z) ≡ y ||| (x ||| z)
+  or_swap x y z = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+  put_back : (i : Nat) (a : A) (l : List A) → Shuffled (a ∷ l) (List.take i l ++ a ∷ List.drop i l)
+  put_back zero a l = (λ _ _. refl, λ _. refl)
+  put_back (suc i) a [] = (λ _ _. refl, λ _. refl)
+  put_back (suc i) a (b ∷ l) =
+      let rest = put_back i a l in
+      (λ n f. ap (f b |||◌) (rest.0 n f) ∙ or_swap (f b) (f a) _, λ p. ap (p b ||◌) (rest.1 p) ∙ grind_qf)
+
+  module _ (sb : SandboxRegions) (code : List Byte) (mem : Contents) where
+    pub quiet_reorder : (passes : A → A → Bool) (xs : List A) → Quiet sb code mem (Prog-reorder passes xs) (Shuffled xs)
+    unfolding Prog-reorder
+    quiet_reorder passes [] = (λ _ _. refl, λ _. refl)
+    quiet_reorder passes (a ∷ rest) =
+        quiet_bind sb code mem _ _ (quiet_reorder passes rest) λ later same.
+          quiet_bind sb code mem _ _ (quiet_any sb code mem _) λ i _.
+            let back = put_back i a later in
+            (λ n f. back.0 n f ∙ ap (f a |||◌) (same.0 n f), λ p. back.1 p ∙ ap (p a ||◌) (same.1 p))
+
+    pub quiet_shuffle : (d : Choice) (xs : List A) → Quiet sb code mem (Prog-shuffle d xs) (Shuffled xs)
+    unfolding Prog-shuffle Prog-reorders Prog-permute
+    quiet_shuffle d xs = quiet_bind sb code mem _ _ (asked _) (elim [
+        | true ↦ λ _. quiet_reorder _ xs
+        | false ↦ λ _. (λ _ _. refl, λ _. refl)
+      ])
+      where
+        asked : (b : Bool) → Quiet sb code mem (if b then Prog.pure false else Prog.shows d) (λ _. Unit {0})
+        asked true = tt
+        asked false = quiet_shows sb code mem d
+
+-- The four bytes from `a`, cut where told.
+abbrev pub whole : (a : Nat) → Piece
+whole a = record { offset = 0; loc = List.range' a 4 }
+
+abbrev pub Cut : (a : Nat) → List Piece → Type 0
+Cut a ps = (starts : Nat → Bool) × Shuffled (Physical.cut starts (whole a)) ps
+
+module _ (sb : SandboxRegions) (code : List Byte) (mem : Contents) (cpu : CpuModel) where
+  quiet_tears : (a : Nat) → Quiet sb code mem (Physical.tears cpu Atomicity.ordinary a 4) (λ _. Unit {0})
+  unfolding Physical.tears
+  quiet_tears a = go (Physical.tearing cpu Atomicity.ordinary a 4)
+    where
+      go : (o : Option Choice) → Quiet sb code mem (elim o [ Option.none ↦ Prog.pure false | Option.some d ↦ Prog.shows d ]) (λ _. Unit {0})
+      go Option.none = tt
+      go (Option.some d) = quiet_shows sb code mem d
+
+  quiet_grain : (store : Bool) (skew : Nat) → Quiet sb code mem (Physical.grain Atomicity.ordinary store skew 4) (λ _. Unit {0})
+  unfolding Physical.grain Physical.fineGrain Physical.words Physical.Atomicity-isSingle Physical.Atomicity-isMove
+  quiet_grain store skew = quiet_bind sb code mem _ _ (quiet_shows sb code mem _) (elim [
+      | true ↦ λ _. quiet_bind sb code mem _ _ (quiet_bind sb code mem _ _ {R = λ _. Unit {0}} (quiet_shows sb code mem _) λ _ _. tt) λ _ _. tt
+      | false ↦ λ _. quiet_bind sb code mem _ _ (middle store) λ _ _. tt
+    ])
+    where
+      middle : (s : Bool) → Quiet sb code mem (Prog.showsIf Choice.storeTearsMidLine s) (λ _. Unit {0})
+      middle true = quiet_shows sb code mem _
+      middle false = tt
+
+  pub quiet_split : (store : Bool) (a : Nat) → Quiet sb code mem (Physical.split cpu Atomicity.ordinary store (whole a)) (Cut a)
+  unfolding Physical.split Physical.arrange Physical.Atomicity-isSingle Physical.cut Physical.groups Physical.join
+  quiet_split store a = quiet_bind sb code mem _ _ (quiet_tears a) (elim [
+      | true ↦ λ _. quiet_bind sb code mem _ _ (quiet_grain store _) λ starts _.
+          quiet_mono sb code mem _ {R = Cut a} (quiet_shuffle sb code mem _ _) λ ps same. (starts, same)
+      | false ↦ λ _. ((λ _. false), (λ _ _. refl, λ _. refl))
+    ])

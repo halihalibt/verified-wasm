@@ -1,0 +1,44 @@
+from RattleGenerated.Prelude use ThisTarget
+mod DivI32U {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, ◌/◌, ◌<◌, ◌^◌
+from RattleX86Words.Proofs.Words use beq-zero, toNat-ofNat_of_lt
+from VerifiedWasmSockets.Sockets use Stage2Alu32Socket
+from VerifiedWasmSpec.Semantics use Result, Trap, eval_i32_binop
+from VerifiedWasmSpec.Syntax use I32BinOp, U32
+from X86.Init use ◌#◌
+use X86.Std.BitVec
+from native.Bool use eqb
+from std.Bool use cond, false
+from std.Path use sym, ◌≡◌
+
+abbrev pub checked_div : ℕ → ℕ → Result U32
+checked_div a b = cond (eqb b 0) (Result.trap Trap.DivByZero) (Result.ok ((a / b) # 32))
+
+pub div_exact : (a b : U32) → eval_i32_binop I32BinOp.div_u a b
+    ≡ checked_div (BitVec.toNat a) (BitVec.toNat b)
+unfolding eval_i32_binop BitVec.udiv
+div_exact a b = rw (beq-zero b)
+
+pub proved_socket_s2_i32_div_u : Stage2Alu32Socket I32BinOp.div_u
+proved_socket_s2_i32_div_u = record {
+  eval = λ a b. checked_div (BitVec.toNat a) (BitVec.toNat b);
+  exact_w3c = λ a b. sym (div_exact a b)
+}
+
+pub div_zero : (a : ℕ) → eval_i32_binop I32BinOp.div_u (a # 32) (0 # 32) ≡ Result.trap Trap.DivByZero
+div_zero a = rw (div_exact _ _, toNat-ofNat_of_lt 32 0 omega)
+
+pub div_ok : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 → 0 < b
+    → eval_i32_binop I32BinOp.div_u (a # 32) (b # 32) ≡ Result.ok ((a / b) # 32)
+div_ok a b ha hb pos =
+    let nonzero : eqb b 0 ≡ false = grind_qf only pos in
+    rw (div_exact _ _, toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb, nonzero)
+
+pub interp-exec_i32_div_u-returns-then-b-eq0 : needs.interp-exec_i32_div_u-returns-then-b-eq0-goal
+interp-exec_i32_div_u-returns-then-b-eq0 it = rw (it.if-b-eq0.is, div_zero it.args.a)
+
+pub interp-exec_i32_div_u-returns : needs.interp-exec_i32_div_u-returns-goal
+interp-exec_i32_div_u-returns it =
+    div_ok it.args.a it.args.b it.ranges.a it.ranges.b (omega only it.if-b-eq0.is)

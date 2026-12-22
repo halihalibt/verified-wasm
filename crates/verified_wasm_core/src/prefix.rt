@@ -1,0 +1,29 @@
+ghost { from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix };
+
+/// Decode one bounded unsigned LEB128 prefix of `bytes[start..end]`.
+/// A successful result contains the value and the absolute cursor after its terminal byte.
+pub fn uleb_prefix(bytes: &[u8], start: usize, end: usize, fuel: u32, rem: u32) -> Option<(u32, usize)>
+    requires { (start ≤ end) × (end ≤ length bytes.now) × (rem ≤ 32) }
+    ensures exact { UlebPrefix fuel rem bytes.now start end result }
+    ensures cursor { (n next : ℕ) → result ≡ Some (n, next) → (start < next) × (next ≤ end) }
+    ensures bounded { (n next : ℕ) → result ≡ Some (n, next) → n < 2 ^ rem }
+{
+    if fuel == 0 || start == end {
+        return None;
+    }
+    let b = bytes[start];
+    let payload = (b % 128) as u32;
+    if b < 128 {
+        if (payload as u64) >> rem != 0 {
+            return None;
+        }
+        return Some((payload, start + 1));
+    }
+    if rem <= 7 {
+        return None;
+    }
+    match uleb_prefix(bytes, start + 1, end, fuel - 1, rem - 7) {
+        Some(parsed) => Some((payload + 128 * parsed.0, parsed.1)),
+        None => None,
+    }
+}

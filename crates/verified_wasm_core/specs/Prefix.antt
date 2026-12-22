@@ -1,0 +1,49 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleGenerated.Prelude use List, None, Option, Some, drop, take, ◌-◌, ◌≡◌
+from Rattle.verified_wasm_core.types use types-MemLimits as MemLimits
+from VerifiedWasmSpec.Syntax use Limits
+from VerifiedWasmSpec.Validation use decode_uleb_bounded, decode_uleb32, limits_valid
+from X86.Base.Bits use Byte
+from X86.Init use Option as SpecOption, none, some, ◌#◌
+from native.List use get_elem?, length
+from native.Bool use eqb, leb
+from std.List use map
+from std.Bool use cond
+
+-- Compare both the value and the entire remaining slice, including on failure.
+abbrev pub UlebPrefix : ℕ → ℕ → List ℕ → ℕ → ℕ → Option (ℕ × ℕ) → Type 0
+UlebPrefix fuel rem raw start end result =
+    let suffix = λ (i : ℕ). map (λ b. b # 8) (take (end - i) (drop i raw)) in
+    let decoded : SpecOption (ℕ × List Byte) = elim result [
+      | None ↦ none
+      | Some (n, next) ↦ some (n, suffix next)
+    ] in
+    decoded ≡ decode_uleb_bounded fuel rem (suffix start)
+
+-- The flag selects one or two integer prefixes. Apply the frozen bounds check
+-- to the parsed limits and compare the unconsumed suffix at the reported cursor.
+abbrev pub ValidSpecLimits : List ℕ → ℕ → ℕ → Option (MemLimits × ℕ) → Type 0
+ValidSpecLimits raw pos bound result =
+    let suffix = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let decoded : SpecOption (Limits × List Byte) = elim result [
+      | None ↦ none
+      | Some (lim, next) ↦
+        let high : SpecOption ℕ = elim lim.max_pages [ None ↦ none | Some n ↦ some n ] in
+        some (record { min = lim.min_pages; max = high }, suffix next)
+    ] in
+    decoded ≡ elim (get_elem? raw pos) [
+      | none ↦ none
+      | some flag ↦ cond (leb flag 1)
+        (elim (decode_uleb32 (suffix (pos + 1))) [
+          | none ↦ none
+          | some (lo, tail) ↦
+              let keep : SpecOption ℕ → List Byte → SpecOption (Limits × List Byte) = λ (high : SpecOption ℕ) (rest : List Byte).
+                let lim : Limits = record { min = lo; max = high } in
+                cond (limits_valid bound lim) (some (lim, rest)) none in
+              cond (eqb flag 0) (keep none tail)
+                (elim (decode_uleb32 tail) [
+                  | none ↦ none
+                  | some (hi, rest) ↦ keep (some hi) rest
+                ])
+        ]) none
+    ]

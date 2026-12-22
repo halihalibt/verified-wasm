@@ -1,0 +1,188 @@
+-- Contracts of bricks `s1-typecheck-alu-locals` and `s1-typecheck-memory`.
+-- They say that the live checker and the frozen `check_instr` agree on one instruction, in both directions:
+-- the same instructions are accepted, and the operand stacks that they leave are the same.
+-- Each `Is...` or `Represents` hypothesis below is an equation that defines its last argument, so none can fail.
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use
+    typecheck-PolyStack as PolyStack, typecheck-ValContext as ValContext, typecheck-WasmInstr as WasmInstr,
+    types-IntBinKind as IntBinKind, types-IntRelKind as IntRelKind, types-IntUnKind as IntUnKind,
+    types-MemLoadKind as MemLoadKind, types-MemStoreKind as MemStoreKind, types-ValType as LiveType,
+    types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Bool, cond, false, true, ◌≡◌
+from VerifiedWasmSpec.Syntax use
+    I32BinOp, I32RelOp, I32UnOp, I64BinOp, I64RelOp, I64UnOp, Instr, MemWidth, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, max_align_log2, step_sig
+from X86.Init use List, Option, [], none, some, ◌#◌, ◌∷◌
+use X86.Std.List
+from native.List use drop
+from std.List use foldr, map, reverse
+
+-- `types` are the types of the specification that the live ones stand for.
+unfoldable pub SameTypes : List LiveType → List ValType → Type 0
+SameTypes live types =
+    types ≡ map (λ ty. elim ty [
+        | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32
+        | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+      ]) live
+
+-- `state` is what the frame on top of the live stack is in the specification. A frame sees its own operands only, and
+-- of these the typed ones from the top down to the first unknown one. The code keeps the top of the stack last.
+unfoldable pub Represents : PolyStack → StackState → Type 0
+Represents st state =
+    state ≡ record {
+      poly = st.poly;
+      stack = foldr (λ operand below. elim operand [
+        | none ↦ []
+        | some ty ↦ elim ty [
+            | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32
+            | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+          ] ∷ below
+        ]) [] (reverse (drop st.base st.stack));
+    }
+
+-- The code took the operands `pops` from the frame and left `pushes` there, or refused, as `step_sig` does.
+unfoldable pub Steps : List LiveType → List LiveType → PolyStack → PolyStack → Bool → Type 0
+Steps pops pushes old new result =
+    (before after : StackState) → (ins outs : List ValType)
+    → Represents old before → Represents new after → SameTypes pops ins → SameTypes pushes outs
+    → step_sig ins outs before ≡ cond result (some after) none
+
+-- `instr` is the instruction of the specification that a live one of `s1-typecheck-alu-locals` is, `none` for others.
+abbrev pub IsAluLocalInstr : WasmOp → Option Instr → Type 0
+IsAluLocalInstr op instr =
+    instr ≡ elim op [
+      | WasmOp.I32Const v ↦ some (Instr.i32_const (v # 32))
+      | WasmOp.I64Const v ↦ some (Instr.i64_const (v # 64))
+      | WasmOp.F32Const v ↦ some (Instr.f32_const (v # 32))
+      | WasmOp.F64Const v ↦ some (Instr.f64_const (v # 64))
+      | WasmOp.I32Eqz ↦ some Instr.i32_eqz
+      | WasmOp.I64Eqz ↦ some Instr.i64_eqz
+      | WasmOp.I32Un op ↦ some (Instr.i32_unop (elim op [
+          | IntUnKind.Clz ↦ I32UnOp.clz | IntUnKind.Ctz ↦ I32UnOp.ctz | IntUnKind.Popcnt ↦ I32UnOp.popcnt
+        ]))
+      | WasmOp.I32Bin op ↦ some (Instr.i32_binop (elim op [
+          | IntBinKind.Add ↦ I32BinOp.add | IntBinKind.Sub ↦ I32BinOp.sub | IntBinKind.Mul ↦ I32BinOp.mul
+          | IntBinKind.DivS ↦ I32BinOp.div_s | IntBinKind.DivU ↦ I32BinOp.div_u | IntBinKind.RemS ↦ I32BinOp.rem_s
+          | IntBinKind.RemU ↦ I32BinOp.rem_u | IntBinKind.And ↦ I32BinOp.and | IntBinKind.Or ↦ I32BinOp.or
+          | IntBinKind.Xor ↦ I32BinOp.xor | IntBinKind.Shl ↦ I32BinOp.shl | IntBinKind.ShrS ↦ I32BinOp.shr_s
+          | IntBinKind.ShrU ↦ I32BinOp.shr_u | IntBinKind.Rotl ↦ I32BinOp.rotl | IntBinKind.Rotr ↦ I32BinOp.rotr
+        ]))
+      | WasmOp.I32Rel op ↦ some (Instr.i32_relop (elim op [
+          | IntRelKind.Eq ↦ I32RelOp.eq | IntRelKind.Ne ↦ I32RelOp.ne | IntRelKind.LtS ↦ I32RelOp.lt_s
+          | IntRelKind.LtU ↦ I32RelOp.lt_u | IntRelKind.GtS ↦ I32RelOp.gt_s | IntRelKind.GtU ↦ I32RelOp.gt_u
+          | IntRelKind.LeS ↦ I32RelOp.le_s | IntRelKind.LeU ↦ I32RelOp.le_u | IntRelKind.GeS ↦ I32RelOp.ge_s
+          | IntRelKind.GeU ↦ I32RelOp.ge_u
+        ]))
+      | WasmOp.I64Un op ↦ some (Instr.i64_unop (elim op [
+          | IntUnKind.Clz ↦ I64UnOp.clz | IntUnKind.Ctz ↦ I64UnOp.ctz | IntUnKind.Popcnt ↦ I64UnOp.popcnt
+        ]))
+      | WasmOp.I64Bin op ↦ some (Instr.i64_binop (elim op [
+          | IntBinKind.Add ↦ I64BinOp.add | IntBinKind.Sub ↦ I64BinOp.sub | IntBinKind.Mul ↦ I64BinOp.mul
+          | IntBinKind.DivS ↦ I64BinOp.div_s | IntBinKind.DivU ↦ I64BinOp.div_u | IntBinKind.RemS ↦ I64BinOp.rem_s
+          | IntBinKind.RemU ↦ I64BinOp.rem_u | IntBinKind.And ↦ I64BinOp.and | IntBinKind.Or ↦ I64BinOp.or
+          | IntBinKind.Xor ↦ I64BinOp.xor | IntBinKind.Shl ↦ I64BinOp.shl | IntBinKind.ShrS ↦ I64BinOp.shr_s
+          | IntBinKind.ShrU ↦ I64BinOp.shr_u | IntBinKind.Rotl ↦ I64BinOp.rotl | IntBinKind.Rotr ↦ I64BinOp.rotr
+        ]))
+      | WasmOp.I64Rel op ↦ some (Instr.i64_relop (elim op [
+          | IntRelKind.Eq ↦ I64RelOp.eq | IntRelKind.Ne ↦ I64RelOp.ne | IntRelKind.LtS ↦ I64RelOp.lt_s
+          | IntRelKind.LtU ↦ I64RelOp.lt_u | IntRelKind.GtS ↦ I64RelOp.gt_s | IntRelKind.GtU ↦ I64RelOp.gt_u
+          | IntRelKind.LeS ↦ I64RelOp.le_s | IntRelKind.LeU ↦ I64RelOp.le_u | IntRelKind.GeS ↦ I64RelOp.ge_s
+          | IntRelKind.GeU ↦ I64RelOp.ge_u
+        ]))
+      | WasmOp.I32WrapI64 ↦ some Instr.i32_wrap_i64
+      | WasmOp.I64ExtendI32S ↦ some Instr.i64_extend_i32_s
+      | WasmOp.I64ExtendI32U ↦ some Instr.i64_extend_i32_u
+      | WasmOp.LocalGet i ↦ some (Instr.local_get i)
+      | WasmOp.LocalSet i ↦ some (Instr.local_set i)
+      | WasmOp.LocalTee i ↦ some (Instr.local_tee i)
+      | _ ↦ none
+    ]
+
+-- The same for `s1-typecheck-memory`: all 14 loads, all 9 stores, `memory.size` and `memory.grow`. `float` turns the
+-- 32-bit and 64-bit accesses into those of f32 and f64, and no narrower float access exists. The memarg is the decoded
+-- one, not a copy that is known to be valid.
+abbrev pub IsMemInstr : WasmOp → ℕ → Bool → Option Instr → Type 0
+IsMemInstr op align float instr =
+    instr ≡ elim op [
+      | WasmOp.MemLoad kind offset ↦ elim float [
+        | true ↦ elim kind [
+          | MemLoadKind.I32Load ↦ some (Instr.mem_load ValType.f32 MemWidth.w32 (record { align = align; offset = offset }))
+          | MemLoadKind.I64Load ↦ some (Instr.mem_load ValType.f64 MemWidth.w64 (record { align = align; offset = offset }))
+          | _ ↦ none
+          ]
+        | false ↦ some (Instr.mem_load (elim kind [
+          | MemLoadKind.I32Load ↦ ValType.i32 | MemLoadKind.I64Load ↦ ValType.i64 | MemLoadKind.I32Load8S ↦ ValType.i32
+          | MemLoadKind.I32Load8U ↦ ValType.i32 | MemLoadKind.I32Load16S ↦ ValType.i32 | MemLoadKind.I32Load16U ↦ ValType.i32
+          | MemLoadKind.I64Load8S ↦ ValType.i64 | MemLoadKind.I64Load8U ↦ ValType.i64 | MemLoadKind.I64Load16S ↦ ValType.i64
+          | MemLoadKind.I64Load16U ↦ ValType.i64 | MemLoadKind.I64Load32S ↦ ValType.i64 | MemLoadKind.I64Load32U ↦ ValType.i64
+        ]) (elim kind [
+          | MemLoadKind.I32Load ↦ MemWidth.w32 | MemLoadKind.I64Load ↦ MemWidth.w64 | MemLoadKind.I32Load8S ↦ MemWidth.w8_s
+          | MemLoadKind.I32Load8U ↦ MemWidth.w8_u | MemLoadKind.I32Load16S ↦ MemWidth.w16_s | MemLoadKind.I32Load16U ↦ MemWidth.w16_u
+          | MemLoadKind.I64Load8S ↦ MemWidth.w8_s | MemLoadKind.I64Load8U ↦ MemWidth.w8_u | MemLoadKind.I64Load16S ↦ MemWidth.w16_s
+          | MemLoadKind.I64Load16U ↦ MemWidth.w16_u | MemLoadKind.I64Load32S ↦ MemWidth.w32_s | MemLoadKind.I64Load32U ↦ MemWidth.w32_u
+        ]) (record { align = align; offset = offset }))
+        ]
+      | WasmOp.MemStore kind offset ↦ elim float [
+        | true ↦ elim kind [
+          | MemStoreKind.I32Store ↦ some (Instr.mem_store ValType.f32 MemWidth.w32 (record { align = align; offset = offset }))
+          | MemStoreKind.I64Store ↦ some (Instr.mem_store ValType.f64 MemWidth.w64 (record { align = align; offset = offset }))
+          | _ ↦ none
+          ]
+        | false ↦ some (Instr.mem_store (elim kind [
+          | MemStoreKind.I32Store ↦ ValType.i32 | MemStoreKind.I64Store ↦ ValType.i64 | MemStoreKind.I32Store8 ↦ ValType.i32
+          | MemStoreKind.I32Store16 ↦ ValType.i32 | MemStoreKind.I64Store8 ↦ ValType.i64 | MemStoreKind.I64Store16 ↦ ValType.i64
+          | MemStoreKind.I64Store32 ↦ ValType.i64
+        ]) (elim kind [
+          | MemStoreKind.I32Store ↦ MemWidth.w32 | MemStoreKind.I64Store ↦ MemWidth.w64 | MemStoreKind.I32Store8 ↦ MemWidth.w8_u
+          | MemStoreKind.I32Store16 ↦ MemWidth.w16_u | MemStoreKind.I64Store8 ↦ MemWidth.w8_u | MemStoreKind.I64Store16 ↦ MemWidth.w16_u
+          | MemStoreKind.I64Store32 ↦ MemWidth.w32_u
+        ]) (record { align = align; offset = offset }))
+        ]
+      | WasmOp.MemorySize ↦ some Instr.memory_size
+      | WasmOp.MemoryGrow ↦ some Instr.memory_grow
+      | _ ↦ none
+    ]
+
+-- What an integer load pushes, or an integer store pops, and the largest alignment exponent that the specification allows for it.
+unfoldable pub LoadShape : MemLoadKind → LiveType → ℕ → Type 0
+LoadShape kind live max_align =
+    SameTypes [ live ] [ elim kind [
+      | MemLoadKind.I32Load ↦ ValType.i32 | MemLoadKind.I64Load ↦ ValType.i64 | MemLoadKind.I32Load8S ↦ ValType.i32
+      | MemLoadKind.I32Load8U ↦ ValType.i32 | MemLoadKind.I32Load16S ↦ ValType.i32 | MemLoadKind.I32Load16U ↦ ValType.i32
+      | MemLoadKind.I64Load8S ↦ ValType.i64 | MemLoadKind.I64Load8U ↦ ValType.i64 | MemLoadKind.I64Load16S ↦ ValType.i64
+      | MemLoadKind.I64Load16U ↦ ValType.i64 | MemLoadKind.I64Load32S ↦ ValType.i64 | MemLoadKind.I64Load32U ↦ ValType.i64
+    ] ] × (max_align ≡ max_align_log2 (elim kind [
+      | MemLoadKind.I32Load ↦ MemWidth.w32 | MemLoadKind.I64Load ↦ MemWidth.w64 | MemLoadKind.I32Load8S ↦ MemWidth.w8_s
+      | MemLoadKind.I32Load8U ↦ MemWidth.w8_u | MemLoadKind.I32Load16S ↦ MemWidth.w16_s | MemLoadKind.I32Load16U ↦ MemWidth.w16_u
+      | MemLoadKind.I64Load8S ↦ MemWidth.w8_s | MemLoadKind.I64Load8U ↦ MemWidth.w8_u | MemLoadKind.I64Load16S ↦ MemWidth.w16_s
+      | MemLoadKind.I64Load16U ↦ MemWidth.w16_u | MemLoadKind.I64Load32S ↦ MemWidth.w32_s | MemLoadKind.I64Load32U ↦ MemWidth.w32_u
+    ]))
+
+unfoldable pub StoreShape : MemStoreKind → LiveType → ℕ → Type 0
+StoreShape kind live max_align =
+    SameTypes [ live ] [ elim kind [
+      | MemStoreKind.I32Store ↦ ValType.i32 | MemStoreKind.I64Store ↦ ValType.i64 | MemStoreKind.I32Store8 ↦ ValType.i32
+      | MemStoreKind.I32Store16 ↦ ValType.i32 | MemStoreKind.I64Store8 ↦ ValType.i64 | MemStoreKind.I64Store16 ↦ ValType.i64
+      | MemStoreKind.I64Store32 ↦ ValType.i64
+    ] ] × (max_align ≡ max_align_log2 (elim kind [
+      | MemStoreKind.I32Store ↦ MemWidth.w32 | MemStoreKind.I64Store ↦ MemWidth.w64 | MemStoreKind.I32Store8 ↦ MemWidth.w8_u
+      | MemStoreKind.I32Store16 ↦ MemWidth.w16_u | MemStoreKind.I64Store8 ↦ MemWidth.w8_u | MemStoreKind.I64Store16 ↦ MemWidth.w16_u
+      | MemStoreKind.I64Store32 ↦ MemWidth.w32_u
+    ]))
+
+-- The manifest names the next two predicates. `result` is `true` if and only if the frozen `check_instr` accepts the
+-- instruction, and `new` is then the state that it returns. For an instruction outside of the brick, `instr` is
+-- `none`, so `result` is `false`. `C` is any context with the same locals. All else in it is free.
+abbrev pub SoundAluLocalTyping : ValContext → WasmInstr → PolyStack → PolyStack → Bool → Type 0
+SoundAluLocalTyping ctx ins old new result =
+    (C : ValCtx) → (before after : StackState) → (instr : Option Instr)
+    → SameTypes ctx.locals C.locals → Represents old before → Represents new after → IsAluLocalInstr ins.op instr
+    → elim instr [ none ↦ none | some i ↦ check_instr C i before ] ≡ cond result (some after) none
+
+-- `C` is any context that has a memory exactly when the live one does. All else in it is free, also the memory's limits.
+abbrev pub SoundMemTyping : ValContext → WasmInstr → PolyStack → PolyStack → Bool → Type 0
+SoundMemTyping ctx ins old new result =
+    (C : ValCtx) → (before after : StackState) → (instr : Option Instr)
+    → List.isEmpty C.mems ≡ cond ctx.has_mem false true
+    → Represents old before → Represents new after → IsMemInstr ins.op ins.align ins.float instr
+    → elim instr [ none ↦ none | some i ↦ check_instr C i before ] ≡ cond result (some after) none

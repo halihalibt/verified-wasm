@@ -1,0 +1,220 @@
+-- Exact interpreter contracts for s2-f32-canon-nan + s2-f64-canon-nan
+-- (bundle +2). The specification tests the exponent and mantissa fields
+-- of the raw bits; the implementation tests the same fields with a
+-- shift and a mask, and selects the canonical quiet NaN exactly when
+-- the exponent is all ones and the mantissa is nonzero.
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod CanonNan {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌/◌, ◌<◌, ◌^◌
+from VerifiedWasmSpec.Semantics use
+    CANON_F32_NAN, CANON_F64_NAN, canonicalize_f32, canonicalize_f64,
+    canonicalize_f32_idempotent, canonicalize_f64_idempotent,
+    canonicalize_f32_nan_unique, canonicalize_f64_nan_unique, is_nan_f32, is_nan_f64
+from VerifiedWasmSpec.Syntax use U32, U64
+use X86.Base.Bits
+from X86.Init use eqNat, ◌#◌, ◌!=◌, ◌&&◌, ◌==◌
+use X86.Std.BitVec
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The exponent field is the shifted word reduced modulo the field width.
+pub field32_exp : (bits : ℕ) → bits < 2 ^ 32 →
+    Bits.field (bits # 32) 23 8 ≡ (bits / 8388608) % 256
+unfolding Bits.field BitVec.toNat Bits.slice Bits.zext BitVec.setWidth
+    BitVec.ofNat BitVec.◌>>>◌
+field32_exp bits h = omega
+
+-- The mantissa field is the word reduced modulo the mantissa width.
+pub field32_mant : (bits : ℕ) → bits < 2 ^ 32 →
+    Bits.field (bits # 32) 0 23 ≡ bits % 8388608
+unfolding Bits.field BitVec.toNat Bits.slice Bits.zext BitVec.setWidth
+    BitVec.ofNat BitVec.◌>>>◌
+field32_mant bits h = omega
+
+pub field64_exp : (bits : ℕ) → bits < 2 ^ 64 →
+    Bits.field (bits # 64) 52 11 ≡ (bits / 4503599627370496) % 2048
+unfolding Bits.field BitVec.toNat Bits.slice Bits.zext BitVec.setWidth
+    BitVec.ofNat BitVec.◌>>>◌
+field64_exp bits h = omega
+
+pub field64_mant : (bits : ℕ) → bits < 2 ^ 64 →
+    Bits.field (bits # 64) 0 52 ≡ bits % 4503599627370496
+unfolding Bits.field BitVec.toNat Bits.slice Bits.zext BitVec.setWidth
+    BitVec.ofNat BitVec.◌>>>◌
+field64_mant bits h = omega
+
+-- A NaN input (all-ones exponent, nonzero mantissa) canonicalizes to
+-- the unique canonical quiet NaN.
+pub canon32_nan : (bits : ℕ) → bits < 2 ^ 32 →
+    ((bits / 8388608) % 256 == 255) ≡ true →
+    ((bits % 8388608) != 0) ≡ true →
+    canonicalize_f32 (bits # 32) ≡ CANON_F32_NAN
+unfolding canonicalize_f32 is_nan_f32
+canon32_nan bits h hexp hmant =
+    rw (field32_exp bits h, field32_mant bits h, hexp, hmant)
+
+pub canon64_nan : (bits : ℕ) → bits < 2 ^ 64 →
+    ((bits / 4503599627370496) % 2048 == 2047) ≡ true →
+    ((bits % 4503599627370496) != 0) ≡ true →
+    canonicalize_f64 (bits # 64) ≡ CANON_F64_NAN
+unfolding canonicalize_f64 is_nan_f64
+canon64_nan bits h hexp hmant =
+    rw (field64_exp bits h, field64_mant bits h, hexp, hmant)
+
+-- A non-NaN input is returned bit-for-bit: either the exponent is not
+-- all ones (finite or zero), or the mantissa is zero (infinity).
+pub canon32_exp_not_all_ones : (bits : ℕ) → bits < 2 ^ 32 →
+    ((bits / 8388608) % 256 == 255) ≡ false →
+    canonicalize_f32 (bits # 32) ≡ (bits # 32)
+unfolding canonicalize_f32 is_nan_f32
+canon32_exp_not_all_ones bits h hexp =
+    rw (field32_exp bits h, hexp) (grind_qf only (field32_mant bits h))
+
+pub canon32_mant_zero : (bits : ℕ) → bits < 2 ^ 32 →
+    ((bits % 8388608) != 0) ≡ false →
+    canonicalize_f32 (bits # 32) ≡ (bits # 32)
+unfolding canonicalize_f32 is_nan_f32
+canon32_mant_zero bits h hmant =
+    rw (field32_mant bits h, hmant) (grind_qf only (field32_exp bits h))
+
+pub canon64_exp_not_all_ones : (bits : ℕ) → bits < 2 ^ 64 →
+    ((bits / 4503599627370496) % 2048 == 2047) ≡ false →
+    canonicalize_f64 (bits # 64) ≡ (bits # 64)
+unfolding canonicalize_f64 is_nan_f64
+canon64_exp_not_all_ones bits h hexp =
+    rw (field64_exp bits h, hexp) (grind_qf only (field64_mant bits h))
+
+pub canon64_mant_zero : (bits : ℕ) → bits < 2 ^ 64 →
+    ((bits % 4503599627370496) != 0) ≡ false →
+    canonicalize_f64 (bits # 64) ≡ (bits # 64)
+unfolding canonicalize_f64 is_nan_f64
+canon64_mant_zero bits h hmant =
+    rw (field64_mant bits h, hmant) (grind_qf only (field64_exp bits h))
+
+-- Socket witnesses: the shift-and-mask selector on bounded integers is
+-- exactly the specification canonicalizer, at both widths. Idempotence
+-- and NaN uniqueness are inherited from the specification lemmas.
+abbrev pub canon32_eval : ℕ → ℕ
+canon32_eval bits =
+    cond (eqb ((bits / 8388608) % 256) 255)
+      (cond (eqb (bits % 8388608) 0) bits 2143289344) bits
+
+abbrev pub canon64_eval : ℕ → ℕ
+canon64_eval bits =
+    cond (eqb ((bits / 4503599627370496) % 2048) 2047)
+      (cond (eqb (bits % 4503599627370496) 0) bits 9221120237041090560) bits
+
+pub proved_socket_s2_f32_canon_nan : (bits : ℕ) → bits < 2 ^ 32 →
+    canonicalize_f32 (bits # 32) ≡ (canon32_eval bits # 32)
+unfolding canonicalize_f32 is_nan_f32
+proved_socket_s2_f32_canon_nan bits h =
+    grind_qf only (field32_exp bits h, field32_mant bits h)
+
+pub proved_socket_s2_f64_canon_nan : (bits : ℕ) → bits < 2 ^ 64 →
+    canonicalize_f64 (bits # 64) ≡ (canon64_eval bits # 64)
+unfolding canonicalize_f64 is_nan_f64
+proved_socket_s2_f64_canon_nan bits h =
+    grind_qf only (field64_exp bits h, field64_mant bits h)
+
+-- Mask tests in the implementation are field tests in the specification:
+-- masking with 2^k - 1 is reduction modulo 2^k.
+pub exp32_true : (bits : ℕ) → bit_and (bits / 8388608) 255 ≡ 255 →
+    ((bits / 8388608) % 256 == 255) ≡ true
+exp32_true bits h =
+    grind_qf only (bit_and-two-pow-sub-one 8 (bits / 8388608), h)
+
+pub exp32_false : (bits : ℕ) → ¬ (bit_and (bits / 8388608) 255 ≡ 255) →
+    ((bits / 8388608) % 256 == 255) ≡ false
+exp32_false bits h =
+    grind_qf only (bit_and-two-pow-sub-one 8 (bits / 8388608), h)
+
+pub mant32_nonzero : (bits : ℕ) → ¬ (bit_and bits 8388607 ≡ 0) →
+    ((bits % 8388608) != 0) ≡ true
+mant32_nonzero bits h =
+    grind_qf only (bit_and-two-pow-sub-one 23 bits, h)
+
+pub mant32_zero : (bits : ℕ) → bit_and bits 8388607 ≡ 0 →
+    ((bits % 8388608) != 0) ≡ false
+mant32_zero bits h =
+    grind_qf only (bit_and-two-pow-sub-one 23 bits, h)
+
+pub exp64_true : (bits : ℕ) → bit_and (bits / 4503599627370496) 2047 ≡ 2047 →
+    ((bits / 4503599627370496) % 2048 == 2047) ≡ true
+exp64_true bits h =
+    grind_qf only (bit_and-two-pow-sub-one 11 (bits / 4503599627370496), h)
+
+pub exp64_false : (bits : ℕ) →
+    ¬ (bit_and (bits / 4503599627370496) 2047 ≡ 2047) →
+    ((bits / 4503599627370496) % 2048 == 2047) ≡ false
+exp64_false bits h =
+    grind_qf only (bit_and-two-pow-sub-one 11 (bits / 4503599627370496), h)
+
+pub mant64_nonzero : (bits : ℕ) → ¬ (bit_and bits 4503599627370495 ≡ 0) →
+    ((bits % 4503599627370496) != 0) ≡ true
+mant64_nonzero bits h =
+    grind_qf only (bit_and-two-pow-sub-one 52 bits, h)
+
+pub mant64_zero : (bits : ℕ) → bit_and bits 4503599627370495 ≡ 0 →
+    ((bits % 4503599627370496) != 0) ≡ false
+mant64_zero bits h =
+    grind_qf only (bit_and-two-pow-sub-one 52 bits, h)
+
+-- Discharge the Rattle return goals from the branch facts.
+pub canonnan-canonicalize_f32_bits-returns-then-bits-ne0 :
+    needs.canonnan-canonicalize_f32_bits-returns-then-bits-ne0-goal
+canonnan-canonicalize_f32_bits-returns-then-bits-ne0 it =
+    let shr_is : it.wrapping_shr.result ≡ it.args.bits / 8388608 =
+        grind_qf only it.wrapping_shr.ensures.value in
+    let exp_mask : bit_and (it.args.bits / 8388608) 255 ≡ 255 =
+        grind_qf only (shr_is, it.if-wrapping_shr-eq255.is) in
+    sym (canon32_nan it.args.bits it.ranges.bits
+      (exp32_true it.args.bits exp_mask)
+      (mant32_nonzero it.args.bits it.if-bits-ne0.is))
+
+pub canonnan-canonicalize_f32_bits-returns :
+    needs.canonnan-canonicalize_f32_bits-returns-goal
+canonnan-canonicalize_f32_bits-returns it =
+    let shr_is : it.wrapping_shr.result ≡ it.args.bits / 8388608 =
+        grind_qf only it.wrapping_shr.ensures.value in
+    elim it.if-wrapping_shr-eq255.branch [
+      | inl way ↦
+          sym (canon32_mant_zero it.args.bits it.ranges.bits
+            (mant32_zero it.args.bits way.if-bits-ne0.is))
+      | inr way ↦
+          let exp_mask : ¬ (bit_and (it.args.bits / 8388608) 255 ≡ 255) =
+              grind_qf only (shr_is, way.if-wrapping_shr-eq255.is) in
+          sym (canon32_exp_not_all_ones it.args.bits it.ranges.bits
+            (exp32_false it.args.bits exp_mask))
+    ]
+
+pub canonnan-canonicalize_f64_bits-returns-then-bits-ne0 :
+    needs.canonnan-canonicalize_f64_bits-returns-then-bits-ne0-goal
+canonnan-canonicalize_f64_bits-returns-then-bits-ne0 it =
+    let shr_is : it.wrapping_shr.result ≡ it.args.bits / 4503599627370496 =
+        grind_qf only it.wrapping_shr.ensures.value in
+    let exp_mask : bit_and (it.args.bits / 4503599627370496) 2047 ≡ 2047 =
+        grind_qf only (shr_is, it.if-wrapping_shr-eq2047.is) in
+    sym (canon64_nan it.args.bits it.ranges.bits
+      (exp64_true it.args.bits exp_mask)
+      (mant64_nonzero it.args.bits it.if-bits-ne0.is))
+
+pub canonnan-canonicalize_f64_bits-returns :
+    needs.canonnan-canonicalize_f64_bits-returns-goal
+canonnan-canonicalize_f64_bits-returns it =
+    let shr_is : it.wrapping_shr.result ≡ it.args.bits / 4503599627370496 =
+        grind_qf only it.wrapping_shr.ensures.value in
+    elim it.if-wrapping_shr-eq2047.branch [
+      | inl way ↦
+          sym (canon64_mant_zero it.args.bits it.ranges.bits
+            (mant64_zero it.args.bits way.if-bits-ne0.is))
+      | inr way ↦
+          let exp_mask :
+              ¬ (bit_and (it.args.bits / 4503599627370496) 2047 ≡ 2047) =
+              grind_qf only (shr_is, way.if-wrapping_shr-eq2047.is) in
+          sym (canon64_exp_not_all_ones it.args.bits it.ranges.bits
+            (exp64_false it.args.bits exp_mask))
+    ]

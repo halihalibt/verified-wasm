@@ -1,0 +1,19 @@
+-- s2-i64-div-rem-s. Successful words and traps must match the frozen model.
+-- For errors we also require the exact concrete discriminant for the divisor.
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from VerifiedWasmSpec.Semantics use Result, Trap, eval_i64_binop
+from VerifiedWasmSpec.Syntax use I64BinOp, U64
+from X86.Init use ◌#◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+abbrev pub MatchesSignedResult : I64BinOp → ℕ → ℕ → Actual ℕ TrapCode → Type 0
+MatchesSignedResult op a b (Ok v) =
+    eval_i64_binop op (a # 64) (b # 64) ≡ Result.ok (v # 64)
+MatchesSignedResult op a b (Err e) =
+    (let pair : TrapCode × Result U64 = (e, eval_i64_binop op (a # 64) (b # 64)) in
+      pair) ≡ cond (eqb b 0) (TrapCode.DivByZero, Result.trap Trap.DivByZero)
+                             (TrapCode.IntegerOverflow, Result.trap Trap.IntegerOverflow)

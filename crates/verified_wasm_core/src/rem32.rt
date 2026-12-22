@@ -1,0 +1,14 @@
+//! s2-i32-rem-u. Unsigned remainder traps only on a zero divisor.
+use crate::types::TrapCode;
+
+ghost { from Rattle.verified_wasm_core.specs.RemI32U use MatchesRemI32U };
+
+#[total]
+pub fn exec_i32_rem_u(a: u32, b: u32) -> Result<u32, TrapCode>
+    ensures { MatchesRemI32U a b result }
+{
+    if b == 0 {
+        return Err(TrapCode::DivByZero);
+    }
+    Ok(a % b)
+}

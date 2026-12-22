@@ -1,0 +1,78 @@
+//! Lowering of the guarded guest-memory accesses: Stage 3 bricks `s3-sfi-bounds-lowering` and
+//! `s3-lower-mem-load32-store32`.
+//!
+//! The 32-bit guest address is in `rax`, zero-extended, and a value to store is in `rcx`. The guard leaves the
+//! 64-bit effective address in `rax` and the address of the guest's memory in `rdx`. `rdi` and the flags are
+//! scratch. Each contract runs the emitted bytes on `x86-model`: an access that the frozen Wasm interpreter
+//! allows is made inside the sandbox and gives what the interpreter gives. One that it traps on leaves through
+//! the recorded jump with memory as it was.
+
+use crate::jit_divrem::{JitFuncState, TrapPadKind, TrapReloc};
+
+ghost { from Rattle.verified_wasm_core.specs.SfiLowering use SimulatesSfiBoundsGuardOnX86Model };
+ghost { from Rattle.verified_wasm_core.specs.SfiLowering use SimulatesSfiLoad32ChunkOnX86Model };
+ghost { from Rattle.verified_wasm_core.specs.SfiLowering use SimulatesSfiStore32ChunkOnX86Model };
+ghost { from Rattle.verified_wasm_core.types use jit_divrem-TrapPadKind as Pad };
+ghost { from X86.Init use ◌==◌, eqNat };
+ghost { from std.Bool use cond };
+
+/// `mov edx, offset; add rax, rdx` for an offset, then `mov rdi, rax; add rdi, width; cmp rdi, [rbx + 8]`,
+/// `ja` to the exit, and `mov rdx, [rbx]`. No sum wraps at 32 bits.
+#[total]
+fn emit_guard(buf: &mut Vec<u8>, offset: u32, width: u32, patches: &mut Vec<TrapReloc>)
+    ensures {
+        buf.new ≡ buf.old ++ (cond (offset == 0) [] [ 0xBA, offset % 256, offset / 256 % 256,
+            offset / 256 / 256 % 256, offset / 256 / 256 / 256 % 256, 0x48, 0x01, 0xD0 ]
+          ++ [ 0x48, 0x89, 0xC7, 0x48, 0x81, 0xC7, width % 256, width / 256 % 256,
+            width / 256 / 256 % 256, width / 256 / 256 / 256 % 256,
+            0x48, 0x3B, 0xBB, 0x08, 0, 0, 0, 0x0F, 0x87, 0, 0, 0, 0, 0x48, 0x8B, 0x93, 0, 0, 0, 0 ])
+    }
+    ensures {
+        patches.new ≡ patches.old ++ [ record {
+            patch_pos = length buf.old + cond (offset == 0) 19 27; kind = Pad.OutOfBounds } ]
+    }
+{
+    if offset != 0 {
+        buf.extend_from_bytes(&[0xBA]);
+        buf.extend_from_bytes(&offset.to_le_bytes());
+        buf.extend_from_bytes(&[0x48, 0x01, 0xD0]);
+    }
+    buf.extend_from_bytes(&[0x48, 0x89, 0xC7, 0x48, 0x81, 0xC7]);
+    buf.extend_from_bytes(&width.to_le_bytes());
+    buf.extend_from_bytes(&[0x48, 0x3B, 0xBB, 0x08, 0, 0, 0, 0x0F, 0x87, 0, 0, 0, 0]);
+    patches.push(TrapReloc { patch_pos: buf.len() - 4, kind: TrapPadKind::OutOfBounds });
+    buf.extend_from_bytes(&[0x48, 0x8B, 0x93, 0, 0, 0, 0]);
+}
+
+/// Brick `s3-sfi-bounds-lowering`: the bounds check of an access of `width` bytes, for every width.
+#[total]
+pub fn emit_sfi_check(buf: &mut Vec<u8>, offset: u32, width: u32, patches: &mut Vec<TrapReloc>)
+    requires { width ≤ 16 }
+    ensures {
+        SimulatesSfiBoundsGuardOnX86Model (length buf.old) offset width (drop (length buf.old) buf.new)
+          patches.old patches.new
+    }
+{
+    emit_guard(buf, offset, width, patches);
+}
+
+/// Brick `s3-lower-mem-load32-store32`: `i32.load`, by `mov eax, [rdx + rax]`.
+#[total]
+pub fn lower_i32_load(st: &mut JitFuncState, offset: u32)
+    requires { st.old.sp ≥ 1 }
+    ensures { SimulatesSfiLoad32ChunkOnX86Model offset (drop (length st.old.code) st.new.code) st.old st.new }
+{
+    emit_guard(&mut st.code, offset, 4, &mut st.traps);
+    st.code.extend_from_bytes(&[0x8B, 0x04, 0x02]);
+}
+
+/// Brick `s3-lower-mem-load32-store32`: `i32.store`, by `mov [rdx + rax], ecx`.
+#[total]
+pub fn lower_i32_store(st: &mut JitFuncState, offset: u32)
+    requires { st.old.sp ≥ 2 }
+    ensures { SimulatesSfiStore32ChunkOnX86Model offset (drop (length st.old.code) st.new.code) st.old st.new }
+{
+    emit_guard(&mut st.code, offset, 4, &mut st.traps);
+    st.code.extend_from_bytes(&[0x89, 0x0C, 0x02]);
+    st.sp -= 2;
+}

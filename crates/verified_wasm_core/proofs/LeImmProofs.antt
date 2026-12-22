@@ -1,0 +1,145 @@
+-- s3-x86-le-imm proofs. The runtime appends little_endian bytes via
+-- to_le_bytes + extend_from_bytes; here those bytes are identified with
+-- the x86-model Bits.toBytes encoding and the Bits.ofBytes roundtrip.
+from RattleGenerated.Prelude use ThisTarget
+mod LeImmProofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.specs.LeImm use AppendsLittleEndian32, AppendsLittleEndian64
+from VerifiedWasmSpec.Semantics use WasmVal, decode_load_val, encode_store_val
+from VerifiedWasmSpec.Syntax use MemWidth, ValType
+from std.List use map-append
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from X86.Init use List, Nat, [], refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Address use length_toBytes, ofBytes_toBytes, valueOf, valueOf_toBytes, zext_self
+use X86.Std.BitVec
+use X86.Std.List
+use X86.Std.Nat
+from native.Nat use add-mul-mod_self_left, mod-add-div, mod-eq_of_lt, mod-lt, pow-add
+from std.Path use ap, sym, ◌∙◌
+
+abbrev pub le32_bytes : Nat → List Nat
+le32_bytes val =
+    [ val % 256, (val / 256) % 256, ((val / 256) / 256) % 256
+    , (((val / 256) / 256) / 256) % 256 ]
+
+abbrev pub le64_bytes : Nat → List Nat
+le64_bytes val =
+    [ val % 256, (val / 256) % 256, ((val / 256) / 256) % 256
+    , (((val / 256) / 256) / 256) % 256, ((((val / 256) / 256) / 256) / 256) % 256
+    , (((((val / 256) / 256) / 256) / 256) / 256) % 256
+    , ((((((val / 256) / 256) / 256) / 256) / 256) / 256) % 256
+    , (((((((val / 256) / 256) / 256) / 256) / 256) / 256) / 256) % 256 ]
+
+pub take_prefix : (xs ys : List Nat) → List.take (List.length xs) (xs ++ ys) ≡ xs
+take_prefix [] ys = refl
+take_prefix (x ∷ xs) ys = λ i. x ∷ take_prefix xs ys i
+
+pub drop_prefix : (xs ys : List Nat) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+drop_prefix [] ys = refl
+drop_prefix (x ∷ xs) ys = drop_prefix xs ys
+
+-- Byte lists are determined by length and little-endian value.
+pub same_bytes :
+    (xs ys : List Byte) → List.length xs ≡ List.length ys → valueOf xs ≡ valueOf ys → xs ≡ ys
+unfolding valueOf
+same_bytes [] [] _ _ = refl
+same_bytes (x ∷ xs) (y ∷ ys) size value =
+    let small = BitVec.toNat_lt x in
+    let head = BitVec.ext x y (omega (BitVec.toNat_lt y)) in
+    let tail = same_bytes xs ys omega (omega (BitVec.toNat_lt y)) in λ i. head i ∷ tail i
+same_bytes _ _ size _ = absurd omega
+
+pub mod_mul : (v p : ℕ) → 0 < p → v % (p * 256) ≡ v % 256 + 256 * (v / 256 % p)
+mod_mul v p positive =
+    let r = v % 256 + 256 * (v / 256 % p) in
+    let small : r < p * 256 = omega (mod-lt (v / 256) positive) in
+    let split : v ≡ r + p * 256 * (v / 256 / p) = omega (mod-add-div (v / 256) p) in
+    ap (◌% (p * 256)) split ∙ add-mul-mod_self_left r (p * 256) (v / 256 / p) ∙ mod-eq_of_lt small
+
+abbrev pub bytes_of : (width value : ℕ) → List Byte
+bytes_of width value = Bits.toBytes (Bits.ofNat (8 * width) value)
+
+pub value_of : (width value : ℕ) → valueOf (bytes_of width value) ≡ value % 2 ^ (8 * width)
+value_of width value = valueOf_toBytes (8 * width) omega _ ∙ BitVec.toNat_ofNat _ value
+
+pub length_of : (width value : ℕ) → List.length (bytes_of width value) ≡ width
+length_of width value = length_toBytes (8 * width) _ ∙ omega
+
+pub first_byte : (width value : ℕ)
+    → 0 < width
+    → Bits.ofNat 8 (value % 256) ∷ bytes_of (width - 1) (value / 256) ≡ bytes_of width value
+first_byte width value positive =
+    let less = 8 * (width - 1) in
+    let sum : 8 * width ≡ less + 8 = omega in
+    let whole : valueOf (bytes_of width value) ≡ value % 256 + 256 * (value / 256 % 2 ^ less) =
+      value_of width value
+      ∙ ap (value %◌) (ap (2 ^◌) sum ∙ pow-add 2 less 8)
+      ∙ mod_mul value (2 ^ less) omega in
+    let byte : Bits.toNat (Bits.ofNat 8 (value % 256)) ≡ value % 256 =
+      BitVec.toNat_ofNat 8 _ ∙ omega in
+    same_bytes _ _ (omega (length_of width value, length_of (width - 1) (value / 256)))
+      ((unfold valueOf in λ i. byte i + 256 * value_of (width - 1) (value / 256) i) ∙ sym whole)
+
+-- The exact appended byte list is the x86-model encoding of the word.
+pub no_bytes : (value : ℕ) → bytes_of 0 value ≡ []
+unfolding Bits.toBytes
+no_bytes value = refl
+
+pub le32_is_toBytes : (val : Nat) → as_bytes (le32_bytes val) ≡ Bits.toBytes (val # 32)
+unfolding BitVec.ofNat Bits.toBytes
+le32_is_toBytes val =
+    rw (← first_byte 4 val omega, ← first_byte 3 (val / 256) omega,
+        ← first_byte 2 ((val / 256) / 256) omega, ← first_byte 1 (((val / 256) / 256) / 256) omega,
+        no_bytes ((((val / 256) / 256) / 256) / 256))
+
+pub le64_is_toBytes : (val : Nat) → as_bytes (le64_bytes val) ≡ Bits.toBytes (val # 64)
+unfolding BitVec.ofNat Bits.toBytes
+le64_is_toBytes val =
+    rw (← first_byte 8 val omega, ← first_byte 7 (val / 256) omega,
+        ← first_byte 6 ((val / 256) / 256) omega, ← first_byte 5 (((val / 256) / 256) / 256) omega,
+        ← first_byte 4 ((((val / 256) / 256) / 256) / 256) omega,
+        ← first_byte 3 (((((val / 256) / 256) / 256) / 256) / 256) omega,
+        ← first_byte 2 ((((((val / 256) / 256) / 256) / 256) / 256) / 256) omega,
+        ← first_byte 1 (((((((val / 256) / 256) / 256) / 256) / 256) / 256) / 256) omega, no_bytes ((((((((val / 256) / 256) / 256) / 256) / 256) / 256) / 256) / 256))
+
+pub emitted_le32 : (before : List Nat) (val : Nat) (after : List Nat)
+    → after ≡ before ++ le32_bytes val
+    → AppendsLittleEndian32 before val after
+unfolding encode_store_val Bits.toBytes decode_load_val
+emitted_le32 before val after eq =
+    let suffix : List.drop (List.length before) after ≡ le32_bytes val =
+        rw eq (drop_prefix before (le32_bytes val)) in
+    let stored : as_bytes (le32_bytes val)
+        ≡ encode_store_val MemWidth.w64 (WasmVal.v32 (val # 32)) = le32_is_toBytes val in
+    (rw (eq, map-append (Bits.ofNat 8) before (le32_bytes val)) (λ i. as_bytes before ++ stored i),
+     rw suffix stored,
+     rw (suffix, le32_is_toBytes val)
+       (ap WasmVal.v32 (ofBytes_toBytes 32 refl 32 (val # 32) ∙ zext_self 32 (val # 32))))
+
+pub emitted_le64 : (before : List Nat) (val : Nat) (after : List Nat)
+    → after ≡ before ++ le64_bytes val
+    → AppendsLittleEndian64 before val after
+unfolding encode_store_val Bits.toBytes decode_load_val
+emitted_le64 before val after eq =
+    let suffix : List.drop (List.length before) after ≡ le64_bytes val =
+        rw eq (drop_prefix before (le64_bytes val)) in
+    let stored : as_bytes (le64_bytes val)
+        ≡ encode_store_val MemWidth.w64 (WasmVal.v64 (val # 64)) = le64_is_toBytes val in
+    (rw (eq, map-append (Bits.ofNat 8) before (le64_bytes val)) (λ i. as_bytes before ++ stored i),
+     rw suffix stored,
+     rw (suffix, le64_is_toBytes val)
+       (ap WasmVal.v64 (ofBytes_toBytes 64 refl 64 (val # 64) ∙ zext_self 64 (val # 64))))
+
+pub x86_enc-emit_u32_le-returns : needs.x86_enc-emit_u32_le-returns-goal
+x86_enc-emit_u32_le-returns it =
+    emitted_le32 it.args.buf.old it.args.val it.args.buf.new
+      (rw (it.extend_from_bytes.ensures.value, it.to_le_bytes.ensures.value))
+
+pub x86_enc-emit_u64_le-returns : needs.x86_enc-emit_u64_le-returns-goal
+x86_enc-emit_u64_le-returns it =
+    emitted_le64 it.args.buf.old it.args.val it.args.buf.new
+      (rw (it.extend_from_bytes.ensures.value, it.to_le_bytes.ensures.value))

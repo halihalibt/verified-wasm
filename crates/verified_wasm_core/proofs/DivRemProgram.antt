@@ -1,0 +1,121 @@
+-- A run inside a chunk, and the rules to fetch, step, compare and jump in it.
+from Prim.Native.Nat use suc, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use jump, jump_not_taken, jump_taken, step
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth, x86_jcc_rel32, x86_jmp_rel32
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use
+    MemoryAccess, ModelWp, ProgWp, RegTable, SandboxRegions, X86MachineState
+from X86.Arith.Scalar use Cond-holds
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, [], Nat, addBits, eqBits, true, false, refl, ◌++◌, ◌≡◌, ◌+◌ as add_bits
+from X86.Insn.Instr use dispatch
+from X86.State.Control use Flags
+from X86.State.Mode use Mode, Regs-mode
+from X86.State.Regs use Regs, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Cond
+from std.Path use subst, ◌∙◌
+
+-- A run inside a chunk: `body` starts `start` bytes into the image `code`, is `size` bytes long, and
+-- the run is to end `stop` bytes in, at or after the end of the chunk, with `Q` true.
+pub record Frame : Type 1 where
+  pub cpu : CpuModel
+  pub sb : SandboxRegions
+  pub code : List Byte
+  pub body : List Byte
+  pub after : List Byte
+  pub r : Regs
+  pub m : Contents
+  pub start : Nat
+  pub size : Nat
+  pub stop : Nat
+  pub Q : X86MachineState → List MemoryAccess → Type 0
+  pub near : sb.code_base + List.length code < 2 ^ 47
+  pub held : (o : Nat) → List.drop (start + o) code ≡ List.drop o (body ++ after)
+  pub room : start + size ≤ stop
+  pub inside : stop ≤ List.length code
+  pub mode : Regs-mode r ≡ Mode.long64
+
+module _ (C : Frame) where
+  abbrev pub pos : Nat → U64
+  pos o = Bits.ofNat 64 (C.sb.code_base + (C.start + o))
+
+  abbrev pub regs_at : Nat → RegTable → Flags → Regs
+  regs_at o g f = record C.r { rip = pos o; gpr = g; flags = f }
+
+  -- Some run length is enough from here, and no run faults.
+  abbrev pub Runs : Nat → Regs → Type 0
+  Runs k r' = ModelWp k C.cpu C.sb C.code (Bits.ofNat 64 (C.sb.code_base + C.stop)) (record { regs = r'; mem = C.m }) C.Q
+
+  -- The chunk holds the encoding of `ins` in the `len` bytes from offset `o`.
+  pub record Here (o len : Nat) (ins : Instr) : Type 0 where
+    pub bytes : List Byte
+    pub rest : List Byte
+    pub sized : List.length bytes ≡ len
+    pub filled : 0 < len
+    pub fits : o + len ≤ C.size
+    pub found : List.drop o (C.body ++ C.after) ≡ bytes ++ rest
+    pub both : DecodesBoth bytes ins
+
+  abbrev pub Then : Nat → Regs → Contents → List MemoryAccess → Type 0
+  Then k r' m' a1 =
+      ModelWp k C.cpu C.sb C.code (Bits.ofNat 64 (C.sb.code_base + C.stop))
+        (record { regs = r'; mem = m' }) (λ final a2. C.Q final (a1 ++ a2))
+
+  abbrev pub Does : (o len : Nat) → RegTable → Flags → Instr →
+      (Regs → Contents → List MemoryAccess → Type 0) → Type 0
+  Does o len g f ins Post =
+      ProgWp C.sb C.code (dispatch ins (record { cpu = C.cpu; start = regs_at o g f }) (regs_at (o + len) g f)) C.m Post
+
+  pub one : (k o len : Nat) (g : RegTable) (f : Flags) (ins : Instr) →
+      Here o len ins → Does o len g f ins (Then k) → Runs (suc k) (regs_at o g f)
+  one k o len g f ins h next =
+      step C.cpu C.sb C.code (regs_at o g f) C.m k (C.start + o) C.stop h.bytes h.rest ins C.Q C.near h.both
+        (rw h.sized h.filled) (C.held o ∙ h.found) (omega (C.room, h.filled, h.fits)) C.inside
+        (rw h.sized (omega (C.room, h.fits, C.inside))) refl
+        (subst (λ p. ProgWp C.sb C.code
+            (dispatch ins (record { cpu = C.cpu; start = regs_at o g f })
+              (record C.r { rip = Bits.ofNat 64 (C.sb.code_base + p); gpr = g; flags = f })) C.m (Then k))
+          (rw h.sized omega) next)
+
+  -- A comparison leaves ZF as told, DF alone, and nothing else changed.
+  abbrev pub Compares : (o len : Nat) → RegTable → Flags → Instr → Bool → Type 1
+  Compares o len g f ins z =
+      (Post : Regs → Contents → List MemoryAccess → Type 0) →
+      ((f' : Flags) → f'.zf ≡ z → f'.df ≡ f.df → Post (regs_at (o + len) g f') C.m []) →
+      Does o len g f ins Post
+
+  module _ (k o len : Nat) (g : RegTable) (f : Flags) (test : Instr) (c : Cond) (off : U64) (z : Bool)
+      (first : Here o len test) (second : Here (o + len) 6 (x86_jcc_rel32 c off))
+      (compares : Compares o len g f test z) where
+    pub falls_through :
+        ((f' : Flags) → f'.zf ≡ z → Cond-holds f' c ≡ false) →
+        ((f' : Flags) → f'.df ≡ f.df → Runs k (regs_at (o + len + 6) g f')) →
+        Runs (suc (suc k)) (regs_at o g f)
+    falls_through holds next =
+        one (suc k) o len g f test first (compares _ λ f' zf df.
+          one k (o + len) 6 g f' _ second
+            (jump_not_taken C.sb C.code C.cpu _ _ C.m _ c off (holds f' zf) (next f' df)))
+
+    pub jumps : (target : U64) →
+        ((f' : Flags) → f'.zf ≡ z → Cond-holds f' c ≡ true) →
+        add_bits (pos (o + len + 6)) off ≡ target → Bits.toNat target < 2 ^ 47 →
+        ((f' : Flags) → f'.df ≡ f.df → Runs k (record C.r { rip = target; gpr = g; flags = f' })) →
+        Runs (suc (suc k)) (regs_at o g f)
+    unfolding Regs-mode
+    jumps target holds reached low_target next =
+        one (suc k) o len g f test first (compares _ λ f' zf df.
+          one k (o + len) 6 g f' _ second
+            (jump_taken C.sb C.code C.cpu _ _ C.m _ c off target (holds f' zf) C.mode reached low_target (next f' df)))
+
+  pub hops : (k o : Nat) (g : RegTable) (f : Flags) (off target : U64) → Here o 5 (x86_jmp_rel32 off) →
+      add_bits (pos (o + 5)) off ≡ target → Bits.toNat target < 2 ^ 47 →
+      Runs k (record C.r { rip = target; gpr = g; flags = f }) → Runs (suc k) (regs_at o g f)
+  unfolding Regs-mode
+  hops k o g f off target it reached near next =
+      one k o 5 g f _ it (jump C.sb C.code C.cpu (regs_at o g f) (regs_at (o + 5) g f) C.m _ off target C.mode reached near next)

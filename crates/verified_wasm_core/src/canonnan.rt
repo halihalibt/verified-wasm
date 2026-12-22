@@ -1,0 +1,37 @@
+//! s2-f32-canon-nan + s2-f64-canon-nan (bundle +2).
+//! Bit-exact canonical quiet-NaN normalizers for the interpreter, bundled
+//! as one multi-socket step: the f32 and f64 sockets are width siblings,
+//! so they are dissolved together rather than as standalone submissions.
+
+ghost { from Rattle.verified_wasm_core.specs.CanonNan use MatchesSpecF32CanonNan, MatchesSpecF64CanonNan };
+
+/// W3C Core canonical NaN for f32: an all-ones exponent with a nonzero
+/// mantissa is a NaN (either sign, quiet or signaling) and normalizes to
+/// `0x7FC0_0000`; every other bit pattern, including infinities and
+/// signed zeros, is returned unchanged.
+#[total]
+pub fn canonicalize_f32_bits(bits: u32) -> u32
+    ensures { MatchesSpecF32CanonNan bits result }
+{
+    if (bits.wrapping_shr(23) & 0xFF) == 0xFF {
+        if (bits & 0x007F_FFFF) != 0 {
+            return 0x7FC0_0000;
+        }
+    }
+    bits
+}
+
+/// W3C Core canonical NaN for f64: an all-ones exponent with a nonzero
+/// mantissa is a NaN (either sign, quiet or signaling) and normalizes to
+/// `0x7FF8_0000_0000_0000`; every other bit pattern is unchanged.
+#[total]
+pub fn canonicalize_f64_bits(bits: u64) -> u64
+    ensures { MatchesSpecF64CanonNan bits result }
+{
+    if (bits.wrapping_shr(52) & 0x7FF) == 0x7FF {
+        if (bits & 0x000F_FFFF_FFFF_FFFF) != 0 {
+            return 0x7FF8_0000_0000_0000;
+        }
+    }
+    bits
+}

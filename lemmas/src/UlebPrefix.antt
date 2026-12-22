@@ -1,0 +1,179 @@
+-- A successful bounded ULEB parse determines an exact nonempty prefix.
+-- Nothing after that prefix can affect the decoded value. This applies to
+-- padded encodings too, and makes no stability claim about a truncated input.
+from Prim.Native.Nat use zero, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from VerifiedWasmSpec.Validation use decode_uleb_bounded, decode_uleb32
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Init use Bool, List, Option, [], false, none, some, true, ◌++◌, ◌∷◌
+from native.List use drop, length, take
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev Span : ℕ → ℕ → List Byte → ℕ → List Byte → Type 0
+Span fuel width input value rest =
+    (word : List Byte) × (input ≡ word ++ rest)
+    × (0 < length word) × (length word ≤ fuel)
+    × ((tail : List Byte) → decode_uleb_bounded fuel width (word ++ tail) ≡ some (value, tail))
+
+abbrev push_low : ℕ → Option (ℕ × List Byte) → Option (ℕ × List Byte)
+push_low lo = elim [ none ↦ none | some (hi, tail) ↦ some (lo + 128 * hi, tail) ]
+
+-- Remove precisely one continuation byte and remember its contribution.
+unpack : (lo : ℕ) (inner : Option (ℕ × List Byte)) (value : ℕ) (rest : List Byte)
+    → push_low lo inner ≡ some (value, rest)
+    → (hi : ℕ) × (inner ≡ some (hi, rest)) × (value ≡ lo + 128 * hi)
+unpack _ none _ _ ok = absurd (cc only ok)
+unpack lo (some (hi, tail)) value rest ok =
+    let same : tail ≡ rest = cc only ok in
+    (hi, ap (λ xs. some (hi, xs)) same, cc only ok)
+
+terminal : (fuel width : ℕ) (b : Byte)
+    → (128 ≤ᵇ Bits.toNat b) ≡ false
+    → (Bits.toNat b % 128 <ᵇ 2 ^ width) ≡ true
+    → (tail : List Byte)
+    → decode_uleb_bounded (suc fuel) width (b ∷ tail) ≡ some (Bits.toNat b % 128, tail)
+unfolding decode_uleb_bounded
+terminal fuel width b low fits tail = rw (low, fits) refl
+
+continue_byte : (fuel width : ℕ) (b : Byte)
+    → (128 ≤ᵇ Bits.toNat b) ≡ true → (width ≤ᵇ 7) ≡ false
+    → (tail : List Byte)
+    → decode_uleb_bounded (suc fuel) width (b ∷ tail)
+        ≡ push_low (Bits.toNat b % 128) (decode_uleb_bounded fuel (width - 7) tail)
+unfolding decode_uleb_bounded
+continue_byte fuel width b high room tail = rw (high, room) refl
+
+split_next : (fuel width : ℕ) (b : Byte) (more : List Byte) (value : ℕ) (rest : List Byte)
+    → decode_uleb_bounded (suc fuel) width (b ∷ more) ≡ some (value, rest)
+    → ((v : ℕ) (xs : List Byte) → decode_uleb_bounded fuel (width - 7) more ≡ some (v, xs)
+        → Span fuel (width - 7) more v xs)
+    → Span (suc fuel) width (b ∷ more) value rest
+unfolding decode_uleb_bounded
+split_next fuel width b more value rest ok ih =
+    go (128 ≤ᵇ Bits.toNat b) refl
+  where
+    last : (128 ≤ᵇ Bits.toNat b) ≡ false → (flag : Bool)
+        → (Bits.toNat b % 128 <ᵇ 2 ^ width) ≡ flag
+        → Span (suc fuel) width (b ∷ more) value rest
+    last short false bad = absurd (cc only (rw (short, bad) at ok))
+    last short true fits =
+        let result = terminal fuel width b short fits more in
+        let same : more ≡ rest = cc only (result, ok) in
+        let val : value ≡ Bits.toNat b % 128 = cc only (result, ok) in
+        (b ∷ [], ap (λ xs. b ∷ xs) same, omega, omega,
+          λ tail. rw val (terminal fuel width b short fits tail))
+
+    high : (128 ≤ᵇ Bits.toNat b) ≡ true → (flag : Bool)
+        → (width ≤ᵇ 7) ≡ flag → Span (suc fuel) width (b ∷ more) value rest
+    high cont true bad = absurd (cc only (rw (cont, bad) at ok))
+    high cont false room =
+        let inner = decode_uleb_bounded fuel (width - 7) more in
+        let expanded = sym (continue_byte fuel width b cont room more) ∙ ok in
+        let (hi, parsed, same) = unpack (Bits.toNat b % 128) inner value rest expanded in
+        let (word, input, used, bound, stable) = ih hi rest parsed in
+        (b ∷ word, ap (λ xs. b ∷ xs) input, omega, omega only bound,
+          λ tail. continue_byte fuel width b cont room (word ++ tail)
+            ∙ ap (push_low (Bits.toNat b % 128)) (stable tail)
+            ∙ ap (λ v. some (v, tail)) (sym same))
+
+    go : (flag : Bool) → (128 ≤ᵇ Bits.toNat b) ≡ flag
+        → Span (suc fuel) width (b ∷ more) value rest
+    go false short = last short (Bits.toNat b % 128 <ᵇ 2 ^ width) refl
+    go true cont = high cont (width ≤ᵇ 7) refl
+
+split : (fuel width : ℕ) (input : List Byte) (value : ℕ) (rest : List Byte)
+    → decode_uleb_bounded fuel width input ≡ some (value, rest)
+    → Span fuel width input value rest
+unfolding decode_uleb_bounded
+split zero _ _ _ _ ok = absurd (cc only ok)
+split (suc _) _ [] _ _ ok = absurd (cc only ok)
+split (suc fuel) width (b ∷ more) value rest ok =
+    split_next fuel width b more value rest ok (split fuel (width - 7) more)
+
+assoc : (xs ys zs : List Byte) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+assoc [] ys zs = refl
+assoc (b ∷ xs) ys zs = ap (λ tail. b ∷ tail) (assoc xs ys zs)
+
+-- The prefix can be reused with any following instruction or field.
+pub uleb_prefix_cut : (fuel width : ℕ) (input : List Byte) (value : ℕ) (rest : List Byte)
+    → decode_uleb_bounded fuel width input ≡ some (value, rest)
+    → (word : List Byte) × (input ≡ word ++ rest)
+        × (0 < length word) × (length word ≤ fuel)
+        × ((tail : List Byte) → decode_uleb_bounded fuel width (word ++ tail) ≡ some (value, tail))
+uleb_prefix_cut fuel width input value rest ok = split fuel width input value rest ok
+
+pub uleb_append : (fuel width : ℕ) (input extra : List Byte) (value : ℕ) (rest : List Byte)
+    → decode_uleb_bounded fuel width input ≡ some (value, rest)
+    → decode_uleb_bounded fuel width (input ++ extra) ≡ some (value, rest ++ extra)
+uleb_append fuel width input extra value rest ok =
+    let (word, eq, _, _, stable) = split fuel width input value rest ok in
+    rw (eq, assoc word rest extra) (stable (rest ++ extra))
+
+length_join : (xs ys : List Byte) → length (xs ++ ys) ≡ length xs + length ys
+length_join [] ys = omega
+length_join (_ ∷ xs) ys = omega only (length_join xs ys)
+
+pub uleb_cursor_bounds : (fuel width : ℕ) (input : List Byte) (value : ℕ) (rest : List Byte)
+    → decode_uleb_bounded fuel width input ≡ some (value, rest)
+    → (length rest < length input) × (length input ≤ fuel + length rest)
+uleb_cursor_bounds fuel width input value rest ok =
+    let (word, eq, positive, small, _) = split fuel width input value rest ok in
+    let size = ap length eq ∙ length_join word rest in
+    (omega only (size, positive), omega only (size, small))
+
+take_join : (word tail : List Byte) → take (length word) (word ++ tail) ≡ word
+take_join [] tail = refl
+take_join (b ∷ word) tail = ap (λ xs. b ∷ xs) (take_join word tail)
+
+drop_join : (word tail : List Byte) → drop (length word) (word ++ tail) ≡ tail
+drop_join [] tail = refl
+drop_join (_ ∷ word) tail = drop_join word tail
+
+-- A slice-based implementation can compute the cursor using the residual
+-- length. The bytes before that cursor decode in front of any new suffix.
+pub uleb_cursor_slice : (fuel width : ℕ) (input : List Byte) (value : ℕ) (rest : List Byte)
+    → decode_uleb_bounded fuel width input ≡ some (value, rest)
+    → (drop (length input - length rest) input ≡ rest)
+      × ((tail : List Byte) → decode_uleb_bounded fuel width
+          (take (length input - length rest) input ++ tail) ≡ some (value, tail))
+uleb_cursor_slice fuel width input value rest ok =
+    let (word, eq, _, _, stable) = split fuel width input value rest ok in
+    let size = ap length eq ∙ length_join word rest in
+    let cursor : length input - length rest ≡ length word = omega only size in
+    let before = ap (λ k. take k input) cursor ∙ ap (take (length word)) eq ∙ take_join word rest in
+    let after = ap (λ k. drop k input) cursor ∙ ap (drop (length word)) eq ∙ drop_join word rest in
+    (after, λ tail. ap (λ xs. decode_uleb_bounded fuel width (xs ++ tail)) before ∙ stable tail)
+
+nonempty : (xs : List Byte) (b : Byte) (ys : List Byte) → (xs ++ (b ∷ ys)) ≡ [] → Prim.⊥
+nonempty [] b ys bad = absurd (cc only bad)
+nonempty (_ ∷ xs) b ys bad = absurd (cc only bad)
+
+-- Every strict prefix of an exactly consumed word fails, even when the
+-- original word is a padded encoding. No invalid-encoding converse is needed.
+pub uleb_truncated : (fuel width : ℕ) (xs : List Byte) (b : Byte) (ys : List Byte) (v : ℕ)
+    → decode_uleb_bounded fuel width (xs ++ (b ∷ ys)) ≡ some (v, [])
+    → decode_uleb_bounded fuel width xs ≡ none
+uleb_truncated fuel width xs b ys v complete = go (decode_uleb_bounded fuel width xs) refl
+  where
+    go : (parsed : Option (ℕ × List Byte)) → decode_uleb_bounded fuel width xs ≡ parsed
+        → decode_uleb_bounded fuel width xs ≡ none
+    go none empty = empty
+    go (some (n, rest)) parsed_ok =
+        let extended = uleb_append fuel width xs (b ∷ ys) n rest parsed_ok in
+        absurd (nonempty rest b ys (cc only (extended, complete)))
+
+-- Isolate both fields of a memory immediate from a successful stream parse.
+-- The pair may then be transplanted in front of arbitrary later bytecode.
+pub uleb32_pair : (input middle rest : List Byte) (a b : ℕ)
+    → decode_uleb32 input ≡ some (a, middle)
+    → decode_uleb32 middle ≡ some (b, rest)
+    → (first : List Byte) × (second : List Byte) × (input ≡ first ++ (second ++ rest))
+      × (length first + length second ≤ 10)
+      × ((tail : List Byte) → (decode_uleb32 (first ++ (second ++ tail)) ≡ some (a, second ++ tail))
+          × (decode_uleb32 (second ++ tail) ≡ some (b, tail)))
+uleb32_pair input middle rest a b left right =
+    let (first, pre, _, wf, fst_ok) = split 5 32 input a middle left in
+    let (second, post, _, ws, snd_ok) = split 5 32 middle b rest right in
+    (first, second, pre ∙ ap (λ xs. first ++ xs) post,
+      omega only (wf, ws), λ tail. (fst_ok (second ++ tail), snd_ok tail))

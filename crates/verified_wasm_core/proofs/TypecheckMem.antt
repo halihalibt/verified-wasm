@@ -1,0 +1,250 @@
+-- Proofs of brick `s1-typecheck-memory`: the memory's existence, the width of each access and its alignment.
+-- What a signature does to the operand stack is proved in `Typecheck.antt`.
+from RattleGenerated.Prelude use ThisTarget
+mod TypecheckMem {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} use not_ble
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use
+    from_steps, pushed, spec_type, state_is, type_is, types_are
+from Rattle.verified_wasm_core.specs.Typecheck use IsMemInstr, LoadShape, SameTypes, StoreShape
+from Rattle.verified_wasm_core.types use
+    types-MemLoadKind as MemLoadKind, types-MemStoreKind as MemStoreKind, types-ValType as LiveType, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Syntax use Instr, MemArg, MemWidth, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, max_align_log2, width_valid_for
+use X86.Std.List
+use X86.Std.Nat
+from X86.Init use Option, none, some
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub load_type : MemLoadKind → ValType
+load_type kind = elim kind [
+      | MemLoadKind.I32Load ↦ ValType.i32 | MemLoadKind.I64Load ↦ ValType.i64 | MemLoadKind.I32Load8S ↦ ValType.i32
+      | MemLoadKind.I32Load8U ↦ ValType.i32 | MemLoadKind.I32Load16S ↦ ValType.i32 | MemLoadKind.I32Load16U ↦ ValType.i32
+      | MemLoadKind.I64Load8S ↦ ValType.i64 | MemLoadKind.I64Load8U ↦ ValType.i64 | MemLoadKind.I64Load16S ↦ ValType.i64
+      | MemLoadKind.I64Load16U ↦ ValType.i64 | MemLoadKind.I64Load32S ↦ ValType.i64 | MemLoadKind.I64Load32U ↦ ValType.i64
+    ]
+
+abbrev pub load_width : MemLoadKind → MemWidth
+load_width kind = elim kind [
+      | MemLoadKind.I32Load ↦ MemWidth.w32 | MemLoadKind.I64Load ↦ MemWidth.w64 | MemLoadKind.I32Load8S ↦ MemWidth.w8_s
+      | MemLoadKind.I32Load8U ↦ MemWidth.w8_u | MemLoadKind.I32Load16S ↦ MemWidth.w16_s | MemLoadKind.I32Load16U ↦ MemWidth.w16_u
+      | MemLoadKind.I64Load8S ↦ MemWidth.w8_s | MemLoadKind.I64Load8U ↦ MemWidth.w8_u | MemLoadKind.I64Load16S ↦ MemWidth.w16_s
+      | MemLoadKind.I64Load16U ↦ MemWidth.w16_u | MemLoadKind.I64Load32S ↦ MemWidth.w32_s | MemLoadKind.I64Load32U ↦ MemWidth.w32_u
+    ]
+
+abbrev pub store_type : MemStoreKind → ValType
+store_type kind = elim kind [
+      | MemStoreKind.I32Store ↦ ValType.i32 | MemStoreKind.I64Store ↦ ValType.i64 | MemStoreKind.I32Store8 ↦ ValType.i32
+      | MemStoreKind.I32Store16 ↦ ValType.i32 | MemStoreKind.I64Store8 ↦ ValType.i64 | MemStoreKind.I64Store16 ↦ ValType.i64
+      | MemStoreKind.I64Store32 ↦ ValType.i64
+    ]
+
+abbrev pub store_width : MemStoreKind → MemWidth
+store_width kind = elim kind [
+      | MemStoreKind.I32Store ↦ MemWidth.w32 | MemStoreKind.I64Store ↦ MemWidth.w64 | MemStoreKind.I32Store8 ↦ MemWidth.w8_u
+      | MemStoreKind.I32Store16 ↦ MemWidth.w16_u | MemStoreKind.I64Store8 ↦ MemWidth.w8_u | MemStoreKind.I64Store16 ↦ MemWidth.w16_u
+      | MemStoreKind.I64Store32 ↦ MemWidth.w32_u
+    ]
+
+pub load_width_valid : (kind : MemLoadKind) → width_valid_for (load_type kind) (load_width kind) ≡ true
+unfolding width_valid_for
+load_width_valid MemLoadKind.I32Load = refl
+load_width_valid MemLoadKind.I64Load = refl
+load_width_valid MemLoadKind.I32Load8S = refl
+load_width_valid MemLoadKind.I32Load8U = refl
+load_width_valid MemLoadKind.I32Load16S = refl
+load_width_valid MemLoadKind.I32Load16U = refl
+load_width_valid MemLoadKind.I64Load8S = refl
+load_width_valid MemLoadKind.I64Load8U = refl
+load_width_valid MemLoadKind.I64Load16S = refl
+load_width_valid MemLoadKind.I64Load16U = refl
+load_width_valid MemLoadKind.I64Load32S = refl
+load_width_valid MemLoadKind.I64Load32U = refl
+
+pub store_width_valid : (kind : MemStoreKind) → width_valid_for (store_type kind) (store_width kind) ≡ true
+unfolding width_valid_for
+store_width_valid MemStoreKind.I32Store = refl
+store_width_valid MemStoreKind.I64Store = refl
+store_width_valid MemStoreKind.I32Store8 = refl
+store_width_valid MemStoreKind.I32Store16 = refl
+store_width_valid MemStoreKind.I64Store8 = refl
+store_width_valid MemStoreKind.I64Store16 = refl
+store_width_valid MemStoreKind.I64Store32 = refl
+
+pub typecheck-load_shape-returns-clause-shape : needs.typecheck-load_shape-returns-clause-shape-goal
+unfolding LoadShape SameTypes max_align_log2
+typecheck-load_shape-returns-clause-shape it = grind_qf
+
+pub typecheck-store_shape-returns-clause-shape : needs.typecheck-store_shape-returns-clause-shape-goal
+unfolding StoreShape SameTypes max_align_log2
+typecheck-store_shape-returns-clause-shape it = grind_qf
+
+pub no_memory : (C : ValCtx) (op : WasmOp) (align : ℕ) (float : Bool) (instr : Option Instr) (s : StackState)
+    → IsMemInstr op align float instr
+    → List.isEmpty C.mems ≡ true → elim instr [ none ↦ none | some i ↦ check_instr C i s ] ≡ none
+unfolding check_instr
+no_memory C (WasmOp.MemLoad _ _) align false instr s is empty = rw (is, empty) refl
+no_memory C (WasmOp.MemLoad MemLoadKind.I32Load _) align true instr s is empty = rw (is, empty) refl
+no_memory C (WasmOp.MemLoad MemLoadKind.I64Load _) align true instr s is empty = rw (is, empty) refl
+no_memory C (WasmOp.MemLoad _ _) align true instr s is empty = rw is refl
+no_memory C (WasmOp.MemStore _ _) align false instr s is empty = rw (is, empty) refl
+no_memory C (WasmOp.MemStore MemStoreKind.I32Store _) align true instr s is empty = rw (is, empty) refl
+no_memory C (WasmOp.MemStore MemStoreKind.I64Store _) align true instr s is empty = rw (is, empty) refl
+no_memory C (WasmOp.MemStore _ _) align true instr s is empty = rw is refl
+no_memory C WasmOp.MemorySize align float instr s is empty = rw (is, empty) refl
+no_memory C WasmOp.MemoryGrow align float instr s is empty = rw (is, empty) refl
+no_memory C _ align float instr s is empty = rw is refl
+
+pub has_memory : (C : ValCtx) (has_mem : Bool) → List.isEmpty C.mems ≡ cond has_mem false true → has_mem ≡ true
+    → List.isEmpty C.mems ≡ false
+has_memory C has_mem same there = same ∙ ap (λ b. cond b false true) there
+
+pub typecheck-check_mem_instr-returns-then-not-has_mem : needs.typecheck-check_mem_instr-returns-then-not-has_mem-goal
+unfolding check_instr
+typecheck-check_mem_instr-returns-then-not-has_mem it C before after i same b a is =
+    no_memory C _ _ _ _ _ is (same ∙ ap (λ b. cond b false true) it.if-not-has_mem.is)
+
+pub typecheck-check_mem_instr-returns-in-MemorySize : needs.typecheck-check_mem_instr-returns-in-MemorySize-goal
+unfolding check_instr
+typecheck-check_mem_instr-returns-in-MemorySize it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      let memory = has_memory C _ same it.if-not-has_mem.is in
+      rw (it.in-MemorySize.is, memory) (pushed _ _ _ it.push_type.ensures.pushed))
+
+pub typecheck-check_mem_instr-returns-in-MemoryGrow : needs.typecheck-check_mem_instr-returns-in-MemoryGrow-goal
+unfolding check_instr
+typecheck-check_mem_instr-returns-in-MemoryGrow it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      let memory = has_memory C _ same it.if-not-has_mem.is in
+      rw (it.in-MemoryGrow.is, memory) (from_steps _ _ _ _ _ it.unary-in-MemoryGrow.ensures.stepped))
+
+pub typecheck-check_mem_instr-returns-then-align-max_align : needs.typecheck-check_mem_instr-returns-then-align-max_align-goal
+unfolding check_instr LoadShape
+typecheck-check_mem_instr-returns-then-align-max_align it C before after i same b _ is =
+    rw (is, state_is _ _ b) (
+      let memory = has_memory C _ same it.if-not-has_mem.is in
+      let over = not_ble it.args.ins.now.align (max_align_log2 (load_width it.in-MemLoad.kind))
+        (omega only (it.if-align-max_align.is, it.load_shape-ty.ensures.shape.1)) in
+      rw (it.in-MemLoad.is, it.if-float.is, memory, load_width_valid it.in-MemLoad.kind, over) refl)
+
+pub typecheck-check_mem_instr-returns-in-MemLoad : needs.typecheck-check_mem_instr-returns-in-MemLoad-goal
+unfolding check_instr LoadShape
+typecheck-check_mem_instr-returns-in-MemLoad it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      let memory = has_memory C _ same it.if-not-has_mem.is in
+      let allowed = Nat.ble_of_le it.args.ins.now.align (max_align_log2 (load_width it.in-MemLoad.kind))
+        (omega only (it.if-align-max_align.is, it.load_shape-ty.ensures.shape.1)) in
+      rw (it.in-MemLoad.is, it.if-float.is, memory, load_width_valid it.in-MemLoad.kind, allowed)
+        (rw (type_is _ _ it.load_shape-ty.ensures.shape.0) at (from_steps _ _ _ _ _ it.unary-in-MemLoad.ensures.stepped)))
+
+pub typecheck-check_mem_instr-returns-then-align-max_align-2 : needs.typecheck-check_mem_instr-returns-then-align-max_align-2-goal
+unfolding check_instr StoreShape
+typecheck-check_mem_instr-returns-then-align-max_align-2 it C before after i same b _ is =
+    rw (is, state_is _ _ b) (
+      let memory = has_memory C _ same it.if-not-has_mem.is in
+      let over = not_ble it.args.ins.now.align (max_align_log2 (store_width it.in-MemStore.kind))
+        (omega only (it.if-align-max_align-in-MemStore.is, it.store_shape-ty.ensures.shape.1)) in
+      rw (it.in-MemStore.is, it.if-float-in-MemStore.is, memory, store_width_valid it.in-MemStore.kind, over) refl)
+
+pub typecheck-check_mem_instr-returns-in-MemStore : needs.typecheck-check_mem_instr-returns-in-MemStore-goal
+unfolding check_instr StoreShape
+typecheck-check_mem_instr-returns-in-MemStore it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a) (
+      let memory = has_memory C _ same it.if-not-has_mem.is in
+      let allowed = Nat.ble_of_le it.args.ins.now.align (max_align_log2 (store_width it.in-MemStore.kind))
+        (omega only (it.if-align-max_align-in-MemStore.is, it.store_shape-ty.ensures.shape.1)) in
+      rw (it.in-MemStore.is, it.if-float-in-MemStore.is, memory, store_width_valid it.in-MemStore.kind, allowed)
+        (rw (type_is _ _ it.store_shape-ty.ensures.shape.0) at (from_steps _ _ _ _ _ it.stored-in-MemStore.ensures.stepped)))
+
+-- The four float accesses. The refusal of a narrower one needs no proof here.
+pub typecheck-check_mem_instr-returns-then-align-gt2 : needs.typecheck-check_mem_instr-returns-then-align-gt2-goal
+unfolding check_instr width_valid_for max_align_log2
+typecheck-check_mem_instr-returns-then-align-gt2 it C before after i same b _ is =
+    rw (is, state_is _ _ b, it.in-MemLoad.is, it.if-float.is, it.in-I32Load.is, has_memory C _ same it.if-not-has_mem.is,
+        not_ble it.args.ins.now.align 2 it.if-align-gt2.is) refl
+
+pub typecheck-check_mem_instr-returns-in-I32Load : needs.typecheck-check_mem_instr-returns-in-I32Load-goal
+unfolding check_instr width_valid_for max_align_log2
+typecheck-check_mem_instr-returns-in-I32Load it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a, it.in-MemLoad.is, it.if-float.is, it.in-I32Load.is, has_memory C _ same it.if-not-has_mem.is,
+        Nat.ble_of_le it.args.ins.now.align 2 it.if-align-gt2.is) (from_steps _ _ _ _ _ it.unary.ensures.stepped)
+
+pub typecheck-check_mem_instr-returns-then-align-gt3 : needs.typecheck-check_mem_instr-returns-then-align-gt3-goal
+unfolding check_instr width_valid_for max_align_log2
+typecheck-check_mem_instr-returns-then-align-gt3 it C before after i same b _ is =
+    rw (is, state_is _ _ b, it.in-MemLoad.is, it.if-float.is, it.in-I64Load.is, has_memory C _ same it.if-not-has_mem.is,
+        not_ble it.args.ins.now.align 3 it.if-align-gt3.is) refl
+
+pub typecheck-check_mem_instr-returns-in-I64Load : needs.typecheck-check_mem_instr-returns-in-I64Load-goal
+unfolding check_instr width_valid_for max_align_log2
+typecheck-check_mem_instr-returns-in-I64Load it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a, it.in-MemLoad.is, it.if-float.is, it.in-I64Load.is, has_memory C _ same it.if-not-has_mem.is,
+        Nat.ble_of_le it.args.ins.now.align 3 it.if-align-gt3.is) (from_steps _ _ _ _ _ it.unary-in-I64Load.ensures.stepped)
+
+pub typecheck-check_mem_instr-returns-then-align-gt2-2 : needs.typecheck-check_mem_instr-returns-then-align-gt2-2-goal
+unfolding check_instr width_valid_for max_align_log2
+typecheck-check_mem_instr-returns-then-align-gt2-2 it C before after i same b _ is =
+    rw (is, state_is _ _ b, it.in-MemStore.is, it.if-float-in-MemStore.is, it.in-I32Store.is, has_memory C _ same it.if-not-has_mem.is,
+        not_ble it.args.ins.now.align 2 it.if-align-gt2-in-I32Store.is) refl
+
+pub typecheck-check_mem_instr-returns-in-I32Store : needs.typecheck-check_mem_instr-returns-in-I32Store-goal
+unfolding check_instr width_valid_for max_align_log2
+typecheck-check_mem_instr-returns-in-I32Store it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a, it.in-MemStore.is, it.if-float-in-MemStore.is, it.in-I32Store.is, has_memory C _ same it.if-not-has_mem.is,
+        Nat.ble_of_le it.args.ins.now.align 2 it.if-align-gt2-in-I32Store.is) (from_steps _ _ _ _ _ it.stored.ensures.stepped)
+
+pub typecheck-check_mem_instr-returns-then-align-gt3-2 : needs.typecheck-check_mem_instr-returns-then-align-gt3-2-goal
+unfolding check_instr width_valid_for max_align_log2
+typecheck-check_mem_instr-returns-then-align-gt3-2 it C before after i same b _ is =
+    rw (is, state_is _ _ b, it.in-MemStore.is, it.if-float-in-MemStore.is, it.in-I64Store.is, has_memory C _ same it.if-not-has_mem.is,
+        not_ble it.args.ins.now.align 3 it.if-align-gt3-in-I64Store.is) refl
+
+pub typecheck-check_mem_instr-returns-in-I64Store : needs.typecheck-check_mem_instr-returns-in-I64Store-goal
+unfolding check_instr width_valid_for max_align_log2
+typecheck-check_mem_instr-returns-in-I64Store it C before after i same b a is =
+    rw (is, state_is _ _ b, state_is _ _ a, it.in-MemStore.is, it.if-float-in-MemStore.is, it.in-I64Store.is, has_memory C _ same it.if-not-has_mem.is,
+        Nat.ble_of_le it.args.ins.now.align 3 it.if-align-gt3-in-I64Store.is) (from_steps _ _ _ _ _ it.stored-in-I64Store.ensures.stepped)
+
+-- `SoundMemTyping` leaves no memory instruction out: each load that the specification allows is a live instruction.
+pub every_load : (ty : ValType) (w : MemWidth) (arg : MemArg) → width_valid_for ty w ≡ true
+    → (op : WasmOp) × (float : Bool) × IsMemInstr op arg.align float (some (Instr.mem_load ty w arg))
+unfolding width_valid_for
+every_load ValType.i32 MemWidth.w32 arg _ = (WasmOp.MemLoad MemLoadKind.I32Load arg.offset, false, refl)
+every_load ValType.i64 MemWidth.w64 arg _ = (WasmOp.MemLoad MemLoadKind.I64Load arg.offset, false, refl)
+every_load ValType.i32 MemWidth.w8_s arg _ = (WasmOp.MemLoad MemLoadKind.I32Load8S arg.offset, false, refl)
+every_load ValType.i32 MemWidth.w8_u arg _ = (WasmOp.MemLoad MemLoadKind.I32Load8U arg.offset, false, refl)
+every_load ValType.i32 MemWidth.w16_s arg _ = (WasmOp.MemLoad MemLoadKind.I32Load16S arg.offset, false, refl)
+every_load ValType.i32 MemWidth.w16_u arg _ = (WasmOp.MemLoad MemLoadKind.I32Load16U arg.offset, false, refl)
+every_load ValType.i64 MemWidth.w8_s arg _ = (WasmOp.MemLoad MemLoadKind.I64Load8S arg.offset, false, refl)
+every_load ValType.i64 MemWidth.w8_u arg _ = (WasmOp.MemLoad MemLoadKind.I64Load8U arg.offset, false, refl)
+every_load ValType.i64 MemWidth.w16_s arg _ = (WasmOp.MemLoad MemLoadKind.I64Load16S arg.offset, false, refl)
+every_load ValType.i64 MemWidth.w16_u arg _ = (WasmOp.MemLoad MemLoadKind.I64Load16U arg.offset, false, refl)
+every_load ValType.i64 MemWidth.w32_s arg _ = (WasmOp.MemLoad MemLoadKind.I64Load32S arg.offset, false, refl)
+every_load ValType.i64 MemWidth.w32_u arg _ = (WasmOp.MemLoad MemLoadKind.I64Load32U arg.offset, false, refl)
+every_load ValType.f32 MemWidth.w32 arg _ = (WasmOp.MemLoad MemLoadKind.I32Load arg.offset, true, refl)
+every_load ValType.f64 MemWidth.w64 arg _ = (WasmOp.MemLoad MemLoadKind.I64Load arg.offset, true, refl)
+every_load _ _ _ valid = absurd (cc only valid)
+
+-- So is each store. A narrow store has no sign, and the specification types both of its spellings alike.
+pub every_store : (ty : ValType) (w : MemWidth) (arg : MemArg) → width_valid_for ty w ≡ true
+    → (op : WasmOp) × (float : Bool) × (same : MemWidth) × (max_align_log2 same ≡ max_align_log2 w)
+      × IsMemInstr op arg.align float (some (Instr.mem_store ty same arg))
+unfolding width_valid_for max_align_log2
+every_store ValType.i32 MemWidth.w32 arg _ = (WasmOp.MemStore MemStoreKind.I32Store arg.offset, false, MemWidth.w32, refl, refl)
+every_store ValType.i64 MemWidth.w64 arg _ = (WasmOp.MemStore MemStoreKind.I64Store arg.offset, false, MemWidth.w64, refl, refl)
+every_store ValType.i32 MemWidth.w8_u arg _ = (WasmOp.MemStore MemStoreKind.I32Store8 arg.offset, false, MemWidth.w8_u, refl, refl)
+every_store ValType.i32 MemWidth.w8_s arg _ = (WasmOp.MemStore MemStoreKind.I32Store8 arg.offset, false, MemWidth.w8_u, refl, refl)
+every_store ValType.i32 MemWidth.w16_u arg _ = (WasmOp.MemStore MemStoreKind.I32Store16 arg.offset, false, MemWidth.w16_u, refl, refl)
+every_store ValType.i32 MemWidth.w16_s arg _ = (WasmOp.MemStore MemStoreKind.I32Store16 arg.offset, false, MemWidth.w16_u, refl, refl)
+every_store ValType.i64 MemWidth.w8_u arg _ = (WasmOp.MemStore MemStoreKind.I64Store8 arg.offset, false, MemWidth.w8_u, refl, refl)
+every_store ValType.i64 MemWidth.w8_s arg _ = (WasmOp.MemStore MemStoreKind.I64Store8 arg.offset, false, MemWidth.w8_u, refl, refl)
+every_store ValType.i64 MemWidth.w16_u arg _ = (WasmOp.MemStore MemStoreKind.I64Store16 arg.offset, false, MemWidth.w16_u, refl, refl)
+every_store ValType.i64 MemWidth.w16_s arg _ = (WasmOp.MemStore MemStoreKind.I64Store16 arg.offset, false, MemWidth.w16_u, refl, refl)
+every_store ValType.i64 MemWidth.w32_u arg _ = (WasmOp.MemStore MemStoreKind.I64Store32 arg.offset, false, MemWidth.w32_u, refl, refl)
+every_store ValType.i64 MemWidth.w32_s arg _ = (WasmOp.MemStore MemStoreKind.I64Store32 arg.offset, false, MemWidth.w32_u, refl, refl)
+every_store ValType.f32 MemWidth.w32 arg _ = (WasmOp.MemStore MemStoreKind.I32Store arg.offset, true, MemWidth.w32, refl, refl)
+every_store ValType.f64 MemWidth.w64 arg _ = (WasmOp.MemStore MemStoreKind.I64Store arg.offset, true, MemWidth.w64, refl, refl)
+every_store _ _ _ valid = absurd (cc only valid)

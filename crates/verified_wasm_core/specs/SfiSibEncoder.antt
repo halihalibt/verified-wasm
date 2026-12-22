@@ -1,0 +1,24 @@
+from VerifiedWasmSpec.X86JitSpec use DecodesX86, x86_64_user_dialect
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes, sfi_guest_addr
+from X86.Base.Bits use Byte
+from X86.Base.Size use Size
+from X86.Config.Config use CpuModel
+from X86.Decode.Decoder use decode
+from X86.Proofs.Encode.Feed use Parser-feed
+from X86.Init use Bool, List, Nat, Option, [], some, ◌≡◌
+from X86.State.Regs use Gpr
+use X86.Std.List
+from X86.Syntax.General use Move
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Reg, RegMemImm, TwoOperands
+
+abbrev pub DecodesOnX86ModelSfiLoad32 : List Nat → List Nat → Type 0
+DecodesOnX86ModelSfiLoad32 buf_old buf_new =
+    (let prefix = List.take (List.length buf_old) buf_new in
+     let added = as_bytes (List.drop (List.length buf_old) buf_new) in
+     let ins = Instr.move (Move.mov Size.b32 (TwoOperands.reg (Reg.low Gpr.rax) (RegMemImm.mem sfi_guest_addr))) in
+     let observed : (List Nat × (CpuModel → Bool → Option (Instr × List Byte))) =
+        (prefix, λ cpu apx. Parser-feed (decode (x86_64_user_dialect cpu apx)) added) in
+     observed ≡ (buf_old, λ _ _. some (ins, [])))
+    × ((cpu : CpuModel) → DecodesX86 cpu (as_bytes (List.drop (List.length buf_old) buf_new))
+        (Instr.move (Move.mov Size.b32 (TwoOperands.reg (Reg.low Gpr.rax) (RegMemImm.mem sfi_guest_addr)))))
