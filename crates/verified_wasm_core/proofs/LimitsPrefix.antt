@@ -1,0 +1,361 @@
+from RattleGenerated.Prelude use ThisTarget
+mod LimitsPrefix {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.specs.Contracts use pinned_s1_uleb32
+from Rattle.verified_wasm_core.specs.LimitsPrefix use ExactLimits, UlebPrefix, ValidSpecLimits
+from Rattle.verified_wasm_core.types use types-MemLimits as Actual
+from VerifiedWasmSpec.Syntax use Limits
+from VerifiedWasmSpec.Validation use decode_uleb_bounded, decode_uleb32, limits_valid
+from X86.Base.Bits use Byte
+from X86.Init use List, Option, [], none, some, ◌#◌, ◌&&◌, ◌∷◌
+use X86.Std.Nat
+from native.Bool use eqb
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+abbrev pub suffix8 : List ℕ → ℕ → List Byte
+suffix8 xs p = map (λ b. b # 8) (drop p xs)
+pub split_raw : (xs : List ℕ) (p b : ℕ) → get_elem? xs p ≡ some b
+    → drop p xs ≡ b ∷ drop (p + 1) xs
+split_raw xs p b read =
+    let step : p + 1 ≡ suc p = omega in
+    rw step (Start.drop_here xs p b read)
+pub split_byte : (xs : List ℕ) (p b : ℕ) → get_elem? xs p ≡ some b
+    → suffix8 xs p ≡ b # 8 ∷ suffix8 xs (p + 1)
+split_byte xs p b read = rw (split_raw xs p b read) refl
+pub at_end : (xs : List ℕ) → drop (length xs) xs ≡ []
+at_end [] = refl
+at_end (b ∷ xs) = at_end xs
+pub mapped_length : (xs : List ℕ) → length (map (λ b. b # 8) xs) ≡ length xs
+mapped_length [] = refl
+mapped_length (b ∷ xs) = omega only (mapped_length xs)
+pub rest_length : (xs : List ℕ) (q : ℕ) → q ≤ length xs
+    → length (drop q xs) + q ≡ length xs
+rest_length [] zero ok = refl
+rest_length [] (suc q) ok = absurd (omega only ok)
+rest_length (b ∷ xs) zero ok = omega
+rest_length (b ∷ xs) (suc q) ok = omega only (rest_length xs q (omega only ok))
+pub recover : (xs : List ℕ) (q : ℕ) → q ≤ length xs
+    → length xs - length (suffix8 xs q) ≡ q
+recover xs q ok =
+    rw (mapped_length (drop q xs)) (omega only (rest_length xs q ok))
+pub exhausted : (r : ℕ) (xs : List ℕ) (p : ℕ) → UlebPrefix 0 r xs p none
+exhausted r xs p = Start.no_fuel r (suffix8 xs p)
+pub truncated : (k r : ℕ) (xs : List ℕ) → UlebPrefix k r xs (length xs) none
+truncated k r xs = rw (at_end xs) (Start.no_bytes k r)
+pub finish : (k r : ℕ) (xs : List ℕ) (p b : ℕ) → get_elem? xs p ≡ some b
+    → b < 128 → b / 2 ^ r ≡ 0 → UlebPrefix (suc k) r xs p (some (b, p + 1))
+finish k r xs p b read small shift =
+    rw (split_byte xs p b read)
+      (Start.last_byte k r b (suffix8 xs (p + 1)) small (Start.fits_of b r shift))
+pub unused_bits : (k r : ℕ) (xs : List ℕ) (p b : ℕ) → get_elem? xs p ≡ some b
+    → b < 128 → b / 2 ^ r ≢ 0 → UlebPrefix (suc k) r xs p none
+unused_bits k r xs p b read small shift =
+    rw (split_byte xs p b read)
+      (Start.last_byte_large k r b (suffix8 xs (p + 1)) small (Start.large_of b r shift))
+pub too_long : (k r : ℕ) (xs : List ℕ) (p b : ℕ) → get_elem? xs p ≡ some b
+    → 128 ≤ b → b < 256 → r ≤ 7 → UlebPrefix (suc k) r xs p none
+too_long k r xs p b read more byte short =
+    rw (split_byte xs p b read) (Start.no_room k r b (suffix8 xs (p + 1)) more byte short)
+pub lift_ok : (k r : ℕ) (xs : List ℕ) (p b high q : ℕ) → get_elem? xs p ≡ some b
+    → 128 ≤ b → b < 256 → 7 < r → UlebPrefix k (r - 7) xs (p + 1) (some (high, q))
+    → UlebPrefix (suc k) r xs p (some (b % 128 + 128 * high, q))
+lift_ok k r xs p b high q read more byte room inner =
+    rw (split_byte xs p b read, Start.next_byte k r b (suffix8 xs (p + 1)) more byte room, inner) refl
+pub lift_fail : (k r : ℕ) (xs : List ℕ) (p b : ℕ) → get_elem? xs p ≡ some b
+    → 128 ≤ b → b < 256 → 7 < r → UlebPrefix k (r - 7) xs (p + 1) none
+    → UlebPrefix (suc k) r xs p none
+lift_fail k r xs p b read more byte room inner =
+    rw (split_byte xs p b read, Start.next_byte k r b (suffix8 xs (p + 1)) more byte room, inner) refl
+pub payload_bounds : (r b high : ℕ) → 7 < r → r ≤ 32 → high < 2 ^ (r - 7)
+    → (128 * high < 2 ^ 32) × (b % 128 + 128 * high < 2 ^ 32) × (b % 128 + 128 * high < 2 ^ r)
+payload_bounds r b high room word fits =
+    let ok = Start.in_word r b high room word fits in
+    (omega only ok, ok, Start.in_bits r b high room fits)
+abbrev pub allowed : ℕ → ℕ → Option ℕ → Bool
+allowed cap lo mx =
+    let lim : Limits = record { min = lo; max = mx } in
+    limits_valid cap lim && limits_valid 65536 lim
+pub min_ok : (n lo : ℕ) → lo ≤ n → limits_valid n (record { min = lo; max = none }) ≡ true
+unfolding limits_valid
+min_ok n lo ok = rw (Nat.ble_of_le lo n ok) refl
+pub pair_ok : (n lo hi : ℕ) → lo ≤ n → lo ≤ hi → hi ≤ n
+    → limits_valid n (record { min = lo; max = some hi }) ≡ true
+unfolding limits_valid
+pair_ok n lo hi low order high =
+    rw (Nat.ble_of_le lo n low, Nat.ble_of_le lo hi order, Nat.ble_of_le hi n high) refl
+pub bad_low : (n lo : ℕ) (mx : Option ℕ) → n < lo
+    → limits_valid n (record { min = lo; max = mx }) ≡ false
+unfolding limits_valid
+bad_low n lo mx above = rw (Start.not_ble lo n above) refl
+pub bad_high : (n lo hi : ℕ) → lo ≤ n → (hi < lo) ⊎ (n < hi)
+    → limits_valid n (record { min = lo; max = some hi }) ≡ false
+unfolding limits_valid
+bad_high n lo hi low bad =
+    rw (Nat.ble_of_le lo n low) (elim bad [
+      | inl small ↦ rw (Start.not_ble lo hi small) refl
+      | inr big ↦
+          let order : lo ≤ hi = omega only (low, big) in
+          rw (Nat.ble_of_le lo hi order, Start.not_ble hi n big) refl
+    ])
+pub low_allowed : (cap lo : ℕ) → lo ≤ cap → lo ≤ 65536 → allowed cap lo none ≡ true
+low_allowed cap lo cfg mem = rw (min_ok cap lo cfg, min_ok 65536 lo mem) refl
+pub high_allowed : (cap lo hi : ℕ) → lo ≤ hi → hi ≤ cap → hi ≤ 65536
+    → allowed cap lo (some hi) ≡ true
+high_allowed cap lo hi order cfg mem =
+    rw (pair_ok cap lo hi (omega only (order, cfg)) order cfg,
+        pair_ok 65536 lo hi (omega only (order, mem)) order mem) refl
+pub low_denied : (cap lo : ℕ) → (cap < lo) ⊎ (65536 < lo)
+    → (mx : Option ℕ) → allowed cap lo mx ≡ false
+low_denied cap lo bad mx =
+    elim bad [
+      | inl cfg ↦ rw (bad_low cap lo mx cfg) refl
+      | inr mem ↦ grind_qf only (bad_low 65536 lo mx mem)
+    ]
+pub high_denied : (cap lo hi : ℕ) → lo ≤ cap → lo ≤ 65536
+    → (hi < lo) ⊎ ((cap < hi) ⊎ (65536 < hi)) → allowed cap lo (some hi) ≡ false
+high_denied cap lo hi cfg mem bad =
+    elim bad [
+      | inl small ↦ rw (bad_high cap lo hi cfg (inl small)) refl
+      | inr large ↦ elim large [
+          | inl over ↦ rw (bad_high cap lo hi cfg (inr over)) refl
+          | inr huge ↦ grind_qf only (bad_high 65536 lo hi mem (inr huge))
+        ]
+    ]
+pub valid_some : (cap : ℕ) (m : Actual) (q : ℕ) → allowed cap m.min_pages m.max_pages ≡ true
+    → ValidSpecLimits cap (some (m, q))
+valid_some cap m q ok other j is =
+    let same : other ≡ m = cc only is in
+    rw same (grind_qf only ok)
+pub no_flag : (xs : List ℕ) (cap : ℕ) → ExactLimits xs (length xs) cap none
+no_flag xs cap = rw (at_end xs) refl
+pub no_min : (xs : List ℕ) (p flag cap : ℕ) → get_elem? xs p ≡ some flag
+    → UlebPrefix 5 32 xs (p + 1) none → ExactLimits xs p cap none
+no_min xs p flag cap read fails = rw (split_raw xs p flag read, fails) refl
+pub bad_flag : (xs : List ℕ) (p flag cap lo q : ℕ) → get_elem? xs p ≡ some flag
+    → UlebPrefix 5 32 xs (p + 1) (some (lo, q)) → flag ≢ 0 → flag ≢ 1
+    → ExactLimits xs p cap none
+bad_flag xs p flag cap lo q read first nz no_one =
+    let f0 : eqb flag 0 ≡ false = grind_qf only nz in
+    let f1 : eqb flag 1 ≡ false = grind_qf only no_one in
+    rw (split_raw xs p flag read, first, f0, f1) refl
+pub no_max : (xs : List ℕ) (p cap lo q : ℕ) → get_elem? xs p ≡ some 1
+    → UlebPrefix 5 32 xs (p + 1) (some (lo, q)) → UlebPrefix 5 32 xs q none
+    → ExactLimits xs p cap none
+no_max xs p cap lo q read first fails = rw (split_raw xs p 1 read, first, fails) refl
+pub reject_pair : (xs : List ℕ) (p cap lo q hi r : ℕ) → get_elem? xs p ≡ some 1
+    → UlebPrefix 5 32 xs (p + 1) (some (lo, q)) → UlebPrefix 5 32 xs q (some (hi, r))
+    → allowed cap lo (some hi) ≡ false → ExactLimits xs p cap none
+reject_pair xs p cap lo q hi r read first second bad =
+    rw (split_raw xs p 1 read, first, second, bad) refl
+pub one_field : (xs : List ℕ) (p cap q : ℕ) (m : Actual) → get_elem? xs p ≡ some 0
+    → UlebPrefix 5 32 xs (p + 1) (some (m.min_pages, q)) → q ≤ length xs
+    → m.max_pages ≡ none → allowed cap m.min_pages none ≡ true
+    → ExactLimits xs p cap (some (m, q))
+one_field xs p cap q m read first inside absent ok =
+    rw (split_raw xs p 0 read, first, absent, ok, recover xs q inside) refl
+pub two_fields : (xs : List ℕ) (p cap q hi r : ℕ) (m : Actual) → get_elem? xs p ≡ some 1
+    → UlebPrefix 5 32 xs (p + 1) (some (m.min_pages, q)) → UlebPrefix 5 32 xs q (some (hi, r))
+    → r ≤ length xs → m.max_pages ≡ some hi → allowed cap m.min_pages (some hi) ≡ true
+    → ExactLimits xs p cap (some (m, r))
+two_fields xs p cap q hi r m read first second inside present ok =
+    rw (split_raw xs p 1 read, first, second, present, ok, recover xs r inside) refl
+pub reject_any : (xs : List ℕ) (p flag cap lo q : ℕ) → get_elem? xs p ≡ some flag
+    → UlebPrefix 5 32 xs (p + 1) (some (lo, q))
+    → ((mx : Option ℕ) → allowed cap lo mx ≡ false) → ExactLimits xs p cap none
+reject_any xs p flag cap lo q read first bad =
+    rw (split_raw xs p flag read, first) (elim (eqb flag 0) [
+      | true ↦ rw (bad none) refl
+      | false ↦ elim (eqb flag 1) [
+          | true ↦ go (decode_uleb32 (suffix8 xs q)) refl
+          | false ↦ refl
+        ]
+    ])
+  where
+    go : (res : Option (ℕ × List Byte)) → decode_uleb32 (suffix8 xs q) ≡ res
+        → cond (eqb flag 1) (elim (decode_uleb32 (suffix8 xs q)) [
+            | none ↦ none
+            | some (hi, tail) ↦ cond (allowed cap lo (some hi))
+                (some (record { min = lo; max = some hi }, length xs - length tail)) none
+          ]) none ≡ none
+    go none failed = rw failed refl
+    go (some (hi, tail)) ok = rw (ok, bad (some hi)) refl
+pub limits-uleb_prefix-returns-then-pos-len-clause-exact :
+    needs.limits-uleb_prefix-returns-then-pos-len-clause-exact-goal
+limits-uleb_prefix-returns-then-pos-len-clause-exact it =
+    elim it.after-if-fuel-eq0-2.branch [
+      | inl way ↦ rw way.if-fuel-eq0.is (exhausted it.args.rem it.args.bytes.now it.args.pos)
+      | inr way ↦
+          let at_end : it.args.pos ≡ length it.args.bytes.now =
+            way.if-pos-len.is ∙ way.len.ensures.value in
+          rw at_end (truncated it.args.fuel it.args.rem it.args.bytes.now)
+    ]
+pub limits-uleb_prefix-returns-then-payload-ne0-clause-exact :
+    needs.limits-uleb_prefix-returns-then-payload-ne0-clause-exact-goal
+limits-uleb_prefix-returns-then-payload-ne0-clause-exact it =
+    let b = it.element-bytes.value in
+    let same : it.payload.result ≡ b = it.payload.is ∙ (omega only it.if-b-lt128.is) in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is))
+      (unused_bits (it.args.fuel - 1) it.args.rem it.args.bytes.now it.args.pos b
+        it.element-bytes.is it.if-b-lt128.is (rw same at it.if-payload-ne0.is))
+pub limits-uleb_prefix-returns-then-b-lt128-clause-exact :
+    needs.limits-uleb_prefix-returns-then-b-lt128-clause-exact-goal
+limits-uleb_prefix-returns-then-b-lt128-clause-exact it =
+    let b = it.element-bytes.value in
+    let same : it.payload.result ≡ b = it.payload.is ∙ (omega only it.if-b-lt128.is) in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is), same)
+      (finish (it.args.fuel - 1) it.args.rem it.args.bytes.now it.args.pos b
+        it.element-bytes.is it.if-b-lt128.is (rw same at it.if-payload-ne0.is))
+pub limits-uleb_prefix-returns-then-rem-le7-clause-exact :
+    needs.limits-uleb_prefix-returns-then-rem-le7-clause-exact-goal
+limits-uleb_prefix-returns-then-rem-le7-clause-exact it =
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is))
+      (too_long (it.args.fuel - 1) it.args.rem it.args.bytes.now it.args.pos
+        it.element-bytes.value it.element-bytes.is it.if-b-lt128.is it.ranges-b.b
+        it.if-rem-le7.is)
+pub limits-uleb_prefix-overflow_mul-result : needs.limits-uleb_prefix-overflow_mul-result-goal
+limits-uleb_prefix-overflow_mul-result it =
+    let below = it.uleb_prefix.ensures.bounded it.in-Some.field-0.0 it.in-Some.field-0.1
+      it.in-Some.is in
+    (payload_bounds it.args.rem it.element-bytes.value it.in-Some.field-0.0
+      it.if-rem-le7.is it.requires.1 below).0
+pub limits-uleb_prefix-overflow_add-result-in-Some :
+    needs.limits-uleb_prefix-overflow_add-result-in-Some-goal
+limits-uleb_prefix-overflow_add-result-in-Some it =
+    let below = it.uleb_prefix.ensures.bounded it.in-Some.field-0.0 it.in-Some.field-0.1
+      it.in-Some.is in
+    rw it.payload.is
+      (payload_bounds it.args.rem it.element-bytes.value it.in-Some.field-0.0
+        it.if-rem-le7.is it.requires.1 below).1.0
+pub limits-uleb_prefix-returns-clause-exact : needs.limits-uleb_prefix-returns-clause-exact-goal
+limits-uleb_prefix-returns-clause-exact it =
+    let raw = it.args.bytes.now in let pos = it.args.pos in
+    let b = it.element-bytes.value in
+    let inner = it.uleb_prefix.ensures.exact in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is)) (elim it.match-uleb_prefix.branch [
+      | inl way ↦
+          rw (way.value-is, it.payload.is)
+            (lift_ok (it.args.fuel - 1) it.args.rem raw pos b way.in-Some.field-0.0
+              way.in-Some.field-0.1 it.element-bytes.is it.if-b-lt128.is it.ranges-b.b
+              it.if-rem-le7.is (rw way.in-Some.is at inner))
+      | inr way ↦
+          rw way.value-is
+            (lift_fail (it.args.fuel - 1) it.args.rem raw pos b it.element-bytes.is
+              it.if-b-lt128.is it.ranges-b.b it.if-rem-le7.is (rw way.in-None.is at inner))
+    ])
+pub limits-decode_limits-returns-else-uleb_prefix-clause-unnamed-2 :
+    needs.limits-decode_limits-returns-else-uleb_prefix-clause-unnamed-2-goal
+limits-decode_limits-returns-else-uleb_prefix-clause-unnamed-2 it =
+    no_min it.args.bytes.now it.args.pos it.element-bytes.value it.args.max_bound
+      it.element-bytes.is (rw it.in-None.is at it.uleb_prefix-min_pages.ensures.exact)
+pub limits-decode_limits-returns-then-min_pages-gt65536-clause-unnamed-2 :
+    needs.limits-decode_limits-returns-then-min_pages-gt65536-clause-unnamed-2-goal
+limits-decode_limits-returns-then-min_pages-gt65536-clause-unnamed-2 it =
+    let first = rw it.in-Some.is at it.uleb_prefix-min_pages.ensures.exact in
+    elim it.after-if-min_pages-max_bound-2.branch [
+      | inl way ↦
+          reject_any it.args.bytes.now it.args.pos it.element-bytes.value it.args.max_bound
+            it.in-Some.field-0.0 it.in-Some.field-0.1 it.element-bytes.is first
+            (low_denied it.args.max_bound it.in-Some.field-0.0 (inl way.if-min_pages-max_bound.is))
+      | inr way ↦
+          reject_any it.args.bytes.now it.args.pos it.element-bytes.value it.args.max_bound
+            it.in-Some.field-0.0 it.in-Some.field-0.1 it.element-bytes.is first
+            (low_denied it.args.max_bound it.in-Some.field-0.0
+              (inr way.if-min_pages-gt65536.is))
+    ]
+pub limits-decode_limits-returns-then-flags-eq0 :
+    needs.limits-decode_limits-returns-then-flags-eq0-goal
+limits-decode_limits-returns-then-flags-eq0 it =
+    valid_some it.args.max_bound
+      (record { min_pages = it.in-Some.field-0.0; max_pages = none }) it.in-Some.field-0.1
+      (low_allowed it.args.max_bound it.in-Some.field-0.0 it.if-min_pages-max_bound.is
+        it.if-min_pages-gt65536.is)
+pub limits-decode_limits-returns-then-flags-eq0-clause-unnamed-2 :
+    needs.limits-decode_limits-returns-then-flags-eq0-clause-unnamed-2-goal
+limits-decode_limits-returns-then-flags-eq0-clause-unnamed-2 it =
+    let first = rw it.in-Some.is at it.uleb_prefix-min_pages.ensures.exact in
+    let inside = (it.uleb_prefix-min_pages.ensures.cursor it.in-Some.field-0.0
+      it.in-Some.field-0.1 it.in-Some.is).1 in
+    rw it.if-flags-eq0.is at it.element-bytes.is in
+    one_field it.args.bytes.now it.args.pos it.args.max_bound it.in-Some.field-0.1
+      (record { min_pages = it.in-Some.field-0.0; max_pages = none })
+      it.element-bytes.is first inside refl
+      (low_allowed it.args.max_bound it.in-Some.field-0.0 it.if-min_pages-max_bound.is
+        it.if-min_pages-gt65536.is)
+pub limits-decode_limits-returns-then-flags-ne1-clause-unnamed-2 :
+    needs.limits-decode_limits-returns-then-flags-ne1-clause-unnamed-2-goal
+limits-decode_limits-returns-then-flags-ne1-clause-unnamed-2 it =
+    bad_flag it.args.bytes.now it.args.pos it.element-bytes.value it.args.max_bound
+      it.in-Some.field-0.0 it.in-Some.field-0.1 it.element-bytes.is
+      (rw it.in-Some.is at it.uleb_prefix-min_pages.ensures.exact)
+      it.if-flags-eq0.is it.if-flags-ne1.is
+pub limits-decode_limits-returns-else-uleb_prefix-2-clause-unnamed-2 :
+    needs.limits-decode_limits-returns-else-uleb_prefix-2-clause-unnamed-2-goal
+limits-decode_limits-returns-else-uleb_prefix-2-clause-unnamed-2 it =
+    let flag_one : it.element-bytes.value ≡ 1 = omega only it.if-flags-ne1.is in
+    rw flag_one at it.element-bytes.is in
+    no_max it.args.bytes.now it.args.pos it.args.max_bound it.in-Some.field-0.0
+      it.in-Some.field-0.1 it.element-bytes.is
+      (rw it.in-Some.is at it.uleb_prefix-min_pages.ensures.exact)
+      (rw it.in-None-uleb_prefix.is at it.uleb_prefix-hi.ensures.exact)
+pub limits-decode_limits-returns-then-hi-gt65536-clause-unnamed-2 :
+    needs.limits-decode_limits-returns-then-hi-gt65536-clause-unnamed-2-goal
+limits-decode_limits-returns-then-hi-gt65536-clause-unnamed-2 it =
+    let flag_one : it.element-bytes.value ≡ 1 = omega only it.if-flags-ne1.is in
+    rw flag_one at it.element-bytes.is in
+    let first = rw it.in-Some.is at it.uleb_prefix-min_pages.ensures.exact in
+    let second = rw it.in-Some-uleb_prefix.is at it.uleb_prefix-hi.ensures.exact in
+    let lo = it.in-Some.field-0.0 in let hi = it.in-Some-uleb_prefix.field-0.0 in
+    elim it.after-if-hi-min_pages-2.branch [
+      | inl way ↦ elim way.after-if-hi-min_pages-3.branch [
+          | inl inner ↦
+              reject_pair it.args.bytes.now it.args.pos it.args.max_bound lo
+                it.in-Some.field-0.1 hi it.in-Some-uleb_prefix.field-0.1
+                it.element-bytes.is first second
+                (high_denied it.args.max_bound lo hi it.if-min_pages-max_bound.is
+                  it.if-min_pages-gt65536.is (inl inner.if-hi-min_pages.is))
+          | inr inner ↦
+              reject_pair it.args.bytes.now it.args.pos it.args.max_bound lo
+                it.in-Some.field-0.1 hi it.in-Some-uleb_prefix.field-0.1
+                it.element-bytes.is first second
+                (high_denied it.args.max_bound lo hi it.if-min_pages-max_bound.is
+                  it.if-min_pages-gt65536.is (inr (inl inner.if-hi-max_bound.is)))
+        ]
+      | inr way ↦
+          reject_pair it.args.bytes.now it.args.pos it.args.max_bound lo
+            it.in-Some.field-0.1 hi it.in-Some-uleb_prefix.field-0.1
+            it.element-bytes.is first second
+            (high_denied it.args.max_bound lo hi it.if-min_pages-max_bound.is
+              it.if-min_pages-gt65536.is (inr (inr way.if-hi-gt65536.is)))
+    ]
+pub limits-decode_limits-returns : needs.limits-decode_limits-returns-goal
+limits-decode_limits-returns it =
+    valid_some it.args.max_bound
+      (record { min_pages = it.in-Some.field-0.0;
+                max_pages = some it.in-Some-uleb_prefix.field-0.0 })
+      it.in-Some-uleb_prefix.field-0.1
+      (high_allowed it.args.max_bound it.in-Some.field-0.0
+        it.in-Some-uleb_prefix.field-0.0 it.if-hi-min_pages.is it.if-hi-max_bound.is
+        it.if-hi-gt65536.is)
+pub limits-decode_limits-returns-clause-unnamed-2 :
+    needs.limits-decode_limits-returns-clause-unnamed-2-goal
+limits-decode_limits-returns-clause-unnamed-2 it =
+    let flag_one : it.element-bytes.value ≡ 1 = omega only it.if-flags-ne1.is in
+    rw flag_one at it.element-bytes.is in
+    let inside = (it.uleb_prefix-hi.ensures.cursor it.in-Some-uleb_prefix.field-0.0
+      it.in-Some-uleb_prefix.field-0.1 it.in-Some-uleb_prefix.is).1 in
+    two_fields it.args.bytes.now it.args.pos it.args.max_bound it.in-Some.field-0.1
+      it.in-Some-uleb_prefix.field-0.0
+      (record { min_pages = it.in-Some.field-0.0;
+                max_pages = some it.in-Some-uleb_prefix.field-0.0 })
+      it.in-Some-uleb_prefix.field-0.1 it.element-bytes.is
+      (rw it.in-Some.is at it.uleb_prefix-min_pages.ensures.exact)
+      (rw it.in-Some-uleb_prefix.is at it.uleb_prefix-hi.ensures.exact)
+      inside refl
+      (high_allowed it.args.max_bound it.in-Some.field-0.0
+        it.in-Some-uleb_prefix.field-0.0 it.if-hi-min_pages.is it.if-hi-max_bound.is
+        it.if-hi-gt65536.is)
