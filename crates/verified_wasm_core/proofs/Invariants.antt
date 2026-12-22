@@ -9,6 +9,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use zero, suc, ℕ, ◌-◌, ◌≤◌
 from Rattle.verified_wasm_core.crate.given use exportsection-decode_export_section-given
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
 from Rattle.verified_wasm_core.specs.ExportSection use ExactExportSection
 from Rattle.verified_wasm_core.types use types-ExportDef as LiveExport, types-ExportKind as Kind
 from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], drop, false, take, true, ◌++◌, ◌∷◌, ◌≡◌
