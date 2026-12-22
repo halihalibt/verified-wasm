@@ -3,7 +3,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod DirectCallsProofs {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
-use Rattle.verified_wasm_core.crate.proofs.Invariants {𝓁} as invariants
+use Rattle.verified_wasm_core.crate.invariants as Model
 from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.verified_wasm_core.crate.proofs.DirectCallsModel {𝓁} use
     apart_from, Apart, SiteValid, build_calls, AllValid, ApartFromAll, PairwiseApart, apply_calls,
@@ -22,6 +22,18 @@ from X86.Init use List, Option, [], false, none, some, true, ◌∷◌, ◌≡�
 from native.List use get_elem?, length, take, drop, set
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, sym, ◌∙◌
+
+
+-- The invariant bundle, named for the module that defines it.
+abbrev pub InvariantBundle : Type 1
+InvariantBundle = record {
+  Invariants : Type 0
+}
+pub proofs : InvariantBundle
+proofs = record { Invariants = Model.directcalls-link_direct_calls }
+pub invariants-link : proofs.Invariants ≡ Model.directcalls-link_direct_calls
+unfolding proofs
+invariants-link = refl
 
 pub set_length_nat : (xs : List ℕ) (i v : ℕ) → length (set xs i v) ≡ length xs
 set_length_nat [] i v = refl
