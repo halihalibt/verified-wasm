@@ -96,6 +96,7 @@ pub apply_window_get : (old offsets : List ℕ) (sites : List Patch)
       × ((j : ℕ) (b : Byte)
           → get_elem? (Bits.toBytes (call_word s.patch_pos dst)) j ≡ some b
           → get_elem? (apply_calls sites offsets bytes) (s.patch_pos + j) ≡ some b)
+unfolding Bits.toBytes
 apply_window_get old offsets [] i s dst bytes valid apart found lookup size opcode =
     absurd (grind only found)
 apply_window_get old offsets (r ∷ tail) zero s dst bytes valid apart found lookup size opcode =
@@ -256,6 +257,7 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter
     Sem.shows Sem.showsIf Sem.beforeFault
     Prog.bind Prog.request Prog.attempt Prog.mapM Prog.forM Prog.shows
     Regs-in64BitMode is64Bit Regs-addressWidth Size-bytes
+    Regs-shadowActive Regs-mode
     Access-isUser Access-isShadow Access-isFetch
 take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
     ppos fits dstin codefits lower upper =

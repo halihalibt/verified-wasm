@@ -66,7 +66,8 @@ directcalls-link_direct_calls-returns-then-callee_idx-len known =
       (λ sv. elim known.after-if-code-ne232-2.branch [
         | inl way ↦ absurd (grind only (sv.2, known.element-code.is,
             way.if-code-ne232.is, known.opcode.is))
-        | inr way ↦ absurd (omega only (get_elem_lt _ _ _ sv.3.1,
+        | inr way ↦ absurd (omega only (get_elem_lt known.args.func_offsets.now
+            known.element-call_sites.value.callee_idx sv.3.0 sv.3.1,
             way.if-callee_idx-len.is, way.len-else-code-ne232.ensures.value)) ]))
 
 pub directcalls-link_direct_calls-returns-then-target-len :
@@ -230,7 +231,8 @@ directcalls-link_direct_calls-loop-i-preserved known =
                 omega only (get_elem_lt (take known.loop-i.i known.args.call_sites.now) j q found,
                   length_take known.args.call_sites.now known.loop-i.i
                   (omega only (inv.0, known.loop-i-test.is, known.len.ensures.value))) in
-            inl (omega only (inv.3 j q below (get_of_take _ _ _ _ found),
+            inl (omega only (inv.3 j q below
+              (get_of_take known.args.call_sites.now known.loop-i.i j q found),
               way.if-opcode-high.is, known.opcode.is, known.if-p-eq0.is)) ] in
     let succ_eq : known.loop-i.i + 1 ≡ suc known.loop-i.i = omega in
     (omega only (known.i.is, known.loop-i-test.is, known.len.ensures.value),
@@ -269,10 +271,11 @@ directcalls-link_direct_calls-loop-k-preserved known =
     let inv = known.loop-k.invariant in
     let site = known.element-call_sites.value in
     let succ_eq : known.loop-k.k + 1 ≡ suc known.loop-k.k = omega in
+    let sv = valid_at _ _ _ known.loop-k.k site inv.1 known.element-call_sites.is in
     let word_eq : (known.wrapping_sub-word.result # 32)
         ≡ call_word site.patch_pos known.element-func_offsets.value =
         BitVec.ext _ _ (grind_qf only (known.wrapping_sub-word.ensures.value,
-          known.after.is, known.target-width,
+          known.after.is, known.target-width, sv.1, known.ranges.code-length,
           BitVec.toNat_ofNat 32 known.wrapping_sub-word.result,
           BitVec.toNat_ofNat 32 (known.element-func_offsets.value + 2 ^ 32
             - (site.patch_pos + 4)))) in
