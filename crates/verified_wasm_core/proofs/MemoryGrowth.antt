@@ -75,7 +75,7 @@ memgrow-exec_memory_grow-returns known =
           pages_eq)
       | inr way ↦
         let pad0 : pad (known.args.delta_pages * 65536) ≡ [] =
-            rw (known.delta.is, way.if-delta-ne0.is) refl in
+            rw (sym known.delta.is, way.if-delta-ne0.is) refl in
         let wrote : known.args.mem.new
                 ≡ known.args.mem.old ++ pad (known.args.delta_pages * 65536) =
             way.end-mem ∙ sym (ap (λ ys. known.args.mem.old ++ ys) pad0
