@@ -59,7 +59,7 @@ exportsection-decode_export_section-returns-then-c-le193 it =
             it.if-need-eq0.is) in
     none_of_entry_none raw it.args.start it.args.end it.loop-left.p
       (it.loop-left.left - 1) it.loop-left.out
-      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+      (rw (sym (Start.fewer it.loop-left.left (omega only it.loop-left-test.is)))
         at it.loop-left.invariant.at)
       (entry_none_utf8 _ _ pair.0 size_read
         (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
@@ -90,7 +90,7 @@ exportsection-decode_export_section-returns-else-c-le244 it =
             it.if-need-eq0.is) in
     none_of_entry_none raw it.args.start it.args.end it.loop-left.p
       (it.loop-left.left - 1) it.loop-left.out
-      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+      (rw (sym (Start.fewer it.loop-left.left (omega only it.loop-left-test.is)))
         at it.loop-left.invariant.at)
       (entry_none_utf8 _ _ pair.0 size_read
         (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
@@ -126,7 +126,7 @@ exportsection-decode_export_section-returns-then-c-hi it =
               it.if-need-eq0.is outside it.ranges-bytes.value) in
     none_of_entry_none raw it.args.start it.args.end it.loop-left.p
       (it.loop-left.left - 1) it.loop-left.out
-      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+      (rw (sym (Start.fewer it.loop-left.left (omega only it.loop-left-test.is)))
         at it.loop-left.invariant.at)
       (entry_none_utf8 _ _ pair.0 size_read
         (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
@@ -167,7 +167,7 @@ exportsection-decode_export_section-returns-then-need-ne0 it =
             it.if-need-ne0.is in
     none_of_entry_none raw it.args.start it.args.end it.loop-left.p
       (it.loop-left.left - 1) it.loop-left.out
-      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+      (rw (sym (Start.fewer it.loop-left.left (omega only it.loop-left-test.is)))
         at it.loop-left.invariant.at)
       (entry_none_utf8 _ _ pair.0 size_read
         (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
@@ -195,7 +195,7 @@ exportsection-decode_export_section-returns-then-stop-end it =
             it.if-need-ne0.is in
     none_of_entry_none raw it.args.start it.args.end it.loop-left.p
       (it.loop-left.left - 1) it.loop-left.out
-      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+      (rw (sym (Start.fewer it.loop-left.left (omega only it.loop-left-test.is)))
         at it.loop-left.invariant.at)
       (entry_none_no_tag _ _ pair.0 size_read
         (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
@@ -227,7 +227,7 @@ exportsection-decode_export_section-returns-in_default it =
           omega only (it.if-stop-end.is, stop_is, fits, begin_le) in
     none_of_entry_none raw it.args.start it.args.end it.loop-left.p
       (it.loop-left.left - 1) it.loop-left.out
-      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+      (rw (sym (Start.fewer it.loop-left.left (omega only it.loop-left-test.is)))
         at it.loop-left.invariant.at)
       (entry_none_tag _ _ _ pair.0 it.element-bytes.value size_read
         (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))
@@ -267,7 +267,7 @@ exportsection-decode_export_section-returns-in-None-3 it =
           sym (rw it.in-None-uleb_prefix-2.is at it.uleb_prefix-3.ensures.exact) in
     none_of_entry_none raw it.args.start it.args.end it.loop-left.p
       (it.loop-left.left - 1) it.loop-left.out
-      (rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+      (rw (sym (Start.fewer it.loop-left.left (omega only it.loop-left-test.is)))
         at it.loop-left.invariant.at)
       (entry_none_index _ _ _ pair.0 it.element-bytes.value size_read
         (grind (fits, section_length raw pair.1 it.args.end begin_le it.requires.1))

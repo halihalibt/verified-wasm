@@ -21,8 +21,8 @@ from VerifiedWasmSpec.Validation use decode_uleb32
 use X86.Base.Bits
 from X86.Base.Bits use Byte
 from X86.Init use Option as SpecOption, none, some, ◌#◌
-from native.List use drop-drop, drop-length, get_elem?, length, length-drop, length-take_of_le
-from std.List use length-map, map
+from native.List use drop-drop, drop-length, get_elem?, length, length-drop, length-map, length-take_of_le
+from std.List use map
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
@@ -88,7 +88,7 @@ pub drop_take : {A : Type 0} (m n : ℕ) (xs : List A)
     → drop m (take n xs) ≡ take (n - m) (drop m xs)
 drop_take zero n xs =
     let z : n - 0 ≡ n = omega in rw z refl
-drop_take (suc m) zero xs = refl
+drop_take (suc m) zero xs = grind
 drop_take (suc m) (suc n) [] = refl
 drop_take (suc m) (suc n) (x ∷ xs) = drop_take m n xs
 

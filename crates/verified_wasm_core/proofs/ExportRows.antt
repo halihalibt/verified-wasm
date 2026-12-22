@@ -73,7 +73,7 @@ exportsection-decode_export_section-returns-then-eq it =
             same_name_refl (take (it.stop.result - pair.1) (drop pair.1 raw)),
             it.eq.ensures.value, it.if-eq.is, it.as_slice.ensures.value,
             it.index.ensures.value) in
-    let inv = rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+    let inv = rw (sym (Start.fewer it.loop-left.left (omega only it.loop-left-test.is)))
           at it.loop-left.invariant.at in
     elim it.match-bytes.branch [
       | inl way ↦ at_cursor_none raw it.args.start it.args.end it.loop-left.p
@@ -131,7 +131,7 @@ exportsection-decode_export_section-loop-row-preserved it =
           (grind (it.deref.ensures.value, it.element-value.is)),
         same_name_false (take (it.stop.result - it.in-Some-uleb_prefix.field-0.1)
             (drop it.in-Some-uleb_prefix.field-0.1 it.args.bytes.now))
-          it.element-value.value (grind (it.eq.ensures.value, it.if-eq.is,
+          it.element-value.value.name (grind (it.eq.ensures.value, it.if-eq.is,
           it.as_slice.ensures.value, it.index.ensures.value)),
         it.row.is);
       row_le = omega only (it.loop-row-test.is, it.len-2.ensures.value, it.row.is);
@@ -176,7 +176,7 @@ exportsection-decode_export_section-loop-left-preserved it =
           fresh_done it.loop-left.out _ it.loop-row.row it.loop-row.invariant.at
             (omega only (it.loop-row-test.is, it.loop-row.invariant.row_le,
               it.len-2.ensures.value)) in
-    let inv = rw (sym (Start.fewer it.loop-left.left it.loop-left-test.is))
+    let inv = rw (sym (Start.fewer it.loop-left.left (omega only it.loop-left-test.is)))
           at it.loop-left.invariant.at in
     let cursor_le : index_pair.1 ≤ it.args.end =
           (it.uleb_prefix-3.ensures.cursor index_pair.0 index_pair.1 is_index_pair).1 in
