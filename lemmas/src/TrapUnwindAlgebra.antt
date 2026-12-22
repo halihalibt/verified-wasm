@@ -1,0 +1,121 @@
+-- Shared exact trap-terminality and control-unwind algebra lemmas.
+--
+-- Downstream Stage-2 interpreter and Stage-3 JIT proofs repeatedly need two
+-- facts about `VerifiedWasmSpec.Semantics` that are not definitional
+-- one-liners:
+--   1. Terminality: once a `step` traps (or returns), `run_steps` reports
+--      that exact outcome, store and remaining fuel for every remaining
+--      budget, and a failing instruction outcome crosses the `step`
+--      boundary with its exact trap reason and one fuel unit charged. No
+--      later instruction can overwrite the first trap reason.
+--   2. Control-unwind algebra: `unwind_return` searches the control-frame
+--      stack for the nearest function frame and `unwind_branch` walks a
+--      label depth through it. The append homomorphism for a fruitless
+--      return search, the exact depth bound beyond which a branch unwind
+--      must fail, and the preservation of the loop frame on a depth-zero
+--      branch are proved here by structural induction over the frame list,
+--      so block/loop/call lowering proofs can compose unwinds over
+--      concatenated frame stacks without re-proving the inductions.
+from VerifiedWasmSpec.Semantics use
+    CtrlFrame, CtrlKind, Frame, InstrOutcome, Result, StepResult, Store,
+    Trap, WasmVal, apply_fuel, exec_instr, run_steps, step, unwind_branch,
+    unwind_return
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, WasmModule
+use X86.Std.List
+from X86.Init use List, Nat, [], none, refl, some, suc, zero, ◌++◌, ◌∷◌, ◌≤◌, ◌≡◌
+
+-- Terminality of traps: a trapped step is reported by `run_steps` with the
+-- exact reason, store and remaining fuel, whatever budget remains.
+pub run_steps_trapped_terminal :
+    (budget : Nat) (m : WasmModule) (fuel rem : Nat) (s ns : Store)
+    (fr : Frame) (code : InstrSeq) (e : Trap)
+    → step m fuel s fr code ≡ StepResult.Trapped rem ns e
+    → run_steps (suc budget) m fuel s fr code
+      ≡ record { result = Result.trap e; store = ns; rem_fuel = rem }
+unfolding run_steps
+run_steps_trapped_terminal _ _ _ _ _ _ _ _ _ h = rw h
+
+-- Terminality of returns: a returned step is likewise reported exactly,
+-- never reclassified as a trap by the remaining budget.
+pub run_steps_returned_terminal :
+    (budget : Nat) (m : WasmModule) (fuel rem : Nat) (s ns : Store)
+    (fr : Frame) (code : InstrSeq) (vals : List WasmVal)
+    → step m fuel s fr code ≡ StepResult.Returned rem ns vals
+    → run_steps (suc budget) m fuel s fr code
+      ≡ record { result = Result.ok vals; store = ns; rem_fuel = rem }
+unfolding run_steps
+run_steps_returned_terminal _ _ _ _ _ _ _ _ _ h = rw h
+
+-- A failing instruction outcome crosses the `step` boundary with its exact
+-- trap reason and store, charging precisely one fuel unit.
+pub step_fail_exact :
+    (m : WasmModule) (f : Nat) (s ns : Store) (fr : Frame)
+    (ins : Instr) (rest : InstrSeq) (e : Trap)
+    → exec_instr m ins rest s fr ≡ InstrOutcome.Fail ns e
+    → step m (suc f) s fr (InstrSeq.scons ins rest) ≡ StepResult.Trapped f ns e
+unfolding step apply_fuel
+step_fail_exact _ _ _ _ _ _ _ _ h = rw h
+
+-- A finishing instruction outcome crosses the `step` boundary as an exact
+-- return of its values, charging precisely one fuel unit.
+pub step_done_exact :
+    (m : WasmModule) (f : Nat) (s ns : Store) (fr : Frame)
+    (ins : Instr) (rest : InstrSeq) (vals : List WasmVal)
+    → exec_instr m ins rest s fr ≡ InstrOutcome.Done ns vals
+    → step m (suc f) s fr (InstrSeq.scons ins rest) ≡ StepResult.Returned f ns vals
+unfolding step apply_fuel
+step_done_exact _ _ _ _ _ _ _ _ h = rw h
+
+-- Fruitless return search composes over appended frame stacks: if no
+-- function frame occurs in `xs`, searching `xs ++ ys` is exactly searching
+-- `ys`. Proved by induction on `xs`, splitting on each frame kind.
+pub unwind_return_append_none :
+    (stack : List WasmVal) (xs ys : List CtrlFrame)
+    → unwind_return stack xs ≡ none
+    → unwind_return stack (xs ++ ys) ≡ unwind_return stack ys
+unfolding unwind_return
+unwind_return_append_none stack [] ys _ = refl
+unwind_return_append_none stack (cf ∷ xs) ys h =
+    split cf.kind refl (unwind_return_append_none stack xs ys) h
+  where
+    split : (k : CtrlKind) → cf.kind ≡ k
+        → (unwind_return stack xs ≡ none
+            → unwind_return stack (xs ++ ys) ≡ unwind_return stack ys)
+        → (elim k [
+              CtrlKind.func_k arity saved ↦
+                  some (saved, List.take arity stack ++ cf.saved_stack, xs, cf.rest_code)
+            | _ ↦ unwind_return stack xs
+            ]) ≡ none
+        → (elim k [
+              CtrlKind.func_k arity saved ↦
+                  some (saved, List.take arity stack ++ cf.saved_stack, xs ++ ys, cf.rest_code)
+            | _ ↦ unwind_return stack (xs ++ ys)
+            ]) ≡ unwind_return stack ys
+    split (CtrlKind.func_k _ _) _ _ bad = cc
+    split (CtrlKind.block_k _) _ ih h = ih h
+    split (CtrlKind.loop_k _ _ _) _ ih h = ih h
+
+-- Exact branch-depth bound: a label depth at least the number of control
+-- frames can never unwind successfully. Proved by induction on the depth,
+-- splitting on the head frame kind at each step.
+pub unwind_branch_depth_none :
+    (l : Nat) (stack locals : List WasmVal) (ctrls : List CtrlFrame)
+    → List.length ctrls ≤ l
+    → unwind_branch l stack ctrls locals ≡ none
+unfolding unwind_branch
+unwind_branch_depth_none zero _ _ [] _ = refl
+unwind_branch_depth_none zero _ _ (cf ∷ ctrls) h = absurd omega
+unwind_branch_depth_none (suc l) _ _ [] _ = refl
+unwind_branch_depth_none (suc l) stack locals (cf ∷ ctrls) h =
+    split cf.kind refl (unwind_branch_depth_none l stack locals ctrls) h
+  where
+    split : (k : CtrlKind) → cf.kind ≡ k
+        → (List.length ctrls ≤ l → unwind_branch l stack ctrls locals ≡ none)
+        → suc (List.length ctrls) ≤ suc l
+        → (elim k [
+              CtrlKind.func_k _ _ ↦ none
+            | _ ↦ unwind_branch l stack ctrls locals
+            ]) ≡ none
+    split (CtrlKind.func_k _ _) _ _ _ = refl
+    split (CtrlKind.block_k _) _ ih h = ih (omega only h)
+    split (CtrlKind.loop_k _ _ _) _ ih h = ih (omega only h)

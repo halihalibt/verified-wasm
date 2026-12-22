@@ -1,0 +1,114 @@
+-- The pieces of a 4-byte load give the four bytes, whatever the cuts and the order.
+from Prim.Native.Nat use suc, zero, ◌<◌, ◌-◌, ◌*◌
+from Rattle.verified_wasm_core.crate.proofs.SfiPieces use Cut, joined, whole
+from RattleX86Words.Proofs.Bits use bitwise_rules, same_bits
+from RattleX86Words.Proofs.Lanes use lane-ofList, lane-zext, same_lanes
+from X86.Base.Address use Contents, Contents-read
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Base.Table use get
+from X86.Init use Bool, List, [], Nat, true, false, refl, if◌then◌else◌, ◌#◌, ◌∷◌, ◌≡◌, ◌<<<◌, ◌|||◌
+use X86.Sem.Physical
+from X86.Sem.Physical use Piece
+use X86.Std.List
+from std.Path use ap, sym, ◌∙◌
+
+or_nothing : {n : Nat} (x : Bits n) → x ||| (0 # n) ≡ x
+or_nothing x = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+nothing_or : {n : Nat} (x : Bits n) → (0 # n) ||| x ≡ x
+nothing_or x = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+or_assoc : {n : Nat} (x y z : Bits n) → (x ||| y) ||| z ≡ x ||| (y ||| z)
+or_assoc x y z = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+lane_or : {n : Nat} (x y : Bits n) (i : Nat) → Bits.lane (x ||| y) 8 i ≡ Bits.lane x 8 i ||| Bits.lane y 8 i
+lane_or x y i = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+lane_shift : (x : Bits 32) (o i : Nat) → i < 4 →
+    Bits.lane (x <<< (8 * o)) 8 i ≡ (if o ≤ᵇ i then Bits.lane x 8 (i - o) else 0 # 8)
+lane_shift x o i inside = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+map_length : {A B : Type 0} (f : A → B) (xs : List A) → List.length (List.map f xs) ≡ List.length xs
+map_length f [] = refl
+map_length f (x ∷ xs) = ap suc (map_length f xs)
+
+-- The cut that starts a new piece at these bytes.
+abbrev pub starts_at : (one two three : Bool) → Nat → Bool
+starts_at one two three zero = true
+starts_at one two three (suc zero) = one
+starts_at one two three (suc (suc zero)) = two
+starts_at one two three (suc (suc (suc _))) = three
+
+abbrev pub cut_at : (a : Nat) (one two three : Bool) → List Piece
+cut_at a one two three = Physical.cut (starts_at one two three) (whole a)
+
+pub cuts : (a : Nat) (starts : Nat → Bool) → Physical.cut starts (whole a) ≡ cut_at a (starts 1) (starts 2) (starts 3)
+unfolding Physical.cut Physical.groups Physical.join
+cuts a starts = refl
+
+module _ (mem : Contents) where
+  -- What one piece adds to the loaded value, and to one byte of it.
+  abbrev pub part : Piece → Bits 32
+  part p = Bits.zext 32 (Contents-read mem (8 * List.length p.loc) p.loc) <<< (8 * p.offset)
+
+  abbrev byte_part : (i : Nat) → Piece → Byte
+  byte_part i p = if p.offset ≤ᵇ i then List.getD (List.map (get mem) p.loc) (i - p.offset) (0 # 8) else 0 # 8
+
+  lane_part : (i : Nat) → i < 4 → (p : Piece) → Bits.lane (part p) 8 i ≡ byte_part i p
+  unfolding Contents-read Bits.ofBytes
+  lane_part i inside p = lane_shift _ p.offset i inside ∙ go (p.offset ≤ᵇ i)
+    where
+      go : (b : Bool) → (if b then Bits.lane (Bits.zext 32 (Contents-read mem (8 * List.length p.loc) p.loc)) 8 (i - p.offset) else 0 # 8)
+          ≡ (if b then List.getD (List.map (get mem) p.loc) (i - p.offset) (0 # 8) else 0 # 8)
+      go false = refl
+      go true = lane-zext 32 8 (i - p.offset) _ omega ∙ lane-ofList _ (List.map (get mem) p.loc) (i - p.offset) (omega (map_length (get mem) p.loc))
+
+  lane_joined : (i : Nat) → i < 4 → (ps : List Piece) → Bits.lane (joined part ps) 8 i ≡ joined (byte_part i) ps
+  lane_joined i inside [] = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+  lane_joined i inside (p ∷ ps) = lane_or _ _ i ∙ rw (lane_part i inside p, lane_joined i inside ps) refl
+
+  bytes_cut : (a : Nat) (one two three : Bool) (i : Nat) → i < 4 →
+      joined (byte_part i) (cut_at a one two three) ≡ List.getD (List.map (get mem) (List.range' a 4)) i (0 # 8)
+  unfolding Physical.cut Physical.groups Physical.join
+  bytes_cut a true true true zero _ = simp (or_nothing, nothing_or)
+  bytes_cut a true true true (suc zero) _ = simp (or_nothing, nothing_or)
+  bytes_cut a true true true (suc (suc zero)) _ = simp (or_nothing, nothing_or)
+  bytes_cut a true true true (suc (suc (suc zero))) _ = simp (or_nothing, nothing_or)
+  bytes_cut a true true false zero _ = simp (or_nothing, nothing_or)
+  bytes_cut a true true false (suc zero) _ = simp (or_nothing, nothing_or)
+  bytes_cut a true true false (suc (suc zero)) _ = simp (or_nothing, nothing_or)
+  bytes_cut a true true false (suc (suc (suc zero))) _ = simp (or_nothing, nothing_or)
+  bytes_cut a true false true zero _ = simp (or_nothing, nothing_or)
+  bytes_cut a true false true (suc zero) _ = simp (or_nothing, nothing_or)
+  bytes_cut a true false true (suc (suc zero)) _ = simp (or_nothing, nothing_or)
+  bytes_cut a true false true (suc (suc (suc zero))) _ = simp (or_nothing, nothing_or)
+  bytes_cut a true false false zero _ = simp (or_nothing, nothing_or)
+  bytes_cut a true false false (suc zero) _ = simp (or_nothing, nothing_or)
+  bytes_cut a true false false (suc (suc zero)) _ = simp (or_nothing, nothing_or)
+  bytes_cut a true false false (suc (suc (suc zero))) _ = simp (or_nothing, nothing_or)
+  bytes_cut a false true true zero _ = simp (or_nothing, nothing_or)
+  bytes_cut a false true true (suc zero) _ = simp (or_nothing, nothing_or)
+  bytes_cut a false true true (suc (suc zero)) _ = simp (or_nothing, nothing_or)
+  bytes_cut a false true true (suc (suc (suc zero))) _ = simp (or_nothing, nothing_or)
+  bytes_cut a false true false zero _ = simp (or_nothing, nothing_or)
+  bytes_cut a false true false (suc zero) _ = simp (or_nothing, nothing_or)
+  bytes_cut a false true false (suc (suc zero)) _ = simp (or_nothing, nothing_or)
+  bytes_cut a false true false (suc (suc (suc zero))) _ = simp (or_nothing, nothing_or)
+  bytes_cut a false false true zero _ = simp (or_nothing, nothing_or)
+  bytes_cut a false false true (suc zero) _ = simp (or_nothing, nothing_or)
+  bytes_cut a false false true (suc (suc zero)) _ = simp (or_nothing, nothing_or)
+  bytes_cut a false false true (suc (suc (suc zero))) _ = simp (or_nothing, nothing_or)
+  bytes_cut a false false false zero _ = simp (or_nothing, nothing_or)
+  bytes_cut a false false false (suc zero) _ = simp (or_nothing, nothing_or)
+  bytes_cut a false false false (suc (suc zero)) _ = simp (or_nothing, nothing_or)
+  bytes_cut a false false false (suc (suc (suc zero))) _ = simp (or_nothing, nothing_or)
+  bytes_cut a _ _ _ (suc (suc (suc (suc _)))) inside = absurd omega
+
+  pub loads_whole : (a : Nat) (ps : List Piece) → Cut a ps → joined part ps ≡ Contents-read mem 32 (List.range' a 4)
+  unfolding Contents-read Bits.ofBytes
+  loads_whole a ps (starts, same) = same.0 32 part ∙ ap (joined part) (cuts a starts) ∙
+      same_lanes 8 _ _ refl λ i inside.
+        lane_joined i inside _ ∙ bytes_cut a (starts 1) (starts 2) (starts 3) i inside
+        ∙ sym (lane-ofList 32 (List.map (get mem) (List.range' a 4)) i omega)

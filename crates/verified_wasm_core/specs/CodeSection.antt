@@ -1,0 +1,93 @@
+from Prim.Native.Nat use zero, suc, ℕ, ◌-◌
+from Rattle.verified_wasm_core.types use codesection-WasmCodeBody as Body, types-ValType as LiveType
+from RattleGenerated.Prelude use List, None, Option, Some, [], drop, take, ◌∷◌, ◌≡◌
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.Validation use decode_uleb32
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use none, some, ◌#◌, ◌++◌
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use map
+
+-- The reference cuts out exactly size bytes before parsing locals. It does
+-- not reserve a delimiter while parsing. A nonempty suffix ending in 0B
+-- must remain after the last run. The expression includes that final byte.
+abbrev pub ExactCodeSection : List ℕ → ℕ → ℕ → Option (List Body) → Type 0
+ExactCodeSection raw start end result =
+    result ≡ (
+      let input = map (λ b. b # 8) (take (end - start) (drop start raw)) in
+      let scalar : (Byte → Option ValType) = λ b.
+        let t = Bits.toNat b in
+        cond (eqb t 127) (Some ValType.i32)
+        (cond (eqb t 126) (Some ValType.i64)
+        (cond (eqb t 125) (Some ValType.f32)
+        (cond (eqb t 124) (Some ValType.f64) None))) in
+      let live : (ValType → LiveType) = elim [
+        | ValType.i32 ↦ LiveType.I32
+        | ValType.i64 ↦ LiveType.I64
+        | ValType.f32 ↦ LiveType.F32
+        | ValType.f64 ↦ LiveType.F64
+        | ValType.v128 ↦ LiveType.V128
+      ] in
+      let copies : (ℕ → ValType → List ValType) = elim [
+        | zero ↦ λ t. []
+        | suc (n → more) ↦ λ t. t ∷ more t
+      ] in
+      let runs : (ℕ → ℕ → List Byte → Option (List ValType × List Byte)) = elim [
+        | zero ↦ λ budget xs. Some ([], xs)
+        | suc (n → more) ↦ λ budget xs. elim (decode_uleb32 xs) [
+          | none ↦ None
+          | some (rep, tail) ↦ elim tail [
+            | [] ↦ None
+            | tag ∷ rest ↦ elim (scalar tag) [
+              | None ↦ None
+              | Some ty ↦ cond (leb rep budget)
+                (elim (more (budget - rep) rest) [
+                  | None ↦ None
+                  | Some (later, expr) ↦ Some (copies rep ty ++ later, expr)
+                ]) None
+            ]
+          ]
+        ]
+      ] in
+      let framed : (List Byte → ℕ → Option Body) = λ payload stop.
+        elim (decode_uleb32 payload) [
+          | none ↦ None
+          | some (groups, xs) ↦ elim (runs groups 4096 xs) [
+            | None ↦ None
+            | Some (locals, expr) ↦
+              let len = length expr in
+              elim (get_elem? expr (len - 1)) [
+                | none ↦ None
+                | some final ↦
+                  let body : Body = record {
+                    locals = map live locals;
+                    expr_start = stop - len;
+                    expr_end = stop
+                  } in
+                  cond (eqb (Bits.toNat final) 11) (Some body) None
+              ]
+          ]
+        ] in
+      let bodies : (ℕ → List Byte → Option (List Body)) = elim [
+        | zero ↦ λ xs. elim xs [ [] ↦ Some [] | b ∷ rest ↦ None ]
+        | suc (n → more) ↦ λ xs. elim (decode_uleb32 xs) [
+          | none ↦ None
+          | some (size, tail) ↦
+            let rest = drop size tail in
+            cond (leb size (length tail))
+              (elim (framed (take size tail) (end - length rest)) [
+                | None ↦ None
+                | Some body ↦ elim (more rest) [
+                  | None ↦ None
+                  | Some later ↦ Some (body ∷ later)
+                ]
+              ]) None
+        ]
+      ] in
+      elim (decode_uleb32 input) [
+        | none ↦ None
+        | some (count, xs) ↦ bodies count xs
+      ])

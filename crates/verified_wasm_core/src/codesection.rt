@@ -1,0 +1,90 @@
+//! Section 10. Coordinates are absolute in the supplied slice. The caller
+//! borrows the expression only after all declared bodies have been framed.
+use crate::prefix::uleb_prefix;
+use crate::types::ValType;
+
+ghost { from Rattle.verified_wasm_core.specs.CodeSection use ExactCodeSection };
+
+#[derive(Drop)]
+pub struct WasmCodeBody {
+    pub locals: Vec<ValType>,
+    pub expr_start: usize,
+    pub expr_end: usize,
+}
+
+/// Isolate a body before reading any of its local declarations. The last
+/// byte is a necessary delimiter. Only the validator interprets instructions.
+pub fn decode_code_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<WasmCodeBody>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactCodeSection bytes.now start end result }
+{
+    let header = match uleb_prefix(bytes, start, end, 5, 32) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let mut left = header.0;
+    let mut pos = header.1;
+    let mut bodies = Vec::new();
+    while left > 0 {
+        // At least a size byte, a group count and a delimiter per body.
+        if (left as usize) > (end - pos) / 3 {
+            return None;
+        }
+        let (size, payload) = match uleb_prefix(bytes, pos, end, 5, 32) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        let span = size as usize;
+        if span < 2 || span > end - payload {
+            return None;
+        }
+        let limit = payload + span;
+        let delimiter = limit - 1;
+        if bytes[delimiter] != 0x0B {
+            return None;
+        }
+        // The last byte cannot serve as a group count, run length or tag.
+        let groups = match uleb_prefix(bytes, payload, delimiter, 5, 32) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        let mut todo = groups.0;
+        let mut p = groups.1;
+        let mut budget = 4096u32;
+        let mut locals = Vec::new();
+        while todo > 0 {
+            if (todo as usize) > (delimiter - p) / 2 {
+                return None;
+            }
+            let (rep, tag_pos) = match uleb_prefix(bytes, p, delimiter, 5, 32) {
+                Some(pair) => pair,
+                None => return None,
+            };
+            if tag_pos >= delimiter || rep > budget {
+                return None;
+            }
+            let ty = match bytes[tag_pos] {
+                0x7F => ValType::I32,
+                0x7E => ValType::I64,
+                0x7D => ValType::F32,
+                0x7C => ValType::F64,
+                _ => return None,
+            };
+            budget -= rep;
+            let mut copies = rep;
+            while copies > 0 {
+                locals.push(ty);
+                copies -= 1;
+            }
+            p = tag_pos + 1;
+            todo -= 1;
+        }
+        bodies.push(WasmCodeBody { locals, expr_start: p, expr_end: limit });
+        pos = limit;
+        left -= 1;
+    }
+    if pos != end {
+        return None;
+    }
+    Some(bodies)
+}

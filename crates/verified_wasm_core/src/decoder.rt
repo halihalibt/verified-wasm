@@ -1,6 +1,10 @@
 //! Stage 1 Bricks `s1-magic-version` .. `s1-data-section`:
 //! Verified W3C WebAssembly Binary Module Section Decoder.
 
+use crate::codesection::decode_code_section;
+use crate::framing::{check_magic_header, check_section_order, next_section};
+use crate::limits::{decode_limits, WasmLimits};
+use crate::prefix::uleb_prefix;
 use crate::leb128::{
     decode_s32_leb128, decode_s64_leb128, decode_u32_leb128, read_slice, read_u32_le, read_u64_le,
     read_u8,
@@ -9,6 +13,9 @@ use crate::types::{
     DataSegmentDef, DecodeErr, EngineConfig, ExportDef, ExportKind, FuncTypeDef, GlobalDef,
     MemLimits, ValType,
 };
+
+ghost { from Rattle.verified_wasm_core.specs.MemorySection use ExactMemorySection };
+ghost { from Rattle.verified_wasm_core.specs.StartSection use UlebFills, ValidStartFunc };
 
 #[derive(Drop)]
 pub struct RawCodeBody<'a> {
@@ -25,6 +32,7 @@ pub struct RawModule<'a> {
     pub exports: Vec<ExportDef>,
     pub codes: Vec<RawCodeBody<'a>>,
     pub datas: Vec<DataSegmentDef>,
+    pub start: Option<u32>,
 }
 
 pub fn decode_valtype(b: u8, cfg: EngineConfig) -> Result<ValType, DecodeErr> {
@@ -51,52 +59,86 @@ pub fn decode_valtype(b: u8, cfg: EngineConfig) -> Result<ValType, DecodeErr> {
 }
 
 pub fn verify_magic_and_version(bytes: &[u8]) -> Result<usize, DecodeErr> {
-    let (hdr, pos) = read_slice(bytes, 0, 8)?;
-    if hdr.len() >= 8
-        && hdr[0] == 0x00
-        && hdr[1] == 0x61
-        && hdr[2] == 0x73
-        && hdr[3] == 0x6D
-        && hdr[4] == 0x01
-        && hdr[5] == 0x00
-        && hdr[6] == 0x00
-        && hdr[7] == 0x00
-    {
-        Ok(pos)
+    // Brick `s1-magic-version` decides the header; a short module keeps
+    // the historical UnexpectedEof, a wrong header BadMagicOrVersion.
+    if check_magic_header(bytes) {
+        Ok(8)
+    } else if bytes.len() < 8 {
+        Err(DecodeErr::UnexpectedEof)
     } else {
         Err(DecodeErr::BadMagicOrVersion)
     }
 }
 
-fn decode_limits(bytes: &[u8], pos: usize, max_cap: u32) -> Result<(MemLimits, usize), DecodeErr> {
-    let (flags, p1) = read_u8(bytes, pos)?;
-    let (min_pages, p2) = decode_u32_leb128(bytes, p1)?;
-    if min_pages > max_cap || min_pages > 65536 {
-        return Err(DecodeErr::MemoryLimitInvalid);
-    }
-    match flags {
-        0x00 => Ok((
-            MemLimits {
-                min_pages,
-                max_pages: None,
-            },
-            p2,
-        )),
-        0x01 => {
-            let (hi, p3) = decode_u32_leb128(bytes, p2)?;
-            if hi < min_pages || hi > max_cap || hi > 65536 {
-                return Err(DecodeErr::MemoryLimitInvalid);
-            }
-            Ok((
-                MemLimits {
-                    min_pages,
-                    max_pages: Some(hi),
-                },
-                p3,
-            ))
+// The checked decoder returns None for every kind of failure. Recover the
+// existing decoder error code without a second acceptance path.
+fn limits_error(bytes: &[u8], pos: usize, max_cap: u32) -> DecodeErr {
+    let (flags, p1) = match read_u8(bytes, pos) {
+        Err(err) => return err,
+        Ok(v) => v,
+    };
+    let (lo, p2) = match decode_u32_leb128(bytes, p1) {
+        Err(err) => return err,
+        Ok(v) => v,
+    };
+    if lo <= max_cap && flags == 1 {
+        if let Err(err) = decode_u32_leb128(bytes, p2) {
+            return err;
         }
-        _ => Err(DecodeErr::MemoryLimitInvalid),
     }
+    DecodeErr::MemoryLimitInvalid
+}
+
+/// Section 5 has zero or one memory and must consume the entire payload.
+pub fn decode_memory_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<WasmLimits>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactMemorySection bytes.now start end result }
+{
+    let section = &bytes[0..end];
+    let count_read = match uleb_prefix(section, start, section.len(), 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let mut memories = Vec::new();
+    if count_read.0 == 0 {
+        if count_read.1 != end {
+            return None;
+        }
+        return Some(memories);
+    }
+    if count_read.0 != 1 {
+        return None;
+    }
+    let entry = match decode_limits(section, count_read.1, 65536) {
+        Some(decoded) => decoded,
+        None => return None,
+    };
+    if entry.1 != end {
+        return None;
+    }
+    memories.push(entry.0);
+    Some(memories)
+}
+
+// Preserve the decoder's error order on rejection, including configured
+// capacity violations encountered before any trailing bytes.
+fn memory_section_error(bytes: &[u8], cap: u32) -> DecodeErr {
+    let (count, next) = match decode_u32_leb128(bytes, 0) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    if count > 1 {
+        return DecodeErr::MemoryLimitInvalid;
+    }
+    if count == 1 {
+        if next > bytes.len() {
+            return DecodeErr::UnexpectedEof;
+        }
+        if let None = decode_limits(bytes, next, cap) {
+            return limits_error(bytes, next, cap);
+        }
+    }
+    DecodeErr::SectionOrderOrBounds
 }
 
 fn decode_const_init_expr(
@@ -130,6 +172,75 @@ fn decode_const_init_expr(
     Ok((bits, p3))
 }
 
+/// The ULEB128 number of at most `fuel` bytes and `rem` bits that fills `bytes[start..end]` exactly.
+fn uleb_filling(bytes: &[u8], start: usize, end: usize, fuel: u32, rem: u32) -> Option<u32>
+    requires { (start ≤ end) × (end ≤ length bytes.now) × (rem ≤ 32) }
+    ensures exact { UlebFills fuel rem bytes.now start end result }
+    ensures bounded { (idx : ℕ) → result ≡ Some idx → idx < 2 ^ rem }
+{
+    if fuel == 0 || start == end {
+        return None;
+    }
+    let b = bytes[start];
+    let payload = (b % 128) as u32;
+    if b < 128 {
+        if start + 1 != end || (payload as u64) >> rem != 0 {
+            return None;
+        }
+        return Some(payload);
+    }
+    if rem <= 7 {
+        return None;
+    }
+    match uleb_filling(bytes, start + 1, end, fuel - 1, rem - 7) {
+        Some(high) => Some(payload + 128 * high),
+        None => None,
+    }
+}
+
+/// Brick `s1-start-section`: the body of Section 8 is one ULEB128 `u32` function index and nothing else.
+/// `decode_and_validate_module` then checks that the function exists and has type `[] -> []`.
+pub fn decode_start_section(bytes: &[u8], start: usize, end: usize) -> Option<u32>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ValidStartFunc bytes.now start end result }
+{
+    uleb_filling(bytes, start, end, 5, 32)
+}
+
+// Preserve feature checks on tags even for empty runs. This path cannot
+// construct an accepted body and never reads outside a declared body.
+fn check_code_decls(bytes: &[u8], cfg: EngineConfig) -> Result<(), DecodeErr> {
+    let (count, mut pos) = decode_u32_leb128(bytes, 0)?;
+    let mut i = 0u32;
+    while i < count {
+        let (size, start) = decode_u32_leb128(bytes, pos)?;
+        let (body, next) = read_slice(bytes, start, size as usize)?;
+        let (groups, mut p) = decode_u32_leb128(body, 0)?;
+        let mut budget = 4096u32;
+        let mut j = 0u32;
+        while j < groups {
+            let (n, after_n) = decode_u32_leb128(body, p)?;
+            let (tag, after_tag) = read_u8(body, after_n)?;
+            let _ = decode_valtype(tag, cfg)?;
+            if n > budget {
+                return Err(DecodeErr::TooManyLocals);
+            }
+            budget -= n;
+            p = after_tag;
+            j += 1;
+        }
+        if p >= body.len() || body[body.len() - 1] != 0x0B {
+            return Err(DecodeErr::UnexpectedEof);
+        }
+        pos = next;
+        i += 1;
+    }
+    if pos != bytes.len() {
+        return Err(DecodeErr::SectionOrderOrBounds);
+    }
+    Ok(())
+}
+
 pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawModule<'a>, DecodeErr> {
     if cfg.max_memory_pages > 65536 {
         return Err(DecodeErr::MemoryLimitInvalid);
@@ -144,13 +255,36 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
     let mut exports: Vec<ExportDef> = Vec::new();
     let mut codes = Vec::new();
     let mut datas = Vec::new();
+    let mut start: Option<u32> = None;
 
     while pos < bytes.len() {
-        let (sec_id, p1) = read_u8(bytes, pos)?;
-        let (sec_len_u32, p2) = decode_u32_leb128(bytes, p1)?;
-        let sec_len = sec_len_u32 as usize;
-        let (sec_bytes, sec_end) = read_slice(bytes, p2, sec_len)?;
-        pos = sec_end;
+        // Brick `s1-section-framing` frames the section; on rejection
+        // the legacy reads below reproduce the precise DecodeErr
+        // (UnexpectedEof vs OverlongLeb128) for the same bytes.
+        let (sec_id, sec_start, sec_end, sec_next) = match next_section(bytes, pos) {
+            Some(framed) => framed,
+            None => {
+                let (_id, p1) = read_u8(bytes, pos)?;
+                let (sec_len_u32, p2) = decode_u32_leb128(bytes, p1)?;
+                let (_slice, _end) = read_slice(bytes, p2, sec_len_u32 as usize)?;
+                return Err(DecodeErr::SectionOrderOrBounds);
+            }
+        };
+        if sec_start > sec_end || sec_end > bytes.len() {
+            return Err(DecodeErr::SectionOrderOrBounds);
+        }
+        let sec_bytes = &bytes[sec_start..sec_end];
+        pos = sec_next;
+
+        // Brick `s1-section-ordering` advances the order state; its
+        // rank puts DataCount (12) between Element (9) and Code (10).
+        if last_sec_id > 12 {
+            return Err(DecodeErr::SectionOrderOrBounds);
+        }
+        match check_section_order(last_sec_id, sec_id) {
+            Some(new_last) => last_sec_id = new_last,
+            None => return Err(DecodeErr::SectionOrderOrBounds),
+        }
 
         if sec_id == 0 {
             // Custom section: verify name length fits inside section payload
@@ -161,21 +295,6 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
             }
             continue;
         }
-
-        if sec_id > 12 {
-            return Err(DecodeErr::SectionOrderOrBounds);
-        }
-        // DataCount (12) in W3C Core 2.0 appears between Export/Element (9) and Code (10)
-        let order_rank = match sec_id {
-            12 => 10,
-            10 => 11,
-            11 => 12,
-            other => other,
-        };
-        if order_rank <= last_sec_id {
-            return Err(DecodeErr::SectionOrderOrBounds);
-        }
-        last_sec_id = order_rank;
 
         let mut sp: usize = 0;
         match sec_id {
@@ -228,16 +347,22 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
             }
             4 => return Err(DecodeErr::UnverifiedStubSocket(104)),
             5 => {
-                let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
-                sp = np;
-                if count > 1 {
-                    return Err(DecodeErr::MemoryLimitInvalid);
-                }
-                if count == 1 {
-                    let (lim, nx) = decode_limits(sec_bytes, sp, cfg.max_memory_pages)?;
+                let mut entries = match decode_memory_section(sec_bytes, 0, sec_bytes.len()) {
+                    Some(v) => v,
+                    None => return Err(memory_section_error(sec_bytes, cfg.max_memory_pages)),
+                };
+                if let Some(lim) = entries.pop() {
+                    if lim.min_pages > cfg.max_memory_pages {
+                        return Err(DecodeErr::MemoryLimitInvalid);
+                    }
+                    if let Some(hi) = lim.max_pages {
+                        if hi > cfg.max_memory_pages {
+                            return Err(DecodeErr::MemoryLimitInvalid);
+                        }
+                    }
                     memory = Some(lim);
-                    sp = nx;
                 }
+                sp = sec_bytes.len();
             }
             6 => {
                 let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
@@ -298,46 +423,44 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
                     i += 1;
                 }
             }
-            8 => return Err(DecodeErr::UnverifiedStubSocket(108)),
+            8 => {
+                let Some(func_idx) = decode_start_section(sec_bytes, 0, sec_bytes.len()) else {
+                    return Err(DecodeErr::SectionOrderOrBounds);
+                };
+                start = Some(func_idx);
+                sp = sec_bytes.len();
+            }
             9 => return Err(DecodeErr::UnverifiedStubSocket(109)),
             10 => {
-                let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
-                sp = np;
-                let mut i: u32 = 0;
-                while i < count {
-                    let (body_size, p_bs) = decode_u32_leb128(sec_bytes, sp)?;
-                    let (body_bytes, next_body) = read_slice(sec_bytes, p_bs, body_size as usize)?;
-                    let (decl_cnt, mut bp) = decode_u32_leb128(body_bytes, 0)?;
-                    let mut locals = Vec::new();
-                    let mut total_l: u32 = 0;
-                    let mut di: u32 = 0;
-                    while di < decl_cnt {
-                        let (rep, p_rep) = decode_u32_leb128(body_bytes, bp)?;
-                        let (tb, p_lt) = read_u8(body_bytes, p_rep)?;
-                        let vt = decode_valtype(tb, cfg)?;
-                        let Some(new_total) = total_l.checked_add(rep) else {
-                            return Err(DecodeErr::TooManyLocals);
-                        };
-                        if new_total > 4096 {
-                            return Err(DecodeErr::TooManyLocals);
-                        }
-                        total_l = new_total;
-                        let mut r: u32 = 0;
-                        while r < rep {
-                            locals.push(vt);
-                            r += 1;
-                        }
-                        bp = p_lt;
-                        di += 1;
-                    }
-                    if bp > body_bytes.len() {
-                        return Err(DecodeErr::UnexpectedEof);
-                    }
-                    let expr_bytes = &body_bytes[bp..];
-                    codes.push(RawCodeBody { locals, expr_bytes });
-                    sp = next_body;
-                    i += 1;
+                if !cfg.wasm_floats_enabled {
+                    check_code_decls(sec_bytes, cfg)?;
                 }
+                let mut parsed = match decode_code_section(sec_bytes, sp, sec_bytes.len()) {
+                    Some(bodies) => bodies,
+                    None => {
+                        if cfg.wasm_floats_enabled {
+                            check_code_decls(sec_bytes, cfg)?;
+                        }
+                        return Err(DecodeErr::SectionOrderOrBounds);
+                    }
+                };
+                // Move each locals vector once. No expression bytes are copied.
+                while !parsed.is_empty() {
+                    let Some(body) = parsed.pop() else {
+                        return Err(DecodeErr::SectionOrderOrBounds);
+                    };
+                    let lo = body.expr_start;
+                    let hi = body.expr_end;
+                    if lo >= hi || hi > sec_bytes.len() {
+                        return Err(DecodeErr::SectionOrderOrBounds);
+                    }
+                    codes.push(RawCodeBody {
+                        locals: body.locals,
+                        expr_bytes: &sec_bytes[lo..hi],
+                    });
+                }
+                codes.reverse();
+                sp = sec_bytes.len();
             }
             11 => {
                 let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
@@ -383,5 +506,6 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
         exports,
         codes,
         datas,
+        start,
     })
 }

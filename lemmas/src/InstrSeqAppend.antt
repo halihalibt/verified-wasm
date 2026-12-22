@@ -1,0 +1,61 @@
+-- InstrSeqAppend: concatenation algebra for frozen instruction sequences.
+-- The frozen spec defines InstrSeq (snil/scons) but no append, length or
+-- regrouping laws. Downstream validator and lowering proofs that assemble
+-- block, loop, if and function bodies from pieces (s1-typecheck-control-calls,
+-- s1-ctrl-label-stack, s2-ctrl-block-if, s2-ctrl-loop-br) need to regroup
+-- and measure concatenated bodies; SeqCheckCompose builds the check_seq
+-- homomorphism on top of append_seq defined here.
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq
+from X86.Init use Add, Nat, addNat, refl, suc, zero, ◌+◌, ◌≡◌
+from native.Nat use suc-add, zero-add
+from std.Path use ap
+
+-- Concatenation of instruction sequences, by structural recursion on the
+-- left sequence.
+unfoldable pub append_seq : InstrSeq → InstrSeq → InstrSeq
+append_seq InstrSeq.snil ys = ys
+append_seq (InstrSeq.scons ins rest) ys = InstrSeq.scons ins (append_seq rest ys)
+
+-- Number of instructions in a sequence.
+unfoldable pub seq_length : InstrSeq → Nat
+seq_length InstrSeq.snil = zero
+seq_length (InstrSeq.scons _ rest) = suc (seq_length rest)
+
+-- Right identity: appending the empty sequence changes nothing.
+pub append_seq_snil : (xs : InstrSeq) → append_seq xs InstrSeq.snil ≡ xs
+unfolding append_seq
+append_seq_snil InstrSeq.snil = refl
+append_seq_snil (InstrSeq.scons ins rest) = ap (InstrSeq.scons ins) (append_seq_snil rest)
+
+-- Left identity, as a relational law over an arbitrary suffix.
+pub append_seq_snil_left : (ys : InstrSeq) (ins : Instr)
+    → append_seq InstrSeq.snil (InstrSeq.scons ins ys) ≡ InstrSeq.scons ins ys
+unfolding append_seq
+append_seq_snil_left ys ins = refl
+
+-- Associativity: sequence concatenation is associative, so nested block /
+-- loop / if bodies can be regrouped freely before checking or lowering.
+pub append_seq_assoc :
+    (xs ys zs : InstrSeq) → append_seq (append_seq xs ys) zs ≡ append_seq xs (append_seq ys zs)
+unfolding append_seq
+append_seq_assoc InstrSeq.snil ys zs = refl
+append_seq_assoc (InstrSeq.scons ins rest) ys zs =
+    ap (InstrSeq.scons ins) (append_seq_assoc rest ys zs)
+
+-- Length is additive over concatenation: measuring an assembled body is
+-- measuring its pieces, which fuel/size accounting downstream relies on.
+pub seq_length_append :
+    (xs ys : InstrSeq) → seq_length (append_seq xs ys) ≡ seq_length xs + seq_length ys
+unfolding append_seq seq_length
+seq_length_append InstrSeq.snil ys = simp zero-add refl
+seq_length_append (InstrSeq.scons ins rest) ys = simp suc-add (ap suc (seq_length_append rest ys))
+
+-- Concatenation is empty only when both pieces are empty: an assembled
+-- body with no instructions had no instructions in either piece.
+pub append_seq_eq_snil :
+    (xs ys : InstrSeq)
+    → append_seq xs ys ≡ InstrSeq.snil
+    → xs ≡ InstrSeq.snil
+unfolding append_seq
+append_seq_eq_snil InstrSeq.snil ys h = refl
+append_seq_eq_snil (InstrSeq.scons ins rest) ys h = absurd (cc only h)

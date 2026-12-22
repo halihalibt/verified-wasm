@@ -1,0 +1,105 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ExtendCwdProofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.DivEnc use
+    drop_prefix, feed_suffix, fetch_chunk, low_reg, reg_number
+from Rattle.verified_wasm_core.types use x86_enc-Reg as Reg
+from Rattle.verified_wasm_core.specs.ExtendCwd use
+    DecodesOnX86ModelCdq, DecodesOnX86ModelCqo, DecodesOnX86ModelMovsxd,
+    DecodesOnX86ModelMovzxEaxAl, ExtendStream
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    LowGpr, as_bytes, decode_cdq, decode_cqo, decode_movsxd, decode_movzx_eax_al,
+    universal_decode, x86_cdq, x86_cqo, x86_movsxd, x86_movzx_eax_al
+from VerifiedWasmSpec.X86JitSpec use DecodesX86, SandboxRegions, fetch_decode_at_rip, x86_64_user_dialect
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Config.Config use CpuModel
+from X86.Decode.Decoder use decode
+from X86.Init use List, Nat, [], addNat, mulNat, refl, some, suc, ◌++◌, ◌+◌, ◌*◌, ◌<◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Feed use Parser-feed, length_append
+from X86.State.Regs use Gpr, Regs
+use X86.Std.List
+from X86.Syntax.Instr use Instr
+from std.List use map-append, append_assoc
+from std.Path use ap
+
+abbrev pub reg_code : Reg → Nat
+reg_code r = elim r [
+  | Reg.Rax ↦ 0 | Reg.Rcx ↦ 1 | Reg.Rdx ↦ 2 | Reg.Rbx ↦ 3
+  | Reg.Rsp ↦ 4 | Reg.Rbp ↦ 5 | Reg.Rsi ↦ 6 | Reg.Rdi ↦ 7
+]
+
+abbrev pub reg_gpr : Reg → Gpr
+reg_gpr r = elim r [
+  | Reg.Rax ↦ Gpr.rax | Reg.Rcx ↦ Gpr.rcx | Reg.Rdx ↦ Gpr.rdx | Reg.Rbx ↦ Gpr.rbx
+  | Reg.Rsp ↦ Gpr.rsp | Reg.Rbp ↦ Gpr.rbp | Reg.Rsi ↦ Gpr.rsi | Reg.Rdi ↦ Gpr.rdi
+]
+
+abbrev pub added_of : List Nat → List Nat → List Nat
+added_of before after = List.drop (List.length before) after
+
+pub length_as_bytes : (bs : List Nat) → List.length (as_bytes bs) ≡ List.length bs
+length_as_bytes [] = refl
+length_as_bytes (b ∷ bs) = ap suc (length_as_bytes bs)
+
+pub emitted : (before after bytes : List Nat) (ins : Instr)
+    → after ≡ before ++ bytes
+    → ((cpu : CpuModel) → DecodesX86 cpu (as_bytes bytes) ins)
+    → 0 < List.length bytes
+    → ExtendStream before after bytes ins
+emitted before after bytes ins eq dec positive =
+    let added_eq : added_of before after ≡ bytes = rw eq (drop_prefix {𝓁} before bytes) in
+    let dec_added : (cpu : CpuModel) → DecodesX86 cpu (as_bytes (added_of before after)) ins =
+        λ cpu. rw added_eq (dec cpu) in
+    ((λ i. (eq i, λ cpu apx tail. feed_suffix {𝓁} (decode (x86_64_user_dialect cpu apx))
+          (as_bytes (added_of before after)) tail ((dec_added cpu).out apx) i)),
+      λ cpu sb r tail rip.
+        let size : List.length (as_bytes bytes) ≡ List.length bytes = length_as_bytes bytes in
+        rw (eq, map-append (Bits.ofNat 8) before bytes,
+            append_assoc (as_bytes before) (as_bytes bytes) tail, ← size)
+          (fetch_chunk {𝓁} cpu sb r (as_bytes before) (as_bytes bytes) tail ins
+            (rw size positive) (dec cpu) rip))
+
+pub low_of : (r : Reg) → LowGpr (reg_gpr r) (reg_code r)
+low_of Reg.Rax = LowGpr.rax
+low_of Reg.Rcx = LowGpr.rcx
+low_of Reg.Rdx = LowGpr.rdx
+low_of Reg.Rbx = LowGpr.rbx
+low_of Reg.Rsp = LowGpr.rsp
+low_of Reg.Rbp = LowGpr.rbp
+low_of Reg.Rsi = LowGpr.rsi
+low_of Reg.Rdi = LowGpr.rdi
+
+pub x86_enc-emit_movsxd-returns : needs.x86_enc-emit_movsxd-returns-goal
+x86_enc-emit_movsxd-returns it =
+    let dst = it.args.dst in
+    let src = it.args.src in
+    let dcode = it.code-d.ensures.value in
+    let scode = it.code-s.ensures.value in
+    let byte : it.modrm_checked-m.result ≡ 0xC0 + 8 * reg_code dst + reg_code src =
+        omega only (it.modrm_checked-m.ensures.value.0, dcode.0, scode.0) in
+    emitted it.args.buf.old it.args.buf.new
+      [ 0x48, 0x63, 0xC0 + 8 * reg_code dst + reg_code src ]
+      (x86_movsxd (reg_gpr dst) (reg_gpr src))
+      (rw (it.extend_from_bytes.ensures.value, byte))
+      (λ cpu. universal_decode _ (decode_movsxd (low_of dst) (low_of src)) cpu)
+      omega
+
+pub x86_enc-emit_movzx_eax_al-returns : needs.x86_enc-emit_movzx_eax_al-returns-goal
+x86_enc-emit_movzx_eax_al-returns it =
+    emitted it.args.buf.old it.args.buf.new [ 0x0F, 0xB6, 0xC0 ] x86_movzx_eax_al
+      it.extend_from_bytes.ensures.value
+      (λ cpu. universal_decode _ decode_movzx_eax_al cpu) omega
+
+pub x86_enc-emit_cdq-returns : needs.x86_enc-emit_cdq-returns-goal
+x86_enc-emit_cdq-returns it =
+    emitted it.args.buf.old it.args.buf.new [ 0x99 ] x86_cdq
+      it.extend_from_bytes.ensures.value
+      (λ cpu. universal_decode _ decode_cdq cpu) omega
+
+pub x86_enc-emit_cqo-returns : needs.x86_enc-emit_cqo-returns-goal
+x86_enc-emit_cqo-returns it =
+    emitted it.args.buf.old it.args.buf.new [ 0x48, 0x99 ] x86_cqo
+      it.extend_from_bytes.ensures.value
+      (λ cpu. universal_decode _ decode_cqo cpu) omega

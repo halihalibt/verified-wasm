@@ -1,0 +1,67 @@
+-- Shared type-index resolution algebra over the frozen validation
+-- rules: block-type resolution under type-section append (index
+-- shifting), exact empty/value block types, and out-of-range index
+-- rejection. Stage-1 validator bricks import these instead of
+-- re-deriving index arithmetic per socket (20% royalty attribution).
+from VerifiedWasmSpec.Syntax use BlockType, FuncType, ValType
+from VerifiedWasmSpec.Validation use resolve_block_type
+from X86.Init use
+    List, Nat, [], addNat, none, refl, some, suc, zero, ◌++◌, ◌+◌, ◌≤◌, ◌≡◌, ◌∷◌
+use X86.Std.List
+
+-- Index shifting for list lookup: appending a type section shifts
+-- every later index by exactly the prefix length.
+get_append_shift :
+    (xs ys : List FuncType) (i : Nat)
+    → List.get? (xs ++ ys) (List.length xs + i) ≡ List.get? ys i
+get_append_shift [] ys i = grind
+get_append_shift (x ∷ xs) ys i = grind (get_append_shift xs ys i)
+
+-- Out-of-range lookup is exactly rejection.
+get_none_of_length_le :
+    (xs : List FuncType) (i : Nat) → List.length xs ≤ i
+    → List.get? xs i ≡ none
+get_none_of_length_le [] i h = refl
+get_none_of_length_le (x ∷ xs) zero h = grind (h)
+get_none_of_length_le (x ∷ xs) (suc i) h =
+    grind (get_none_of_length_le xs i (omega only (h)))
+
+-- Empty and value block types resolve without consulting the type
+-- section at all, for every type section.
+pub resolve_block_type_empty_val :
+    (types : List FuncType) (t : ValType)
+    → (resolve_block_type types BlockType.empty
+        ≡ some (record { params = []; results = [] }))
+      × (resolve_block_type types (BlockType.val t)
+          ≡ some (record { params = []; results = [ t ] }))
+unfolding resolve_block_type
+resolve_block_type_empty_val types t = (refl, refl)
+
+-- Type-index block types shift exactly with type-section append:
+-- resolution in the concatenated section at the shifted index is
+-- resolution in the suffix section.
+pub resolve_block_type_idx_append :
+    (xs ys : List FuncType) (i : Nat)
+    → resolve_block_type (xs ++ ys) (BlockType.type_idx (List.length xs + i))
+      ≡ resolve_block_type ys (BlockType.type_idx i)
+unfolding resolve_block_type
+resolve_block_type_idx_append xs ys i = get_append_shift xs ys i
+
+-- A type index at or beyond the section length never resolves.
+pub resolve_block_type_idx_none :
+    (types : List FuncType) (i : Nat) → List.length types ≤ i
+    → resolve_block_type types (BlockType.type_idx i) ≡ none
+unfolding resolve_block_type
+resolve_block_type_idx_none types i h = get_none_of_length_le types i h
+
+-- Resolution is prefix-stable: appending more types never changes
+-- an already-resolving index below the prefix length.
+pub resolve_block_type_idx_prefix :
+    (xs ys : List FuncType) (i : Nat) (ft : FuncType)
+    → resolve_block_type xs (BlockType.type_idx i) ≡ some ft
+    → resolve_block_type (xs ++ ys) (BlockType.type_idx i) ≡ some ft
+unfolding resolve_block_type
+resolve_block_type_idx_prefix [] ys i ft h = grind (h)
+resolve_block_type_idx_prefix (x ∷ xs) ys zero ft h = h
+resolve_block_type_idx_prefix (x ∷ xs) ys (suc i) ft h =
+    resolve_block_type_idx_prefix xs ys i ft h

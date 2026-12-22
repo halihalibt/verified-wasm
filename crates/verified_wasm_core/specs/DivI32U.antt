@@ -1,0 +1,14 @@
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from VerifiedWasmSpec.Semantics use Result, Trap, eval_i32_binop
+from VerifiedWasmSpec.Syntax use I32BinOp, U32
+from X86.Init use ◌#◌
+from std.Path use ◌≡◌
+
+abbrev pub MatchesDivI32U : ℕ → ℕ → Actual ℕ TrapCode → Type 0
+MatchesDivI32U a b (Ok v) =
+    eval_i32_binop I32BinOp.div_u (a # 32) (b # 32) ≡ Result.ok (v # 32)
+MatchesDivI32U a b (Err e) =
+    (let pair : TrapCode × Result U32 = (e, eval_i32_binop I32BinOp.div_u (a # 32) (b # 32)) in
+      pair) ≡ (TrapCode.DivByZero, Result.trap Trap.DivByZero)

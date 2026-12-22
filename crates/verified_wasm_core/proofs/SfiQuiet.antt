@@ -1,0 +1,138 @@
+-- Trees of machine requests that only choose, translate and load. Whatever the machine answers, such a tree ends in
+-- a value with a given property, and every byte it loads lies in the sandbox. The rules follow the shape of the
+-- execution library of Anthropic's Rattle (compiler/backend/refinement/model/execution), restated for `ProgWp`.
+from Prim.Native.Nat use ◌≤◌
+from VerifiedWasmSpec.X86JitSpec use AllAccessesContained, MemoryAccess, ProgWp, SandboxRegions, flat_translate, loc_to_accesses
+from VerifiedWasmJitProofs.LoweringProofs use accesses_contained_append
+from X86.Base.Address use Contents, Contents-read
+from X86.Base.Bits use Byte
+from X86.Config.Choice use Choice
+from X86.Init use Bool, List, [], Nat, eqNat, true, false, refl, if◌then◌else◌, ◌==◌, ◌++◌, ◌∷◌, ◌≡◌
+use X86.Machine.Prog
+from X86.Machine.Prog use Prog
+from X86.Machine.Request use Req, Req-Ans
+from X86.Sem.Interleave use Prog-interleave, Prog-interleaveAll, Prog-overtake, Prog-parAll, Prog-reorders
+from X86.State.Regs use Regs
+use X86.Std.List
+from std.List use append_assoc
+from std.Path use ap, subst
+
+module _ (sb : SandboxRegions) (code : List Byte) (mem : Contents) where
+  abbrev pub Fine : Req → Type 0
+  Fine (Req.any _) = Unit {0}
+  Fine (Req.choice _) = Unit {0}
+  Fine (Req.translate _ _) = Unit {0}
+  Fine (Req.load loc) = AllAccessesContained sb (loc_to_accesses false loc)
+  Fine _ = ⊥
+
+  abbrev pub Answers : (q : Req) → Req-Ans q → Type 0
+  Answers (Req.any bound) n = n ≤ bound
+  Answers (Req.translate la acc) t = t ≡ flat_translate sb (List.length code) la acc
+  Answers (Req.load loc) v = v ≡ Contents-read mem _ loc
+  Answers _ _ = Unit {0}
+
+  abbrev pub Quiet : {A : Type 0} → Prog A → (A → Type 0) → Type 0
+  Quiet (Prog.ret a) P = P a
+  Quiet (Prog.exit _) _ = ⊥
+  Quiet (Prog.ask q k) P = Fine q × ((a : Req-Ans q) → Answers q a → Quiet (k a) P)
+
+  pub quiet_bind : {A B : Type 0} (t : Prog A) (f : A → Prog B) {P : A → Type 0} {R : B → Type 0} →
+      Quiet t P → ((a : A) → P a → Quiet (f a) R) → Quiet (Prog.bind t f) R
+  unfolding Prog.bind
+  quiet_bind (Prog.ret a) f h next = next a h
+  quiet_bind (Prog.exit _) f h next = absurd h
+  quiet_bind (Prog.ask q k) f h next = (h.0, λ a ok. quiet_bind (k a) f (h.1 a ok) next)
+
+  pub quiet_mono : {A : Type 0} (t : Prog A) {P R : A → Type 0} →
+      Quiet t P → ((a : A) → P a → R a) → Quiet t R
+  quiet_mono (Prog.ret a) h next = next a h
+  quiet_mono (Prog.exit _) h next = absurd h
+  quiet_mono (Prog.ask q k) h next = (h.0, λ a ok. quiet_mono (k a) (h.1 a ok) next)
+
+  -- After a quiet tree the instruction goes on in the same memory.
+  pub quiet_then : {A : Type 0} (t : Prog A) (f : A → Prog (Unit {0} × Regs)) {P : A → Type 0}
+      (Post : Regs → Contents → List MemoryAccess → Type 0) →
+      Quiet t P →
+      ((a : A) (acc : List MemoryAccess) → P a → AllAccessesContained sb acc →
+        ProgWp sb code (f a) mem (λ r m more. Post r m (acc ++ more))) →
+      ProgWp sb code (Prog.bind t f) mem Post
+  unfolding Prog.bind ProgWp
+  quiet_then (Prog.ret a) f Post h next = next a [] h tt
+  quiet_then (Prog.exit _) f Post h next = absurd h
+  quiet_then (Prog.ask (Req.any _) k) f Post h next = λ n ok. quiet_then (k n) f Post (h.1 n ok) next
+  quiet_then (Prog.ask (Req.choice _) k) f Post h next = λ b. quiet_then (k b) f Post (h.1 b tt) next
+  quiet_then (Prog.ask (Req.translate la a) k) f Post h next = quiet_then (k _) f Post (h.1 _ refl) next
+  quiet_then (Prog.ask (Req.load loc) k) f Post h next =
+      quiet_then (k _) f _ (h.1 _ refl) λ a acc p inside.
+        subst (λ (G : List MemoryAccess → List MemoryAccess). ProgWp sb code (f a) mem (λ r m more. Post r m (G more)))
+          (λ i more. append_assoc (loc_to_accesses false loc) acc more i)
+          (next a (loc_to_accesses false loc ++ acc) p (accesses_contained_append sb _ acc h.0 inside))
+  quiet_then (Prog.ask (Req.store _ _) _) _ _ h _ = absurd h.0
+  quiet_then (Prog.ask (Req.fetch _) _) _ _ h _ = absurd h.0
+  quiet_then (Prog.ask (Req.rmw _ _ _) _) _ _ h _ = absurd h.0
+  quiet_then (Prog.ask (Req.fence _) _) _ _ h _ = absurd h.0
+  quiet_then (Prog.ask (Req.persist _) _) _ _ h _ = absurd h.0
+  quiet_then (Prog.ask (Req.translatePhysical _ _) _) _ _ h _ = absurd h.0
+  quiet_then (Prog.ask (Req.changeTlb _) _) _ _ h _ = absurd h.0
+  quiet_then (Prog.ask Req.readApic _) _ _ h _ = absurd h.0
+  quiet_then (Prog.ask (Req.writeApic _) _) _ _ h _ = absurd h.0
+  quiet_then (Prog.ask (Req.platform _) _) _ _ h _ = absurd h.0
+  quiet_then (Prog.ask (Req.virt _) _) _ _ h _ = absurd h.0
+
+  pub quiet_shows : (d : Choice) → Quiet (Prog.shows d) (λ _. Unit {0})
+  unfolding Prog.shows Prog.request
+  quiet_shows d = (tt, λ _ _. tt)
+
+  pub quiet_any : (n : Nat) → Quiet (Prog.anyUpTo n) (λ _. Unit {0})
+  unfolding Prog.anyUpTo Prog.request
+  quiet_any n = go (n == 0)
+    where
+      go : (b : Bool) → Quiet (if b then Prog.pure 0 else Prog.request (Req.any n)) (λ _. Unit {0})
+      go true = tt
+      go false = (tt, λ _ _. tt)
+
+  quiet_flip : Quiet Prog.anyBool (λ _. Unit {0})
+  unfolding Prog.anyBool Prog.anyUpTo Prog.request Prog.bind
+  quiet_flip = (tt, λ _ _. tt)
+
+  -- ## Interleaving
+  overtake : {A B : Type 0} (resume : Prog A → Prog B) {P : A → Type 0} {R : B → Type 0} →
+      ((u : Prog A) → Quiet u P → Quiet (resume u) R) → (u : Prog A) → Quiet u P → Quiet (Prog-overtake resume u) R
+  unfolding Prog-overtake
+  overtake resume go (Prog.ret b) h = go (Prog.ret b) h
+  overtake resume go (Prog.exit x) h = absurd h
+  overtake resume go (Prog.ask q k) h = quiet_bind Prog.anyBool _ quiet_flip (elim [
+      | false ↦ λ _. go (Prog.ask q k) h
+      | true ↦ λ _. (h.0, λ a ok. overtake resume go (k a) (h.1 a ok))
+    ])
+
+  pub quiet_interleave : {A B : Type 0} {P : A → Type 0} {R : B → Type 0} (t : Prog A) (u : Prog B) →
+      Quiet t P → Quiet u R → Quiet (Prog-interleave t u) (λ x. P x.0 × R x.1)
+  unfolding Prog-interleave
+  quiet_interleave (Prog.ret a) u ht hu = quiet_bind u _ hu λ b hb. (ht, hb)
+  quiet_interleave (Prog.exit _) u ht hu = absurd ht
+  quiet_interleave (Prog.ask q k) u ht hu =
+      overtake _ (λ rest hr. (ht.0, λ a ok. quiet_interleave (k a) rest (ht.1 a ok) hr)) u hu
+
+  last : {A : Type 0} {R : A → Type 0} (u : Prog A) → Quiet u R →
+      Quiet (Prog.mapM (λ (t : Prog A). t) [ u ]) (λ l. (b : A) × (l ≡ [ b ]) × R b)
+  unfolding Prog.mapM Prog.bind
+  last u hu = quiet_bind u _ hu λ b hb. (b, refl, hb)
+
+  -- Two trees, in turn or interleaved.
+  pub quiet_both : {A : Type 0} {P R : A → Type 0} (d : Choice) (t u : Prog A) →
+      Quiet t P → Quiet u R →
+      Quiet (Prog-parAll d [ t, u ]) (λ xs. (a : A) × (b : A) × (xs ≡ [ a, b ]) × P a × R b)
+  unfolding Prog-parAll Prog-reorders Prog-interleaveAll Prog.mapM
+  quiet_both {A} {P} {R} d t u ht hu =
+      let single : Quiet (Prog-interleave u (let none : Prog (List A) = Prog.ret [] in none)) (λ x. R x.0 × (x.1 ≡ [])) =
+        quiet_interleave u (Prog.ret []) hu refl in
+      quiet_bind (Prog.shows d) _ (quiet_shows d) (elim [
+        | true ↦ λ _. quiet_bind _ _
+            (quiet_interleave t _ ht (quiet_bind _ _ {R = λ (l : List A). (b : A) × (l ≡ [ b ]) × R b} single
+              λ x h. (x.0, ap (x.0 ∷◌) h.1, h.0)))
+            λ x h. (x.0, h.1.0, ap (x.0 ∷◌) h.1.1, h.0, h.1.2)
+        | false ↦ λ _. quiet_bind t _ ht λ a ha.
+            quiet_bind _ _ {P = λ (l : List A). (b : A) × (l ≡ [ b ]) × R b}
+              (last u hu) λ l h. (a, h.0, ap (a ∷◌) h.1, ha, h.2)
+      ])

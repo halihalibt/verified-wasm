@@ -1,0 +1,224 @@
+-- Proofs of bricks `s1-magic-version`, `s1-section-framing`, and
+-- `s1-section-ordering` (bundle +3): Stage-1 module framing.
+--
+-- Each contract pins the result to a specification function in
+-- specs/Framing.antt anchored to the frozen `decode_uleb32`. The
+-- lemmas below characterize those functions branch by branch (header
+-- bytes, one bounded ULEB128 step, section slice bounds, order rank),
+-- following the `s1-start-section` proof pattern for the frozen
+-- bounded decoder. The Rattle goals are answered at the end.
+from RattleGenerated.Prelude use ThisTarget, ◌↔◌
+mod Framing {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.FramingSpec use
+    byte_is, bytes_next, cont_alone, drop_here, drop_past, last_byte,
+    last_byte_large, length_drop, map_drop_length, next_byte, no_bytes,
+    no_fuel, no_room, past, spec_leb_bounded_at, spec_magic_header,
+    spec_next_section, spec_section_order, wasm_section_rank, bytes_from
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from VerifiedWasmSpec.Validation use decode_uleb32, decode_uleb_bounded
+from X86.Base.Bits use Byte
+from X86.Init use List, Option, [], none, some, ◌#◌, ◌∷◌
+use X86.Std.BitVec
+use X86.Std.Nat
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from native.Numerals use add-one
+from native.Nat use div-eq_of_lt, div-lt_iff_lt-mul, one-le-pow, pow-add, pow-le-pow_right
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+
+-- ---- spec_leb_bounded_at characterization
+
+pub leb_none_fuel : (rem : ℕ) (raw : List ℕ) (pos : ℕ)
+    → spec_leb_bounded_at 0 rem raw pos ≡ none
+unfolding decode_uleb_bounded spec_leb_bounded_at
+leb_none_fuel rem raw pos = grind only (no_fuel rem (bytes_from raw pos))
+
+pub leb_none_past : (fuel rem : ℕ) (raw : List ℕ) (pos : ℕ)
+    → length raw ≤ pos → spec_leb_bounded_at fuel rem raw pos ≡ none
+unfolding decode_uleb_bounded spec_leb_bounded_at
+leb_none_past fuel rem raw pos beyond =
+    let empty : bytes_from raw pos ≡ [] = ap (map (λ b. b # 8)) (drop_past raw pos beyond) in
+    rw (empty, no_bytes fuel rem) refl
+
+pub leb_last : (fuel rem : ℕ) (raw : List ℕ) (pos b : ℕ)
+    → get_elem? raw pos ≡ some b → b < 128 → b < 2 ^ rem → pos < length raw
+    → spec_leb_bounded_at (suc fuel) rem raw pos ≡ some (b, suc pos)
+unfolding decode_uleb_bounded spec_leb_bounded_at
+leb_last fuel rem raw pos b found small fits inside =
+    let decoded : decode_uleb_bounded (suc fuel) rem (bytes_from raw pos)
+          ≡ some (b, bytes_from raw (suc pos)) =
+        rw (bytes_next raw pos b found)
+          (last_byte fuel rem b (bytes_from raw (suc pos)) small fits) in
+    let tail_len : length (bytes_from raw (suc pos)) ≡ length raw - suc pos =
+        map_drop_length raw (suc pos) inside in
+    rw (decoded, tail_len) (ap (λ n. some (b, n)) (omega only inside))
+
+pub leb_last_large : (fuel rem : ℕ) (raw : List ℕ) (pos b : ℕ)
+    → get_elem? raw pos ≡ some b → b < 128 → 2 ^ rem ≤ b
+    → spec_leb_bounded_at (suc fuel) rem raw pos ≡ none
+unfolding decode_uleb_bounded spec_leb_bounded_at
+leb_last_large fuel rem raw pos b found small large =
+    rw (bytes_next raw pos b found,
+        last_byte_large fuel rem b (bytes_from raw (suc pos)) small large) refl
+
+pub leb_no_room : (fuel rem : ℕ) (raw : List ℕ) (pos b : ℕ)
+    → get_elem? raw pos ≡ some b → 128 ≤ b → b < 256 → rem ≤ 7
+    → spec_leb_bounded_at (suc fuel) rem raw pos ≡ none
+unfolding decode_uleb_bounded spec_leb_bounded_at
+leb_no_room fuel rem raw pos b found large byte short =
+    rw (bytes_next raw pos b found,
+        no_room fuel rem b (bytes_from raw (suc pos)) large byte short) refl
+
+pub leb_step : (fuel rem : ℕ) (raw : List ℕ) (pos b : ℕ)
+    → get_elem? raw pos ≡ some b → 128 ≤ b → b < 256 → 7 < rem
+    → spec_leb_bounded_at (suc fuel) rem raw pos
+      ≡ elim (spec_leb_bounded_at fuel (rem - 7) raw (pos + 1)) [
+          | none ↦ none
+          | some (high, next) ↦ some (b % 128 + 128 * high, next)
+        ]
+unfolding decode_uleb_bounded spec_leb_bounded_at
+leb_step fuel rem raw pos b found large byte room =
+    rw (add-one pos)
+      (go (decode_uleb_bounded fuel (rem - 7) (bytes_from raw (suc pos))) refl)
+  where
+    go : (inner : Option (ℕ × List Byte))
+        → decode_uleb_bounded fuel (rem - 7) (bytes_from raw (suc pos)) ≡ inner
+        → elim (decode_uleb_bounded (suc fuel) rem (bytes_from raw pos)) [
+              | none ↦ none
+              | some (value, tail) ↦
+                  let pair : ℕ × ℕ = (value, length raw - length tail) in some pair
+            ]
+          ≡ elim (elim inner as (λ _. Option (ℕ × ℕ)) [
+              | none ↦ none
+              | some (value, tail) ↦ some (value, length raw - length tail)
+            ]) [
+              | none ↦ none
+              | some (high, next) ↦ some (b % 128 + 128 * high, next)
+            ]
+    go none is =
+        rw (bytes_next raw pos b found,
+            next_byte fuel rem b (bytes_from raw (suc pos)) large byte room, is) refl
+    go (some (high, tail)) is =
+        rw (bytes_next raw pos b found,
+            next_byte fuel rem b (bytes_from raw (suc pos)) large byte room, is) refl
+
+-- Overflow bounds for the recursive step (s1-start-section pattern).
+pub power_step : (rem : ℕ) → 7 < rem → 2 ^ rem ≡ 128 * 2 ^ (rem - 7)
+power_step rem room =
+    let split : rem ≡ 7 + (rem - 7) = omega only room in
+    ap (λ n. 2 ^ n) split ∙ pow-add 2 7 (rem - 7)
+
+pub in_bits : (rem b high : ℕ) → 7 < rem → high < 2 ^ (rem - 7)
+    → b % 128 + 128 * high < 2 ^ rem
+in_bits rem b high room below =
+    let low : b % 128 < 128 = grind in
+    let whole : 2 ^ rem ≡ 128 * 2 ^ (rem - 7) = power_step rem room in
+    omega only (low, whole, below)
+
+pub in_word : (rem b high : ℕ) → 7 < rem → rem ≤ 32 → high < 2 ^ (rem - 7)
+    → b % 128 + 128 * high < 2 ^ 32
+in_word rem b high room word below =
+    let bits : b % 128 + 128 * high < 2 ^ rem = in_bits rem b high room below in
+    let whole : 2 ^ rem ≤ 2 ^ 32 = pow-le-pow_right {n = 2} (omega) word in
+    omega only (bits, whole)
+
+pub fits_of : (b rem : ℕ) → b / 2 ^ rem ≡ 0 → b < 2 ^ rem
+fits_of b rem gone =
+    let some_room : 1 ≤ 2 ^ rem = one-le-pow rem 2 (omega) in
+    let below : b < 1 * 2 ^ rem =
+        (div-lt_iff_lt-mul {k = 2 ^ rem} {x = b} {y = 1} some_room).0 (omega only gone) in
+    omega only below
+
+pub large_of : (b rem : ℕ) → b / 2 ^ rem ≢ 0 → 2 ^ rem ≤ b
+large_of b rem left =
+    let cases : (b < 2 ^ rem) ⊎ (2 ^ rem ≤ b) = omega only in
+    elim cases [ inl below ↦ absurd (left (div-eq_of_lt below)) | inr large ↦ large ]
+
+pub fewer : (n : ℕ) → n ≢ 0 → suc (n - 1) ≡ n
+fewer n some_left = omega only some_left
+
+
+-- ---- Rattle goals: leb_bounded_at
+
+pub framing-leb_bounded_at-returns-then-pos-len-clause-exact :
+    needs.framing-leb_bounded_at-returns-then-pos-len-clause-exact-goal
+unfolding decode_uleb_bounded spec_leb_bounded_at
+framing-leb_bounded_at-returns-then-pos-len-clause-exact it =
+    elim it.after-if-fuel-eq0-2.branch [
+      | inl way ↦ rw way.if-fuel-eq0.is (sym (leb_none_fuel it.args.rem it.args.bytes.now it.args.pos))
+      | inr way ↦
+          sym (leb_none_past it.args.fuel it.args.rem it.args.bytes.now it.args.pos
+            (omega only (way.if-pos-len.is, way.len.ensures.value)))
+    ]
+
+pub framing-leb_bounded_at-returns-then-payload-ne0-clause-exact :
+    needs.framing-leb_bounded_at-returns-then-payload-ne0-clause-exact-goal
+unfolding decode_uleb_bounded spec_leb_bounded_at
+framing-leb_bounded_at-returns-then-payload-ne0-clause-exact it =
+    let b = it.element-bytes.value in
+    let small : b < 128 = it.if-b-lt128.is in
+    let same : it.payload.result ≡ b = it.payload.is ∙ (omega only small) in
+    rw (sym (fewer it.args.fuel it.if-fuel-eq0.is))
+      (sym (leb_last_large (it.args.fuel - 1) it.args.rem it.args.bytes.now it.args.pos b
+        it.element-bytes.is small
+        (large_of b it.args.rem (rw same at it.if-payload-ne0.is))))
+
+pub framing-leb_bounded_at-returns-then-b-lt128-clause-exact :
+    needs.framing-leb_bounded_at-returns-then-b-lt128-clause-exact-goal
+unfolding decode_uleb_bounded spec_leb_bounded_at
+framing-leb_bounded_at-returns-then-b-lt128-clause-exact it =
+    let b = it.element-bytes.value in
+    let small : b < 128 = it.if-b-lt128.is in
+    let same : it.payload.result ≡ b = it.payload.is ∙ (omega only small) in
+    let next_eq : it.args.pos + 1 ≡ suc it.args.pos = omega only in
+    rw (sym (fewer it.args.fuel it.if-fuel-eq0.is), same)
+      (ap (λ n. some (b, n)) next_eq
+        ∙ sym (leb_last (it.args.fuel - 1) it.args.rem it.args.bytes.now it.args.pos b
+            it.element-bytes.is small
+            (fits_of b it.args.rem (rw same at it.if-payload-ne0.is))
+            (omega only (it.if-pos-len.is, it.len.ensures.value))))
+
+pub framing-leb_bounded_at-returns-then-rem-le7-clause-exact :
+    needs.framing-leb_bounded_at-returns-then-rem-le7-clause-exact-goal
+unfolding decode_uleb_bounded spec_leb_bounded_at
+framing-leb_bounded_at-returns-then-rem-le7-clause-exact it =
+    rw (sym (fewer it.args.fuel it.if-fuel-eq0.is))
+      (sym (leb_no_room (it.args.fuel - 1) it.args.rem it.args.bytes.now it.args.pos
+        it.element-bytes.value it.element-bytes.is it.if-b-lt128.is
+        it.ranges-b.b it.if-rem-le7.is))
+
+pub framing-leb_bounded_at-overflow_mul-result :
+    needs.framing-leb_bounded_at-overflow_mul-result-goal
+framing-leb_bounded_at-overflow_mul-result it =
+    let below = it.leb_bounded_at.ensures.bounded it.in-Some.field-0.0 it.in-Some.field-0.1 it.in-Some.is in
+    omega only (in_word it.args.rem it.element-bytes.value it.in-Some.field-0.0
+      it.if-rem-le7.is it.requires.1 below.0)
+
+pub framing-leb_bounded_at-overflow_add-result-in-Some :
+    needs.framing-leb_bounded_at-overflow_add-result-in-Some-goal
+framing-leb_bounded_at-overflow_add-result-in-Some it =
+    let below = it.leb_bounded_at.ensures.bounded it.in-Some.field-0.0 it.in-Some.field-0.1 it.in-Some.is in
+    rw it.payload.is
+      (in_word it.args.rem it.element-bytes.value it.in-Some.field-0.0
+        it.if-rem-le7.is it.requires.1 below.0)
+
+pub framing-leb_bounded_at-returns-clause-exact :
+    needs.framing-leb_bounded_at-returns-clause-exact-goal
+unfolding decode_uleb_bounded spec_leb_bounded_at
+framing-leb_bounded_at-returns-clause-exact it =
+    let inner = it.leb_bounded_at.ensures.exact in
+    rw (sym (fewer it.args.fuel it.if-fuel-eq0.is))
+      (sym (leb_step (it.args.fuel - 1) it.args.rem it.args.bytes.now it.args.pos
+        it.element-bytes.value it.element-bytes.is it.if-b-lt128.is
+        it.ranges-b.b it.if-rem-le7.is
+        ∙ elim it.match-leb_bounded_at.branch [
+            | inl way ↦ rw (← inner, way.in-Some.is, way.value-is, it.payload.is) refl
+            | inr way ↦ rw (← inner, way.in-None.is, way.value-is) refl
+          ]))
+

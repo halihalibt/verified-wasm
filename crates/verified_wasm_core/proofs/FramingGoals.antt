@@ -1,0 +1,346 @@
+-- Proofs of bricks `s1-magic-version`, `s1-section-framing`, and
+-- `s1-section-ordering` (bundle +3), continued: header, ordering, and
+-- section-framing lemmas and goals. The bounded-LEB128 lemmas and the
+-- specification functions live in proofs/Framing.antt.
+from RattleGenerated.Prelude use ThisTarget, ◌↔◌
+mod FramingGoals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.FramingSpec use
+    byte_is, bytes_from, cont_alone, last_byte, map_drop_length, past,
+    spec_leb_bounded_at, spec_magic_header, spec_next_section,
+    spec_section_order, wasm_section_rank
+from VerifiedWasmSpec.Validation use decode_uleb32, decode_uleb_bounded
+from X86.Base.Bits use Byte
+from X86.Init use List, Option, [], none, some, ◌#◌, ◌∷◌
+use X86.Std.BitVec
+use X86.Std.Nat
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, take
+from native.Numerals use add-one
+from native.Nat use div-eq_of_lt, div-lt_iff_lt-mul, one-le-pow, pow-add, pow-le-pow_right
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Magic header characterization
+
+pub byte_is_of : (raw : List ℕ) (i b v : ℕ) → get_elem? raw i ≡ some b
+    → byte_is raw i v ≡ eqb b v
+unfolding byte_is
+byte_is_of raw i b v found = rw found refl
+
+pub byte_is_none : (raw : List ℕ) (i v : ℕ) → get_elem? raw i ≡ none
+    → byte_is raw i v ≡ false
+unfolding byte_is
+byte_is_none raw i v missing = rw missing refl
+
+abbrev pub header_bytes_ok : List ℕ → Bool
+header_bytes_ok raw =
+    byte_is raw 0 0 && byte_is raw 1 0x61 && byte_is raw 2 0x73
+      && byte_is raw 3 0x6D && byte_is raw 4 1 && byte_is raw 5 0
+      && byte_is raw 6 0 && byte_is raw 7 0
+
+pub magic_false_of_bytes : (raw : List ℕ) → header_bytes_ok raw ≡ false
+    → spec_magic_header raw ≡ false
+unfolding spec_magic_header header_bytes_ok
+magic_false_of_bytes raw bad = rw bad refl
+
+-- Eight leading bytes, split off.
+pub prefix8 : (raw : List ℕ) → 8 ≤ length raw
+    → (a b c d e f g h : ℕ) × (rest : List ℕ)
+        × (raw ≡ a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ rest)
+prefix8 [] len = absurd (omega only len)
+prefix8 (a ∷ []) len = absurd (omega only len)
+prefix8 (a ∷ b ∷ []) len = absurd (omega only len)
+prefix8 (a ∷ b ∷ c ∷ []) len = absurd (omega only len)
+prefix8 (a ∷ b ∷ c ∷ d ∷ []) len = absurd (omega only len)
+prefix8 (a ∷ b ∷ c ∷ d ∷ e ∷ []) len = absurd (omega only len)
+prefix8 (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) len = absurd (omega only len)
+prefix8 (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ []) len = absurd (omega only len)
+prefix8 (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ rest) _ =
+    (a, b, c, d, e, f, g, h, rest, refl)
+
+pub magic_true_of_bytes : (raw : List ℕ) → 8 ≤ length raw
+    → get_elem? raw 0 ≡ some 0 → get_elem? raw 1 ≡ some 0x61
+    → get_elem? raw 2 ≡ some 0x73 → get_elem? raw 3 ≡ some 0x6D
+    → get_elem? raw 4 ≡ some 1 → get_elem? raw 5 ≡ some 0
+    → get_elem? raw 6 ≡ some 0 → get_elem? raw 7 ≡ some 0
+    → spec_magic_header raw ≡ true
+unfolding spec_magic_header
+magic_true_of_bytes raw len h0 h1 h2 h3 h4 h5 h6 h7 =
+    let bytes_ok : header_bytes_ok raw ≡ true =
+        rw (byte_is_of raw 0 0 0 h0, byte_is_of raw 1 0x61 0x61 h1,
+            byte_is_of raw 2 0x73 0x73 h2, byte_is_of raw 3 0x6D 0x6D h3,
+            byte_is_of raw 4 1 1 h4, byte_is_of raw 5 0 0 h5,
+            byte_is_of raw 6 0 0 h6, byte_is_of raw 7 0 0 h7) refl in
+    let split = prefix8 raw len in
+    let a0 : split.0 ≡ 0 = cc only (split.9, h0) in
+    let b1 : split.1 ≡ 0x61 = cc only (split.9, h1) in
+    let c2 : split.2 ≡ 0x73 = cc only (split.9, h2) in
+    let d3 : split.3 ≡ 0x6D = cc only (split.9, h3) in
+    let e4 : split.4 ≡ 1 = cc only (split.9, h4) in
+    let f5 : split.5 ≡ 0 = cc only (split.9, h5) in
+    let g6 : split.6 ≡ 0 = cc only (split.9, h6) in
+    let h7' : split.7 ≡ 0 = cc only (split.9, h7) in
+    let version : drop 4 (take 8 raw) ≡ [ 1, 0, 0, 0 ] =
+        rw (split.9, e4, f5, g6, h7') refl in
+    let decoded : decode_uleb32 (map (λ b. b # 8) [ 1, 0, 0, 0 ])
+          ≡ some (1, [ 0 # 8, 0 # 8, 0 # 8 ]) =
+        last_byte 4 32 1 [ 0 # 8, 0 # 8, 0 # 8 ] (omega only) (omega only) in
+    rw (bytes_ok, version, decoded) refl
+
+-- ---- Section ordering characterization
+
+pub order_spec : (prev cur : ℕ) → cur < 256
+    → spec_section_order prev cur
+      ≡ cond (eqb cur 0) (some prev)
+          (cond (leb cur 12)
+            (cond (leb (suc (wasm_section_rank prev)) (wasm_section_rank cur))
+              (some cur) none)
+            none)
+unfolding spec_section_order
+order_spec prev cur byte =
+    let cases : (cur < 128) ⊎ (128 ≤ cur) = omega only in
+    elim cases [
+      | inl small ↦
+          let decoded : decode_uleb32 [ cur # 8 ] ≡ some (cur, []) =
+              last_byte 4 32 cur [] small (omega only small) in
+          rw decoded refl
+      | inr large ↦
+          let decoded : decode_uleb32 [ cur # 8 ] ≡ none =
+              cont_alone 4 32 cur large byte in
+          rw decoded (grind only large)
+    ]
+
+pub rank_of : (id : ℕ) → id ≢ 12 → id ≢ 10 → id ≢ 11
+    → wasm_section_rank id ≡ id
+unfolding wasm_section_rank
+rank_of id not12 not10 not11 = grind only (not12, not10, not11)
+
+-- ---- Section framing characterization
+
+pub next_none_past : (raw : List ℕ) (pos : ℕ) → length raw ≤ pos
+    → spec_next_section raw pos ≡ none
+unfolding spec_next_section
+next_none_past raw pos beyond = rw (past raw pos beyond) refl
+
+pub decode_tail_le : (fuel rem : ℕ) (bytes : List Byte) (value : ℕ) (tail : List Byte)
+    → decode_uleb_bounded fuel rem bytes ≡ some (value, tail)
+    → length tail ≤ length bytes
+unfolding decode_uleb_bounded
+decode_tail_le zero rem bytes value tail is = absurd (cc only is)
+decode_tail_le (suc fuel) rem [] value tail is = absurd (cc only is)
+decode_tail_le (suc fuel) rem (b ∷ more) value tail is =
+    grind only (is, decode_tail_le fuel (rem - 7) more)
+
+-- The size read, as the frozen decoder sees it.
+pub leb32_decode : (raw : List ℕ) (pos : ℕ) (result : Option (ℕ × ℕ))
+    → result ≡ spec_leb_bounded_at 5 32 raw pos
+    → elim result [
+          | none ↦ decode_uleb32 (bytes_from raw pos) ≡ none
+          | some (size, start) ↦
+              (tail : List Byte) × (decode_uleb32 (bytes_from raw pos) ≡ some (size, tail))
+                × (start ≡ length raw - length tail)
+                × (length tail ≤ length (bytes_from raw pos))
+        ]
+unfolding spec_leb_bounded_at
+leb32_decode raw pos result is =
+    rw is (go (decode_uleb_bounded 5 32 (bytes_from raw pos)) refl)
+  where
+    go : (inner : Option (ℕ × List Byte))
+        → decode_uleb_bounded 5 32 (bytes_from raw pos) ≡ inner
+        → elim (elim inner as (λ _. Option (ℕ × ℕ)) [
+              | none ↦ none
+              | some (value, tail) ↦ some (value, length raw - length tail)
+            ]) [
+              | none ↦ decode_uleb32 (bytes_from raw pos) ≡ none
+              | some (size, start) ↦
+                  (tail : List Byte)
+                    × (decode_uleb32 (bytes_from raw pos) ≡ some (size, tail))
+                    × (start ≡ length raw - length tail)
+                    × (length tail ≤ length (bytes_from raw pos))
+            ]
+    go none eq = rw eq refl
+    go (some (size, tail)) eq = (tail, eq, refl, decode_tail_le 5 32 (bytes_from raw pos) size tail eq)
+
+pub next_of_leb_none : (raw : List ℕ) (pos id : ℕ)
+    → get_elem? raw pos ≡ some id
+    → none ≡ spec_leb_bounded_at 5 32 raw (pos + 1)
+    → spec_next_section raw pos ≡ none
+unfolding spec_next_section
+next_of_leb_none raw pos id found leb =
+    let decoded = leb32_decode raw (pos + 1) none leb in
+    rw (found, decoded) refl
+
+pub next_of_leb_some : (raw : List ℕ) (pos id size start : ℕ)
+    → get_elem? raw pos ≡ some id
+    → some (size, start) ≡ spec_leb_bounded_at 5 32 raw (pos + 1)
+    → start ≤ length raw → pos < length raw
+    → cond (leb size (length raw - start))
+        (some (id, start, start + size, start + size)) none
+      ≡ spec_next_section raw pos
+unfolding spec_next_section
+next_of_leb_some raw pos id size start found leb inside pos_inside =
+    let decoded = leb32_decode raw (pos + 1) (some (size, start)) leb in
+    let tail_len : length decoded.0 ≡ length raw - start =
+        omega only (decoded.2, inside, decoded.3,
+          map_drop_length raw (pos + 1) (omega only pos_inside)) in
+    let start_eq : length raw - (length raw - start) ≡ start = omega only inside in
+    rw (found, decoded.1, tail_len, start_eq) refl
+
+
+-- ---- Rattle goals: check_magic_header
+
+pub framing-check_magic_header-returns :
+    needs.framing-check_magic_header-returns-goal
+unfolding spec_magic_header byte_is
+framing-check_magic_header-returns it =
+    elim it.after-if-len-ge8.branch [
+      | inl way ↦
+          let header : spec_magic_header it.args.bytes.now ≡ true =
+              magic_true_of_bytes it.args.bytes.now
+                (omega only (way.if-len-ge8.is, it.len.ensures.value))
+                (way.element-bytes.is ∙ ap some way.if-bytes-eq0.is)
+                (way.element-bytes-2.is ∙ ap some way.if-bytes-eq97.is)
+                (way.element-bytes-3.is ∙ ap some way.if-bytes-eq115.is)
+                (way.element-bytes-4.is ∙ ap some way.if-bytes-eq109.is)
+                (way.element-bytes-5.is ∙ ap some way.if-bytes-eq1.is)
+                (way.element-bytes-6.is ∙ ap some way.if-bytes-eq0-then-bytes-eq1.is)
+                (way.element-bytes-7.is ∙ ap some way.if-bytes-eq0-then-bytes-eq0.is)
+                (way.element-bytes-8.is ∙ ap some way.if-bytes-eq0-then-bytes-eq0-2.is) in
+          rw way.value-is header
+      | inr way ↦
+          elim way.not-then-len-ge8.branch [
+            | inl short ↦
+                rw way.value-is (magic_false_of_bytes it.args.bytes.now (grind only (short.if-len-ge8.is, it.len.ensures.value,
+                    byte_is_none it.args.bytes.now 0 0, byte_is_none it.args.bytes.now 1 0x61,
+                    byte_is_none it.args.bytes.now 2 0x73, byte_is_none it.args.bytes.now 3 0x6D,
+                    byte_is_none it.args.bytes.now 4 1, byte_is_none it.args.bytes.now 5 0,
+                    byte_is_none it.args.bytes.now 6 0, byte_is_none it.args.bytes.now 7 0,
+                    past it.args.bytes.now 0, past it.args.bytes.now 1,
+                    past it.args.bytes.now 2, past it.args.bytes.now 3,
+                    past it.args.bytes.now 4, past it.args.bytes.now 5,
+                    past it.args.bytes.now 6, past it.args.bytes.now 7)))
+            | inr (inl bad) ↦
+                rw way.value-is (magic_false_of_bytes it.args.bytes.now (grind only (byte_is_of it.args.bytes.now 0 _ 0 bad.element-bytes.is,
+                    bad.if-bytes-eq0.is)))
+            | inr (inr (inl bad)) ↦
+                rw way.value-is (magic_false_of_bytes it.args.bytes.now (grind only (byte_is_of it.args.bytes.now 1 _ 0x61 bad.element-bytes-2.is,
+                    bad.if-bytes-eq97.is)))
+            | inr (inr (inr (inl bad))) ↦
+                rw way.value-is (magic_false_of_bytes it.args.bytes.now (grind only (byte_is_of it.args.bytes.now 2 _ 0x73 bad.element-bytes-3.is,
+                    bad.if-bytes-eq115.is)))
+            | inr (inr (inr (inr (inl bad)))) ↦
+                rw way.value-is (magic_false_of_bytes it.args.bytes.now (grind only (byte_is_of it.args.bytes.now 3 _ 0x6D bad.element-bytes-4.is,
+                    bad.if-bytes-eq109.is)))
+            | inr (inr (inr (inr (inr (inl bad))))) ↦
+                rw way.value-is (magic_false_of_bytes it.args.bytes.now (grind only (byte_is_of it.args.bytes.now 4 _ 1 bad.element-bytes-5.is,
+                    bad.if-bytes-eq1.is)))
+            | inr (inr (inr (inr (inr (inr (inl bad)))))) ↦
+                rw way.value-is (magic_false_of_bytes it.args.bytes.now (grind only (byte_is_of it.args.bytes.now 5 _ 0 bad.element-bytes-6.is,
+                    bad.if-bytes-eq0-then-bytes-eq1.is)))
+            | inr (inr (inr (inr (inr (inr (inr (inl bad))))))) ↦
+                rw way.value-is (magic_false_of_bytes it.args.bytes.now (grind only (byte_is_of it.args.bytes.now 6 _ 0 bad.element-bytes-7.is,
+                    bad.if-bytes-eq0-then-bytes-eq0.is)))
+            | inr (inr (inr (inr (inr (inr (inr (inr bad))))))) ↦
+                rw way.value-is (magic_false_of_bytes it.args.bytes.now (grind only (byte_is_of it.args.bytes.now 7 _ 0 bad.element-bytes-8.is,
+                    bad.if-bytes-eq0-then-bytes-eq0-2.is)))
+          ]
+    ]
+
+
+-- ---- Rattle goals: next_section
+
+pub framing-next_section-returns-then-pos-len :
+    needs.framing-next_section-returns-then-pos-len-goal
+unfolding spec_next_section
+framing-next_section-returns-then-pos-len it =
+    sym (next_none_past it.args.bytes.now it.args.pos
+      (omega only (it.if-pos-len.is, it.len.ensures.value, it.requires)))
+
+pub framing-next_section-returns : needs.framing-next_section-returns-goal
+unfolding decode_uleb_bounded spec_leb_bounded_at spec_next_section
+framing-next_section-returns it =
+    let exact_eq : it.leb_bounded_at.result
+          ≡ spec_leb_bounded_at 5 32 it.args.bytes.now (it.args.pos + 1) =
+        it.leb_bounded_at.ensures.exact in
+    elim it.match-leb_bounded_at.branch [
+      | inl way ↦
+          let size = way.in-Some.field-0.0 in
+          let start = way.in-Some.field-0.1 in
+          let bounded = it.leb_bounded_at.ensures.bounded size start way.in-Some.is in
+          let framed : cond (leb size (length it.args.bytes.now - start))
+                (some (it.element-bytes.value, start, start + size, start + size)) none
+              ≡ spec_next_section it.args.bytes.now it.args.pos =
+              next_of_leb_some it.args.bytes.now it.args.pos it.element-bytes.value
+                size start it.element-bytes.is
+                (sym way.in-Some.is ∙ exact_eq)
+                bounded.2
+                (omega only (it.if-pos-len.is, it.len.ensures.value)) in
+          elim way.if-size-len.branch [
+            | inl fits ↦
+                let leb_eq : leb size (length it.args.bytes.now - start) ≡ true =
+                    grind only (fits.if-size-len.is, way.len-in-Some.ensures.value) in
+                rw (way.value-is, fits.value-is, fits.end.is)
+                  (sym (ap (λ c. cond c
+                      (some (it.element-bytes.value, start, start + size, start + size)) none)
+                    leb_eq) ∙ framed)
+            | inr big ↦
+                let leb_eq : leb size (length it.args.bytes.now - start) ≡ false =
+                    grind only (big.if-size-len.is, way.len-in-Some.ensures.value) in
+                rw (way.value-is, big.value-is)
+                  (sym (ap (λ c. cond c
+                      (some (it.element-bytes.value, start, start + size, start + size)) none)
+                    leb_eq) ∙ framed)
+          ]
+      | inr way ↦
+          rw way.value-is
+            (sym (next_of_leb_none it.args.bytes.now it.args.pos it.element-bytes.value
+              it.element-bytes.is
+              (sym way.in-None.is ∙ exact_eq)))
+    ]
+
+-- ---- Rattle goals: section_rank and check_section_order
+
+pub framing-section_rank-returns : needs.framing-section_rank-returns-goal
+unfolding wasm_section_rank
+framing-section_rank-returns it =
+    elim it.match-id.branch [
+      | inl way ↦ rw (way.in_12.is, way.value-is) refl
+      | inr (inl way) ↦ rw (way.in_10.is, way.value-is) refl
+      | inr (inr (inl way)) ↦ rw (way.in_11.is, way.value-is) refl
+      | inr (inr (inr way)) ↦
+          rw (way.value-is, rank_of it.args.id
+            (grind only way.in_default.is) (grind only way.in_default.is)
+            (grind only way.in_default.is)) refl
+    ]
+
+pub framing-check_section_order-returns-then-cur_id-eq0 :
+    needs.framing-check_section_order-returns-then-cur_id-eq0-goal
+unfolding spec_section_order wasm_section_rank
+framing-check_section_order-returns-then-cur_id-eq0 it =
+    rw (order_spec it.args.prev_id it.args.cur_id it.ranges.cur_id, it.if-cur_id-eq0.is) refl
+
+pub framing-check_section_order-returns-then-cur_id-gt12 :
+    needs.framing-check_section_order-returns-then-cur_id-gt12-goal
+unfolding spec_section_order wasm_section_rank
+framing-check_section_order-returns-then-cur_id-gt12 it =
+    rw (order_spec it.args.prev_id it.args.cur_id it.ranges.cur_id)
+      (grind only (it.if-cur_id-eq0.is, it.if-cur_id-gt12.is))
+
+pub framing-check_section_order-returns :
+    needs.framing-check_section_order-returns-goal
+unfolding spec_section_order wasm_section_rank
+framing-check_section_order-returns it =
+    rw (order_spec it.args.prev_id it.args.cur_id it.ranges.cur_id)
+      (elim it.if-section_rank-section_rank.branch [
+        | inl way ↦ grind only (it.if-cur_id-eq0.is, it.if-cur_id-gt12.is,
+            way.value-is, way.if-section_rank-section_rank.is,
+            it.section_rank.ensures.value, it.section_rank-2.ensures.value)
+        | inr way ↦ grind only (it.if-cur_id-eq0.is, it.if-cur_id-gt12.is,
+            way.value-is, way.if-section_rank-section_rank.is,
+            it.section_rank.ensures.value, it.section_rank-2.ensures.value)
+      ])

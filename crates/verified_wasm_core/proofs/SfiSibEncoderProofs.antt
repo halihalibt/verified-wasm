@@ -1,0 +1,39 @@
+from RattleGenerated.Prelude use ThisTarget
+mod SfiSibEncoderProofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.specs.SfiSibEncoder use DecodesOnX86ModelSfiLoad32
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes, decode_sfi_load32, sfi_guest_addr, universal_decode
+from VerifiedWasmSpec.X86JitSpec use DecodesX86
+from X86.Base.Size use Size
+from X86.Config.Config use CpuModel
+from X86.State.Regs use Gpr
+from X86.Syntax.General use Move
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Reg, RegMemImm, TwoOperands
+from X86.Init use List, Nat, [], refl, ◌++◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+
+pub take_prefix : (xs ys : List Nat) → List.take (List.length xs) (xs ++ ys) ≡ xs
+take_prefix [] ys = refl
+take_prefix (x ∷ xs) ys = λ i. x ∷ take_prefix xs ys i
+
+pub drop_prefix : (xs ys : List Nat) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+drop_prefix [] ys = refl
+drop_prefix (x ∷ xs) ys = drop_prefix xs ys
+
+pub emitted_load32 : (before after : List Nat)
+    → after ≡ before ++ [ 0x8B, 0x04, 0x02 ]
+    → DecodesOnX86ModelSfiLoad32 before after
+emitted_load32 before after emitted =
+    let bytes : List Nat = [ 0x8B, 0x04, 0x02 ] in
+    let prefix : List.take (List.length before) after ≡ before = rw emitted (take_prefix before bytes) in
+    let suffix : List.drop (List.length before) after ≡ bytes = rw emitted (drop_prefix before bytes) in
+    let dec : (cpu : CpuModel) → DecodesX86 cpu (as_bytes (List.drop (List.length before) after))
+          (Instr.move (Move.mov Size.b32 (TwoOperands.reg (Reg.low Gpr.rax) (RegMemImm.mem sfi_guest_addr)))) =
+        λ cpu. rw suffix (universal_decode _ decode_sfi_load32 cpu) in
+    ((λ i. (prefix i, λ cpu apx. (dec cpu).out apx i)), dec)
+
+pub x86_enc-emit_sfi_load32-returns : needs.x86_enc-emit_sfi_load32-returns-goal
+x86_enc-emit_sfi_load32-returns it =
+    emitted_load32 it.args.buf.old it.args.buf.new it.extend_from_bytes.ensures.value

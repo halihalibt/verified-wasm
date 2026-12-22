@@ -1,0 +1,106 @@
+-- s1-magic-version + s1-section-framing + s1-section-ordering (bundle +3).
+-- Stage-1 module framing: the 8-byte magic/version header, one section
+-- header (id byte + ULEB128 u32 size + payload slice), and the section
+-- ordering state machine, bundled as one multi-socket step because the
+-- three sockets form the dependency chain magic -> framing -> ordering.
+--
+-- The frozen specification has no header/section predicate, so these
+-- predicates are authored here and anchored to the frozen canonical
+-- ULEB128 decoder `VerifiedWasmSpec.Validation.decode_uleb32` (the
+-- s1-leb128-u32 dependency): the version field, the section size, and
+-- the section id byte are all read through it. Each predicate pins the
+-- result to exactly the corresponding specification function, written
+-- inline so the anchoring is direct.
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌
+from RattleGenerated.Prelude use List, None, Option, Some, [], drop, length, take, ◌≡◌, ◌∷◌
+from VerifiedWasmSpec.Validation use decode_uleb32, decode_uleb_bounded
+from X86.Init use none, some, ◌#◌
+from native.Bool use eqb, leb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use map
+
+-- The manifest names this predicate (`result ≡ true ↔ HasWasmHeader
+-- bytes.now`); like `ValidStartFunc`, it also takes `result` so the
+-- contract couples the header bytes to the returned Bool directly.
+-- The module starts with exactly
+-- `\0asm` followed by version 1 as a little-endian u32
+-- (`01 00 00 00`); read through the frozen decoder, the version field
+-- is the ULEB128 value 1 followed by three zero bytes.
+abbrev pub HasWasmHeader : List ℕ → Bool → Type 0
+HasWasmHeader raw result =
+    cond (elim (get_elem? raw 0) [ | none ↦ false | some b ↦ eqb b 0 ]
+            && elim (get_elem? raw 1) [ | none ↦ false | some b ↦ eqb b 0x61 ]
+            && elim (get_elem? raw 2) [ | none ↦ false | some b ↦ eqb b 0x73 ]
+            && elim (get_elem? raw 3) [ | none ↦ false | some b ↦ eqb b 0x6D ]
+            && elim (get_elem? raw 4) [ | none ↦ false | some b ↦ eqb b 1 ]
+            && elim (get_elem? raw 5) [ | none ↦ false | some b ↦ eqb b 0 ]
+            && elim (get_elem? raw 6) [ | none ↦ false | some b ↦ eqb b 0 ]
+            && elim (get_elem? raw 7) [ | none ↦ false | some b ↦ eqb b 0 ])
+      (elim (decode_uleb32 (map (λ b. b # 8) (drop 4 (take 8 raw)))) [
+        | none ↦ false
+        | some (version, tail) ↦
+            cond (eqb version 1) (eqb (length tail) 3) false
+      ])
+      false ≡ result
+
+-- One bounded ULEB128 read at `pos`: the frozen bounded decoder on the
+-- remaining bytes, reporting the value and the position just past it
+-- (recovered from the unconsumed tail length).
+abbrev pub LebBoundedAt :
+    ℕ → ℕ → List ℕ → ℕ → Option (ℕ × ℕ) → Type 0
+LebBoundedAt fuel rem raw pos result =
+    result ≡ elim (decode_uleb_bounded fuel rem (map (λ b. b # 8) (drop pos raw))) [
+      | none ↦ None
+      | some (value, tail) ↦ Some (value, length raw - length tail)
+    ]
+
+-- The manifest names this predicate. One section at `pos`: an id byte,
+-- a ULEB128 u32 payload size read by the frozen decoder, and the
+-- payload slice `[start, end)` that must fit inside the module. The
+-- result is `(id, start, end, next)` with `next ≡ end`, so downstream
+-- section decoders take `(start, end)` directly and the caller resumes
+-- framing at `next`.
+abbrev pub SectionSliceInBounds :
+    List ℕ → ℕ → Option (ℕ × ℕ × ℕ × ℕ) → Type 0
+SectionSliceInBounds raw pos result =
+    result ≡ elim (get_elem? raw pos) [
+      | none ↦ None
+      | some id ↦
+          elim (decode_uleb32 (map (λ b. b # 8) (drop (pos + 1) raw))) [
+            | none ↦ None
+            | some (size, tail) ↦
+                let start = length raw - length tail in
+                cond (leb size (length tail))
+                  (Some (id, start, start + size, start + size))
+                  None
+          ]
+    ]
+
+-- The manifest names this predicate. Section ordering state
+-- transition: the id byte is read through the frozen decoder, so a
+-- byte with the continuation bit set is not a section id at all.
+-- Custom sections (0) keep the previous state and may appear anywhere;
+-- known sections (1..12) must strictly increase in W3C order rank,
+-- where DataCount (12) sits between Element (9) and Code (10), so
+-- Code (10) and Data (11) rank after it; anything else is rejected.
+-- The result is the new state: the previous id for custom, the
+-- current id otherwise.
+abbrev pub ValidSectionOrder : ℕ → ℕ → Option ℕ → Type 0
+ValidSectionOrder prev cur result =
+    result ≡ elim (decode_uleb32 [ cur # 8 ]) [
+      | none ↦ None
+      | some (id, tail) ↦
+          cond (eqb id 0)
+            (Some prev)
+            (cond (leb id 12)
+              (cond (leb (suc (cond (eqb prev 12) 10
+                                  (cond (eqb prev 10) 11
+                                    (cond (eqb prev 11) 12 prev))))
+                          (cond (eqb id 12) 10
+                            (cond (eqb id 10) 11
+                              (cond (eqb id 11) 12 id))))
+                (Some id)
+                None)
+              None)
+    ]
