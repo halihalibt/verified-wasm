@@ -3,9 +3,9 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, suc
 from Rattle.verified_wasm_core.crate.given use meminit-init_linear_memory-given
-from Rattle.verified_wasm_core.specs.InitialMemory use load_segments, spec_max, write_segment
+from Rattle.verified_wasm_core.crate.proofs.MemLoader use load_segments, write_segment
 from VerifiedWasmSpec.Validation use limits_valid
-from X86.Init use true
+from X86.Init use none, some, true
 use X86.Std.Nat
 from native.List use drop, length, replicate, take
 from std.Path use ◌≡◌
@@ -18,7 +18,7 @@ meminit-init_linear_memory = record {
     now.mod_ref.now.memory ≡ Some now.lim ×
     limits_valid now.args.max_pages
       (record { min = now.lim.min_pages;
-                max = spec_max now.lim.max_pages }) ≡ true ×
+                max = elim now.lim.max_pages [ None ↦ none | Some n ↦ some n ] }) ≡ true ×
     load_segments (drop now.di now.mod_ref.now.datas) now.memory
       ≡ load_segments now.mod_ref.now.datas
           (replicate (now.lim.min_pages * 65536) 0);
@@ -36,5 +36,5 @@ meminit-init_linear_memory = record {
     now.mod_ref.now.memory ≡ Some now.lim ×
     limits_valid now.args.max_pages
       (record { min = now.lim.min_pages;
-                max = spec_max now.lim.max_pages }) ≡ true
+                max = elim now.lim.max_pages [ None ↦ none | Some n ↦ some n ] }) ≡ true
 }
