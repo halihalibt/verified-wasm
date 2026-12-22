@@ -1,0 +1,54 @@
+//! Raw local slots use the interpreter's scalar u64 representation.
+ghost { from Rattle.verified_wasm_core.specs.LocalsFrame use MatchesSpecLocalGet };
+ghost { from native.List use get_elem?, set };
+
+pub type WasmRuntimeVal = u64;
+
+/// Check the entire frame before forming the exclusive endpoint.
+#[total]
+pub fn locals_end(cap: usize, base: usize, width: usize) -> Option<usize>
+    ensures { result ≡ cond (leb (base + width) cap) (Some (base + width)) None }
+{
+    if base > cap {
+        return None;
+    }
+    if width > cap - base {
+        return None;
+    }
+    Some(base + width)
+}
+
+/// The slice starts at slot zero of this activation, even for nested calls.
+#[total]
+pub fn local_get(locals: &[WasmRuntimeVal], idx: usize) -> Option<WasmRuntimeVal>
+    ensures { MatchesSpecLocalGet locals.now idx result }
+{
+    if idx < locals.len() {
+        Some(locals[idx])
+    } else {
+        None
+    }
+}
+
+/// A successful set or tee changes only one physical slot. Rejection is atomic.
+#[total]
+pub fn local_write(arena: &mut [WasmRuntimeVal], base: usize, width: usize, idx: usize, value: WasmRuntimeVal) -> bool
+    ensures accepted { result ≡ (leb (base + width) (length arena.old) && ltb idx width) }
+    ensures update { arena.new ≡ cond result (set arena.old (base + idx) value) arena.old }
+    ensures written { result ≡ true → get_elem? arena.new (base + idx) ≡ Some value }
+    ensures isolated { (j : ℕ) → j ≢ (base + idx) → get_elem? arena.new j ≡ get_elem? arena.old j }
+{
+    let end = match locals_end(arena.len(), base, width) {
+        Some(bound) => bound,
+        None => return false,
+    };
+    if idx >= width {
+        return false;
+    }
+    let slot = base + idx;
+    if slot >= end {
+        return false;
+    }
+    arena[slot] = value;
+    true
+}

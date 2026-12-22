@@ -1,0 +1,220 @@
+-- Proof of brick `s2-i32-div-s`: `exec_i32_div_s(a, b) -> Result<u32, TrapCode>` in src/interp.rt.
+--
+-- Its contract `MatchesSpecResult` relates the result to the frozen `eval_i32_binop I32BinOp.div_s`, for all words:
+--   the code returns `Ok v` if and only if the specification gives the word `v`, and
+--   the code returns the trap `t` if and only if the specification traps with `t`, for each of the eight traps.
+-- The specification always gives one of the two, so the contract leaves one possible result for each input.
+--
+-- The code divides Rattle's integers. The specification divides magnitudes of bit vectors. Both meet in the middle at
+-- `VerifiedWasmLemmas.SignedDivision`, which says what the specification does in terms of signed integers. So first
+-- come the readings of a word: `signed_is` and `unsigned_is` carry `cast_signed` and `cast_unsigned` over, and
+-- `quotient_is` says that `/` on `i32` is `trunc_div`. Then `matches_ok` and `matches_trap` make a contract of one
+-- equation on each side. They work at every width and for every trap, so later numeric bricks can use them.
+--
+-- `eval_i32_bin` calls this function, with a contract that says so, and the interpreter's loop calls `eval_i32_bin`.
+from RattleGenerated.Prelude use ThisTarget
+mod I32DivS {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.core.specs.Numbers.Int as int
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.specs.SpecResult use MatchesSpecResult, TrapAgrees
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, Ok, Result as Outcome
+from RattleIntegers.Integer use modulo, neg_ℤ, negative, negsuc, pos, ℤ, ◌/ℤ◌
+from VerifiedWasmLemmas.SignedDivision use
+    Division, Signed, by_zero, division, minus, overflow_corner, plus, sdiv_by_zero, sdiv_overflow, signed, too_big,
+    trunc_div, value
+from VerifiedWasmSpec.Semantics use Result, Trap, eval_i32_binop, wasm_sdiv
+from VerifiedWasmSpec.Syntax use I32BinOp
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Init use ◌#◌
+use X86.Std.BitVec
+use X86.Std.Int
+from X86.Std.Int use Int, negOfNat, negSucc, ofNat
+from native.Bool use leb-eq-false_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Rattle's integers and the model's are the same.
+abbrev pub to_int : ℤ → Int
+to_int (pos n) = ofNat n
+to_int (negsuc n) = negSucc n
+
+pub word_value : (x : ℕ) → x < 2 ^ 32 → BitVec.toNat (x # 32) ≡ x
+word_value x below = BitVec.toNat_ofNat 32 x ∙ mod-eq_of_lt below
+
+pub signed_is : (x : ℕ) → x < 2 ^ 32 → to_int (int.signed 32 x) ≡ Bits.toInt (x # 32)
+signed_is x below = go (signed 31 (x # 32))
+  where
+    go : Signed 31 (x # 32) → to_int (int.signed 32 x) ≡ Bits.toInt (x # 32)
+    go (plus v low nat_x int_x _ _) =
+        let same : x ≡ v = sym (word_value x below) ∙ nat_x in
+        rw (int_x, (ltb-eq-true_iff x (2 ^ 31)).1 (omega only (same, low)), same) refl
+    go (minus v low nat_x int_x _ _) =
+        let whole : x + suc v ≡ 2 ^ 32 = rw (word_value x below) at nat_x in
+        let high = (ltb-eq-false_iff x (2 ^ 31)).1 (omega only (whole, low)) in
+        let not_over = (leb-eq-false_iff (2 ^ 32) x).1 (omega only below) in
+        rw (int_x, high, not_over) (ap negSucc (omega only whole))
+
+pub unsigned_is : (z : ℤ) (q : Bits 32) → Bits.toInt q ≡ to_int z → modulo z (2 ^ 32) ≡ BitVec.toNat q
+unsigned_is z q is = go z (signed 31 q) is
+  where
+    go : (z : ℤ) → Signed 31 q → Bits.toInt q ≡ to_int z → modulo z (2 ^ 32) ≡ BitVec.toNat q
+    go (pos n) (plus v low nat_q int_q _ _) is =
+        let same : v ≡ n = ap Int.natAbs (sym int_q ∙ is) in
+        mod-eq_of_lt (omega only (same, low)) ∙ omega only (same, nat_q)
+    go (pos n) (minus v low nat_q int_q _ _) is = absurd (cc (sym int_q ∙ is))
+    go (negsuc n) (plus v low nat_q int_q _ _) is = absurd (cc (sym int_q ∙ is))
+    go (negsuc n) (minus v low nat_q int_q _ _) is =
+        let same : suc v ≡ suc n = ap Int.natAbs (sym int_q ∙ is) in
+        rw (mod-eq_of_lt (omega only (same, low))) (omega only (same, nat_q))
+
+pub negative_is : (n : ℕ) → negOfNat n ≡ to_int (negative n)
+negative_is zero = refl
+negative_is (suc n) = refl
+
+pub quotient_is : (a b : ℤ) → trunc_div (to_int a) (to_int b) ≡ to_int (a /ℤ b)
+unfolding trunc_div
+quotient_is (pos m) (pos n) = refl
+quotient_is (pos m) (negsuc n) = negative_is (m / suc n)
+quotient_is (negsuc m) (pos n) = negative_is (suc m / n)
+quotient_is (negsuc m) (negsuc n) = refl
+
+pub same_word : {n : ℕ} (q : Bits n) → BitVec.toNat q # n ≡ q
+same_word {n} q =
+    BitVec.ext (BitVec.toNat q # n) q
+      (BitVec.toNat_ofNat n (BitVec.toNat q) ∙ mod-eq_of_lt (BitVec.toNat_lt q))
+
+pub same_int : (x y : ℤ) → to_int x ≡ to_int y → x ≡ y
+same_int (pos m) (pos n) is = ap pos (ap Int.natAbs is)
+same_int (pos m) (negsuc n) is = absurd (cc is)
+same_int (negsuc m) (pos n) is = absurd (cc is)
+same_int (negsuc m) (negsuc n) is = ap negsuc (omega only (ap Int.natAbs is))
+
+-- ---- What makes a `Result` match
+
+pub matches_ok : {n : ℕ} (spec : Result (Bits n)) (result : Outcome ℕ TrapCode) (q : Bits n)
+    → spec ≡ Result.ok q → result ≡ Ok (BitVec.toNat q) → MatchesSpecResult spec result
+matches_ok {n} spec result q says gives =
+    (λ value is. says ∙ ap Result.ok (sym (same_word q) ∙ ap (λ v. v # n) (cc (sym gives ∙ is))),
+    λ value is. gives ∙ ap Ok (ap BitVec.toNat (cc (sym says ∙ is))),
+    no, no, no, no, no, no, no, no)
+  where
+    no : {trap : Trap} {code : TrapCode} → TrapAgrees spec result trap code
+    no = (λ is. absurd (cc (sym is ∙ gives)), λ is. absurd (cc (sym is ∙ says)))
+
+abbrev pub code_of : Trap → TrapCode
+code_of Trap.OutOfFuel = TrapCode.OutOfFuel
+code_of Trap.Unreachable = TrapCode.Unreachable
+code_of Trap.DivByZero = TrapCode.DivByZero
+code_of Trap.IntegerOverflow = TrapCode.IntegerOverflow
+code_of Trap.OutOfBoundsMemory = TrapCode.OutOfBoundsMemory
+code_of Trap.IndirectCallMismatch = TrapCode.IndirectCallFault
+code_of Trap.CallStackExhausted = TrapCode.CallStackExhausted
+code_of Trap.InvalidModule = TrapCode.InvalidModule
+
+pub trap_of : TrapCode → Trap
+trap_of TrapCode.OutOfFuel = Trap.OutOfFuel
+trap_of TrapCode.Unreachable = Trap.Unreachable
+trap_of TrapCode.DivByZero = Trap.DivByZero
+trap_of TrapCode.IntegerOverflow = Trap.IntegerOverflow
+trap_of TrapCode.OutOfBoundsMemory = Trap.OutOfBoundsMemory
+trap_of TrapCode.IndirectCallFault = Trap.IndirectCallMismatch
+trap_of TrapCode.CallStackExhausted = Trap.CallStackExhausted
+trap_of _ = Trap.InvalidModule
+
+pub there_and_back : (trap : Trap) → trap_of (code_of trap) ≡ trap
+unfolding trap_of
+there_and_back Trap.OutOfFuel = refl
+there_and_back Trap.Unreachable = refl
+there_and_back Trap.DivByZero = refl
+there_and_back Trap.IntegerOverflow = refl
+there_and_back Trap.OutOfBoundsMemory = refl
+there_and_back Trap.IndirectCallMismatch = refl
+there_and_back Trap.CallStackExhausted = refl
+there_and_back Trap.InvalidModule = refl
+
+pub matches_trap : {n : ℕ} (spec : Result (Bits n)) (result : Outcome ℕ TrapCode) (trap : Trap)
+    → spec ≡ Result.trap trap → result ≡ Err (code_of trap) → MatchesSpecResult spec result
+matches_trap spec result trap says gives =
+    (λ value is. absurd (cc (sym is ∙ gives)), λ value is. absurd (cc (sym is ∙ says)),
+    each Trap.OutOfFuel, each Trap.Unreachable, each Trap.DivByZero, each Trap.IntegerOverflow,
+    each Trap.OutOfBoundsMemory, each Trap.IndirectCallMismatch, each Trap.CallStackExhausted, each Trap.InvalidModule)
+  where
+    each : (other : Trap) → TrapAgrees spec result other (code_of other)
+    each other =
+        (λ is.
+          let codes : code_of trap ≡ code_of other = cc (sym gives ∙ is) in
+          says ∙ ap Result.trap (sym (there_and_back trap) ∙ ap trap_of codes ∙ there_and_back other),
+        λ is.
+          let traps : trap ≡ other = cc (sym says ∙ is) in
+          gives ∙ ap (λ t. Err (code_of t)) traps)
+
+-- ---- The goal of `exec_i32_div_s`
+
+pub zero_traps : (a b : Bits 32) (y : ℤ) → Bits.toInt b ≡ to_int y → y ≡ pos 0
+    → eval_i32_binop I32BinOp.div_s a b ≡ Result.trap Trap.DivByZero
+unfolding eval_i32_binop
+zero_traps a b y int_b is = (sdiv_by_zero 31 a b).1 (int_b ∙ ap to_int is)
+
+pub corner_traps : (a b : Bits 32) (x y : ℤ) → Bits.toInt a ≡ to_int x → Bits.toInt b ≡ to_int y
+    → x ≡ neg_ℤ (pos 2147483648) → y ≡ neg_ℤ (pos 1)
+    → eval_i32_binop I32BinOp.div_s a b ≡ Result.trap Trap.IntegerOverflow
+unfolding eval_i32_binop
+corner_traps a b x y int_a int_b is_x is_y =
+    (sdiv_overflow 31 a b).1 ((overflow_corner 31 a b).1 (int_a ∙ ap to_int is_x, int_b ∙ ap to_int is_y))
+
+pub others_divide : (a b : Bits 32) (x y : ℤ) → Bits.toInt a ≡ to_int x → Bits.toInt b ≡ to_int y
+    → y ≢ pos 0 → ¬ ((x ≡ neg_ℤ (pos 2147483648)) × (y ≡ neg_ℤ (pos 1)))
+    → (q : Bits 32) × (eval_i32_binop I32BinOp.div_s a b ≡ Result.ok q)
+      × (modulo (x /ℤ y) (2 ^ 32) ≡ BitVec.toNat q)
+unfolding eval_i32_binop
+others_divide a b x y int_a int_b some fits = go (division 31 a b)
+  where
+    go : Division 31 a b
+        → (q : Bits 32) × (eval_i32_binop I32BinOp.div_s a b ≡ Result.ok q)
+          × (modulo (x /ℤ y) (2 ^ 32) ≡ BitVec.toNat q)
+    go (by_zero none _) = absurd (some (same_int y (pos 0) (sym int_b ∙ none)))
+    go (too_big least low _ _) =
+        absurd (fits (same_int x (neg_ℤ (pos 2147483648)) (sym int_a ∙ least),
+          same_int y (neg_ℤ (pos 1)) (sym int_b ∙ low)))
+    go (value q _ int_q gives) =
+        (q, gives, unsigned_is (x /ℤ y) q (int_q ∙ ap (λ i. trunc_div i (Bits.toInt b)) int_a
+          ∙ ap (trunc_div (to_int x)) int_b ∙ quotient_is x y))
+
+pub interp-exec_i32_div_s-returns : needs.interp-exec_i32_div_s-returns-goal
+interp-exec_i32_div_s-returns it =
+    let a = it.args.a # 32 in
+    let b = it.args.b # 32 in
+    let int_a : Bits.toInt a ≡ to_int it.cast_signed-sa.result =
+      sym (ap to_int it.cast_signed-sa.ensures.value ∙ signed_is it.args.a it.ranges.a) in
+    let int_b : Bits.toInt b ≡ to_int it.cast_signed-sb.result =
+      sym (ap to_int it.cast_signed-sb.ensures.value ∙ signed_is it.args.b it.ranges.b) in
+    let spec = eval_i32_binop I32BinOp.div_s a b in
+    elim it.if-sb-eq0.branch [
+      | inl way ↦
+          matches_trap spec it.if-sb-eq0.value Trap.DivByZero
+            (zero_traps a b it.cast_signed-sb.result int_b way.if-sb-eq0.is) way.value-is
+      | inr way ↦
+          elim way.after-if-sa-eq.branch [
+            | inl corner ↦
+                matches_trap spec it.if-sb-eq0.value Trap.IntegerOverflow
+                  (corner_traps a b it.cast_signed-sa.result it.cast_signed-sb.result int_a int_b
+                    corner.if-sa-eq.is corner.if-sb-eq.is)
+                  (way.value-is ∙ corner.value-is)
+            | inr other ↦
+                let fits : ¬ ((it.cast_signed-sa.result ≡ neg_ℤ (pos 2147483648))
+                      × (it.cast_signed-sb.result ≡ neg_ℤ (pos 1))) =
+                  λ both. elim other.not-then-sa-eq.branch [
+                    | inl way ↦ way.if-sa-eq.is both.0
+                    | inr way ↦ way.if-sb-eq.is both.1
+                  ] in
+                let (q, says, word) = others_divide a b it.cast_signed-sa.result it.cast_signed-sb.result int_a int_b
+                  way.if-sb-eq0.is fits in
+                matches_ok spec it.if-sb-eq0.value q says
+                  (way.value-is ∙ other.value-is ∙ ap Ok (other.cast_unsigned.ensures.value ∙ word))
+          ]
+    ]

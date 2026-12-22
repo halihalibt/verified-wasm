@@ -1,0 +1,21 @@
+-- Relate the exact raw lookup to a frozen instruction step. The interpretation
+-- may depend on the slot: equal words in one frame can have different types.
+from Prim.Native.Nat use suc, ℕ
+from RattleGenerated.Prelude use List, None, Option, Some, [], ◌∷◌, ◌≡◌
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, Trap, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, WasmModule
+from native.List use get_elem?
+
+abbrev pub MatchesSpecLocalGet : List ℕ → ℕ → Option ℕ → Type 0
+MatchesSpecLocalGet raw idx result =
+    (view : ℕ → ℕ → WasmVal) (m : WasmModule) (rest : InstrSeq) (s : Store) (fr : Frame) →
+    let lift : (List ℕ → ℕ → List WasmVal) = elim [
+      | [] ↦ λ i. []
+      | word ∷ (tail → go) ↦ λ i. view i word ∷ go (suc i)
+    ] in
+    let here = record fr { locals = lift raw 0 } in
+    let next : InstrOutcome = elim result [
+      | None ↦ InstrOutcome.Fail s Trap.InvalidModule
+      | Some v ↦ InstrOutcome.Next s (record here { stack = view idx v ∷ here.stack }) rest
+    ] in
+    (get_elem? raw idx, exec_instr m (Instr.local_get idx) rest s here) ≡ (result, next)

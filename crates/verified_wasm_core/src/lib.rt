@@ -5,10 +5,18 @@
 //! Binary Decoder, Polymorphic Bytecode Validator, Deterministic Fuel-Metered Interpreter,
 //! and Single-Pass x86-64 Baseline JIT Compiler.
 
+pub mod arith32;
+pub mod bitops32;
+pub mod bitops64;
+pub mod callframe;
+pub mod compare;
 pub mod decoder;
+pub mod localsframe;
 pub mod interp;
 pub mod jit;
 pub mod leb128;
+pub mod prefix;
+pub mod limits;
 pub mod types;
 pub mod validator;
 pub mod x86_enc;
@@ -23,3 +31,4 @@ pub use types::{
     MemLimits, TrapCode, ValType, VerifiedFunc, VerifiedModule, WasmOp,
 };
 pub use validator::decode_and_validate_module;
+pub mod rem32;

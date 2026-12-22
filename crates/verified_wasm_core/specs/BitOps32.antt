@@ -1,0 +1,30 @@
+-- s2-i32-bitwise + s2-i32-shifts + s2-i32-rotates (bundle +3).
+-- The postconditions pin every bit of the result to the immutable
+-- WebAssembly specification on the two original operands.
+from Prim.Native.Nat use ℕ
+from VerifiedWasmSpec.Semantics use Result, eval_i32_binop
+from VerifiedWasmSpec.Syntax use I32BinOp
+from X86.Init use ◌#◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.Path use ◌≡◌
+
+-- Selector order agrees with the WebAssembly bytecodes 0x71 through 0x73.
+abbrev pub MatchesSpecI32Bitwise : ℕ → ℕ → ℕ → ℕ → Type 0
+MatchesSpecI32Bitwise op a b out =
+    let kind = cond (eqb op 0) I32BinOp.and
+                (cond (eqb op 1) I32BinOp.or I32BinOp.xor) in
+    eval_i32_binop kind (a # 32) (b # 32) ≡ Result.ok (out # 32)
+
+-- Selector order agrees with the WebAssembly bytecodes 0x74 through 0x76.
+abbrev pub MatchesSpecI32Shift : ℕ → ℕ → ℕ → ℕ → Type 0
+MatchesSpecI32Shift op a b out =
+    let kind = cond (eqb op 0) I32BinOp.shl
+                (cond (eqb op 1) I32BinOp.shr_s I32BinOp.shr_u) in
+    eval_i32_binop kind (a # 32) (b # 32) ≡ Result.ok (out # 32)
+
+-- Bytecodes 0x77 (rotl, is_right false) and 0x78 (rotr, is_right true).
+abbrev pub MatchesSpecI32Rotate : Bool → ℕ → ℕ → ℕ → Type 0
+MatchesSpecI32Rotate is_right a b out =
+    let kind = cond is_right I32BinOp.rotr I32BinOp.rotl in
+    eval_i32_binop kind (a # 32) (b # 32) ≡ Result.ok (out # 32)

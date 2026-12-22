@@ -1,0 +1,78 @@
+-- Exact interpreter contracts for the three operations in s2-i32-add-sub-mul.
+from RattleGenerated.Prelude use ThisTarget
+mod Arith32 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleX86Words.Proofs.Words use
+    eq-ofNat, ofNat-toNat, toNat-add, toNat-mul, toNat-ofNat_of_lt, toNat-sub
+from VerifiedWasmSockets.Sockets use Stage2Alu32Socket
+from VerifiedWasmSpec.Semantics use Result, eval_i32_binop
+from VerifiedWasmSpec.Syntax use I32BinOp
+from X86.Init use ◌#◌
+use X86.Std.BitVec
+from std.Path use ap, ap₂, sym, ◌∙◌, ◌≡◌
+
+-- Wrapping arithmetic is exact modulo 2^32 on the original operands.
+pub add_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.add (a # 32) (b # 32) ≡ Result.ok (((a + b) % 2 ^ 32) # 32)
+unfolding eval_i32_binop
+add_exact a b ha hb =
+    ap Result.ok (eq-ofNat _ _ (rw (toNat-add, toNat-ofNat_of_lt 32 a ha,
+        toNat-ofNat_of_lt 32 b hb)))
+
+pub sub_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.sub (a # 32) (b # 32)
+      ≡ Result.ok (((a + 2 ^ 32 - b) % 2 ^ 32) # 32)
+unfolding eval_i32_binop
+sub_exact a b ha hb =
+    ap Result.ok (eq-ofNat _ _ (rw (toNat-sub, toNat-ofNat_of_lt 32 a ha,
+        toNat-ofNat_of_lt 32 b hb)))
+
+pub mul_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.mul (a # 32) (b # 32) ≡ Result.ok ((a * b % 2 ^ 32) # 32)
+unfolding eval_i32_binop
+mul_exact a b ha hb =
+    ap Result.ok (eq-ofNat _ _ (rw (toNat-mul, toNat-ofNat_of_lt 32 a ha,
+        toNat-ofNat_of_lt 32 b hb)))
+
+-- Turn an equality on bounded integers into a witness on arbitrary model words.
+pub alu_socket32 : (op : I32BinOp) (f : ℕ → ℕ → ℕ) →
+    ((a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+      eval_i32_binop op (a # 32) (b # 32) ≡ Result.ok (f a b # 32)) →
+    Stage2Alu32Socket op
+alu_socket32 op f exact = record {
+  eval = λ a b. Result.ok (f (BitVec.toNat a) (BitVec.toNat b) # 32);
+  exact_w3c = λ a b. sym (exact _ _ (BitVec.toNat_lt a) (BitVec.toNat_lt b))
+    ∙ ap₂ (eval_i32_binop op) (ofNat-toNat a) (ofNat-toNat b)
+}
+
+pub proved_socket_s2_i32_add : Stage2Alu32Socket I32BinOp.add
+proved_socket_s2_i32_add = alu_socket32 I32BinOp.add (λ a b. (a + b) % 2 ^ 32) add_exact
+
+pub proved_socket_s2_i32_sub : Stage2Alu32Socket I32BinOp.sub
+proved_socket_s2_i32_sub =
+    alu_socket32 I32BinOp.sub (λ a b. (a + 2 ^ 32 - b) % 2 ^ 32) sub_exact
+
+pub proved_socket_s2_i32_mul : Stage2Alu32Socket I32BinOp.mul
+proved_socket_s2_i32_mul = alu_socket32 I32BinOp.mul (λ a b. a * b % 2 ^ 32) mul_exact
+
+-- Use the contracts of the native wrapping methods and the branch facts.
+pub arith32-i32_add_sub_mul-returns-then-op-eq0 :
+    needs.arith32-i32_add_sub_mul-returns-then-op-eq0-goal
+arith32-i32_add_sub_mul-returns-then-op-eq0 it =
+    rw (it.if-op-eq0.is, it.wrapping_add.ensures.value)
+       (add_exact _ _ it.ranges.a it.ranges.b)
+
+pub arith32-i32_add_sub_mul-returns-then-op-eq1 :
+    needs.arith32-i32_add_sub_mul-returns-then-op-eq1-goal
+arith32-i32_add_sub_mul-returns-then-op-eq1 it =
+    rw (it.if-op-eq1.is, it.wrapping_sub.ensures.value)
+       (sub_exact _ _ it.ranges.a it.ranges.b)
+
+pub arith32-i32_add_sub_mul-returns : needs.arith32-i32_add_sub_mul-returns-goal
+arith32-i32_add_sub_mul-returns it =
+    let op2 : it.args.op ≡ 2 =
+        omega only (it.requires, it.if-op-eq0.is, it.if-op-eq1.is) in
+    rw (op2, it.wrapping_mul.ensures.value)
+       (mul_exact _ _ it.ranges.a it.ranges.b)
