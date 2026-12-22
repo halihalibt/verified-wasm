@@ -347,8 +347,8 @@ codesection-decode_code_section-returns-then-rep-budget it = grind_qf
 
 pub codesection-decode_code_section-returns-in_default : needs.codesection-decode_code_section-returns-in_default-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-in_default it = grind only (
-    lengths, elements, copies_map, Start.byte_value, bodies_eq, framed_eq, runs_eq, append_eq,
+codesection-decode_code_section-returns-in_default it = grind (
+    append_assoc, map-append, lengths, elements, copies_map, Start.byte_value,
     it.uleb_prefix-4.ensures.exact, it.loop-todo.invariant.at, bytes_length, bytes_empty, bytes_take,
     bytes_drop, bytes_get, bytes_next, finish_nil, finish_append, exact_bodies, bodies_step,
     bodies_none, framed_step, framed_none, scalar_of_byte, runs_step, runs_bad, runs_empty_tail,
@@ -357,11 +357,9 @@ codesection-decode_code_section-returns-in_default it = grind only (
 pub codesection-decode_code_section-loop-copies-init : needs.codesection-decode_code_section-loop-copies-init-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
 codesection-decode_code_section-loop-copies-init it = grind only (
-    lengths, elements, copies_map, Start.byte_value, bodies_eq, framed_eq, runs_eq, append_eq,
-    it.uleb_prefix-4.ensures.exact, it.loop-todo.invariant.at, bytes_length, bytes_empty, bytes_take,
-    bytes_drop, bytes_get, bytes_next, finish_nil, finish_append, exact_bodies, bodies_step,
-    bodies_none, framed_step, framed_none, scalar_of_byte, runs_step, runs_bad, runs_empty_tail,
-    body_finish_copies, body_finish_done, body_finish_bad, body_finish_empty)
+    append_assoc, map-append, lengths, elements, copies_map, Start.byte_value,
+    it.uleb_prefix-4.ensures.exact, it.loop-todo.invariant.at, bytes_length, bytes_next,
+    scalar_of_byte, runs_step, body_finish_copies)
 
 pub codesection-decode_code_section-loop-copies-preserved : needs.codesection-decode_code_section-loop-copies-preserved-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
