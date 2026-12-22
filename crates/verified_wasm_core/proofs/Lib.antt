@@ -35,3 +35,4 @@ pub mod DivRemLink
 pub mod DivRemStep
 pub mod DivRemLowering
 pub mod MemInit
+pub mod MemLoader
