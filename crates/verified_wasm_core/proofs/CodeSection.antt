@@ -1,7 +1,7 @@
 -- Proofs of brick `s1-code-section`: Section 10 (Code) of the binary format.
 -- The loop invariants join the emitted prefix to the exact parse of the
 -- remaining bodies/runs/copies at the current cursor.
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌
 mod CodeSection {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs

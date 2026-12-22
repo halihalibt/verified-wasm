@@ -8,7 +8,7 @@ from Rattle.verified_wasm_core.types use codesection-WasmCodeBody as Body, types
 from RattleGenerated.Prelude use List, None, Option, Some, [], drop, take, ◌++◌, ◌∷◌
 from VerifiedWasmSpec.Syntax use ValType
 from VerifiedWasmSpec.Validation use decode_uleb32
-from X86.Base.Bits use Bits, Byte
+from X86.Base.Bits use Byte, toNat
 from X86.Init use none, some, ◌#◌
 from native.Bool use eqb, leb
 from native.List use get_elem?, length
@@ -22,7 +22,7 @@ bytes_of raw start end =
 
 abbrev pub scalar_of : Byte → Option ValType
 scalar_of b =
-    let t = Bits.toNat b in
+    let t = toNat b in
     cond (eqb t 127) (Some ValType.i32)
     (cond (eqb t 126) (Some ValType.i64)
     (cond (eqb t 125) (Some ValType.f32)
@@ -82,7 +82,7 @@ body_finish prefix (Some (later, expr)) stop =
                 expr_start = stop - len;
                 expr_end = stop
             } in
-            cond (eqb (Bits.toNat final) 11) (Some body) None
+            cond (eqb (toNat final) 11) (Some body) None
     ]
 
 abbrev pub framed_of : List Byte → ℕ → Option Body
