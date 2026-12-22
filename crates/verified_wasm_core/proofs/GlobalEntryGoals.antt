@@ -1,0 +1,240 @@
+-- Entry goals of brick s1-global-section.
+from RattleGenerated.Prelude use ThisTarget
+mod GlobalEntryGoals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.invariants as Model
+use Rattle.verified_wasm_core.crate.proofs.GlobalEntry {𝓁} as Entry
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.GlobalModel {𝓁} as Facts
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, drop, ⊤, ◌++◌, ◌∷◌
+from VerifiedWasmSpec.Semantics use WasmVal
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.X86JitSpec use encode_wasm_val64, val_has_type
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from Rattle.verified_wasm_core.types use types-GlobalDef as GlobalDef
+from native.Bool use eqb, leb
+from Rattle.verified_wasm_core.specs.GlobalSection use FloatAt, SignedAt
+from std.List use append-nil, append_assoc
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use some, ◌#◌
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from native.Bool use leb
+from native.List use get_elem?, length
+from native.Nat use add-mul-mod_self_right, mod-eq_of_lt, mod-lt, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-add, mul-sub, mul_comm, pow-add
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A literal of the wrong opcode never has the declared type.
+pub mismatch_i32 : (op : ℕ) (xs : List Byte) (v : WasmVal) (rest : List Byte)
+    → op ≢ 65 → Model.literal_bytes op xs ≡ Some (v, rest)
+    → val_has_type v ValType.i32 ≡ false
+unfolding val_has_type Model.literal_bytes
+mismatch_i32 op xs v rest ne lit = grind only (ne, lit)
+
+pub mismatch_i64 : (op : ℕ) (xs : List Byte) (v : WasmVal) (rest : List Byte)
+    → op ≢ 66 → Model.literal_bytes op xs ≡ Some (v, rest)
+    → val_has_type v ValType.i64 ≡ false
+unfolding val_has_type Model.literal_bytes
+mismatch_i64 op xs v rest ne lit = grind only (ne, lit)
+
+pub mismatch_f32 : (op : ℕ) (xs : List Byte) (v : WasmVal) (rest : List Byte)
+    → op ≢ 67 → Model.literal_bytes op xs ≡ Some (v, rest)
+    → val_has_type v ValType.f32 ≡ false
+unfolding val_has_type Model.literal_bytes
+mismatch_f32 op xs v rest ne lit = grind only (ne, lit)
+
+pub mismatch_f64 : (op : ℕ) (xs : List Byte) (v : WasmVal) (rest : List Byte)
+    → op ≢ 68 → Model.literal_bytes op xs ≡ Some (v, rest)
+    → val_has_type v ValType.f64 ≡ false
+unfolding val_has_type Model.literal_bytes
+mismatch_f64 op xs v rest ne lit = grind only (ne, lit)
+
+
+-- Payload stage results, restated as literal parses.
+pub literal_signed_none : (raw : List ℕ) (p end : ℕ) (narrow : Bool)
+    → SignedAt raw p end narrow None
+    → Model.literal_bytes (cond narrow 65 66) (Model.section_bytes raw p end) ≡ None
+literal_signed_none raw p end true is =
+    rw Entry.literal_65 (rw (← Entry.signedAt_model raw p end true None is) refl)
+literal_signed_none raw p end false is =
+    rw Entry.literal_66 (rw (← Entry.signedAt_model raw p end false None is) refl)
+
+pub literal_signed_some : (raw : List ℕ) (p end bits q : ℕ) (narrow : Bool)
+    → SignedAt raw p end narrow (Some (bits, q))
+    → Model.literal_bytes (cond narrow 65 66) (Model.section_bytes raw p end) ≡
+        Some (cond narrow (WasmVal.v32 (bits # 32)) (WasmVal.v64 (bits # 64)),
+              Model.section_bytes raw q end)
+literal_signed_some raw p end bits q true is =
+    rw Entry.literal_65 (rw (← Entry.signedAt_model raw p end true (Some (bits, q)) is) refl)
+literal_signed_some raw p end bits q false is =
+    rw Entry.literal_66 (rw (← Entry.signedAt_model raw p end false (Some (bits, q)) is) refl)
+
+pub literal_float_none : (raw : List ℕ) (p end width : ℕ)
+    → p ≤ end → end ≤ length raw → (width ≡ 4) ⊎ (width ≡ 8)
+    → FloatAt raw p end width None
+    → Model.literal_bytes (cond (eqb width 4) 67 68)
+        (Model.section_bytes raw p end) ≡ None
+literal_float_none raw p end width before inside width_is is =
+    elim width_is [
+      | inl four ↦ rw four
+          (grind only (Entry.literal_67 (Model.section_bytes raw p end),
+                       Model.section_length raw p end before inside,
+                       Entry.floatAt_model raw p end 4 None before inside (inl refl)
+                         (rw four at is)))
+      | inr eight ↦ rw eight
+          (grind only (Entry.literal_68 (Model.section_bytes raw p end),
+                       Model.section_length raw p end before inside,
+                       Entry.floatAt_model raw p end 8 None before inside (inr refl)
+                         (rw eight at is)))
+    ]
+
+pub literal_float_some : (raw : List ℕ) (p end width bits q : ℕ)
+    → p ≤ end → end ≤ length raw → (width ≡ 4) ⊎ (width ≡ 8)
+    → FloatAt raw p end width (Some (bits, q))
+    → Model.literal_bytes (cond (eqb width 4) 67 68)
+        (Model.section_bytes raw p end) ≡
+        Some (cond (eqb width 4) (WasmVal.vf32 (bits # 32)) (WasmVal.vf64 (bits # 64)),
+              Model.section_bytes raw q end)
+literal_float_some raw p end width bits q before inside width_is is =
+    elim width_is [
+      | inl four ↦ rw four
+          (grind only (Entry.literal_67 (Model.section_bytes raw p end),
+                       Model.section_length raw p end before inside,
+                       Entry.floatAt_model raw p end 4 (Some (bits, q)) before inside (inl refl)
+                         (rw four at is)))
+      | inr eight ↦ rw eight
+          (grind only (Entry.literal_68 (Model.section_bytes raw p end),
+                       Model.section_length raw p end before inside,
+                       Entry.floatAt_model raw p end 8 (Some (bits, q)) before inside (inr refl)
+                         (rw eight at is)))
+    ]
+
+pub float_bits_bound : (raw : List ℕ) (p end width bits q : ℕ)
+    → p ≤ end → end ≤ length raw → (width ≡ 4) ⊎ (width ≡ 8)
+    → FloatAt raw p end width (Some (bits, q))
+    → bits < 2 ^ (8 * width)
+float_bits_bound raw p end width bits q before inside width_is is =
+    let model = Entry.floatAt_model raw p end width (Some (bits, q)) before inside
+          width_is is in
+    let room : (width ≤ end - p) ⊎ (end - p < width) = omega only in
+    elim room [
+      | inl fits ↦
+          let eq : bits ≡ Model.float_value width (Model.section_bytes raw p end) =
+                grind only (model, Model.leb_true width (end - p) fits) in
+          rw eq (Facts.float_bound width (Model.section_bytes raw p end))
+      | inr short ↦ absurd (grind only (model, Model.not_ble width (end - p) short))
+    ]
+
+
+pub float_fits : (raw : List ℕ) (p end width bits q : ℕ)
+    → p ≤ end → end ≤ length raw → (width ≡ 4) ⊎ (width ≡ 8)
+    → FloatAt raw p end width (Some (bits, q))
+    → width ≤ end - p
+float_fits raw p end width bits q before inside width_is is =
+    let model = Entry.floatAt_model raw p end width (Some (bits, q)) before inside
+          width_is is in
+    let room : (width ≤ end - p) ⊎ (end - p < width) = omega only in
+    elim room [
+      | inl fits ↦ fits
+      | inr short ↦ absurd (grind only (model, Model.not_ble width (end - p) short))
+    ]
+
+pub globalsection-decode_one_global-returns-then-flag-gt1-clause-exact :
+    needs.globalsection-decode_one_global-returns-then-flag-gt1-clause-exact-goal
+globalsection-decode_one_global-returns-then-flag-gt1-clause-exact it =
+    let head = Entry.section_head it.args.bytes.now it.args.start it.args.end
+          it.element-bytes.value it.element-bytes-2.value it.element-bytes-3.value
+          (omega only it.if-end-lt3.is) it.element-bytes.is it.element-bytes-2.is
+          it.element-bytes-3.is in
+    Entry.model_entryAt it.args.bytes.now it.args.start it.args.end None
+      (rw head (sym (Entry.entry_none_flag _ _ _ _
+        (omega only it.ranges-tag.tag) (omega only it.ranges-flag.flag)
+        (omega only it.ranges-op.op) it.if-flag-gt1.is)))
+
+pub globalsection-decode_one_global-returns-clause-exact :
+    needs.globalsection-decode_one_global-returns-clause-exact-goal
+globalsection-decode_one_global-returns-clause-exact it =
+    let head = Entry.section_head it.args.bytes.now it.args.start it.args.end
+          it.element-bytes.value it.element-bytes-2.value it.element-bytes-3.value
+          (omega only it.if-end-lt3.is) it.element-bytes.is it.element-bytes-2.is
+          it.element-bytes-3.is in
+    let payload = Model.section_bytes it.args.bytes.now (it.args.start + 3) it.args.end in
+    Entry.model_entryAt it.args.bytes.now it.args.start it.args.end None
+      (rw head (sym (elim it.match.branch [
+        | inl way ↦ Entry.entry_none_typed _ _ _ payload LiveType.I32 ValType.i32
+            (omega only it.ranges-tag.tag) (omega only it.ranges-flag.flag)
+            (omega only it.ranges-op.op) (rw way.in_127.is refl) it.if-flag-gt1.is
+            (λ v rest lit. mismatch_i32 _ payload v rest way.if-eq65.is lit)
+        | inr (inl way) ↦ Entry.entry_none_typed _ _ _ payload LiveType.I64 ValType.i64
+            (omega only it.ranges-tag.tag) (omega only it.ranges-flag.flag)
+            (omega only it.ranges-op.op) (rw way.in_126.is refl) it.if-flag-gt1.is
+            (λ v rest lit. mismatch_i64 _ payload v rest way.if-eq66.is lit)
+        | inr (inr (inl way)) ↦ Entry.entry_none_typed _ _ _ payload LiveType.F32
+            ValType.f32 (omega only it.ranges-tag.tag) (omega only it.ranges-flag.flag)
+            (omega only it.ranges-op.op) (rw way.in_125.is refl) it.if-flag-gt1.is
+            (λ v rest lit. mismatch_f32 _ payload v rest way.if-eq67.is lit)
+        | inr (inr (inr (inl way))) ↦ Entry.entry_none_typed _ _ _ payload LiveType.F64
+            ValType.f64 (omega only it.ranges-tag.tag) (omega only it.ranges-flag.flag)
+            (omega only it.ranges-op.op) (rw way.in_124.is refl) it.if-flag-gt1.is
+            (λ v rest lit. mismatch_f64 _ payload v rest way.if-eq68.is lit)
+        | inr (inr (inr (inr way))) ↦ Entry.entry_none_decl _ _ _ payload
+            (omega only it.ranges-tag.tag) (omega only it.ranges-flag.flag)
+            (omega only it.ranges-op.op)
+            (grind only way.in_default.is)
+      ])))
+
+pub globalsection-decode_one_global-returns-in-None-clause-exact :
+    needs.globalsection-decode_one_global-returns-in-None-clause-exact-goal
+globalsection-decode_one_global-returns-in-None-clause-exact it =
+    let head = Entry.section_head it.args.bytes.now it.args.start it.args.end
+          it.element-bytes.value it.element-bytes-2.value it.element-bytes-3.value
+          (omega only it.if-end-lt3.is) it.element-bytes.is it.element-bytes-2.is
+          it.element-bytes-3.is in
+    let payload = Model.section_bytes it.args.bytes.now (it.args.start + 3) it.args.end in
+    Entry.model_entryAt it.args.bytes.now it.args.start it.args.end None
+      (rw head (sym (elim it.after-match.branch [
+        | inl a ↦ elim it.match-op.branch [
+            | inl b ↦ let exact' = rw (sym b.payload-is ∙ it.in-None.is) at b.decode_sleb-payload.ensures.exact in
+              rw a.if-eq65.is (Entry.entry_none_literal it.element-bytes.value it.element-bytes-2.value 65 payload LiveType.I32 ValType.i32
+                (omega only it.ranges-tag.tag) (omega only it.ranges-flag.flag)
+                (omega only it.ranges-op.op) (rw a.in_127.is refl) it.if-flag-gt1.is
+                (literal_signed_none it.args.bytes.now (it.args.start + 3) it.args.end true exact'))
+            | inr (inl b) ↦ absurd (omega only (a.if-eq65.is, b.in_66.is))
+            | inr (inr (inl b)) ↦ absurd (omega only (a.if-eq65.is, b.in_67.is))
+            | inr (inr (inr b)) ↦ absurd (grind only (a.if-eq65.is, b.in_default-op.is))
+          ]
+        | inr (inl a) ↦ elim it.match-op.branch [
+            | inl b ↦ absurd (omega only (a.if-eq66.is, b.in_65.is))
+            | inr (inl b) ↦ let exact' = rw (sym b.payload-is ∙ it.in-None.is) at b.decode_sleb-payload-in_66.ensures.exact in
+              rw a.if-eq66.is (Entry.entry_none_literal it.element-bytes.value it.element-bytes-2.value 66 payload LiveType.I64 ValType.i64
+                (omega only it.ranges-tag.tag) (omega only it.ranges-flag.flag)
+                (omega only it.ranges-op.op) (rw a.in_126.is refl) it.if-flag-gt1.is
+                (literal_signed_none it.args.bytes.now (it.args.start + 3) it.args.end false exact'))
+            | inr (inr (inl b)) ↦ absurd (omega only (a.if-eq66.is, b.in_67.is))
+            | inr (inr (inr b)) ↦ absurd (grind only (a.if-eq66.is, b.in_default-op.is))
+          ]
+        | inr (inr (inl a)) ↦ elim it.match-op.branch [
+            | inl b ↦ absurd (omega only (a.if-eq67.is, b.in_65.is))
+            | inr (inl b) ↦ absurd (omega only (a.if-eq67.is, b.in_66.is))
+            | inr (inr (inl b)) ↦ let exact' = rw (sym b.payload-is ∙ it.in-None.is) at b.decode_float_bits-payload.ensures.exact in
+              rw a.if-eq67.is (Entry.entry_none_literal it.element-bytes.value it.element-bytes-2.value 67 payload LiveType.F32 ValType.f32
+                (omega only it.ranges-tag.tag) (omega only it.ranges-flag.flag)
+                (omega only it.ranges-op.op) (rw a.in_125.is refl) it.if-flag-gt1.is
+                (literal_float_none it.args.bytes.now (it.args.start + 3) it.args.end 4 (omega only (it.requires.0, it.if-end-lt3.is)) it.requires.1 (inl refl) exact'))
+            | inr (inr (inr b)) ↦ absurd (grind only (a.if-eq67.is, b.in_default-op.is))
+          ]
+        | inr (inr (inr a)) ↦ elim it.match-op.branch [
+            | inl b ↦ absurd (omega only (a.if-eq68.is, b.in_65.is))
+            | inr (inl b) ↦ absurd (omega only (a.if-eq68.is, b.in_66.is))
+            | inr (inr (inl b)) ↦ absurd (omega only (a.if-eq68.is, b.in_67.is))
+            | inr (inr (inr b)) ↦ let exact' = rw (sym b.payload-is ∙ it.in-None.is) at b.decode_float_bits-payload-in_default.ensures.exact in
+              rw a.if-eq68.is (Entry.entry_none_literal it.element-bytes.value it.element-bytes-2.value 68 payload LiveType.F64 ValType.f64
+                (omega only it.ranges-tag.tag) (omega only it.ranges-flag.flag)
+                (omega only it.ranges-op.op) (rw a.in_124.is refl) it.if-flag-gt1.is
+                (literal_float_none it.args.bytes.now (it.args.start + 3) it.args.end 8 (omega only (it.requires.0, it.if-end-lt3.is)) it.requires.1 (inr refl) exact'))
+          ]
+      ])))
+
