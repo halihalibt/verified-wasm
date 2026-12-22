@@ -18,4 +18,6 @@ MatchesSpecLocalGet raw idx result =
       | None ↦ InstrOutcome.Fail s Trap.InvalidModule
       | Some v ↦ InstrOutcome.Next s (record here { stack = view idx v ∷ here.stack }) rest
     ] in
-    (get_elem? raw idx, exec_instr m (Instr.local_get idx) rest s here) ≡ (result, next)
+    let pair : Option ℕ × InstrOutcome =
+        (get_elem? raw idx, exec_instr m (Instr.local_get idx) rest s here) in
+    pair ≡ (result, next)
