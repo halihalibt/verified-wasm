@@ -5,7 +5,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod CodeSection {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
-from Rattle.verified_wasm_core.crate.proofs.Invariants use
+from Rattle.verified_wasm_core.crate.invariants use
     AtCopies, AtLeft, AtTodo, bodies_of, body_finish, bytes_of, copies_live,
     copies_of, finish, framed_of, live_of, prepend, runs_of, scalar_of
 from Rattle.verified_wasm_core.specs.CodeSection use ExactCodeSection
