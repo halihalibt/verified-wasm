@@ -1,8 +1,8 @@
-from RattleGenerated.Prelude use ThisTarget, Err, Ok
+from RattleGenerated.Prelude use ThisTarget, Err, Ok, ◌>◌
 mod MemoryBulk {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌%◌
 from Rattle.verified_wasm_core.specs.MemoryBulk use
   MatchesSpecMemoryCopy, MatchesSpecMemoryFill
 from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
@@ -10,6 +10,7 @@ from X86.Init use List, [], ◌∷◌, ◌++◌
 from native.List use length, take, drop, replicate
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from std.Logic use inl, inr
+use X86.Std.Nat
 
 pub take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
 take_all [] = refl
@@ -90,52 +91,35 @@ length_preservation before dst src count src_ok dst_ok =
 pub membulk-exec_memory_copy-returns :
     needs.membulk-exec_memory_copy-returns-goal
 membulk-exec_memory_copy-returns known =
-    elim known.if-bounds.branch [
-      | inl valid ↦
-        let bounds : known.args.dst + known.args.len ≤
+    let bounds : known.args.dst + known.args.len ≤
             length known.args.mem.old =
-            omega only (valid.dst.is, known.args.len.is) in
-        let source_bounds : known.args.src + known.args.len ≤
+        omega only (known.if-end_dst-len.is, known.end_dst.is,
+            known.len.ensures.value) in
+    let source_bounds : known.args.src + known.args.len ≤
             length known.args.mem.old =
-            omega only (valid.src.is, known.args.len.is) in
+        omega only (known.if-end_src-len.is, known.end_src.is,
+            known.len-else-end_dst-len.ensures.value) in
+    elim known.after-if-dst-src.branch [
+      | inl way ↦
         grind
           (copy_ok known.args.mem.old known.args.dst known.args.src
             known.args.len bounds source_bounds,
-           forward_copy_preservation known.args.mem.old known.args.dst
-            known.args.src known.args.len source_bounds bounds,
-           reverse_overlap_preservation known.args.mem.old known.args.dst
-            known.args.src known.args.len source_bounds bounds valid.order,
-           length_preservation known.args.mem.old known.args.dst
-            known.args.src known.args.len source_bounds bounds,
-           known.loop-copy.ensures.value,
-           known.end.ensures.value)
-      | inr invalid ↦
+           known.end-mem, way.end-mem)
+      | inr way ↦
         grind
-          (copy_trap_preserves known.args.mem.old known.args.dst
-            known.args.src known.args.len invalid.dst,
-           copy_source_trap_preserves known.args.mem.old known.args.dst
-            known.args.src known.args.len invalid.dst_ok invalid.src,
-           known.trap.ensures.value)
+          (copy_ok known.args.mem.old known.args.dst known.args.src
+            known.args.len bounds source_bounds,
+           known.end-mem, way.end-mem)
     ]
 
 pub membulk-exec_memory_fill-returns :
     needs.membulk-exec_memory_fill-returns-goal
 membulk-exec_memory_fill-returns known =
-    elim known.if-bounds.branch [
-      | inl valid ↦
-        let bounds : known.args.dst + known.args.len ≤
+    let bounds : known.args.dst + known.args.len ≤
             length known.args.mem.old =
-            omega only (valid.dst.is, known.args.len.is) in
-        grind
-          (fill_ok known.args.mem.old known.args.dst known.args.val
-            known.args.len bounds,
-           fill_preservation known.args.mem.old known.args.dst
-            known.args.val known.args.len bounds,
-           known.loop-fill.ensures.value,
-           known.end.ensures.value)
-      | inr invalid ↦
-        grind
-          (fill_trap_preserves known.args.mem.old known.args.dst
-            known.args.val known.args.len invalid.dst,
-           known.trap.ensures.value)
-    ]
+        omega only (known.if-end_dst-len.is, known.end_dst.is,
+            known.len.ensures.value) in
+    grind
+      (fill_ok known.args.mem.old known.args.dst known.args.val
+        known.args.len bounds,
+       known.end-mem, known.loop-i)
