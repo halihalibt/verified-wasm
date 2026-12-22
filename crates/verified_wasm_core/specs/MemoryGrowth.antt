@@ -13,6 +13,7 @@ abbrev pub MatchesSpecMemGrow : List ℕ → ℕ → ℕ → List ℕ → ℕ �
 MatchesSpecMemGrow before delta cap after word =
     let pages = length before / 65536 in
     let zeros = map (λ b. Bits.toNat b) (zero_bytes (delta * 65536)) in
-    (after, word) ≡ cond (Nat.ble (pages + delta) cap)
-        (before ++ zeros, pages)
-        (before, 4294967295)
+    ◌≡◌ {A = List ℕ × ℕ} (after, word)
+        (cond (Nat.ble (pages + delta) cap)
+            (before ++ zeros, pages)
+            (before, 4294967295))
