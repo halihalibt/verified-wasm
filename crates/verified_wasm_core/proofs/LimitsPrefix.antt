@@ -182,7 +182,7 @@ reject_any xs p flag cap lo q read first bad =
             | some (hi, tail) ↦ cond {A = Option (Limits × ℕ)} (allowed cap lo (some hi))
                 (some (record { min = lo; max = some hi }, length xs - length tail)) none
           ]) none ≡ none
-    go none failed = rw failed (elim (eqb flag 1) [ | true ↦ refl | false ↦ refl ])
+    go none failed = rw failed grind_qf
     go (some (hi, tail)) ok = rw (ok, bad (some hi)) refl
 pub limits-uleb_prefix-returns-then-pos-len-clause-exact :
     needs.limits-uleb_prefix-returns-then-pos-len-clause-exact-goal
