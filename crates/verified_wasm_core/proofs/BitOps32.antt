@@ -64,4 +64,6 @@ bitops32-i32_bitwise-returns-then-op-eq1 it =
 
 pub bitops32-i32_bitwise-returns : needs.bitops32-i32_bitwise-returns-goal
 bitops32-i32_bitwise-returns it =
-    xor_exact _ _ it.ranges.a it.ranges.b
+    let op2 : it.args.op ≡ 2 =
+        omega only (it.requires, it.if-op-eq0.is, it.if-op-eq1.is) in
+    rw (op2) (xor_exact _ _ it.ranges.a it.ranges.b)
