@@ -51,7 +51,10 @@ directcalls-link_direct_calls-returns-then-len-lt4 known =
     rw known.end-code (reject_of_not_valid _ _ _ known.loop-i.i
       known.element-call_sites.value known.element-call_sites.is
       (λ sv. elim known.after-if-p-eq0-2.branch [
-        | inl way ↦ absurd (omega only (sv.0, way.if-p-eq0.is))
+        | inl way ↦ elim way.after-if-p-eq0-3.branch [
+            | inl w ↦ absurd (grind only (sv.0, w.if-p-eq0.is))
+            | inr w ↦ absurd (grind only (sv.1, w.if-p-len.is,
+                w.len-else-p-eq0.ensures.value)) ]
         | inr way ↦ absurd (omega only (sv.1, way.if-len-lt4.is,
             way.len-else-p-len.ensures.value)) ]))
 
@@ -61,7 +64,7 @@ directcalls-link_direct_calls-returns-then-callee_idx-len known =
     rw known.end-code (reject_of_not_valid _ _ _ known.loop-i.i
       known.element-call_sites.value known.element-call_sites.is
       (λ sv. elim known.after-if-code-ne232-2.branch [
-        | inl way ↦ absurd (cc only (sv.2, known.element-code.is,
+        | inl way ↦ absurd (grind only (sv.2, known.element-code.is,
             way.if-code-ne232.is, known.opcode.is))
         | inr way ↦ absurd (omega only (get_elem_lt _ _ _ sv.3.1,
             way.if-callee_idx-len.is, way.len-else-code-ne232.ensures.value)) ]))
@@ -220,14 +223,14 @@ directcalls-link_direct_calls-loop-i-preserved known =
             elim (way.loop-j.invariant.6 j q
                 (omega only (below, way.loop-j.invariant.0, way.loop-j-test.is))
                 (get_of_take _ _ _ _ found)) [
-              | inl left ↦ inr (omega only (left, known.opcode.is, known.if-p-eq0.is))
-              | inr right ↦ inl (omega only (right, known.after.is)) ]
+              | inl left ↦ inl (omega only (left, known.opcode.is, known.if-p-eq0.is))
+              | inr right ↦ inr (omega only (right, known.after.is)) ]
         | inr way ↦ λ j q found.
             let below : j < known.loop-i.i =
                 omega only (get_elem_lt (take known.loop-i.i known.args.call_sites.now) j q found,
                   length_take known.args.call_sites.now known.loop-i.i
                   (omega only (inv.0, known.loop-i-test.is, known.len.ensures.value))) in
-            inr (omega only (inv.3 j q below (get_of_take _ _ _ _ found),
+            inl (omega only (inv.3 j q below (get_of_take _ _ _ _ found),
               way.if-opcode-high.is, known.opcode.is, known.if-p-eq0.is)) ] in
     let succ_eq : known.loop-i.i + 1 ≡ suc known.loop-i.i = omega in
     (omega only (known.i.is, known.loop-i-test.is, known.len.ensures.value),
@@ -261,16 +264,15 @@ directcalls-link_direct_calls-loop-i-preserved known =
 
 pub directcalls-link_direct_calls-loop-k-preserved :
     needs.directcalls-link_direct_calls-loop-k-preserved-goal
-unfolding call_word usize_bits
+unfolding call_word
 directcalls-link_direct_calls-loop-k-preserved known =
     let inv = known.loop-k.invariant in
     let site = known.element-call_sites.value in
     let succ_eq : known.loop-k.k + 1 ≡ suc known.loop-k.k = omega in
-    let usize_is : usize_bits ≡ 64 = refl in
     let word_eq : (known.wrapping_sub-word.result # 32)
         ≡ call_word site.patch_pos known.element-func_offsets.value =
         BitVec.ext _ _ (grind_qf only (known.wrapping_sub-word.ensures.value,
-          known.after.is, usize_is,
+          known.after.is, known.target-width,
           BitVec.toNat_ofNat 32 known.wrapping_sub-word.result,
           BitVec.toNat_ofNat 32 (known.element-func_offsets.value + 2 ^ 32
             - (site.patch_pos + 4)))) in

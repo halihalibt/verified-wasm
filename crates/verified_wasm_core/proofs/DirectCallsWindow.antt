@@ -44,7 +44,7 @@ use X86.Sem.Segmentation
 use X86.Sem.Sem
 use X86.Sem.Stack
 from X86.Base.Size use bytes as Size-bytes
-from X86.State.Mode use Regs-addressWidth, Regs-in64BitMode, is64Bit
+from X86.State.Mode use Regs-addressWidth, Regs-in64BitMode, is64Bit, Regs-shadowActive, Regs-mode, Mode
 from X86.State.Translation use Access-isFetch, Access-isShadow, Access-isUser, AccessKind
 from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
 from X86.Proofs.Encode.Address use zext_self
@@ -126,8 +126,8 @@ apply_window_get old offsets (r ∷ tail) (suc i) s dst bytes valid apart found 
           × ((j : ℕ) (b : Byte)
               → get_elem? (Bits.toBytes (call_word s.patch_pos dst)) j ≡ some b
               → get_elem? (apply_calls (r ∷ tail) offsets bytes) (s.patch_pos + j) ≡ some b)) [
-      | none ↦ λ is. apply_window_get old offsets tail i s dst bytes valid.1 apart.1
-          (grind only found) lookup size opcode
+      | none ↦ λ is. rw (← is) (apply_window_get old offsets tail i s dst bytes valid.1 apart.1
+          (grind only found) lookup size opcode)
       | some rdst ↦ λ is.
           let written = write_bytes_at bytes r.patch_pos
               (Bits.toBytes (call_word r.patch_pos rdst)) in
@@ -139,10 +139,10 @@ apply_window_get old offsets (r ∷ tail) (suc i) s dst bytes valid apart found 
                     (elim apart_rs [ | inl left ↦ inr left | inr right ↦ inl right ])
                     omega (omega only sv.0))
                 ∙ opcode in
-          apply_window_get old offsets tail i s dst written valid.1 apart.1
+          rw (← is) (apply_window_get old offsets tail i s dst written valid.1 apart.1
             (grind only found) lookup
             (write_length bytes (Bits.toBytes (call_word r.patch_pos rdst)) r.patch_pos ∙ size)
-            opcode' ] refl
+            opcode') ] refl
 
 pub drop_here_byte : (image : List Byte) (start : ℕ) (b : Byte)
     → get_elem? image start ≡ some b → drop start image ≡ b ∷ drop (suc start) image
@@ -290,7 +290,13 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
         (BitVec.neg (Bits.ofNat 64 8)) ≡ Bits.ofNat 64 slot =
         unfold BitVec.add BitVec.neg BitVec.ofNat BitVec.toNat in
           BitVec.ext _ _ (omega only slot_bound) in
-    rw (next, reached, z, z, user.long_mode, user.no_shadow, rsp)
+    let shadow_is : Regs-shadowActive
+        (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }) ≡ false =
+        user.no_shadow in
+    let mode_is : Regs-mode
+        (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }) ≡ Mode.long64 =
+        user.long_mode in
+    rw (next, reached, z, z, shadow_is)
       (grind (valid.code_canonical, valid.scratch_canonical, valid.mem_canonical,
         valid.code_mem_disjoint, valid.code_scratch_disjoint, valid.mem_scratch_disjoint,
         user.long_mode, user.user_mode, user.df_clear, user.no_tf, user.no_ac,
@@ -300,6 +306,7 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
         rip, rsp, aligned, starts, ends, ppos, fits, dstin, codefits, lower, upper,
         pc_bound, dst_bound, slot_bound, next, reached, target_low, slot_low,
         slot_start_low, slot_last_low, no_lass, unaligned, z, zz, stack_down,
+        shadow_is, mode_is,
         canonical_of_low (Bits.ofNat 64 (sb.code_base + dst)) target_low st.regs,
         canonical_of_low (Bits.ofNat 64 slot) slot_start_low st.regs,
         canonical_of_low (Segmentation.lastByte (Bits.ofNat 64 slot) 8) slot_last_low st.regs,
