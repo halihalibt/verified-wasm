@@ -50,11 +50,15 @@ memgrow-exec_memory_grow-returns known =
             known.delta.is, pages_eq) in
     elim known.if-delta-ne0.branch [
       | inl way ↦
+        let app = way.resize.ensures.value in
+        let clones_eq : app.0 ≡ replicate (known.args.delta_pages * 65536) 0 =
+            grind (equal_copies _ _ app.1.0, way.new_len.is, way.len.ensures.value,
+                known.delta.is) in
         let wrote : known.args.mem.new
                 ≡ known.args.mem.old ++ pad (known.args.delta_pages * 65536) =
-            grind (way.resize.ensures.value, way.new_len.is, way.len.ensures.value,
-                pad_rep (known.args.delta_pages * 65536), known.delta.is,
-                take_all known.args.mem.old, equal_copies) in
+            grind (app.1.1, clones_eq, way.len.ensures.value,
+                pad_rep (known.args.delta_pages * 65536),
+                take_all known.args.mem.old) in
         grind (commit known.args.mem.old known.args.mem.new known.args.delta_pages
             known.args.max_pages fits wrote,
           pages_eq)
