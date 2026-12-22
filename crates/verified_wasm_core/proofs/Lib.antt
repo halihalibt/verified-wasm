@@ -36,4 +36,3 @@ pub mod DivRemStep
 pub mod DivRemLowering
 pub mod MemoryGrowth
 pub mod MemoryBulk
-pub mod Invariants
