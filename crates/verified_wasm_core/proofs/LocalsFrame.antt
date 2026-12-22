@@ -76,7 +76,7 @@ pub localsframe-local_get-returns : needs.localsframe-local_get-returns-goal
 localsframe-local_get-returns known =
     elim known.if-idx-len.branch [
       | inl way ↦ grind (read_hit known.args.locals.now known.args.idx way.element-locals.value way.element-locals.is, way.value-is)
-      | inr way ↦ grind (read_miss _ _
+      | inr way ↦ grind (read_miss known.args.locals.now known.args.idx
             (none_of_le known.args.locals.now known.args.idx (omega only (way.if-idx-len.is, known.len.ensures.value))),
           way.value-is)
     ]
