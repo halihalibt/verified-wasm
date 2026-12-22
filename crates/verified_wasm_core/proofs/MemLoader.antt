@@ -1,0 +1,111 @@
+-- Named form of the InitialMemory reference loader, with its lemmas.
+-- The spec keeps the loader inline (anchored by limits_valid); the bridge
+-- lemmas below identify the inline form with these named functions.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.types use
+    types-DataSegmentDef as Segment, types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, List, Ok, Option, Result, Some, [], ◌∷◌
+use X86.Std.Nat
+from native.List use drop, get_elem?, length, lengths, replicate, set, take
+from std.Bool use cond
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub write_segment : List ℕ → ℕ → List ℕ → List ℕ
+write_segment mem _ [] = mem
+write_segment mem off (b ∷ bs) = write_segment (set mem off b) (suc off) bs
+
+abbrev pub load_segments : List Segment → List ℕ → Result (List ℕ) TrapCode
+load_segments [] mem = Ok mem
+load_segments (seg ∷ rest) mem =
+    cond (Nat.ble (seg.offset + length seg.bytes) (length mem))
+      (load_segments rest (write_segment mem seg.offset seg.bytes))
+      (Err TrapCode.OutOfBoundsMemory)
+
+pub write_inline_eq : (bs : List ℕ) (mem : List ℕ) (off : ℕ)
+    → (let write : List ℕ → ℕ → List ℕ → List ℕ = elim [
+        | [] ↦ λ mem off. mem
+        | b ∷ (bs → recur) ↦ λ mem off. recur (set mem off b) (suc off)
+      ] in write mem off bs)
+      ≡ write_segment mem off bs
+write_inline_eq [] mem off = refl
+write_inline_eq (b ∷ bs) mem off = write_inline_eq bs (set mem off b) (suc off)
+
+pub load_inline_eq : (segs : List Segment) (mem : List ℕ)
+    → (let write : List ℕ → ℕ → List ℕ → List ℕ = elim [
+        | [] ↦ λ mem off. mem
+        | b ∷ (bs → recur) ↦ λ mem off. recur (set mem off b) (suc off)
+      ] in
+      let load : List Segment → List ℕ → Result (List ℕ) TrapCode = elim [
+        | [] ↦ λ mem. Ok mem
+        | seg ∷ (tail → recur) ↦ λ mem.
+            cond (Nat.ble (seg.offset + length seg.bytes) (length mem))
+              (recur (write mem seg.offset seg.bytes))
+              (Err TrapCode.OutOfBoundsMemory)
+      ] in load segs mem)
+      ≡ load_segments segs mem
+load_inline_eq [] mem = refl
+load_inline_eq (seg ∷ rest) mem =
+    grind (write_inline_eq seg.bytes mem seg.offset,
+      load_inline_eq rest (write_segment mem seg.offset seg.bytes))
+
+pub length_set : {A : Type 0} (xs : List A) (i : ℕ) (v : A)
+    → length (set xs i v) ≡ length xs
+length_set xs i v = grind (lengths)
+
+pub length_write_segment : (mem : List ℕ) (off : ℕ) (bs : List ℕ)
+    → length (write_segment mem off bs) ≡ length mem
+length_write_segment mem off [] = refl
+length_write_segment mem off (b ∷ bs) =
+    length_write_segment (set mem off b) (suc off) bs ∙ length_set mem off b
+
+pub drop_cons : {A : Type 0} (xs : List A) (i : ℕ) (x : A)
+    → get_elem? xs i ≡ Some x → drop i xs ≡ x ∷ drop (suc i) xs
+drop_cons [] i x found = grind only found
+drop_cons (y ∷ ys) zero x found = ap (λ z. z ∷ ys) (grind only found)
+drop_cons (y ∷ ys) (suc i) x found = drop_cons ys i x found
+
+pub drop_past : {A : Type 0} (xs : List A) (i : ℕ)
+    → length xs ≤ i → drop i xs ≡ []
+drop_past [] i past = refl
+drop_past (x ∷ xs) zero past = absurd (omega only past)
+drop_past (x ∷ xs) (suc i) past = drop_past xs i (omega only past)
+
+pub take_ge : {A : Type 0} (xs : List A) (i : ℕ)
+    → length xs ≤ i → take i xs ≡ xs
+take_ge [] i past = refl
+take_ge (x ∷ xs) zero past = absurd (omega only past)
+take_ge (x ∷ xs) (suc i) past = ap (λ ys. x ∷ ys) (take_ge xs i (omega only past))
+
+pub write_segment_split : (bs : List ℕ) (k : ℕ) (mem : List ℕ) (off : ℕ)
+    → write_segment mem off bs
+      ≡ write_segment (write_segment mem off (take k bs)) (off + k) (drop k bs)
+write_segment_split bs zero mem off =
+    ap (λ n. write_segment mem n bs) (omega)
+write_segment_split [] (suc k) mem off = refl
+write_segment_split (b ∷ bs) (suc k) mem off =
+    write_segment_split bs k (set mem off b) (suc off)
+      ∙ ap (λ n. write_segment (write_segment (set mem off b) (suc off) (take k bs))
+              n (drop k bs)) (omega)
+
+pub write_segment_take_suc : (bs : List ℕ) (k : ℕ) (mem : List ℕ) (off : ℕ) (b : ℕ)
+    → get_elem? bs k ≡ Some b
+    → write_segment mem off (take (suc k) bs)
+      ≡ set (write_segment mem off (take k bs)) (off + k) b
+write_segment_take_suc [] k mem off b found = grind only found
+write_segment_take_suc (head ∷ bs) zero mem off b found =
+    grind only found
+write_segment_take_suc (head ∷ bs) (suc k) mem off b found =
+    write_segment_take_suc bs k (set mem off head) (suc off) b found
+      ∙ ap (λ n. set (write_segment (set mem off head) (suc off) (take k bs)) n b)
+          (omega)
+
+pub load_segments_err : (seg : Segment) (rest : List Segment) (mem : List ℕ)
+    → length mem < seg.offset + length seg.bytes
+    → load_segments (seg ∷ rest) mem ≡ Err TrapCode.OutOfBoundsMemory
+load_segments_err seg rest mem bad = rw (Nat.not_ble_of_gt bad) refl
+
+pub load_segments_ok : (seg : Segment) (rest : List Segment) (mem : List ℕ)
+    → seg.offset + length seg.bytes ≤ length mem
+    → load_segments (seg ∷ rest) mem
+      ≡ load_segments rest (write_segment mem seg.offset seg.bytes)
+load_segments_ok seg rest mem fits = rw (Nat.ble_of_le fits) refl
