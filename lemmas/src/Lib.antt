@@ -5,3 +5,5 @@ pub mod SfiBounds
 pub mod X86Frame
 pub mod Leb128Bits
 pub mod FuelMonotone
+pub mod SignedDivision
+pub mod SignedRemainder

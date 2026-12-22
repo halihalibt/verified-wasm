@@ -5,6 +5,8 @@
 //! Binary Decoder, Polymorphic Bytecode Validator, Deterministic Fuel-Metered Interpreter,
 //! and Single-Pass x86-64 Baseline JIT Compiler.
 
+pub mod bitops32;
+pub mod bitops64;
 pub mod decoder;
 pub mod interp;
 pub mod jit;

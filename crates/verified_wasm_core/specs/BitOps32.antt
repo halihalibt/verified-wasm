@@ -1,0 +1,17 @@
+-- s2-i32-bitwise. The postcondition pins every bit of the result to the
+-- immutable WebAssembly specification on the two original operands.
+from Prim.Native.Nat use ℕ
+from VerifiedWasmSpec.Semantics use Result, eval_i32_binop
+from VerifiedWasmSpec.Syntax use I32BinOp
+from X86.Init use ◌#◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+-- Selector order agrees with the WebAssembly bytecodes 0x71 through 0x73
+-- (i32.and, i32.or, i32.xor); the default branch is i32.xor.
+abbrev pub MatchesSpecI32Bitwise : ℕ → ℕ → ℕ → ℕ → Type 0
+MatchesSpecI32Bitwise op a b out =
+    let kind = cond (eqb op 0) I32BinOp.and
+                (cond (eqb op 1) I32BinOp.or I32BinOp.xor) in
+    eval_i32_binop kind (a # 32) (b # 32) ≡ Result.ok (out # 32)

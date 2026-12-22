@@ -1,0 +1,19 @@
+//! s2-i32-bitwise. Exact WebAssembly i32 logical operations for the interpreter.
+
+ghost { from Rattle.verified_wasm_core.specs.BitOps32 use MatchesSpecI32Bitwise };
+
+/// Number the three logical operations in WebAssembly opcode order:
+/// 0 = i32.and, 1 = i32.or, 2 = i32.xor. Both operands are used in full.
+#[total]
+pub fn i32_bitwise(op: u8, a: u32, b: u32) -> u32
+    requires { op < 3 }
+    ensures { MatchesSpecI32Bitwise op a b result }
+{
+    if op == 0 {
+        return a & b;
+    }
+    if op == 1 {
+        return a | b;
+    }
+    a ^ b
+}

@@ -1,0 +1,67 @@
+-- Exact interpreter contracts for the three operations in s2-i32-bitwise.
+from RattleGenerated.Prelude use ThisTarget
+mod BitOps32 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌<◌, ◌^◌
+from RattleX86Words.Proofs.Words use
+    eq-ofNat, ofNat-toNat, toNat-and, toNat-ofNat_of_lt, toNat-or, toNat-xor
+from VerifiedWasmSockets.Sockets use Stage2Alu32Socket
+from VerifiedWasmSpec.Semantics use Result, eval_i32_binop
+from VerifiedWasmSpec.Syntax use I32BinOp, U32
+from X86.Init use ◌#◌
+use X86.Std.BitVec
+from std.Path use ap, ap₂, sym, ◌∙◌, ◌≡◌
+
+-- Logical operations use both full operands.
+pub and_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.and (a # 32) (b # 32) ≡ Result.ok (bit_and a b # 32)
+unfolding eval_i32_binop
+and_exact a b ha hb =
+    ap Result.ok (eq-ofNat _ _ (rw (toNat-and, toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb)))
+
+pub or_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.or (a # 32) (b # 32) ≡ Result.ok (bit_or a b # 32)
+unfolding eval_i32_binop
+or_exact a b ha hb =
+    ap Result.ok (eq-ofNat _ _ (rw (toNat-or, toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb)))
+
+pub xor_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.xor (a # 32) (b # 32) ≡ Result.ok (bit_xor a b # 32)
+unfolding eval_i32_binop
+xor_exact a b ha hb =
+    ap Result.ok (eq-ofNat _ _ (rw (toNat-xor, toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb)))
+
+-- Turn an equality on bounded integers into a witness on arbitrary model words.
+pub alu_socket : (op : I32BinOp) (f : ℕ → ℕ → ℕ) →
+    ((a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+      eval_i32_binop op (a # 32) (b # 32) ≡ Result.ok (f a b # 32)) →
+    Stage2Alu32Socket op
+alu_socket op f exact = record {
+  eval = λ a b. Result.ok (f (BitVec.toNat a) (BitVec.toNat b) # 32);
+  exact_w3c = λ a b. sym (exact _ _ (BitVec.toNat_lt a) (BitVec.toNat_lt b))
+    ∙ ap₂ (eval_i32_binop op) (ofNat-toNat a) (ofNat-toNat b)
+}
+
+pub proved_socket_s2_i32_and : Stage2Alu32Socket I32BinOp.and
+proved_socket_s2_i32_and = alu_socket I32BinOp.and bit_and and_exact
+
+pub proved_socket_s2_i32_or : Stage2Alu32Socket I32BinOp.or
+proved_socket_s2_i32_or = alu_socket I32BinOp.or bit_or or_exact
+
+pub proved_socket_s2_i32_xor : Stage2Alu32Socket I32BinOp.xor
+proved_socket_s2_i32_xor = alu_socket I32BinOp.xor bit_xor xor_exact
+
+pub bitops32-i32_bitwise-returns-then-op-eq0 :
+    needs.bitops32-i32_bitwise-returns-then-op-eq0-goal
+bitops32-i32_bitwise-returns-then-op-eq0 it =
+    rw (it.if-op-eq0.is) (and_exact _ _ it.ranges.a it.ranges.b)
+
+pub bitops32-i32_bitwise-returns-then-op-eq1 :
+    needs.bitops32-i32_bitwise-returns-then-op-eq1-goal
+bitops32-i32_bitwise-returns-then-op-eq1 it =
+    rw (it.if-op-eq1.is) (or_exact _ _ it.ranges.a it.ranges.b)
+
+pub bitops32-i32_bitwise-returns : needs.bitops32-i32_bitwise-returns-goal
+bitops32-i32_bitwise-returns it =
+    xor_exact _ _ it.ranges.a it.ranges.b

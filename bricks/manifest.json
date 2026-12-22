@@ -2212,7 +2212,7 @@
         "s1-func-section"
       ],
       "upstream_reuse_royalty_bps": 2000,
-      "status": "open_bounty",
+      "status": "proved_swarm",
       "rattle_signature": "pub fn decode_start_section(bytes: &[u8], start: usize, end: usize) -> Option<u32>",
       "requires": "start \u2264 end \u00d7 end \u2264 length bytes.now",
       "ensures": "ValidStartFunc result",
@@ -2227,7 +2227,7 @@
       "socket_id": "socket::s1-start-section",
       "compile_against": "socket_contract_only",
       "hour1_unlocked": true,
-      "spine_status": "UNVERIFIED_STUB",
+      "spine_status": "PROVED_RATTLE_ANTT",
       "shared_lemma_royalty_bps": 2000,
       "recommended_lemmas": [
         "VerifiedWasmLemmas.Leb128Bits"
@@ -2250,7 +2250,7 @@
         "clean_code_supersede_enabled": true
       },
       "lifecycle": {
-        "active_layer": "impl",
+        "active_layer": "optimise",
         "def": {
           "status": "sealed_day0",
           "author": "day0-spec",
@@ -2258,12 +2258,12 @@
           "refutation_eligible": true
         },
         "impl": {
-          "status": "OPEN_IMPL",
-          "author": null,
-          "module": null
+          "status": "proved_swarm",
+          "author": "brilliantnodes",
+          "module": "crates/verified_wasm_core/src/decoder.rt"
         },
         "optimise": {
-          "status": "LOCKED_UNTIL_IMPL",
+          "status": "OPEN_OPTIMISE",
           "kind": "socket_ratchet",
           "stage_id": "wasm-core20-x86-64-universal-9w-v2",
           "current_rung": 0,
@@ -2292,7 +2292,7 @@
       "royalty_chain": {
         "cross_layer_royalty_bps": 2000,
         "def_author": "day0-spec",
-        "impl_author": null,
+        "impl_author": "brilliantnodes",
         "lemma_modules": [
           "VerifiedWasmLemmas.Leb128Bits"
         ],
@@ -5140,7 +5140,7 @@
         "s1-module-validator"
       ],
       "upstream_reuse_royalty_bps": 2000,
-      "status": "open_bounty",
+      "status": "proved_swarm",
       "rattle_signature": "pub fn exec_i32_div_s(a: u32, b: u32) -> Result<u32, WasmTrap>",
       "requires": "\u22a4",
       "ensures": "MatchesSpecResult (eval_i32_binop I32BinOp.div_s (a # 32) (b # 32)) result",
@@ -5158,7 +5158,7 @@
       "socket_id": "socket::s2-i32-div-s",
       "compile_against": "socket_contract_only",
       "hour1_unlocked": true,
-      "spine_status": "UNVERIFIED_STUB",
+      "spine_status": "PROVED_RATTLE_ANTT",
       "shared_lemma_royalty_bps": 2000,
       "recommended_lemmas": [
         "VerifiedWasmLemmas.FuelMonotone"
@@ -5181,7 +5181,7 @@
         "clean_code_supersede_enabled": true
       },
       "lifecycle": {
-        "active_layer": "impl",
+        "active_layer": "optimise",
         "def": {
           "status": "sealed_day0",
           "author": "day0-spec",
@@ -5189,12 +5189,12 @@
           "refutation_eligible": true
         },
         "impl": {
-          "status": "OPEN_IMPL",
-          "author": null,
-          "module": null
+          "status": "proved_swarm",
+          "author": "brilliantnodes",
+          "module": "crates/verified_wasm_core/src/interp.rt"
         },
         "optimise": {
-          "status": "LOCKED_UNTIL_IMPL",
+          "status": "OPEN_OPTIMISE",
           "kind": "socket_ratchet",
           "stage_id": "wasm-core20-x86-64-universal-9w-v2",
           "current_rung": 0,
@@ -5223,9 +5223,10 @@
       "royalty_chain": {
         "cross_layer_royalty_bps": 2000,
         "def_author": "day0-spec",
-        "impl_author": null,
+        "impl_author": "brilliantnodes",
         "lemma_modules": [
-          "VerifiedWasmLemmas.FuelMonotone"
+          "VerifiedWasmLemmas.FuelMonotone",
+          "VerifiedWasmLemmas.SignedDivision"
         ],
         "optimise_rung_authors": []
       }
@@ -5240,7 +5241,7 @@
         "s1-module-validator"
       ],
       "upstream_reuse_royalty_bps": 2000,
-      "status": "open_bounty",
+      "status": "proved_swarm",
       "rattle_signature": "pub fn exec_i32_div_u(a: u32, b: u32) -> Result<u32, WasmTrap>",
       "requires": "\u22a4",
       "ensures": "MatchesSpecResult (eval_i32_binop I32BinOp.div_u (a # 32) (b # 32)) result",
@@ -5257,7 +5258,7 @@
       "socket_id": "socket::s2-i32-div-u",
       "compile_against": "socket_contract_only",
       "hour1_unlocked": true,
-      "spine_status": "UNVERIFIED_STUB",
+      "spine_status": "PROVED_RATTLE_ANTT",
       "shared_lemma_royalty_bps": 2000,
       "recommended_lemmas": [
         "VerifiedWasmLemmas.FuelMonotone"
@@ -5280,7 +5281,7 @@
         "clean_code_supersede_enabled": true
       },
       "lifecycle": {
-        "active_layer": "impl",
+        "active_layer": "optimise",
         "def": {
           "status": "sealed_day0",
           "author": "day0-spec",
@@ -5288,12 +5289,12 @@
           "refutation_eligible": true
         },
         "impl": {
-          "status": "OPEN_IMPL",
-          "author": null,
-          "module": null
+          "status": "proved_swarm",
+          "author": "Lord-Bogdanoff",
+          "module": "crates/verified_wasm_core/src/interp.rt"
         },
         "optimise": {
-          "status": "LOCKED_UNTIL_IMPL",
+          "status": "OPEN_OPTIMISE",
           "kind": "socket_ratchet",
           "stage_id": "wasm-core20-x86-64-universal-9w-v2",
           "current_rung": 0,
@@ -5322,7 +5323,7 @@
       "royalty_chain": {
         "cross_layer_royalty_bps": 2000,
         "def_author": "day0-spec",
-        "impl_author": null,
+        "impl_author": "Lord-Bogdanoff",
         "lemma_modules": [
           "VerifiedWasmLemmas.FuelMonotone"
         ],
@@ -5537,7 +5538,7 @@
         "s1-module-validator"
       ],
       "upstream_reuse_royalty_bps": 2000,
-      "status": "open_bounty",
+      "status": "proved_swarm",
       "rattle_signature": "pub fn i32_bitwise(op: u8, a: u32, b: u32) -> u32",
       "requires": "op < 3",
       "ensures": "MatchesSpecI32Bitwise op a b result",
@@ -5554,7 +5555,7 @@
       "socket_id": "socket::s2-i32-bitwise",
       "compile_against": "socket_contract_only",
       "hour1_unlocked": true,
-      "spine_status": "UNVERIFIED_STUB",
+      "spine_status": "PROVED_RATTLE_ANTT",
       "shared_lemma_royalty_bps": 2000,
       "recommended_lemmas": [
         "VerifiedWasmLemmas.FuelMonotone"
@@ -5577,7 +5578,7 @@
         "clean_code_supersede_enabled": true
       },
       "lifecycle": {
-        "active_layer": "impl",
+        "active_layer": "optimise",
         "def": {
           "status": "sealed_day0",
           "author": "day0-spec",
@@ -5585,12 +5586,12 @@
           "refutation_eligible": true
         },
         "impl": {
-          "status": "OPEN_IMPL",
-          "author": null,
-          "module": null
+          "status": "proved_swarm",
+          "author": "halihalibt",
+          "module": "crates/verified_wasm_core/src/bitops32.rt"
         },
         "optimise": {
-          "status": "LOCKED_UNTIL_IMPL",
+          "status": "OPEN_OPTIMISE",
           "kind": "socket_ratchet",
           "stage_id": "wasm-core20-x86-64-universal-9w-v2",
           "current_rung": 0,
@@ -5619,7 +5620,7 @@
       "royalty_chain": {
         "cross_layer_royalty_bps": 2000,
         "def_author": "day0-spec",
-        "impl_author": null,
+        "impl_author": "halihalibt",
         "lemma_modules": [
           "VerifiedWasmLemmas.FuelMonotone"
         ],
@@ -6134,7 +6135,7 @@
         "s1-module-validator"
       ],
       "upstream_reuse_royalty_bps": 2000,
-      "status": "open_bounty",
+      "status": "proved_swarm",
       "rattle_signature": "pub fn exec_i64_div_s(a: u64, b: u64) -> Result<u64, WasmTrap>",
       "requires": "\u22a4",
       "ensures": "MatchesSpecResult (eval_i64_binop I64BinOp.div_s (a # 64) (b # 64)) result",
@@ -6152,7 +6153,7 @@
       "socket_id": "socket::s2-i64-div-rem-s",
       "compile_against": "socket_contract_only",
       "hour1_unlocked": true,
-      "spine_status": "UNVERIFIED_STUB",
+      "spine_status": "PROVED_RATTLE_ANTT",
       "shared_lemma_royalty_bps": 2000,
       "recommended_lemmas": [
         "VerifiedWasmLemmas.FuelMonotone"
@@ -6175,7 +6176,7 @@
         "clean_code_supersede_enabled": true
       },
       "lifecycle": {
-        "active_layer": "impl",
+        "active_layer": "optimise",
         "def": {
           "status": "sealed_day0",
           "author": "day0-spec",
@@ -6183,12 +6184,12 @@
           "refutation_eligible": true
         },
         "impl": {
-          "status": "OPEN_IMPL",
-          "author": null,
-          "module": null
+          "status": "proved_swarm",
+          "author": "evgk",
+          "module": "crates/verified_wasm_core/src/interp.rt"
         },
         "optimise": {
-          "status": "LOCKED_UNTIL_IMPL",
+          "status": "OPEN_OPTIMISE",
           "kind": "socket_ratchet",
           "stage_id": "wasm-core20-x86-64-universal-9w-v2",
           "current_rung": 0,
@@ -6217,7 +6218,7 @@
       "royalty_chain": {
         "cross_layer_royalty_bps": 2000,
         "def_author": "day0-spec",
-        "impl_author": null,
+        "impl_author": "evgk",
         "lemma_modules": [
           "VerifiedWasmLemmas.FuelMonotone"
         ],
@@ -6234,7 +6235,7 @@
         "s1-module-validator"
       ],
       "upstream_reuse_royalty_bps": 2000,
-      "status": "open_bounty",
+      "status": "proved_swarm",
       "rattle_signature": "pub fn exec_i64_div_u(a: u64, b: u64) -> Result<u64, WasmTrap>",
       "requires": "\u22a4",
       "ensures": "MatchesSpecResult (eval_i64_binop I64BinOp.div_u (a # 64) (b # 64)) result",
@@ -6251,7 +6252,7 @@
       "socket_id": "socket::s2-i64-div-rem-u",
       "compile_against": "socket_contract_only",
       "hour1_unlocked": true,
-      "spine_status": "UNVERIFIED_STUB",
+      "spine_status": "PROVED_RATTLE_ANTT",
       "shared_lemma_royalty_bps": 2000,
       "recommended_lemmas": [
         "VerifiedWasmLemmas.FuelMonotone"
@@ -6274,7 +6275,7 @@
         "clean_code_supersede_enabled": true
       },
       "lifecycle": {
-        "active_layer": "impl",
+        "active_layer": "optimise",
         "def": {
           "status": "sealed_day0",
           "author": "day0-spec",
@@ -6282,12 +6283,12 @@
           "refutation_eligible": true
         },
         "impl": {
-          "status": "OPEN_IMPL",
-          "author": null,
-          "module": null
+          "status": "proved_swarm",
+          "author": "evgk",
+          "module": "crates/verified_wasm_core/src/interp.rt"
         },
         "optimise": {
-          "status": "LOCKED_UNTIL_IMPL",
+          "status": "OPEN_OPTIMISE",
           "kind": "socket_ratchet",
           "stage_id": "wasm-core20-x86-64-universal-9w-v2",
           "current_rung": 0,
@@ -6316,7 +6317,7 @@
       "royalty_chain": {
         "cross_layer_royalty_bps": 2000,
         "def_author": "day0-spec",
-        "impl_author": null,
+        "impl_author": "evgk",
         "lemma_modules": [
           "VerifiedWasmLemmas.FuelMonotone"
         ],
@@ -6333,7 +6334,7 @@
         "s1-module-validator"
       ],
       "upstream_reuse_royalty_bps": 2000,
-      "status": "open_bounty",
+      "status": "proved_swarm",
       "rattle_signature": "pub fn i64_shift(op: u8, a: u64, b: u64) -> u64",
       "requires": "op < 5",
       "ensures": "MatchesSpecI64Shift op a b result",
@@ -6350,7 +6351,7 @@
       "socket_id": "socket::s2-i64-bitwise-shifts",
       "compile_against": "socket_contract_only",
       "hour1_unlocked": true,
-      "spine_status": "UNVERIFIED_STUB",
+      "spine_status": "PROVED_RATTLE_ANTT",
       "shared_lemma_royalty_bps": 2000,
       "recommended_lemmas": [
         "VerifiedWasmLemmas.FuelMonotone"
@@ -6373,7 +6374,7 @@
         "clean_code_supersede_enabled": true
       },
       "lifecycle": {
-        "active_layer": "impl",
+        "active_layer": "optimise",
         "def": {
           "status": "sealed_day0",
           "author": "day0-spec",
@@ -6381,12 +6382,12 @@
           "refutation_eligible": true
         },
         "impl": {
-          "status": "OPEN_IMPL",
-          "author": null,
-          "module": null
+          "status": "proved_swarm",
+          "author": "evgk",
+          "module": "crates/verified_wasm_core/src/bitops64.rt"
         },
         "optimise": {
-          "status": "LOCKED_UNTIL_IMPL",
+          "status": "OPEN_OPTIMISE",
           "kind": "socket_ratchet",
           "stage_id": "wasm-core20-x86-64-universal-9w-v2",
           "current_rung": 0,
@@ -6415,7 +6416,7 @@
       "royalty_chain": {
         "cross_layer_royalty_bps": 2000,
         "def_author": "day0-spec",
-        "impl_author": null,
+        "impl_author": "evgk",
         "lemma_modules": [
           "VerifiedWasmLemmas.FuelMonotone"
         ],
@@ -10250,7 +10251,7 @@
         "s3-x86-reg-modrm"
       ],
       "upstream_reuse_royalty_bps": 2000,
-      "status": "open_bounty",
+      "status": "proved_swarm",
       "rattle_signature": "pub fn emit_div(buf: &mut Vec<u8>, is_64: bool, signed: bool, src: X86Reg)",
       "requires": "\u22a4",
       "ensures": "DecodesOnX86ModelDiv (added_bytes buf.old buf.new) is_64 signed src",
@@ -10269,7 +10270,7 @@
       "socket_id": "socket::s3-x86-enc-div-idiv",
       "compile_against": "socket_contract_only",
       "hour1_unlocked": true,
-      "spine_status": "UNVERIFIED_STUB",
+      "spine_status": "PROVED_RATTLE_ANTT",
       "shared_lemma_royalty_bps": 2000,
       "recommended_lemmas": [
         "VerifiedWasmLemmas.SfiBounds",
@@ -10293,7 +10294,7 @@
         "clean_code_supersede_enabled": true
       },
       "lifecycle": {
-        "active_layer": "impl",
+        "active_layer": "optimise",
         "def": {
           "status": "sealed_day0",
           "author": "day0-spec",
@@ -10301,12 +10302,12 @@
           "refutation_eligible": true
         },
         "impl": {
-          "status": "OPEN_IMPL",
-          "author": null,
-          "module": null
+          "status": "proved_swarm",
+          "author": "evgk",
+          "module": "crates/verified_wasm_core/src/x86_enc.rt"
         },
         "optimise": {
-          "status": "LOCKED_UNTIL_IMPL",
+          "status": "OPEN_OPTIMISE",
           "kind": "socket_ratchet",
           "stage_id": "wasm-core20-x86-64-universal-9w-v2",
           "current_rung": 0,
@@ -10335,7 +10336,7 @@
       "royalty_chain": {
         "cross_layer_royalty_bps": 2000,
         "def_author": "day0-spec",
-        "impl_author": null,
+        "impl_author": "evgk",
         "lemma_modules": [
           "VerifiedWasmLemmas.SfiBounds",
           "VerifiedWasmLemmas.X86Frame"
@@ -10763,7 +10764,7 @@
         "s3-x86-reg-modrm"
       ],
       "upstream_reuse_royalty_bps": 2000,
-      "status": "open_bounty",
+      "status": "proved_swarm",
       "rattle_signature": "pub fn emit_sfi_load32(buf: &mut Vec<u8>)",
       "requires": "\u22a4",
       "ensures": "DecodesOnX86Model (added_bytes buf.old buf.new) sfi_load32_instr",
@@ -10780,7 +10781,7 @@
       "socket_id": "socket::s3-x86-enc-sfi-sib",
       "compile_against": "socket_contract_only",
       "hour1_unlocked": true,
-      "spine_status": "UNVERIFIED_STUB",
+      "spine_status": "PROVED_RATTLE_ANTT",
       "shared_lemma_royalty_bps": 2000,
       "recommended_lemmas": [
         "VerifiedWasmLemmas.SfiBounds",
@@ -10804,7 +10805,7 @@
         "clean_code_supersede_enabled": true
       },
       "lifecycle": {
-        "active_layer": "impl",
+        "active_layer": "optimise",
         "def": {
           "status": "sealed_day0",
           "author": "day0-spec",
@@ -10812,12 +10813,12 @@
           "refutation_eligible": true
         },
         "impl": {
-          "status": "OPEN_IMPL",
-          "author": null,
-          "module": null
+          "status": "proved_swarm",
+          "author": "Lord-Bogdanoff",
+          "module": "crates/verified_wasm_core/src/x86_enc.rt"
         },
         "optimise": {
-          "status": "LOCKED_UNTIL_IMPL",
+          "status": "OPEN_OPTIMISE",
           "kind": "socket_ratchet",
           "stage_id": "wasm-core20-x86-64-universal-9w-v2",
           "current_rung": 0,
@@ -10846,7 +10847,7 @@
       "royalty_chain": {
         "cross_layer_royalty_bps": 2000,
         "def_author": "day0-spec",
-        "impl_author": null,
+        "impl_author": "Lord-Bogdanoff",
         "lemma_modules": [
           "VerifiedWasmLemmas.SfiBounds",
           "VerifiedWasmLemmas.X86Frame"

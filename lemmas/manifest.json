@@ -35,6 +35,22 @@
       "author": "day0-core",
       "status": "proved_day0",
       "exports": ["two_step_fuel_decrease", "loop_backedge_variant_decreases"]
+    },
+    {
+      "id": "lemma-signed-division",
+      "module": "VerifiedWasmLemmas.SignedDivision",
+      "path": "lemmas/src/SignedDivision.antt",
+      "author": "brilliantnodes",
+      "status": "proved_swarm",
+      "exports": ["sdiv_ok", "sdiv_by_zero", "sdiv_overflow", "overflow_corner", "toInt_injective"]
+    },
+    {
+      "id": "lemma-signed-remainder",
+      "module": "VerifiedWasmLemmas.SignedRemainder",
+      "path": "lemmas/src/SignedRemainder.antt",
+      "author": "brilliantnodes",
+      "status": "proved_swarm",
+      "exports": ["srem_ok", "srem_by_zero", "div_rem", "trunc_rem_pos", "trunc_rem_neg"]
     }
   ]
 }
