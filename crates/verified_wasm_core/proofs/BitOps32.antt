@@ -1,0 +1,280 @@
+-- Exact interpreter contracts for the eight operations in s2-i32-bitwise + s2-i32-shifts + s2-i32-rotates (bundle +3).
+from RattleGenerated.Prelude use ThisTarget
+mod BitOps32 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use rotate_left, rotate_right
+from RattleIntegers.Integer use difference, floor_div, modulo, negsuc, pos, ℤ
+from RattleLemmas.Integers use extent
+from RattleLemmas.Proofs.Integers use extent-floor_div
+from RattleLemmas.Proofs.Numbers use div-two-pow-lt
+from RattleLemmas.Proofs.Widths use FitsSigned-to_ℤ
+from RattleLemmas.Widths use of_ℤ, to_ℤ, w32
+from RattleX86Words.Proofs.Bits use
+    bit_beyond, bit-eq-test_bit, bit-ofNat, bit-or, bit-shl, bit-shr, same_bits
+from RattleX86Words.Proofs.Widths use toNat-shl_at_width, toNat-sshiftRight_at_width
+from RattleX86Words.Proofs.Words use
+    eq-ofNat, ofNat-toNat, ofNat-mod, toNat-and, toNat-ofNat_of_lt, toNat-or,
+    toNat-shr, toNat-xor
+from VerifiedWasmSockets.Sockets use Stage2Alu32Socket
+from VerifiedWasmSpec.Semantics use Result, eval_i32_binop
+from VerifiedWasmSpec.Syntax use I32BinOp, U32
+from X86.Arith.Scalar use ShiftOp-apply
+from X86.Base.Bits use bit, toNat
+from X86.Init use ◌#◌, ◌<<<◌, ◌>>>◌, ◌|||◌
+use X86.Std.BitVec
+from X86.Std.BitVec use toNat_lt
+from X86.Syntax.General use ShiftOp
+from native.Bits use
+    test_bit-mul-two-pow-add_of_le, test_bit-mul-two-pow-add_of_lt, test_bit-div-two-pow
+from native.Decide use dec_lt
+from native.Bool use leb, ltb
+from native.Nat use mod-add-mod, mod-eq_of_lt, mod-lt, mod-mod
+from std.Bool use cond, false
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- Logical operations use both full operands.
+pub and_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.and (a # 32) (b # 32) ≡ Result.ok (bit_and a b # 32)
+unfolding eval_i32_binop
+and_exact a b ha hb =
+    ap Result.ok (eq-ofNat _ _ (rw (toNat-and, toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb)))
+
+pub or_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.or (a # 32) (b # 32) ≡ Result.ok (bit_or a b # 32)
+unfolding eval_i32_binop
+or_exact a b ha hb =
+    ap Result.ok (eq-ofNat _ _ (rw (toNat-or, toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb)))
+
+pub xor_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.xor (a # 32) (b # 32) ≡ Result.ok (bit_xor a b # 32)
+unfolding eval_i32_binop
+xor_exact a b ha hb =
+    ap Result.ok (eq-ofNat _ _ (rw (toNat-xor, toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb)))
+
+-- Arithmetic right shift uses floor division of a signed two’s-complement value.
+abbrev pub signed_word32 : ℕ → ℤ
+signed_word32 a = cond (ltb a (2 ^ 31)) (pos a) (difference a (2 ^ 32))
+
+pub from_word32 : (a : ℕ) → a < 2 ^ 32 → to_ℤ w32 a ≡ signed_word32 a
+from_word32 a ha =
+    let small : leb (2 ^ 32) a ≡ false = grind_qf only ha in
+    rw small
+
+pub as_word32 : (z : ℤ) → extent z < 2 ^ 32 → of_ℤ w32 z ≡ modulo z (2 ^ 32)
+as_word32 (pos n) h = rw (mod-eq_of_lt h)
+as_word32 (negsuc n) h = rw (mod-eq_of_lt h)
+
+pub sar_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.shr_s (a # 32) (b # 32)
+      ≡ Result.ok (modulo (floor_div (signed_word32 a) (2 ^ (b % 32))) (2 ^ 32) # 32)
+unfolding eval_i32_binop ShiftOp-apply
+sar_exact a b ha hb =
+    let z = to_ℤ w32 a in
+    let d = 2 ^ (b % 32) in
+    let bounded : extent (floor_div z d) < 2 ^ 32 =
+        omega only (extent-floor_div z d, (FitsSigned-to_ℤ w32 a).fits) in
+    rw (toNat-ofNat_of_lt 32 b hb, ← from_word32 a ha)
+      (ap Result.ok (eq-ofNat _ _ (rw (toNat-sshiftRight_at_width w32 refl, toNat-ofNat_of_lt 32 a ha)
+        (as_word32 (floor_div z d) bounded))))
+
+pub shl_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.shl (a # 32) (b # 32)
+      ≡ Result.ok ((a * 2 ^ (b % 32) % 2 ^ 32) # 32)
+unfolding eval_i32_binop ShiftOp-apply
+shl_exact a b ha hb =
+    rw (toNat-ofNat_of_lt 32 b hb)
+      (ap Result.ok (eq-ofNat _ _ (rw (toNat-shl_at_width w32 refl, toNat-ofNat_of_lt 32 a ha))))
+
+pub shr_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.shr_u (a # 32) (b # 32)
+      ≡ Result.ok ((a / 2 ^ (b % 32)) # 32)
+unfolding eval_i32_binop ShiftOp-apply
+shr_exact a b ha hb =
+    rw (toNat-ofNat_of_lt 32 b hb)
+      (ap Result.ok (eq-ofNat _ _ (rw (toNat-shr, toNat-ofNat_of_lt 32 a ha))))
+
+-- At position i the source is bit r+i until that index reaches the word
+-- boundary. Above the cut it is bit i-l from the wrapped part. This also
+-- handles the unrotated case (l = 32, r = 0).
+pub splice32 : (x : U32) (l r : ℕ) → l + r ≡ 32 →
+    ((x >>> r) ||| (x <<< l)) ≡ ((toNat x * 2 ^ l + toNat x / 2 ^ r) # 32)
+splice32 x l r sum =
+    same_bits _ _ λ i inside.
+      elim (dec_lt i l) [
+        | yes low ↦
+            let src = test_bit-mul-two-pow-add_of_lt l (toNat x) (toNat x / 2 ^ r) i low in
+            rw (bit-or, bit-shl, bit-shr, bit-ofNat, src, test_bit-div-two-pow, bit-eq-test_bit x (r + i))
+               (grind_qf only (low, inside))
+        | no high ↦
+            let below = div-two-pow-lt {n = toNat x} l r (rw sum (toNat_lt x)) in
+            let src = test_bit-mul-two-pow-add_of_le l (toNat x) (toNat x / 2 ^ r) i below
+                        (omega only high) in
+            rw (bit-or, bit-shl, bit-shr, bit-ofNat, src, bit_beyond x (r + i) (omega only (high, sum)),
+                bit-eq-test_bit) (grind_qf only (high, inside))
+      ]
+
+pub ror32 : (x : U32) (n : ℕ) →
+    ShiftOp-apply x n ShiftOp.ror ≡ (rotate_right 32 (toNat x) n # 32)
+unfolding ShiftOp-apply
+ror32 x n =
+    splice32 x (32 - n % 32) (n % 32) (omega (mod-lt n {m = 32} omega))
+      ∙ sym (ofNat-mod 32 _)
+
+-- For every output bit, the source position advances modulo 32. In the
+-- second case the ordinary right shift has run past the top of the word.
+pub ror_source : (x : U32) (n i : ℕ) → i < 32 →
+    bit (ShiftOp-apply x n ShiftOp.ror) i ≡ bit x ((n % 32 + i) % 32)
+unfolding ShiftOp-apply
+ror_source x n i inside =
+    let k = n % 32 in
+    let bound : k < 32 = mod-lt n omega in
+    elim (dec_lt (k + i) 32) [
+      | yes lo ↦
+          rw (bit-or, bit-shr, bit-shl, mod-eq_of_lt lo)
+             (grind_qf only (lo, inside, bound))
+      | no hi ↦
+          let wraps : (k + i) % 32 ≡ i - (32 - k) = omega only (hi, inside, bound) in
+          rw (bit-or, bit-shr, bit-shl, bit_beyond x (k + i) (omega only hi), wraps)
+             (grind_qf only (hi, inside, bound))
+    ]
+
+pub rol_source : (x : U32) (n i : ℕ) → i < 32 →
+    bit (ShiftOp-apply x n ShiftOp.rol) i ≡ bit x ((32 - n % 32 + i) % 32)
+unfolding ShiftOp-apply
+rol_source x n i inside =
+    let k = n % 32 in
+    let bound : k < 32 = mod-lt n omega in
+    elim (dec_lt i k) [
+      | yes lo ↦
+          let src : (32 - k + i) % 32 ≡ 32 - k + i = omega only (bound, lo) in
+          rw (bit-or, bit-shl, bit-shr, src) (grind_qf only (lo, inside, bound))
+      | no hi ↦
+          let src : (32 - k + i) % 32 ≡ i - k = omega only (bound, hi, inside) in
+          rw (bit-or, bit-shl, bit-shr, src, bit_beyond x (32 - k + i) (omega only hi))
+             (grind_qf only (hi, inside, bound))
+    ]
+
+-- Rattle implements left rotation by a complementary right rotation.
+-- The source-bit laws make the equality valid even for a full turn.
+pub rol32 : (x : U32) (n : ℕ) →
+    ShiftOp-apply x n ShiftOp.rol ≡ (rotate_left 32 (toNat x) n # 32)
+rol32 x n =
+    rw (← ror32 x (32 - n % 32))
+      (same_bits _ _ λ i inside.
+        rw (rol_source x n i inside, ror_source x (32 - n % 32) i inside, mod-add-mod))
+
+-- The same count undoes the rotation, even when the original u32 count
+-- had high bits set. State the law for the actual Rattle result words.
+pub rotate_roundtrip : (x : U32) (b : ℕ) →
+    (rotate_right 32 (toNat (rotate_left 32 (toNat x) (b % 32) # 32)) (b % 32) # 32) ≡ x
+rotate_roundtrip x b =
+    let k = b % 32 in
+    let bound : k < 32 = mod-lt b omega in
+    rw (← ror32, ← rol32 _ _)
+       (same_bits _ _ λ i inside.
+          let idx = (k % 32 + i) % 32 in
+          let idx_ok : idx < 32 = mod-lt _ omega in
+          let cancel : (32 - k % 32 + idx) % 32 ≡ i = omega only (bound, inside) in
+          rw (ror_source _ k i inside, rol_source _ _ idx idx_ok, cancel))
+
+pub rotl_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.rotl (a # 32) (b # 32) ≡ Result.ok (rotate_left 32 a (b % 32) # 32)
+unfolding eval_i32_binop
+rotl_exact a b ha hb =
+    rw (toNat-ofNat_of_lt 32 b hb, rol32, toNat-ofNat_of_lt 32 a ha)
+
+pub rotr_exact : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+    eval_i32_binop I32BinOp.rotr (a # 32) (b # 32) ≡ Result.ok (rotate_right 32 a (b % 32) # 32)
+unfolding eval_i32_binop
+rotr_exact a b ha hb =
+    rw (toNat-ofNat_of_lt 32 b hb, ror32, toNat-ofNat_of_lt 32 a ha)
+
+-- Turn an equality on bounded integers into a witness on arbitrary model words.
+pub alu_socket32 : (op : I32BinOp) (f : ℕ → ℕ → ℕ) →
+    ((a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32 →
+      eval_i32_binop op (a # 32) (b # 32) ≡ Result.ok (f a b # 32)) →
+    Stage2Alu32Socket op
+alu_socket32 op f exact = record {
+  eval = λ a b. Result.ok (f (BitVec.toNat a) (BitVec.toNat b) # 32);
+  exact_w3c = λ a b. sym (exact _ _ (BitVec.toNat_lt a) (BitVec.toNat_lt b))
+    ∙ ap₂ (eval_i32_binop op) (ofNat-toNat a) (ofNat-toNat b)
+}
+
+pub proved_socket_s2_i32_and : Stage2Alu32Socket I32BinOp.and
+proved_socket_s2_i32_and = alu_socket32 I32BinOp.and bit_and and_exact
+
+pub proved_socket_s2_i32_or : Stage2Alu32Socket I32BinOp.or
+proved_socket_s2_i32_or = alu_socket32 I32BinOp.or bit_or or_exact
+
+pub proved_socket_s2_i32_xor : Stage2Alu32Socket I32BinOp.xor
+proved_socket_s2_i32_xor = alu_socket32 I32BinOp.xor bit_xor xor_exact
+
+pub proved_socket_s2_i32_shl : Stage2Alu32Socket I32BinOp.shl
+proved_socket_s2_i32_shl =
+    alu_socket32 I32BinOp.shl (λ a b. a * 2 ^ (b % 32) % 2 ^ 32) shl_exact
+
+pub proved_socket_s2_i32_shr_u : Stage2Alu32Socket I32BinOp.shr_u
+proved_socket_s2_i32_shr_u =
+    alu_socket32 I32BinOp.shr_u (λ a b. a / 2 ^ (b % 32)) shr_exact
+
+pub proved_socket_s2_i32_shr_s : Stage2Alu32Socket I32BinOp.shr_s
+proved_socket_s2_i32_shr_s =
+    alu_socket32 I32BinOp.shr_s (λ a b. modulo (floor_div (signed_word32 a) (2 ^ (b % 32))) (2 ^ 32)) sar_exact
+
+pub proved_socket_s2_i32_rotl : Stage2Alu32Socket I32BinOp.rotl
+proved_socket_s2_i32_rotl =
+    alu_socket32 I32BinOp.rotl (λ a b. rotate_left 32 a (b % 32)) rotl_exact
+
+pub proved_socket_s2_i32_rotr : Stage2Alu32Socket I32BinOp.rotr
+proved_socket_s2_i32_rotr =
+    alu_socket32 I32BinOp.rotr (λ a b. rotate_right 32 a (b % 32)) rotr_exact
+
+-- Use the contracts of the native methods and the branch facts from Rattle.
+pub bitops32-i32_bitwise-returns-then-op-eq0 :
+    needs.bitops32-i32_bitwise-returns-then-op-eq0-goal
+bitops32-i32_bitwise-returns-then-op-eq0 it =
+    rw (it.if-op-eq0.is) (and_exact _ _ it.ranges.a it.ranges.b)
+
+pub bitops32-i32_bitwise-returns-then-op-eq1 :
+    needs.bitops32-i32_bitwise-returns-then-op-eq1-goal
+bitops32-i32_bitwise-returns-then-op-eq1 it =
+    rw (it.if-op-eq1.is) (or_exact _ _ it.ranges.a it.ranges.b)
+
+pub bitops32-i32_bitwise-returns : needs.bitops32-i32_bitwise-returns-goal
+bitops32-i32_bitwise-returns it =
+    let op2 : it.args.op ≡ 2 =
+        omega only (it.requires, it.if-op-eq0.is, it.if-op-eq1.is) in
+    rw (op2) (xor_exact _ _ it.ranges.a it.ranges.b)
+
+pub bitops32-i32_shift-returns-then-op-eq0 :
+    needs.bitops32-i32_shift-returns-then-op-eq0-goal
+bitops32-i32_shift-returns-then-op-eq0 it =
+    rw (it.if-op-eq0.is, it.wrapping_shl.ensures.value, it.k.is, mod-mod)
+       (shl_exact _ _ it.ranges.a it.ranges.b)
+
+pub bitops32-i32_shift-returns-then-op-eq1 :
+    needs.bitops32-i32_shift-returns-then-op-eq1-goal
+bitops32-i32_shift-returns-then-op-eq1 it =
+    rw (it.if-op-eq1.is, it.cast_unsigned.ensures.value, it.wrapping_shr.ensures.value,
+        it.cast_signed.ensures.value, it.k.is, mod-mod)
+       (sar_exact _ _ it.ranges.a it.ranges.b)
+
+pub bitops32-i32_shift-returns : needs.bitops32-i32_shift-returns-goal
+bitops32-i32_shift-returns it =
+    let op2 : it.args.op ≡ 2 =
+        omega only (it.requires, it.if-op-eq0.is, it.if-op-eq1.is) in
+    rw (op2, it.wrapping_shr-2.ensures.value, it.k.is, mod-mod)
+       (shr_exact _ _ it.ranges.a it.ranges.b)
+
+pub bitops32-i32_rotate-returns-then-is_right :
+    needs.bitops32-i32_rotate-returns-then-is_right-goal
+bitops32-i32_rotate-returns-then-is_right it =
+    rw (it.if-is_right.is, it.rotate_right.ensures.value, it.k.is)
+       (rotr_exact _ _ it.ranges.a it.ranges.b)
+
+pub bitops32-i32_rotate-returns : needs.bitops32-i32_rotate-returns-goal
+bitops32-i32_rotate-returns it =
+    rw (it.if-is_right.is, it.rotate_left.ensures.value, it.k.is)
+       (rotl_exact _ _ it.ranges.a it.ranges.b)

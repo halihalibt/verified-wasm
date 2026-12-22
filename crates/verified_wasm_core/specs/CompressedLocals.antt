@@ -1,0 +1,69 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from RattleGenerated.Prelude use List, Option, None, Some, [], drop, take, ◌++◌, ◌∷◌, ◌≡◌
+from VerifiedWasmSpec.Validation use decode_uleb32
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use none, some, ◌#◌
+use X86.Std.Nat
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use map
+
+-- A group consumes a complete bounded word and exactly one scalar tag.
+abbrev pub LocalRun : List ℕ → ℕ → ℕ → Option (ℕ × LiveType × ℕ) → Type 0
+LocalRun raw pos end result =
+    let bs = map (λ b. b # 8) (take (end - pos) (drop pos raw)) in
+    result ≡ elim (decode_uleb32 bs) [
+      | none ↦ None
+      | some (n, rest) ↦ elim rest [
+          | [] ↦ None
+          | b ∷ tail ↦
+            let tag = Bits.toNat b in
+            let q = end - length tail in
+            cond (eqb tag 127) (Some (n, LiveType.I32, q))
+              (cond (eqb tag 126) (Some (n, LiveType.I64, q))
+                (cond (eqb tag 125) (Some (n, LiveType.F32, q))
+                  (cond (eqb tag 124) (Some (n, LiveType.F64, q)) None)))
+        ]
+    ]
+
+-- The count is a count of groups. Only the sum of repetitions spends budget.
+-- The zero case leaves the unconsumed expression in place.
+abbrev pub BoundedLocalsVec : List ℕ → ℕ → ℕ → Option (List LiveType × ℕ) → Type 0
+BoundedLocalsVec raw pos end result =
+    let bs = map (λ b. b # 8) (take (end - pos) (drop pos raw)) in
+    result ≡ elim (decode_uleb32 bs) [
+      | none ↦ None
+      | some (groups, body) ↦
+        let runs : ℕ → ℕ → List Byte → Option (List LiveType × ℕ) = elim [
+          | zero ↦ λ room rest. Some ([], end - length rest)
+          | suc (k → recur) ↦ λ room rest. elim (decode_uleb32 rest) [
+              | none ↦ None
+              | some (n, suffix) ↦ elim suffix [
+                  | [] ↦ None
+                  | b ∷ tail ↦
+                    let tag = Bits.toNat b in
+                    let ty = cond (eqb tag 127) (Some LiveType.I32)
+                      (cond (eqb tag 126) (Some LiveType.I64)
+                        (cond (eqb tag 125) (Some LiveType.F32)
+                          (cond (eqb tag 124) (Some LiveType.F64) None))) in
+                    elim ty [
+                      | None ↦ None
+                      | Some t ↦ cond (Nat.ble n room)
+                          (elim (recur (room - n) tail) [
+                            | None ↦ None
+                            | Some (xs, q) ↦
+                              let copies : ℕ → List LiveType = elim [
+                                | zero ↦ []
+                                | suc (j → ys) ↦ t ∷ ys
+                              ] in
+                              Some (copies n ++ xs, q)
+                          ]) None
+                    ]
+                ]
+            ]
+        ] in
+        runs groups 4096 body
+    ]

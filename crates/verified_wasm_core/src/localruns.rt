@@ -1,0 +1,101 @@
+//! Counted local groups occupy a prefix of a code body. The rest is code.
+use crate::prefix::uleb_prefix;
+use crate::types::ValType;
+
+ghost { from Rattle.verified_wasm_core.specs.CompressedLocals use BoundedLocalsVec, LocalRun };
+ghost { from Rattle.verified_wasm_core.types use types-ValType as LiveType };
+
+pub type WasmValType = ValType;
+
+/// Both passes read exactly the same group, including the tag of an empty run.
+fn local_run(bytes: &[u8], pos: usize, end: usize) -> Option<(u32, WasmValType, usize)>
+    requires { (pos ≤ end) × (end ≤ length bytes.now) }
+    ensures exact { LocalRun bytes.now pos end result }
+    ensures cursor { (n : ℕ) (t : LiveType) (q : ℕ) → result ≡ Some (n, t, q) → (pos < q) × (q ≤ end) }
+{
+    let (n, q) = match uleb_prefix(bytes, pos, end, 5, 32) {
+        Some(v) => v,
+        None => return None,
+    };
+    if q >= end {
+        return None;
+    }
+    let ty = match bytes[q] {
+        0x7F => ValType::I32,
+        0x7E => ValType::I64,
+        0x7D => ValType::F32,
+        0x7C => ValType::F64,
+        _ => return None,
+    };
+    Some((n, ty, q + 1))
+}
+
+/// Compute only the length and the expression cursor. The model vector is ghost data.
+fn scan_locals(bytes: &[u8], pos: usize, end: usize) -> Option<(u32, usize)>
+    requires { (pos ≤ end) × (end ≤ length bytes.now) }
+    ensures shape {
+        (answer : Option (List LiveType × ℕ)) → BoundedLocalsVec bytes.now pos end answer →
+        result ≡ elim answer [ None ↦ None | Some (xs, q) ↦ Some (length xs, q) ]
+    }
+    ensures cap { (n q : ℕ) → result ≡ Some (n, q) → (n ≤ 4096) × (pos < q) × (q ≤ end) }
+{
+    let (mut left, mut p) = match uleb_prefix(bytes, pos, end, 5, 32) {
+        Some(v) => v,
+        None => return None,
+    };
+    let mut total = 0u32;
+    while left != 0 {
+        let (n, _, q) = match local_run(bytes, p, end) {
+            Some(v) => v,
+            None => return None,
+        };
+        if n > 4096 - total {
+            return None;
+        }
+        total += n;
+        p = q;
+        left -= 1;
+    }
+    Some((total, p))
+}
+
+/// The socket accepts the four scalar tags. The caller enforces its feature policy.
+pub fn decode_CompressedLocals(bytes: &[u8], pos: usize, end: usize) -> Option<(Vec<WasmValType>, usize)>
+    requires { (pos ≤ end) × (end ≤ length bytes.now) }
+    ensures { BoundedLocalsVec bytes.now pos end result }
+{
+    let (total, stop) = match scan_locals(bytes, pos, end) {
+        Some(v) => v,
+        None => return None,
+    };
+    if total > 4096 {
+        return None;
+    }
+    let (mut left, mut p) = match uleb_prefix(bytes, pos, end, 5, 32) {
+        Some(v) => v,
+        None => return None,
+    };
+    let mut out = Vec::with_capacity(total as usize);
+    let mut room = total;
+    while left != 0 {
+        let (n, ty, q) = match local_run(bytes, p, end) {
+            Some(v) => v,
+            None => return None,
+        };
+        if n > room {
+            return None;
+        }
+        room -= n;
+        let mut remaining = n;
+        while remaining != 0 {
+            out.push(ty);
+            remaining -= 1;
+        }
+        p = q;
+        left -= 1;
+    }
+    if room != 0 || p != stop || out.len() != total as usize {
+        return None;
+    }
+    Some((out, p))
+}
