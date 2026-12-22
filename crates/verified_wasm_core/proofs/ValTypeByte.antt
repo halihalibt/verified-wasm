@@ -1,4 +1,4 @@
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, inl, inr
 mod ValTypeByte {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
