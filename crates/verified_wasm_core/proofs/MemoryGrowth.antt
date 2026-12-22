@@ -24,6 +24,10 @@ pub pad_step : (n : ℕ) → pad (suc n) ≡ 0 ∷ pad n
 unfolding zero_bytes BitVec.ofNat BitVec.toNat
 pad_step n = refl
 
+pub pad_zero : pad 0 ≡ []
+unfolding zero_bytes
+pad_zero = refl
+
 pub pad_rep : (n : ℕ) → pad n ≡ replicate n 0
 unfolding replicate zero_bytes
 pad_rep zero = refl
@@ -75,7 +79,7 @@ memgrow-exec_memory_grow-returns known =
           pages_eq)
       | inr way ↦
         let pad0 : pad (known.args.delta_pages * 65536) ≡ [] =
-            rw (sym known.delta.is, way.if-delta-ne0.is) refl in
+            rw (sym known.delta.is, way.if-delta-ne0.is) pad_zero in
         let wrote : known.args.mem.new
                 ≡ known.args.mem.old ++ pad (known.args.delta_pages * 65536) =
             way.end-mem ∙ sym (ap (λ ys. known.args.mem.old ++ ys) pad0
