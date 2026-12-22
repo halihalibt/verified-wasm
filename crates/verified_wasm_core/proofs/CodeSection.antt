@@ -29,7 +29,7 @@ invariants-link = refl
 
 pub codesection-decode_code_section-loop-left-init : needs.codesection-decode_code_section-loop-left-init-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-left-init it = grind_qf
+codesection-decode_code_section-loop-left-init it = grind
 
 pub codesection-decode_code_section-uleb_prefix-2-requires : needs.codesection-decode_code_section-uleb_prefix-2-requires-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
@@ -41,23 +41,23 @@ codesection-decode_code_section-returns-in-None-2 it = grind_qf
 
 pub codesection-decode_code_section-returns-then-size-end : needs.codesection-decode_code_section-returns-then-size-end-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-then-size-end it = grind_qf
+codesection-decode_code_section-returns-then-size-end it = grind
 
 pub codesection-decode_code_section-overflow_sub-end : needs.codesection-decode_code_section-overflow_sub-end-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-overflow_sub-end it = grind_qf
+codesection-decode_code_section-overflow_sub-end it = grind
 
 pub codesection-decode_code_section-uleb_prefix-3-requires : needs.codesection-decode_code_section-uleb_prefix-3-requires-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-uleb_prefix-3-requires it = grind_qf
+codesection-decode_code_section-uleb_prefix-3-requires it = grind
 
 pub codesection-decode_code_section-returns-in-None-3 : needs.codesection-decode_code_section-returns-in-None-3-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-in-None-3 it = grind_qf
+codesection-decode_code_section-returns-in-None-3 it = grind
 
 pub codesection-decode_code_section-loop-todo-init : needs.codesection-decode_code_section-loop-todo-init-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-todo-init it = grind_qf
+codesection-decode_code_section-loop-todo-init it = grind
 
 pub codesection-decode_code_section-uleb_prefix-4-requires : needs.codesection-decode_code_section-uleb_prefix-4-requires-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
@@ -73,33 +73,33 @@ codesection-decode_code_section-returns-then-rep-budget it = grind_qf
 
 pub codesection-decode_code_section-returns-in_default : needs.codesection-decode_code_section-returns-in_default-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-in_default it = grind_qf
+codesection-decode_code_section-returns-in_default it = grind
 
 pub codesection-decode_code_section-loop-copies-init : needs.codesection-decode_code_section-loop-copies-init-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-copies-init it = grind_qf
+codesection-decode_code_section-loop-copies-init it = grind
 
 pub codesection-decode_code_section-loop-copies-preserved : needs.codesection-decode_code_section-loop-copies-preserved-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-copies-preserved it = grind_qf
+codesection-decode_code_section-loop-copies-preserved it = grind
 
 pub codesection-decode_code_section-loop-todo-preserved : needs.codesection-decode_code_section-loop-todo-preserved-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-todo-preserved it = grind_qf
+codesection-decode_code_section-loop-todo-preserved it = grind
 
 pub codesection-decode_code_section-returns-then-bytes-ne11 : needs.codesection-decode_code_section-returns-then-bytes-ne11-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-then-bytes-ne11 it = grind_qf
+codesection-decode_code_section-returns-then-bytes-ne11 it = grind
 
 pub codesection-decode_code_section-loop-left-preserved : needs.codesection-decode_code_section-loop-left-preserved-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-loop-left-preserved it = grind_qf
+codesection-decode_code_section-loop-left-preserved it = grind
 
 pub codesection-decode_code_section-returns-then-pos-end : needs.codesection-decode_code_section-returns-then-pos-end-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns-then-pos-end it = grind_qf
+codesection-decode_code_section-returns-then-pos-end it = grind
 
 pub codesection-decode_code_section-returns : needs.codesection-decode_code_section-returns-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
-codesection-decode_code_section-returns it = grind_qf
+codesection-decode_code_section-returns it = grind
 
