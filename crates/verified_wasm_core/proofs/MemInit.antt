@@ -18,13 +18,13 @@ from std.Path use refl, sym, ◌≡◌
 
 
 -- The invariant bundle, named for the module that defines it.
-abbrev pub InvariantBundle : Type 2
+abbrev pub InvariantBundle : Type 1
 InvariantBundle = record {
-  Invariants : Type 1
+  Invariants : List ℕ → ℕ → Type 0
 }
 pub proofs : InvariantBundle
-proofs = record { Invariants = Model.meminit-init_linear_memory {𝓁} }
-pub invariants-link : proofs.Invariants ≡ Model.meminit-init_linear_memory {𝓁}
+proofs = record { Invariants = Model.AtInit }
+pub invariants-link : proofs.Invariants ≡ Model.AtInit
 unfolding proofs
 invariants-link = refl
 

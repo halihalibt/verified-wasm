@@ -1,4 +1,4 @@
-from RattleGenerated.Prelude use ThisTarget, None, Some
+from RattleGenerated.Prelude use ThisTarget, List, None, Some
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, suc
@@ -38,3 +38,6 @@ meminit-init_linear_memory = record {
       (record { min = now.lim.min_pages;
                 max = elim now.lim.max_pages [ None ↦ none | Some n ↦ some n ] }) ≡ true
 }
+
+abbrev pub AtInit : List ℕ → ℕ → Type 0
+AtInit mem pages = length mem ≡ pages * 65536
