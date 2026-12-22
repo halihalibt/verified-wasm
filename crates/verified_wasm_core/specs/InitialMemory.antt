@@ -1,8 +1,7 @@
 from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌*◌
 from Rattle.verified_wasm_core.types use
     types-DataSegmentDef as Segment, types-TrapCode as TrapCode, types-VerifiedModule as LiveModule
-from RattleGenerated.Prelude use List, None, Some, Option, Result, Ok, Err, [], ◌∷◌, ◌≡◌
-from VerifiedWasmSpec.Syntax use Limits
+from RattleGenerated.Prelude use List, None, Some, Result, Ok, Err, [], ◌∷◌, ◌≡◌
 from VerifiedWasmSpec.Validation use limits_valid
 from X86.Init use Option as SpecOption, none, some
 use X86.Std.Nat
@@ -14,30 +13,27 @@ from std.Bool use cond
 -- exactly zero_bytes/write_bytes_at read through Bits.toNat. Segments load
 -- in order; the first segment that does not fit traps, and no successful
 -- result can expose a prefix if any later interval fails.
-abbrev pub write_segment : List ℕ → ℕ → List ℕ → List ℕ
-write_segment mem _ [] = mem
-write_segment mem off (b ∷ bs) = write_segment (set mem off b) (suc off) bs
-
-abbrev pub load_segments : List Segment → List ℕ → Result (List ℕ) TrapCode
-load_segments [] mem = Ok mem
-load_segments (seg ∷ rest) mem =
-    cond (Nat.ble (seg.offset + length seg.bytes) (length mem))
-      (load_segments rest (write_segment mem seg.offset seg.bytes))
-      (Err TrapCode.OutOfBoundsMemory)
-
-abbrev pub spec_max : Option ℕ → SpecOption ℕ
-spec_max None = none
-spec_max (Some n) = some n
-
 abbrev pub ValidInitialMemory : LiveModule → ℕ → Result (List ℕ) TrapCode → Type 0
 ValidInitialMemory m cap result =
-    result ≡ elim m.memory [
+    result ≡ (let write : List ℕ → ℕ → List ℕ → List ℕ = elim [
+        | [] ↦ λ mem off. mem
+        | b ∷ (bs → recur) ↦ λ mem off. recur (set mem off b) (suc off)
+      ] in
+      let load : List Segment → List ℕ → Result (List ℕ) TrapCode = elim [
+        | [] ↦ λ mem. Ok mem
+        | seg ∷ (tail → recur) ↦ λ mem.
+            cond (Nat.ble (seg.offset + length seg.bytes) (length mem))
+              (recur (write mem seg.offset seg.bytes))
+              (Err TrapCode.OutOfBoundsMemory)
+      ] in
+      elim m.memory [
         | None ↦ elim m.datas [
             | [] ↦ Ok []
             | seg ∷ rest ↦ Err TrapCode.InvalidModule
           ]
         | Some lim ↦
-            cond (limits_valid cap (record { min = lim.min_pages; max = spec_max lim.max_pages }))
-              (load_segments m.datas (replicate (lim.min_pages * 65536) 0))
+            let hi : SpecOption ℕ = elim lim.max_pages [ None ↦ none | Some n ↦ some n ] in
+            cond (limits_valid cap (record { min = lim.min_pages; max = hi }))
+              (load m.datas (replicate (lim.min_pages * 65536) 0))
               (Err TrapCode.OutOfBoundsMemory)
-      ]
+      ])
