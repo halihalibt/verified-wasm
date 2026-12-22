@@ -29,7 +29,8 @@ from VerifiedWasmSpec.X86JitSpec use
 use X86.Std.List
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length, take, drop, set
-from std.Bool use cond
+from std.Bool use cond, and-false
+use X86.Std.BitVec
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, sym, ◌∙◌
 use X86.Insn.ExecUnit
@@ -44,7 +45,12 @@ use X86.Sem.Sem
 use X86.Sem.Stack
 from X86.Base.Size use bytes as Size-bytes
 from X86.State.Mode use Regs-addressWidth, Regs-in64BitMode, is64Bit
-from X86.State.Translation use Access-isFetch, Access-isShadow, Access-isUser
+from X86.State.Translation use Access-isFetch, Access-isShadow, Access-isUser, AccessKind
+from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
+from X86.Proofs.Encode.Address use zext_self
+from Rattle.verified_wasm_core.crate.proofs.SfiPlaces use user_access
+use X86.Sem.Physical
+from X86.Proofs.Bytes use Contents-get_write
 
 from Rattle.verified_wasm_core.crate.proofs.DirectCallsModel {𝓁} use
     apart_from, Apart, SiteValid, build_calls, AllValid, ApartFromAll, PairwiseApart, apply_calls,
@@ -107,7 +113,7 @@ apply_window_get old offsets (r ∷ tail) zero s dst bytes valid apart found loo
              (apart_from_all_at r tail t q apart.0 qfound) low high) in
        (tail_outside (p - 1) (omega) (omega only sv.0)
           ∙ write_outside bytes wordbytes p (p - 1) (inl (omega only sv.0))
-          ∙ rw same opcode,
+          ∙ rw (← same) opcode,
         λ j b byte_at.
           let jsmall : j < 4 = omega only (get_elem_lt wordbytes j b byte_at, word_length p sv.3.0) in
           tail_outside (p + j) (omega) (omega only jsmall)
@@ -224,7 +230,7 @@ pub take_call : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (st :
           × AllAccessesContained sb accesses)
 unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter
     BranchSem.run BranchSem.taken BranchSem.jumpIf BranchSem.jumpTo BranchSem.callTo
-    BranchSem.relativeTarget
+    BranchSem.relativeTarget BranchSem.shadowBits
     BranchSem.popReturn BranchSem.pushReturn FlagChange.FlagEffect-write FlagChange.write
     ReadWrite.TwoOperands-left ReadWrite.TwoOperands-readRight ReadWrite.RegMem-read
     ReadWrite.RegMem-write ReadWrite.RegMemImm-read ReadWrite.RegImm-read
@@ -234,27 +240,72 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter
     ReadWrite.writeGprZx ReadWrite.readMem ReadWrite.locateMem ReadWrite.effectiveAddress
     ReadWrite.AddrOrigin-value
     Access.locate Access.linearAligned Access.linearAddress Access.checkLass
-    Access.checkAlignment Access.programAccess Access.load Access.loadAs
+    Access.checkAlignment Access.checksAlignment Access.programAccess Access.load Access.loadAs
     Access.store Access.storeAs Access.fence Access.baseCheck
     Segmentation.linear Segmentation.flat Segmentation.checked Segmentation.canonicalRange
     Segmentation.start Segmentation.longModeBase Segmentation.fault Segmentation.canonicalBase
-    Segmentation.wrapsUp
+    Segmentation.wrapsUp Segmentation.canonical Segmentation.lassViolation Segmentation.lastByte
     Stack.popValue Stack.pushValue Stack.stackOffset Stack.stackBits Stack.moveStack
-    Stack.setStack Stack.jump Stack.checkTarget
+    Stack.setStack Stack.jump Stack.checkTarget Stack.stackSlot
     Registers.gpr Registers.setGpr Registers.setFlags
+    Physical.locate Physical.locateLines Physical.locateInPage Physical.translate
+    Physical.store Physical.storePieces Physical.storePiece Physical.cut Physical.groups
+    Physical.join Physical.retried
     Sem.pure Sem.◌>>=◌ Sem.regs Sem.cpu Sem.modifyRegs Sem.lift Sem.detach Sem.when Sem.void
-    Sem.attempt Sem.raiseIf Sem.raise Sem.ask Sem.usuallyIf Sem.whenShown
+    Sem.attempt Sem.raiseIf Sem.raise Sem.ask Sem.usuallyIf Sem.whenShown Sem.unlessShown
+    Sem.shows Sem.showsIf Sem.beforeFault
     Prog.bind Prog.request Prog.attempt Prog.mapM Prog.forM Prog.shows
     Regs-in64BitMode is64Bit Regs-addressWidth Size-bytes
     Access-isUser Access-isShadow Access-isFetch
 take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
     ppos fits dstin codefits lower upper =
-    grind (valid.code_canonical, valid.scratch_canonical, valid.mem_canonical,
-      user.long_mode, user.user_mode, user.df_clear, user.no_tf, user.no_ac,
-      rip, rsp, aligned, starts, ends, ppos, fits, dstin, codefits, lower, upper,
-      signed_target sb.code_base p dst lower upper
-        (omega only (valid.code_canonical, codefits, fits))
-        (omega only (valid.code_canonical, codefits, dstin)))
+    let pc_bound : sb.code_base + (p + 4) < 2 ^ 47 =
+        omega only (valid.code_canonical, codefits, fits) in
+    let dst_bound : sb.code_base + dst < 2 ^ 47 =
+        omega only (valid.code_canonical, codefits, dstin) in
+    let slot_bound : slot + 8 < 2 ^ 47 =
+        omega only (valid.scratch_canonical, ends) in
+    let next : add_bits st.regs.rip (Bits.ofNat 64 5)
+        ≡ Bits.ofNat 64 (sb.code_base + (p + 4)) =
+        rw rip (unfold BitVec.add BitVec.ofNat BitVec.toNat in
+          BitVec.ext _ _ (omega only (pc_bound, ppos))) in
+    let reached : add_bits (Bits.ofNat 64 (sb.code_base + (p + 4)))
+        (Bits.sext 64 (call_word p dst)) ≡ Bits.ofNat 64 (sb.code_base + dst) =
+        signed_target sb.code_base p dst lower upper pc_bound dst_bound in
+    let target_low : Bits.toNat (Bits.ofNat 64 (sb.code_base + dst)) < 2 ^ 47 =
+        unfold BitVec.ofNat BitVec.toNat in omega only dst_bound in
+    let slot_low : Bits.toNat (Bits.ofNat 64 slot) + (8 - 1) < 2 ^ 47 =
+        unfold BitVec.ofNat BitVec.toNat in omega only slot_bound in
+    let slot_start_low : Bits.toNat (Bits.ofNat 64 slot) < 2 ^ 47 =
+        omega only slot_low in
+    let slot_last_low : Bits.toNat (Segmentation.lastByte (Bits.ofNat 64 slot) 8) < 2 ^ 47 =
+        unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only slot_low in
+    let no_lass = not-lassViolation_of_low st.regs (Bits.ofNat 64 slot) 8 slot_low
+        (user_access AccessKind.write) refl in
+    let unaligned : Access.checksAlignment st.regs ≡ false =
+        unfold Access.checksAlignment in rw (user.no_ac, and-false st.regs.cr0.am) in
+    let z = zext_self 64 (Bits.ofNat 64 (sb.code_base + dst)) in
+    let zz = ap (Bits.zext 64) z ∙ z in
+    let stack_down : add_bits (Bits.ofNat 64 (slot + 8))
+        (BitVec.neg (Bits.ofNat 64 8)) ≡ Bits.ofNat 64 slot =
+        unfold BitVec.add BitVec.neg BitVec.ofNat BitVec.toNat in
+          BitVec.ext _ _ (omega only slot_bound) in
+    rw (next, reached, z, z, user.long_mode, user.no_shadow, rsp)
+      (grind (valid.code_canonical, valid.scratch_canonical, valid.mem_canonical,
+        valid.code_mem_disjoint, valid.code_scratch_disjoint, valid.mem_scratch_disjoint,
+        user.long_mode, user.user_mode, user.df_clear, user.no_tf, user.no_ac,
+        user.no_breakpoints, user.no_trap_pending, user.no_shadow, user.no_tracking,
+        user.no_uaie, user.no_ignores_tags, user.no_pvi, user.has_sse, user.no_em,
+        user.no_ts, user.default_mxcsr,
+        rip, rsp, aligned, starts, ends, ppos, fits, dstin, codefits, lower, upper,
+        pc_bound, dst_bound, slot_bound, next, reached, target_low, slot_low,
+        slot_start_low, slot_last_low, no_lass, unaligned, z, zz, stack_down,
+        canonical_of_low (Bits.ofNat 64 (sb.code_base + dst)) target_low st.regs,
+        canonical_of_low (Bits.ofNat 64 slot) slot_start_low st.regs,
+        canonical_of_low (Segmentation.lastByte (Bits.ofNat 64 slot) 8) slot_last_low st.regs,
+        zext_self 64 (Bits.ofNat 64 (sb.code_base + (p + 4))),
+        zext_self 64 (Bits.ofNat 64 slot),
+        zext_self 64 (Bits.ofNat 64 (slot + 8))))
 
 pub accept : (old offsets : List ℕ) (sites : List Patch) (new : List ℕ)
     → AllValid old offsets sites → PairwiseApart sites

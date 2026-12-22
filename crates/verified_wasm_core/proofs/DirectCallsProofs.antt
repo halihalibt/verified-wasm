@@ -50,43 +50,51 @@ pub directcalls-link_direct_calls-returns-then-len-lt4 :
 directcalls-link_direct_calls-returns-then-len-lt4 known =
     rw known.end-code (reject_of_not_valid _ _ _ known.loop-i.i
       known.element-call_sites.value known.element-call_sites.is
-      (λ sv. absurd (omega only (sv.1, known.if-len-lt4.is,
-        known.len-else-p-len.ensures.value))))
+      (λ sv. elim known.after-if-p-eq0-2.branch [
+        | inl way ↦ absurd (omega only (sv.0, way.if-p-eq0.is))
+        | inr way ↦ absurd (omega only (sv.1, way.if-len-lt4.is,
+            way.len-else-p-len.ensures.value)) ]))
 
 pub directcalls-link_direct_calls-returns-then-callee_idx-len :
     needs.directcalls-link_direct_calls-returns-then-callee_idx-len-goal
 directcalls-link_direct_calls-returns-then-callee_idx-len known =
     rw known.end-code (reject_of_not_valid _ _ _ known.loop-i.i
       known.element-call_sites.value known.element-call_sites.is
-      (λ sv. absurd (omega only (get_elem_lt _ _ _ sv.3.1,
-        known.if-callee_idx-len.is, known.len-else-code-ne232.ensures.value))))
+      (λ sv. elim known.after-if-code-ne232-2.branch [
+        | inl way ↦ absurd (cc only (sv.2, known.element-code.is,
+            way.if-code-ne232.is, known.opcode.is))
+        | inr way ↦ absurd (omega only (get_elem_lt _ _ _ sv.3.1,
+            way.if-callee_idx-len.is, way.len-else-code-ne232.ensures.value)) ]))
 
 pub directcalls-link_direct_calls-returns-then-target-len :
     needs.directcalls-link_direct_calls-returns-then-target-len-goal
 directcalls-link_direct_calls-returns-then-target-len known =
     rw known.end-code (reject_of_not_valid _ _ _ known.loop-i.i
       known.element-call_sites.value known.element-call_sites.is
-      (λ sv. absurd (omega only (sv.3.2, known.if-target-len.is,
-        known.len-2.ensures.value,
-        cc only (sv.3.1, known.element-func_offsets.is)))))
+      (λ sv. absurd (let dst_eq : sv.3.0 ≡ known.element-func_offsets.value =
+          cc only (sv.3.1, known.element-func_offsets.is) in
+        omega only (sv.3.2, known.if-target-len.is,
+          known.len-2.ensures.value, dst_eq))))
 
 pub directcalls-link_direct_calls-returns-then-target-gt2147483647 :
     needs.directcalls-link_direct_calls-returns-then-target-gt2147483647-goal
 directcalls-link_direct_calls-returns-then-target-gt2147483647 known =
     rw known.end-code (reject_of_not_valid _ _ _ known.loop-i.i
       known.element-call_sites.value known.element-call_sites.is
-      (λ sv. absurd (omega only (sv.3.4, known.after.is,
-        known.if-target-gt2147483647.is,
-        cc only (sv.3.1, known.element-func_offsets.is)))))
+      (λ sv. absurd (let dst_eq : sv.3.0 ≡ known.element-func_offsets.value =
+          cc only (sv.3.1, known.element-func_offsets.is) in
+        omega only (sv.3.4, known.after.is,
+          known.if-target-gt2147483647.is, dst_eq))))
 
 pub directcalls-link_direct_calls-returns-then-after-gt2147483648 :
     needs.directcalls-link_direct_calls-returns-then-after-gt2147483648-goal
 directcalls-link_direct_calls-returns-then-after-gt2147483648 known =
     rw known.end-code (reject_of_not_valid _ _ _ known.loop-i.i
       known.element-call_sites.value known.element-call_sites.is
-      (λ sv. absurd (omega only (sv.3.3, known.after.is,
-        known.if-after-gt2147483648.is,
-        cc only (sv.3.1, known.element-func_offsets.is)))))
+      (λ sv. absurd (let dst_eq : sv.3.0 ≡ known.element-func_offsets.value =
+          cc only (sv.3.1, known.element-func_offsets.is) in
+        omega only (sv.3.3, known.after.is,
+          known.if-after-gt2147483648.is, dst_eq))))
 
 pub directcalls-link_direct_calls-overflow_add-q :
     needs.directcalls-link_direct_calls-overflow_add-q-goal
@@ -206,7 +214,8 @@ directcalls-link_direct_calls-loop-i-preserved known =
       elim known.if-opcode-high.branch [
         | inl way ↦ λ j q found.
             let below : j < known.loop-i.i =
-                omega only (get_elem_lt _ _ _ found, length_take _ _
+                omega only (get_elem_lt (take known.loop-i.i known.args.call_sites.now) j q found,
+                  length_take known.args.call_sites.now known.loop-i.i
                   (omega only (inv.0, known.loop-i-test.is, known.len.ensures.value))) in
             elim (way.loop-j.invariant.6 j q
                 (omega only (below, way.loop-j.invariant.0, way.loop-j-test.is))
@@ -215,7 +224,8 @@ directcalls-link_direct_calls-loop-i-preserved known =
               | inr right ↦ inl (omega only (right, known.after.is)) ]
         | inr way ↦ λ j q found.
             let below : j < known.loop-i.i =
-                omega only (get_elem_lt _ _ _ found, length_take _ _
+                omega only (get_elem_lt (take known.loop-i.i known.args.call_sites.now) j q found,
+                  length_take known.args.call_sites.now known.loop-i.i
                   (omega only (inv.0, known.loop-i-test.is, known.len.ensures.value))) in
             inr (omega only (inv.3 j q below (get_of_take _ _ _ _ found),
               way.if-opcode-high.is, known.opcode.is, known.if-p-eq0.is)) ] in
@@ -251,7 +261,7 @@ directcalls-link_direct_calls-loop-i-preserved known =
 
 pub directcalls-link_direct_calls-loop-k-preserved :
     needs.directcalls-link_direct_calls-loop-k-preserved-goal
-unfolding call_word
+unfolding call_word usize_bits
 directcalls-link_direct_calls-loop-k-preserved known =
     let inv = known.loop-k.invariant in
     let site = known.element-call_sites.value in
