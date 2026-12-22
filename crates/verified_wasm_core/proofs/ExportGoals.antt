@@ -52,7 +52,7 @@ exportsection-decode_export_section-returns-then-c-le193 it =
           grind (it.loop-i.invariant.at,
             Start.bytes_next raw it.loop-i.i it.stop.result it.element-bytes.value
               it.loop-i-test.is it.element-bytes.is,
-            utf8_bad_starter (section_bytes raw (it.loop-i.i + 1) it.stop.result)
+            utf8_bad_starter {𝓁} (section_bytes raw (it.loop-i.i + 1) it.stop.result)
               it.element-bytes.value it.loop-i.lo it.loop-i.hi
               (omega only (it.if-c-le127.is, it.c.is))
               (omega only (it.if-c-le193.is, it.c.is)) it.ranges-bytes.value,
@@ -84,7 +84,7 @@ exportsection-decode_export_section-returns-else-c-le244 it =
           grind (it.loop-i.invariant.at,
             Start.bytes_next raw it.loop-i.i it.stop.result it.element-bytes.value
               it.loop-i-test.is it.element-bytes.is,
-            utf8_bad_large (section_bytes raw (it.loop-i.i + 1) it.stop.result)
+            utf8_bad_large {𝓁} (section_bytes raw (it.loop-i.i + 1) it.stop.result)
               it.element-bytes.value it.loop-i.lo it.loop-i.hi
               (omega only (it.if-c-le244.is, it.c.is)) it.ranges-bytes.value,
             it.if-need-eq0.is) in
@@ -121,7 +121,7 @@ exportsection-decode_export_section-returns-then-c-hi it =
           grind (it.loop-i.invariant.at,
             Start.bytes_next raw it.loop-i.i it.stop.result it.element-bytes.value
               it.loop-i-test.is it.element-bytes.is,
-            utf8_bad_cont (section_bytes raw (it.loop-i.i + 1) it.stop.result)
+            utf8_bad_cont {𝓁} (section_bytes raw (it.loop-i.i + 1) it.stop.result)
               it.element-bytes.value it.loop-i.need it.loop-i.lo it.loop-i.hi
               it.if-need-eq0.is outside it.ranges-bytes.value) in
     none_of_entry_none raw it.args.start it.args.end it.loop-left.p

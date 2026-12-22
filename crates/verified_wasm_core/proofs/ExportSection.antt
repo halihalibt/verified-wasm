@@ -21,14 +21,14 @@ from VerifiedWasmSpec.Validation use decode_uleb32
 use X86.Base.Bits
 from X86.Base.Bits use Byte
 from X86.Init use Option as SpecOption, none, some, ◌#◌
-from native.List use get_elem?, length
-from std.List use map
+from native.List use drop-drop, drop-length, get_elem?, length, length-drop, length-take_of_le
+from std.List use length-map, map
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- The loop invariant record lives in the special invariants module
 -- (`crate.invariants`); name its cursor type here by the file's path.
-record InvariantBundle : Type 0 where
+pub record InvariantBundle : Type 1 where
   Invariants : List ℕ → ℕ → ℕ → ℕ → ℕ → List LiveExport → Type 0
 
 pub proofs : InvariantBundle
@@ -64,19 +64,71 @@ drop_cons (y ∷ xs) (suc i) x found = grind (drop_cons xs i x found)
 
 -- ---- Slices of the raw bytes
 
+pub map_take : {A B : Type 0} (f : A → B) (n : ℕ) (xs : List A)
+    → take n (map f xs) ≡ map f (take n xs)
+map_take f zero xs = refl
+map_take f (suc n) [] = refl
+map_take f (suc n) (x ∷ xs) = grind (map_take f n xs)
+
+pub map_drop : {A B : Type 0} (f : A → B) (n : ℕ) (xs : List A)
+    → drop n (map f xs) ≡ map f (drop n xs)
+map_drop f zero xs = refl
+map_drop f (suc n) [] = refl
+map_drop f (suc n) (x ∷ xs) = map_drop f n xs
+
+pub take_take_le : {A : Type 0} (m n : ℕ) (xs : List A)
+    → m ≤ n → take m (take n xs) ≡ take m xs
+take_take_le zero n xs fits = refl
+take_take_le (suc m) zero xs fits = absurd (omega only fits)
+take_take_le (suc m) (suc n) [] fits = refl
+take_take_le (suc m) (suc n) (x ∷ xs) fits =
+    grind (take_take_le m n xs (omega only fits))
+
+pub drop_take : {A : Type 0} (m n : ℕ) (xs : List A)
+    → drop m (take n xs) ≡ take (n - m) (drop m xs)
+drop_take zero n xs = refl
+drop_take (suc m) zero xs = refl
+drop_take (suc m) (suc n) [] = refl
+drop_take (suc m) (suc n) (x ∷ xs) = drop_take m n xs
+
+pub get_elem_drop : {A : Type 0} (xs : List A) (begin i : ℕ) (b : A)
+    → get_elem? (drop begin xs) i ≡ Some b
+    → get_elem? xs (begin + i) ≡ Some b
+get_elem_drop xs zero i b hit = hit
+get_elem_drop [] (suc begin) i b hit = absurd (grind only hit)
+get_elem_drop (x ∷ xs) (suc begin) i b hit =
+    let next : suc begin + i ≡ suc (begin + i) = omega in
+    rw next (get_elem_drop xs begin i b hit)
+
+pub get_elem_take : {A : Type 0} (xs : List A) (n i : ℕ) (b : A)
+    → get_elem? (take n xs) i ≡ Some b
+    → get_elem? xs i ≡ Some b
+get_elem_take xs zero i b hit = absurd (grind only hit)
+get_elem_take [] (suc n) i b hit = absurd (grind only hit)
+get_elem_take (x ∷ xs) (suc n) zero b hit = hit
+get_elem_take (x ∷ xs) (suc n) (suc i) b hit = get_elem_take xs n i b hit
+
+
 pub section_length : (raw : List ℕ) (begin end : ℕ)
     → begin ≤ end → end ≤ length raw → length (section_bytes raw begin end) ≡ end - begin
-section_length raw begin end before bound = grind (before, bound)
+section_length raw begin end before bound =
+    grind (before, bound, length-map (take (end - begin) (drop begin raw)) (λ b. b # 8),
+      length-drop begin raw,
+      length-take_of_le (end - begin) (drop begin raw) (grind (before, bound, length-drop begin raw)))
 
 pub take_section : (raw : List ℕ) (begin end size : ℕ)
     → size ≤ end - begin
     → take size (section_bytes raw begin end) ≡ section_bytes raw begin (begin + size)
-take_section raw begin end size fits = grind only fits
+take_section raw begin end size fits =
+    grind (fits, map_take (λ b. b # 8) size (take (end - begin) (drop begin raw)),
+      take_take_le size (end - begin) (drop begin raw) fits)
 
 pub drop_section : (raw : List ℕ) (begin end size : ℕ)
     → size ≤ end - begin
     → drop size (section_bytes raw begin end) ≡ section_bytes raw (begin + size) end
-drop_section raw begin end size fits = grind only fits
+drop_section raw begin end size fits =
+    grind (fits, map_drop (λ b. b # 8) size (take (end - begin) (drop begin raw)),
+      drop_take size (end - begin) (drop begin raw), drop-drop size begin raw)
 
 
 pub bytes_roundtrip : (xs : List ℕ)
@@ -270,7 +322,8 @@ pub name_of_section : (raw : List ℕ) (begin stop : ℕ)
       ≡ take (stop - begin) (drop begin raw)
 name_of_section raw begin stop small =
     bytes_roundtrip (take (stop - begin) (drop begin raw))
-      (λ i b hit. small (begin + i) b (grind only hit))
+      (λ i b hit. small (begin + i) b
+        (get_elem_drop raw begin i b (get_elem_take (drop begin raw) (stop - begin) i b hit)))
 
 pub none_of_entry_none : (raw : List ℕ) (start end p k : ℕ)
     (out : List LiveExport)
@@ -314,4 +367,4 @@ pub fresh_done : (seen : List LiveExport) (name : List ℕ) (row : ℕ)
     → fresh_name seen name ≡ fresh_name (drop row seen) name
     → row ≡ length seen
     → fresh_name seen name ≡ true
-fresh_done seen name row at row_is = grind (at, row_is)
+fresh_done seen name row at row_is = grind (at, row_is, drop-length seen)

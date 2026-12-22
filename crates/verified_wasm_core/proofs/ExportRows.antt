@@ -68,7 +68,7 @@ exportsection-decode_export_section-returns-then-eq it =
     let fresh_false : fresh_name it.loop-left.out
         (take (it.stop.result - pair.1) (drop pair.1 raw)) ≡ false =
           grind (it.loop-row.invariant.at,
-            drop_cons it.loop-left.out it.loop-row.row it.element-value.value
+            drop_cons {𝓁} it.loop-left.out it.loop-row.row it.element-value.value
               (grind (it.deref.ensures.value, it.element-value.is)),
             same_name_refl (take (it.stop.result - pair.1) (drop pair.1 raw)),
             it.eq.ensures.value, it.if-eq.is, it.as_slice.ensures.value,
@@ -127,7 +127,7 @@ pub exportsection-decode_export_section-loop-row-preserved :
 exportsection-decode_export_section-loop-row-preserved it =
     record {
       at = grind (it.loop-row.invariant.at,
-        drop_cons it.loop-left.out it.loop-row.row it.element-value.value
+        drop_cons {𝓁} it.loop-left.out it.loop-row.row it.element-value.value
           (grind (it.deref.ensures.value, it.element-value.is)),
         same_name_false _ _ (grind (it.eq.ensures.value, it.if-eq.is,
           it.as_slice.ensures.value, it.index.ensures.value)),
