@@ -1,10 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 
-use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.verified_wasm_core.crate.given use directcalls-link_direct_calls-given
-from Rattle.verified_wasm_core.crate.proofs.DirectCallsProofs {𝓁} use
+from Rattle.verified_wasm_core.crate.proofs.DirectCallsModel {𝓁} use
     AllValid, PairwiseApart, SiteValid, apply_calls
 from Rattle.verified_wasm_core.types use directcalls-CallPatch as Patch
 from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes

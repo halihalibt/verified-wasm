@@ -54,4 +54,5 @@ pub mod Framing
 pub mod FramingGoals
 pub mod ExtendCwdProofs
 pub mod CanonNan
+pub mod DirectCallsModel
 pub mod DirectCallsProofs

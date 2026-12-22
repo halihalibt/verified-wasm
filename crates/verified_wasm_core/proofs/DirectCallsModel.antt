@@ -1,0 +1,612 @@
+-- Model and lemmas for brick `s3-multi-func-call-linker`: the two-pass direct-call
+-- linker in src/directcalls.rt against LinkedDirectCallsExecuteCalleeEntryOnX86Model.
+-- The reference build/apart functions are restated here as named definitions
+-- (the spec keeps them let-bound); SiteValid/Apart are the per-site facts.
+from RattleGenerated.Prelude use ThisTarget
+mod DirectCallsModel {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LE
+from Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.specs.DirectCalls use
+    LinkedDirectCallsExecuteCalleeEntryOnX86Model
+from Rattle.verified_wasm_core.types use directcalls-CallPatch as Patch
+from VerifiedWasmJitProofs.LinkedCall use call_bytes, call_word, disjoint_writes, fetch_linked, signed_target
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes, x86_call_rel32
+from VerifiedWasmSpec.Semantics use write_bytes_at
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, Option, [], addBits, false, none, some, true, ◌#◌, ◌++◌, ◌+◌ as add_bits, ◌∷◌, ◌≡◌
+from X86.Base.Table use get
+from X86.Config.Config use CpuModel
+from X86.Insn.Instr use dispatch, exec
+from X86.Proofs.Basics use by_cases
+from X86.State.Regs use Gpr, Regs
+use X86.Std.Nat
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, ProgWp, SandboxRegions, SysVReturnPreserved,
+    ValidSandbox, X86MachineState, fetch_decode_at_rip, read_u64_mem
+use X86.Std.List
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, take, drop, set
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+abbrev pub apart_from : List Patch → ℕ → Bool
+apart_from [] _ = true
+apart_from (q ∷ more) p =
+    cond (leb (p + 5) q.patch_pos) (apart_from more p)
+      (cond (leb (q.patch_pos + 5) p) (apart_from more p) false)
+
+abbrev pub Apart : Patch → Patch → Type 0
+Apart a b = (a.patch_pos + 5 ≤ b.patch_pos) ⊎ (b.patch_pos + 5 ≤ a.patch_pos)
+
+abbrev pub SiteValid : List ℕ → List ℕ → Patch → Type 0
+SiteValid old offsets s =
+    (1 ≤ s.patch_pos) × (s.patch_pos + 4 ≤ length old)
+    × (get_elem? old (s.patch_pos - 1) ≡ some 232)
+    × ((dst : ℕ) × get_elem? offsets s.callee_idx ≡ some dst
+       × dst < length old × s.patch_pos + 4 ≤ dst + 2 ^ 31
+       × dst < s.patch_pos + 4 + 2 ^ 31)
+
+abbrev pub build_calls : List ℕ → List ℕ → List Patch → Option (List Byte)
+build_calls old _ [] = some (as_bytes old)
+build_calls old offsets (s ∷ tail) =
+    let p = s.patch_pos in
+    let next = p + 4 in
+    cond (leb 1 p) (cond (leb next (length old))
+      (elim (get_elem? old (p - 1)) [
+        | none ↦ none
+        | some op ↦ cond (eqb op 232) (elim (get_elem? offsets s.callee_idx) [
+          | none ↦ none
+          | some target ↦
+            let inImage = ltb target (length old) in
+            let lower = leb next (target + 2 ^ 31) in
+            let upper = ltb target (next + 2 ^ 31) in
+            cond inImage (cond lower (cond upper (cond (apart_from tail p)
+              (elim (build_calls old offsets tail) [
+                | none ↦ none
+                | some bytes ↦ some (write_bytes_at bytes p (Bits.toBytes (call_word p target)))
+              ]) none) none) none) none
+        ]) none
+      ]) none) none
+
+abbrev pub AllValid : List ℕ → List ℕ → List Patch → Type 0
+AllValid _ _ [] = ⊤
+AllValid old offsets (s ∷ tail) = SiteValid old offsets s × AllValid old offsets tail
+
+abbrev pub ApartFromAll : Patch → List Patch → Type 0
+ApartFromAll _ [] = ⊤
+ApartFromAll s (q ∷ tail) = Apart s q × ApartFromAll s tail
+
+abbrev pub PairwiseApart : List Patch → Type 0
+PairwiseApart [] = ⊤
+PairwiseApart (s ∷ tail) = ApartFromAll s tail × PairwiseApart tail
+
+-- The commit loop's effect, in list order.
+abbrev pub apply_calls : List Patch → List ℕ → List Byte → List Byte
+apply_calls [] _ bytes = bytes
+apply_calls (s ∷ tail) offsets bytes =
+    apply_calls tail offsets (elim (get_elem? offsets s.callee_idx) [
+      | none ↦ bytes
+      | some dst ↦ write_bytes_at bytes s.patch_pos (Bits.toBytes (call_word s.patch_pos dst))
+    ])
+
+pub valid_at : (old offsets : List ℕ) (sites : List Patch) (i : ℕ) (s : Patch)
+    → AllValid old offsets sites → get_elem? sites i ≡ some s → SiteValid old offsets s
+valid_at old offsets [] i s valid found = absurd (grind only found)
+valid_at old offsets (q ∷ tail) zero s valid found = grind (found, valid.0)
+valid_at old offsets (q ∷ tail) (suc i) s valid found =
+    valid_at old offsets tail i s valid.1 (grind only found)
+
+pub apart_from_all_at : (s : Patch) (sites : List Patch) (i : ℕ) (q : Patch)
+    → ApartFromAll s sites → get_elem? sites i ≡ some q → Apart s q
+apart_from_all_at s [] i q apart found = absurd (grind only found)
+apart_from_all_at s (r ∷ tail) zero q apart found = grind (found, apart.0)
+apart_from_all_at s (r ∷ tail) (suc i) q apart found =
+    apart_from_all_at s tail i q apart.1 (grind only found)
+
+pub apart_at : (sites : List Patch) (j i : ℕ) (a b : Patch)
+    → PairwiseApart sites → j < i
+    → get_elem? sites j ≡ some a → get_elem? sites i ≡ some b → Apart a b
+apart_at [] j i a b apart below geta getb = absurd (grind only geta)
+apart_at (r ∷ tail) zero (suc i) a b apart below geta getb =
+    grind (geta, apart_from_all_at r tail i b apart.0 (grind only getb))
+apart_at (r ∷ tail) (suc j) zero a b apart below geta getb = absurd (omega only below)
+apart_at (r ∷ tail) (suc j) (suc i) a b apart below geta getb =
+    apart_at tail j i a b apart.1 (omega only below) (grind only geta) (grind only getb)
+
+pub set_length : {A : Type 0} (xs : List A) (i : ℕ) (v : A)
+    → List.length (List.set xs i v) ≡ List.length xs
+set_length [] i v = refl
+set_length (x ∷ xs) zero v = refl
+set_length (x ∷ xs) (suc i) v = ap suc (set_length xs i v)
+
+pub write_length : (bytes bs : List Byte) (p : ℕ)
+    → List.length (write_bytes_at bytes p bs) ≡ List.length bytes
+write_length bytes [] p = refl
+write_length bytes (b ∷ bs) p =
+    write_length (List.set bytes p b) bs (suc p) ∙ set_length bytes p b
+
+pub apply_length : (sites : List Patch) (offsets : List ℕ) (bytes : List Byte)
+    → List.length (apply_calls sites offsets bytes) ≡ List.length bytes
+apply_length [] offsets bytes = refl
+apply_length (s ∷ tail) offsets bytes =
+    elim (get_elem? offsets s.callee_idx) [
+      | none ↦ apply_length tail offsets bytes
+      | some dst ↦
+          apply_length tail offsets
+              (write_bytes_at bytes s.patch_pos (Bits.toBytes (call_word s.patch_pos dst)))
+            ∙ write_length bytes (Bits.toBytes (call_word s.patch_pos dst)) s.patch_pos ]
+
+pub get_set_same : {A : Type 0} (xs : List A) (i : ℕ) (v : A)
+    → i < List.length xs → get_elem? (List.set xs i v) i ≡ some v
+get_set_same [] i v below = absurd (omega only below)
+get_set_same (x ∷ xs) zero v below = refl
+get_set_same (x ∷ xs) (suc i) v below = get_set_same xs i v (omega only below)
+
+pub get_set_other : {A : Type 0} (xs : List A) (i j : ℕ) (v : A)
+    → i ≢ j → get_elem? (List.set xs i v) j ≡ get_elem? xs j
+get_set_other [] i j v different = refl
+get_set_other (x ∷ xs) zero zero v different = absurd (different refl)
+get_set_other (x ∷ xs) zero (suc j) v different = refl
+get_set_other (x ∷ xs) (suc i) zero v different = refl
+get_set_other (x ∷ xs) (suc i) (suc j) v different =
+    get_set_other xs i j v (λ equal. different (ap suc equal))
+
+pub write_outside : (bytes bs : List Byte) (p x : ℕ)
+    → (x < p) ⊎ (p + List.length bs ≤ x)
+    → get_elem? (write_bytes_at bytes p bs) x ≡ get_elem? bytes x
+write_outside bytes [] p x outside = refl
+write_outside bytes (b ∷ bs) p x outside =
+    write_outside (List.set bytes p b) bs (suc p) x
+        (elim outside [
+          | inl before ↦ inl (omega only before)
+          | inr after ↦ inr (omega only after) ])
+      ∙ get_set_other bytes p x b
+          (elim outside [
+            | inl before ↦ λ equal. absurd (omega only (equal, before))
+            | inr after ↦ λ equal. absurd (omega only (equal, after)) ])
+
+pub apply_outside : (sites : List Patch) (offsets : List ℕ) (bytes : List Byte) (x : ℕ)
+    → ((i : ℕ) (q : Patch) → get_elem? sites i ≡ some q
+        → (x < q.patch_pos) ⊎ (q.patch_pos + 4 ≤ x))
+    → get_elem? (apply_calls sites offsets bytes) x ≡ get_elem? bytes x
+apply_outside [] offsets bytes x outside = refl
+apply_outside (s ∷ tail) offsets bytes x outside =
+    elim (get_elem? offsets s.callee_idx) [
+      | none ↦ apply_outside tail offsets bytes x
+          (λ i q found. outside (suc i) q (grind only found))
+      | some dst ↦
+          apply_outside tail offsets
+              (write_bytes_at bytes s.patch_pos (Bits.toBytes (call_word s.patch_pos dst))) x
+              (λ i q found. outside (suc i) q (grind only found))
+            ∙ write_outside bytes (Bits.toBytes (call_word s.patch_pos dst)) s.patch_pos x
+                (outside zero s refl) ]
+
+pub word_length : (p dst : ℕ) → List.length (Bits.toBytes (call_word p dst)) ≡ 4
+word_length p dst = LE.length_of 4 (dst + 2 ^ 32 - (p + 4))
+
+pub apply_commute_write : (s : Patch) (tail : List Patch) (offsets : List ℕ)
+    (bytes bs : List Byte)
+    → List.length bs ≡ 4
+    → ((i : ℕ) (q : Patch) → get_elem? tail i ≡ some q → Apart s q)
+    → apply_calls tail offsets (write_bytes_at bytes s.patch_pos bs)
+       ≡ write_bytes_at (apply_calls tail offsets bytes) s.patch_pos bs
+apply_commute_write s [] offsets bytes bs size apart = refl
+apply_commute_write s (q ∷ tail) offsets bytes bs size apart =
+    elim (get_elem? offsets q.callee_idx) [
+      | none ↦ apply_commute_write s tail offsets bytes bs size
+          (λ i r found. apart (suc i) r (grind only found))
+      | some dst ↦
+          let qbytes = Bits.toBytes (call_word q.patch_pos dst) in
+          let swap : write_bytes_at (write_bytes_at bytes s.patch_pos bs) q.patch_pos qbytes
+              ≡ write_bytes_at (write_bytes_at bytes q.patch_pos qbytes) s.patch_pos bs =
+            elim (apart zero q refl) [
+              | inl left ↦ disjoint_writes bytes s.patch_pos bs q.patch_pos qbytes
+                  (omega only (left, size))
+              | inr right ↦ sym (disjoint_writes bytes q.patch_pos qbytes s.patch_pos bs
+                  (omega only (right, word_length q.patch_pos dst))) ] in
+          ap (λ image. apply_calls tail offsets image) swap
+            ∙ apply_commute_write s tail offsets
+                (write_bytes_at bytes q.patch_pos qbytes) bs size
+                (λ i r found. apart (suc i) r (grind only found)) ]
+
+pub apart_from_true : (sites : List Patch) (p : ℕ)
+    → ((i : ℕ) (q : Patch) → get_elem? sites i ≡ some q
+        → (p + 5 ≤ q.patch_pos) ⊎ (q.patch_pos + 5 ≤ p))
+    → apart_from sites p ≡ true
+apart_from_true [] p separated = refl
+apart_from_true (q ∷ tail) p separated =
+    elim (separated zero q refl) [
+      | inl left ↦ rw (Nat.ble_of_le (p + 5) q.patch_pos left)
+          (apart_from_true tail p (λ i r found. separated (suc i) r (grind only found)))
+      | inr right ↦
+          let first : leb (p + 5) q.patch_pos ≡ false =
+            by_cases (leb (p + 5) q.patch_pos)
+              (λ h. absurd (omega only (Nat.le_of_ble (p + 5) q.patch_pos h, right)))
+              (λ h. h) in
+          rw (first, Nat.ble_of_le (q.patch_pos + 5) p right)
+            (apart_from_true tail p (λ i r found. separated (suc i) r (grind only found))) ]
+
+pub apart_from_inv : (sites : List Patch) (p i : ℕ) (q : Patch)
+    → apart_from sites p ≡ true → get_elem? sites i ≡ some q
+    → (p + 5 ≤ q.patch_pos) ⊎ (q.patch_pos + 5 ≤ p)
+apart_from_inv [] p i q good found = absurd (grind only found)
+apart_from_inv (r ∷ tail) p zero q good found =
+    let same : q ≡ r = grind only found in
+    rw same (by_cases (leb (p + 5) r.patch_pos)
+      (λ h. inl (Nat.le_of_ble (p + 5) r.patch_pos h))
+      (λ h. inr (Nat.le_of_ble (r.patch_pos + 5) p
+        (by_cases (leb (r.patch_pos + 5) p) (λ k. k)
+          (λ k. absurd (cc only (rw (h, k) at good)))))))
+apart_from_inv (r ∷ tail) p (suc i) q good found =
+    apart_from_inv tail p i q
+      (by_cases (leb (p + 5) r.patch_pos)
+        (λ h. by_cases (apart_from tail p) (λ k. k)
+          (λ k. absurd (cc only (rw (h, k) at good))))
+        (λ h. by_cases (leb (r.patch_pos + 5) p)
+          (λ k. by_cases (apart_from tail p) (λ m. m)
+            (λ m. absurd (cc only (rw (h, k, m) at good))))
+          (λ k. absurd (cc only (rw (h, k) at good)))))
+      (grind only found)
+
+pub build_some : (old offsets : List ℕ) (sites : List Patch)
+    → AllValid old offsets sites → PairwiseApart sites
+    → build_calls old offsets sites ≡ some (apply_calls sites offsets (as_bytes old))
+build_some old offsets [] valid apart = refl
+build_some old offsets (s ∷ tail) valid apart =
+    let sv = valid.0 in
+    let dst = sv.1.1.1.0 in
+    rw (Nat.ble_of_le 1 s.patch_pos sv.0,
+        Nat.ble_of_le (s.patch_pos + 4) (length old) sv.1.0,
+        sv.1.1.0,
+        sv.1.1.1.1.0,
+        Nat.ble_of_le (suc dst) (length old) sv.1.1.1.1.1.0,
+        Nat.ble_of_le (s.patch_pos + 4) (dst + 2 ^ 31) sv.1.1.1.1.1.1.0,
+        Nat.ble_of_le (suc dst) (s.patch_pos + 4 + 2 ^ 31) sv.1.1.1.1.1.1.1,
+        apart_from_true tail s.patch_pos
+          (λ i q found. apart_from_all_at s tail i q apart.0 found),
+        build_some old offsets tail valid.1 apart.1)
+      (ap some (sym (apply_commute_write s tail offsets (as_bytes old)
+        (Bits.toBytes (call_word s.patch_pos dst)) (word_length s.patch_pos dst)
+        (λ i q found. apart_from_all_at s tail i q apart.0 found))))
+
+pub apart_from_all_of_inv : (s : Patch) (tail : List Patch)
+    → apart_from tail s.patch_pos ≡ true → ApartFromAll s tail
+apart_from_all_of_inv s [] good = tt
+apart_from_all_of_inv s (q ∷ tail) good =
+    (apart_from_inv (q ∷ tail) s.patch_pos zero q good refl,
+     apart_from_all_of_inv s tail
+       (by_cases (leb (s.patch_pos + 5) q.patch_pos)
+         (λ h. by_cases (apart_from tail s.patch_pos) (λ k. k)
+           (λ k. absurd (cc only (rw (h, k) at good))))
+         (λ h. by_cases (leb (q.patch_pos + 5) s.patch_pos)
+           (λ k. by_cases (apart_from tail s.patch_pos) (λ m. m)
+             (λ m. absurd (cc only (rw (h, k, m) at good))))
+           (λ k. absurd (cc only (rw (h, k) at good))))))
+
+pub build_inv : (old offsets : List ℕ) (sites : List Patch) (bytes : List Byte)
+    → build_calls old offsets sites ≡ some bytes
+    → AllValid old offsets sites × PairwiseApart sites
+build_inv old offsets [] bytes found = (tt, tt)
+build_inv old offsets (s ∷ tail) bytes found =
+    let p = s.patch_pos in
+    let c1 : leb 1 p ≡ true = by_cases (leb 1 p) (λ h. h)
+        (λ h. absurd (cc only (rw h at found))) in
+    let c2 : leb (p + 4) (length old) ≡ true = by_cases (leb (p + 4) (length old)) (λ h. h)
+        (λ h. absurd (cc only (rw (c1, h) at found))) in
+    let opcode : get_elem? old (p - 1) ≡ some 232 =
+        elim (get_elem? old (p - 1)) as (λ way. way ≡ get_elem? old (p - 1)
+            → get_elem? old (p - 1) ≡ some 232) [
+          | none ↦ λ is. absurd (cc only (rw (c1, c2, sym is) at found))
+          | some op ↦ λ is. by_cases (eqb op 232)
+              (λ h. grind (is, h))
+              (λ h. absurd (cc only (rw (c1, c2, sym is, h) at found))) ] refl in
+    let dst = elim (get_elem? offsets s.callee_idx) [
+          | none ↦ 0
+          | some target ↦ target ] in
+    let lookup : get_elem? offsets s.callee_idx ≡ some dst =
+        elim (get_elem? offsets s.callee_idx) as (λ way. way ≡ get_elem? offsets s.callee_idx
+            → get_elem? offsets s.callee_idx ≡ some dst) [
+          | none ↦ λ is. absurd (cc only (rw (c1, c2, opcode, sym is) at found))
+          | some target ↦ λ is. sym is ] refl in
+    let c3 : ltb dst (length old) ≡ true = by_cases (ltb dst (length old)) (λ h. h)
+        (λ h. absurd (cc only (rw (c1, c2, opcode, lookup, h) at found))) in
+    let c4 : leb (p + 4) (dst + 2 ^ 31) ≡ true = by_cases (leb (p + 4) (dst + 2 ^ 31)) (λ h. h)
+        (λ h. absurd (cc only (rw (c1, c2, opcode, lookup, c3, h) at found))) in
+    let c5 : ltb dst (p + 4 + 2 ^ 31) ≡ true = by_cases (ltb dst (p + 4 + 2 ^ 31)) (λ h. h)
+        (λ h. absurd (cc only (rw (c1, c2, opcode, lookup, c3, c4, h) at found))) in
+    let c6 : apart_from tail p ≡ true = by_cases (apart_from tail p) (λ h. h)
+        (λ h. absurd (cc only (rw (c1, c2, opcode, lookup, c3, c4, c5, h) at found))) in
+    let tail_bytes = elim (build_calls old offsets tail) [
+          | none ↦ as_bytes old
+          | some image ↦ image ] in
+    let tail_build : build_calls old offsets tail ≡ some tail_bytes =
+        elim (build_calls old offsets tail) as (λ way. way ≡ build_calls old offsets tail
+            → build_calls old offsets tail ≡ some tail_bytes) [
+          | none ↦ λ is. absurd (cc only (rw (c1, c2, opcode, lookup, c3, c4, c5, c6, sym is) at found))
+          | some image ↦ λ is. sym is ] refl in
+    let rest = build_inv old offsets tail tail_bytes tail_build in
+    let sv : SiteValid old offsets s =
+        (Nat.le_of_ble 1 p c1, Nat.le_of_ble (p + 4) (length old) c2, opcode,
+         dst, lookup, Nat.le_of_ble (suc dst) (length old) c3,
+         Nat.le_of_ble (p + 4) (dst + 2 ^ 31) c4,
+         Nat.le_of_ble (suc dst) (p + 4 + 2 ^ 31) c5) in
+    let apart_head : ApartFromAll s tail =
+        apart_from_all_of_inv s tail c6 in
+    ((sv, rest.0), (apart_head, rest.1))
+
+
+pub reject : (old offsets : List ℕ) (sites : List Patch)
+    → build_calls old offsets sites ≡ none
+    → LinkedDirectCallsExecuteCalleeEntryOnX86Model old offsets sites old false
+reject old offsets sites found =
+    (rw found refl, λ i dst slot s cpu sb st ok. absurd (cc only ok))
+
+pub reject_of_not_valid : (old offsets : List ℕ) (sites : List Patch) (i : ℕ) (s : Patch)
+    → get_elem? sites i ≡ some s → (SiteValid old offsets s → ⊥)
+    → LinkedDirectCallsExecuteCalleeEntryOnX86Model old offsets sites old false
+reject_of_not_valid old offsets sites i s found invalid =
+    elim (build_calls old offsets sites) as (λ way. way ≡ build_calls old offsets sites
+        → LinkedDirectCallsExecuteCalleeEntryOnX86Model old offsets sites old false) [
+      | none ↦ λ is. reject old offsets sites (sym is)
+      | some bytes ↦ λ is. absurd (invalid
+          (valid_at old offsets sites i s (build_inv old offsets sites bytes (sym is)).0 found)) ] refl
+
+pub reject_of_overlap : (old offsets : List ℕ) (sites : List Patch)
+    (j i : ℕ) (a b : Patch)
+    → j < i → get_elem? sites j ≡ some a → get_elem? sites i ≡ some b
+    → (Apart a b → ⊥)
+    → LinkedDirectCallsExecuteCalleeEntryOnX86Model old offsets sites old false
+reject_of_overlap old offsets sites j i a b below geta getb overlap =
+    elim (build_calls old offsets sites) as (λ way. way ≡ build_calls old offsets sites
+        → LinkedDirectCallsExecuteCalleeEntryOnX86Model old offsets sites old false) [
+      | none ↦ λ is. reject old offsets sites (sym is)
+      | some bytes ↦ λ is. absurd (overlap
+          (apart_at sites j i a b (build_inv old offsets sites bytes (sym is)).1 below geta getb)) ] refl
+
+pub get_elem_lt : {A : Type 0} (xs : List A) (i : ℕ) (v : A)
+    → get_elem? xs i ≡ some v → i < length xs
+get_elem_lt [] i v found = absurd (grind only found)
+get_elem_lt (x ∷ xs) zero v found = omega
+get_elem_lt (x ∷ xs) (suc i) v found =
+    let below = get_elem_lt xs i v (grind only found) in omega only below
+
+pub mapped_get : (xs : List ℕ) (i v : ℕ)
+    → get_elem? xs i ≡ some v → get_elem? (as_bytes xs) i ≡ some (v # 8)
+mapped_get [] i v found = absurd (grind only found)
+mapped_get (x ∷ xs) zero v found = grind only found
+mapped_get (x ∷ xs) (suc i) v found = mapped_get xs i v (grind only found)
+
+pub mapped_size : (xs : List ℕ) → List.length (as_bytes xs) ≡ length xs
+mapped_size [] = refl
+mapped_size (x ∷ xs) = ap suc (mapped_size xs)
+
+pub take_drop : {A : Type 0} (xs : List A) (n : ℕ) → take n xs ++ drop n xs ≡ xs
+take_drop xs zero = refl
+take_drop [] (suc n) = refl
+take_drop (x ∷ xs) (suc n) = ap (λ tail. x ∷ tail) (take_drop xs n)
+
+pub length_take : {A : Type 0} (xs : List A) (n : ℕ)
+    → n ≤ length xs → length (take n xs) ≡ n
+length_take xs zero below = refl
+length_take [] (suc n) below = absurd (omega only below)
+length_take (x ∷ xs) (suc n) below = ap suc (length_take xs n (omega only below))
+
+pub take_all : {A : Type 0} (xs : List A) → take (length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) = ap (λ tail. x ∷ tail) (take_all xs)
+
+pub get_take : {A : Type 0} (xs : List A) (n i : ℕ) (v : A)
+    → i < n → get_elem? xs i ≡ some v → get_elem? (take n xs) i ≡ some v
+get_take [] n i v below found = absurd (grind only found)
+get_take (x ∷ xs) zero i v below found = absurd (omega only below)
+get_take (x ∷ xs) (suc n) zero v below found = grind only found
+get_take (x ∷ xs) (suc n) (suc i) v below found =
+    get_take xs n i v (omega only below) (grind only found)
+
+pub write_at_get : (bytes bs : List Byte) (p j : ℕ) (b : Byte)
+    → get_elem? bs j ≡ some b → p + List.length bs ≤ List.length bytes
+    → get_elem? (write_bytes_at bytes p bs) (p + j) ≡ some b
+write_at_get bytes [] p j b found room = absurd (grind only found)
+write_at_get bytes (c ∷ bs) p zero b found room =
+    let same : b ≡ c = grind only found in
+    rw same (write_outside (List.set bytes p c) bs (suc p) p (inl omega)
+      ∙ get_set_same bytes p c (omega only room))
+write_at_get bytes (c ∷ bs) p (suc j) b found room =
+    let step = write_at_get (List.set bytes p c) bs (suc p) j b (grind only found)
+        (omega only (room, set_length bytes p c)) in
+    let same : p + suc j ≡ suc p + j = omega in
+    rw same step
+
+pub outside_window : (s q : Patch) (x : ℕ)
+    → Apart s q → s.patch_pos - 1 ≤ x → x < s.patch_pos + 4
+    → (x < q.patch_pos) ⊎ (q.patch_pos + 4 ≤ x)
+outside_window s q x apart low high =
+    elim apart [
+      | inl left ↦ inl (omega only (left, high))
+      | inr right ↦ inr (omega only (right, low)) ]
+
+pub apply_window_get : (old offsets : List ℕ) (sites : List Patch)
+    (i : ℕ) (s : Patch) (dst : ℕ) (bytes : List Byte)
+    → AllValid old offsets sites → PairwiseApart sites
+    → get_elem? sites i ≡ some s → get_elem? offsets s.callee_idx ≡ some dst
+    → List.length bytes ≡ length old
+    → get_elem? bytes (s.patch_pos - 1) ≡ some (232 # 8)
+    → (get_elem? (apply_calls sites offsets bytes) (s.patch_pos - 1) ≡ some (232 # 8))
+      × ((j : ℕ) (b : Byte)
+          → get_elem? (Bits.toBytes (call_word s.patch_pos dst)) j ≡ some b
+          → get_elem? (apply_calls sites offsets bytes) (s.patch_pos + j) ≡ some b)
+apply_window_get old offsets [] i s dst bytes valid apart found lookup size opcode =
+    absurd (grind only found)
+apply_window_get old offsets (r ∷ tail) zero s dst bytes valid apart found lookup size opcode =
+    let same : s ≡ r = grind only found in
+    rw same
+      (let sv = valid.0 in
+       let p = r.patch_pos in
+       let wordbytes = Bits.toBytes (call_word p dst) in
+       let written = write_bytes_at bytes p wordbytes in
+       let tail_outside : (x : ℕ) → p - 1 ≤ x → x < p + 4
+           → get_elem? (apply_calls tail offsets written) x ≡ get_elem? written x =
+         λ x low high. apply_outside tail offsets written x
+           (λ t q qfound. outside_window r q x
+             (apart_from_all_at r tail t q apart.0 qfound) low high) in
+       (tail_outside (p - 1) omega (omega only sv.0)
+          ∙ write_outside bytes wordbytes p (p - 1) (inl (omega only sv.0))
+          ∙ opcode,
+        λ j b byte_at.
+          let jsmall : j < 4 = omega only (get_elem_lt wordbytes j b byte_at, word_length p dst) in
+          tail_outside (p + j) omega (omega only jsmall)
+            ∙ write_at_get bytes wordbytes p j b byte_at
+                (omega only (sv.1.0, size, word_length p dst))))
+apply_window_get old offsets (r ∷ tail) (suc i) s dst bytes valid apart found lookup size opcode =
+    let sv = valid_at old offsets (r ∷ tail) (suc i) s valid found in
+    elim (get_elem? offsets r.callee_idx) as (λ way. way ≡ get_elem? offsets r.callee_idx
+        → (get_elem? (apply_calls (r ∷ tail) offsets bytes) (s.patch_pos - 1) ≡ some (232 # 8))
+          × ((j : ℕ) (b : Byte)
+              → get_elem? (Bits.toBytes (call_word s.patch_pos dst)) j ≡ some b
+              → get_elem? (apply_calls (r ∷ tail) offsets bytes) (s.patch_pos + j) ≡ some b)) [
+      | none ↦ λ is. apply_window_get old offsets tail i s dst bytes valid.1 apart.1
+          (grind only found) lookup size opcode
+      | some rdst ↦ λ is.
+          let written = write_bytes_at bytes r.patch_pos
+              (Bits.toBytes (call_word r.patch_pos rdst)) in
+          let apart_rs : Apart r s = apart_from_all_at r tail i s apart.0 (grind only found) in
+          let opcode' : get_elem? written (s.patch_pos - 1) ≡ some (232 # 8) =
+              write_outside bytes (Bits.toBytes (call_word r.patch_pos rdst)) r.patch_pos
+                  (s.patch_pos - 1)
+                  (outside_window s r (s.patch_pos - 1)
+                    (elim apart_rs [ | inl left ↦ inr left | inr right ↦ inl right ])
+                    omega (omega only sv.0))
+                ∙ opcode in
+          apply_window_get old offsets tail i s dst written valid.1 apart.1
+            (grind only found) lookup
+            (write_length bytes (Bits.toBytes (call_word r.patch_pos rdst)) r.patch_pos ∙ size)
+            opcode' ] refl
+
+pub list4 : (bs : List Byte) → List.length bs ≡ 4
+    → (b0 b1 b2 b3 : Byte) × bs ≡ [b0, b1, b2, b3]
+list4 [] size = absurd (omega only size)
+list4 (b0 ∷ []) size = absurd (omega only size)
+list4 (b0 ∷ b1 ∷ []) size = absurd (omega only size)
+list4 (b0 ∷ b1 ∷ b2 ∷ []) size = absurd (omega only size)
+list4 (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) size = (b0, b1, b2, b3, refl)
+list4 (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ rest) size = absurd (omega only size)
+
+pub apply_window_drop : (old offsets : List ℕ) (sites : List Patch)
+    (i : ℕ) (s : Patch) (dst : ℕ) (bytes : List Byte)
+    → AllValid old offsets sites → PairwiseApart sites
+    → get_elem? sites i ≡ some s → get_elem? offsets s.callee_idx ≡ some dst
+    → List.length bytes ≡ length old
+    → get_elem? bytes (s.patch_pos - 1) ≡ some (232 # 8)
+    → drop (s.patch_pos - 1) (apply_calls sites offsets bytes)
+       ≡ call_bytes (call_word s.patch_pos dst)
+          ++ drop (s.patch_pos + 4) (apply_calls sites offsets bytes)
+apply_window_drop old offsets sites i s dst bytes valid apart found lookup size opcode =
+    let sv = valid_at old offsets sites i s valid found in
+    let p = s.patch_pos in
+    let image = apply_calls sites offsets bytes in
+    let window = apply_window_get old offsets sites i s dst bytes valid apart found lookup size opcode in
+    let (b0, b1, b2, b3, word_is) = list4 (Bits.toBytes (call_word p dst)) (word_length p dst) in
+    let at0 : get_elem? image p ≡ some b0 = window.1 zero b0 (rw word_is refl) in
+    let at1 : get_elem? image (p + 1) ≡ some b1 = window.1 1 b1 (rw word_is refl) in
+    let at2 : get_elem? image (p + 2) ≡ some b2 = window.1 2 b2 (rw word_is refl) in
+    let at3 : get_elem? image (p + 3) ≡ some b3 = window.1 3 b3 (rw word_is refl) in
+    let step0 : drop (p - 1) image ≡ (232 # 8) ∷ drop p image =
+        let same : suc (p - 1) ≡ p = omega only sv.0 in
+        Start.drop_here image (p - 1) (232 # 8) window.0 ∙ ap (λ n. (232 # 8) ∷ drop n image) same in
+    let step1 : drop p image ≡ b0 ∷ drop (p + 1) image =
+        let same : suc p ≡ p + 1 = omega in
+        Start.drop_here image p b0 at0 ∙ ap (λ n. b0 ∷ drop n image) same in
+    let step2 : drop (p + 1) image ≡ b1 ∷ drop (p + 2) image =
+        let same : suc (p + 1) ≡ p + 2 = omega in
+        ap (λ n. b1 ∷ drop n image) same ∙ Start.drop_here image (p + 1) b1 at1 in
+    let step3 : drop (p + 2) image ≡ b2 ∷ drop (p + 3) image =
+        let same : suc (p + 2) ≡ p + 3 = omega in
+        ap (λ n. b2 ∷ drop n image) same ∙ Start.drop_here image (p + 2) b2 at2 in
+    let step4 : drop (p + 3) image ≡ b3 ∷ drop (p + 4) image =
+        let same : suc (p + 3) ≡ p + 4 = omega in
+        ap (λ n. b3 ∷ drop n image) same ∙ Start.drop_here image (p + 3) b3 at3 in
+    step0 ∙ ap (λ tail. (232 # 8) ∷ tail) (step1 ∙ ap (λ tail. b0 ∷ tail) (step2 ∙ ap (λ tail. b1 ∷ tail) (step3 ∙ ap (λ tail. b2 ∷ tail) step4))) ∙ ap (λ bs. (232 # 8) ∷ (bs ++ drop (p + 4) image)) (sym word_is)
+
+
+pub join_length : (xs ys : List Byte) → List.length (xs ++ ys) ≡ List.length xs + List.length ys
+join_length [] ys = refl
+join_length (x ∷ xs) ys = ap suc (join_length xs ys)
+
+pub length_eq : {A : Type 0} (xs : List A) → List.length xs ≡ length xs
+length_eq [] = refl
+length_eq (x ∷ xs) = ap suc (length_eq xs)
+
+pub mapped_size_native : (xs : List ℕ) → length (as_bytes xs) ≡ length xs
+mapped_size_native [] = refl
+mapped_size_native (x ∷ xs) = ap suc (mapped_size_native xs)
+
+
+pub take_call : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (st : X86MachineState)
+    (p dst slot : ℕ)
+    → ValidSandbox sb → IsUserState64 st.regs
+    → st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + (p - 1))
+    → get st.regs.gpr Gpr.rsp ≡ Bits.ofNat 64 (slot + 8)
+    → slot % 8 ≡ 0 → sb.scratch_base ≤ slot → slot + 8 ≤ sb.scratch_base + sb.scratch_cap
+    → 1 ≤ p → p + 4 ≤ List.length image → dst < List.length image
+    → List.length image ≤ sb.code_len
+    → p + 4 ≤ dst + 2 ^ 31 → dst < p + 4 + 2 ^ 31
+    → ProgWp sb image
+        (dispatch (x86_call_rel32 (Bits.sext 64 (call_word p dst)))
+          (record { cpu = cpu; start = st.regs })
+          (record st.regs { rip = add_bits st.regs.rip (Bits.ofNat 64 5) }))
+        st.mem (λ regs mem accesses.
+          (regs.rip ≡ Bits.ofNat 64 (sb.code_base + dst))
+          × (get regs.gpr Gpr.rsp ≡ Bits.ofNat 64 slot)
+          × (read_u64_mem mem slot ≡ Bits.ofNat 64 (sb.code_base + p + 4))
+          × SysVReturnPreserved regs.gpr st.regs.gpr
+          × AllAccessesContained sb accesses)
+unfolding ProgWp dispatch exec
+take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
+    ppos fits dstin codefits lower upper =
+    grind (valid, user, rip, rsp, aligned, starts, ends, ppos, fits, dstin, codefits, lower, upper,
+      signed_target sb.code_base p dst lower upper
+        (omega only (valid.code_canonical, codefits, fits))
+        (omega only (valid.code_canonical, codefits, dstin)))
+
+pub accept : (old offsets : List ℕ) (sites : List Patch) (new : List ℕ)
+    → AllValid old offsets sites → PairwiseApart sites
+    → as_bytes new ≡ apply_calls sites offsets (as_bytes old)
+    → length new ≡ length old
+    → LinkedDirectCallsExecuteCalleeEntryOnX86Model old offsets sites new true
+accept old offsets sites new valid apart image size =
+    (rw (build_some old offsets sites valid apart, ← image) refl,
+     λ i dst slot s cpu sb st ok site_at dst_at sandbox fits user rip rsp aligned
+       scratch_lo scratch_hi.
+       let sv = valid_at old offsets sites i s valid site_at in
+       let p = s.patch_pos in
+       let word = call_word p dst in
+       let opcode : get_elem? (as_bytes old) (p - 1) ≡ some (232 # 8) =
+           mapped_get old (p - 1) 232 sv.1.1.0 in
+       let window_drop : drop (p - 1) (as_bytes new)
+           ≡ call_bytes word ++ drop (p + 4) (as_bytes new) =
+           rw image (apply_window_drop old offsets sites i s dst (as_bytes old)
+             valid apart site_at dst_at (mapped_size old) opcode) in
+       let split : as_bytes new
+           ≡ take (p - 1) (as_bytes new) ++ (call_bytes word ++ drop (p + 4) (as_bytes new)) =
+           sym (take_drop (as_bytes new) (p - 1)) ∙ ap (λ tail. take (p - 1) (as_bytes new) ++ tail) window_drop in
+       let prefix_length : List.length (take (p - 1) (as_bytes new)) ≡ p - 1 =
+           length_eq (take (p - 1) (as_bytes new)) ∙ length_take (as_bytes new) (p - 1)
+             (omega only (sv.1.0, mapped_size_native new, size)) in
+       let fetched : fetch_decode_at_rip cpu sb (as_bytes new) st.regs
+           ≡ some (x86_call_rel32 (Bits.sext 64 word), 5) =
+           rw split (fetch_linked cpu sb st.regs (take (p - 1) (as_bytes new))
+             (drop (p + 4) (as_bytes new)) word sandbox
+             (omega only (fits, mapped_size_native new, ap List.length split, mapped_size new))
+             (rw prefix_length rip)) in
+       (fetched,
+        take_call sb (as_bytes new) cpu st p dst slot sandbox user rip rsp aligned
+          scratch_lo scratch_hi sv.0
+          (omega only (sv.1.0, mapped_size new, size))
+          (omega only (sv.1.1.1.1.1.0, mapped_size new, size))
+          (omega only (fits, mapped_size_native new, mapped_size new))
+          sv.1.1.1.1.1.1.0 sv.1.1.1.1.1.1.1))
+
