@@ -19,7 +19,7 @@ use X86.Base.Bits
 from X86.Base.Bits use Byte, toNat
 from X86.Base.Prelude use Compare, compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
 from X86.Base.Size use Size32Up
-from X86.Base.Table use get, set
+from X86.Base.Table use Table, get, set
 from X86.Config.Config use CpuModel
 from X86.Init use
     DecidableEq, List, Nat, [], addBits, eqNat, false, inl, inr, min, refl, subBits, true,
@@ -149,7 +149,7 @@ push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi nex
       unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
     let down_eq : add_bits (Bits.ofNat 64 rsp0) (BitVec.neg (8 # 64)) ≡ la =
       BitVec.ext _ _
-        (unfold addBits BitVec.add BitVec.neg BitVec.ofNat BitVec.toNat in
+        (unfold BitVec.add BitVec.neg BitVec.ofNat BitVec.toNat in
           omega only (hi, valid.scratch_canonical, lo)) in
     let sp_down : Bits.zext 64
           (Bits.slice (add_bits (get r.gpr Gpr.rsp) (BitVec.neg (8 # 64))) 0 64) ≡ la =
@@ -214,8 +214,8 @@ pop_reg sb code cpu start r m post dst addr v valid user at_rsp aligned lo hi sl
     let low_start : toNat la < 2 ^ 47 = omega only low_end in
     let low_last : toNat (Segmentation.lastByte la 8) < 2 ^ 47 =
       unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
-    let sp_same : Bits.zext 64 (Bits.slice (add_bits (get r.gpr Gpr.rsp) (0 # 64)) 0 64) ≡ la =
-      rw at_rsp (ap (λ x. Bits.zext 64 (Bits.slice x 0 64)) (add_zero la) ∙ slice_all la) in
+    let sp_same : Bits.zext 64 (Bits.slice (add_bits (Bits.ofNat 64 addr) (0 # 64)) 0 64) ≡ la =
+      ap (λ x. Bits.zext 64 (Bits.slice x 0 64)) (add_zero la) ∙ slice_all la in
     let up_eq : add_bits la (8 # 64) ≡ Bits.ofNat 64 (addr + 8) =
       BitVec.ext _ _
         (unfold BitVec.add BitVec.ofNat BitVec.toNat in
@@ -302,7 +302,7 @@ ret_rule sb code cpu start r m post rsp0 ret_rip valid user at_rsp aligned lo hi
             (add_bits (Bits.ofNat 64 (rsp0 + 8)) (0 # 64))
           ≡ set r.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 + 8)) =
       rw (add_zero (Bits.ofNat 64 (rsp0 + 8)))
-        (unfold get set in refl) in
+        (Table.ext _ _ λ _. unfold get set in grind_qf) in
     rw (user.long_mode, at_rsp, sp_same, user.no_ignores_tags,
         zero_add la, wrap_same la,
         canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,

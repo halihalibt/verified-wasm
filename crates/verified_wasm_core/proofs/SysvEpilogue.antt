@@ -173,7 +173,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
         rip (rw rip (subst
           (λ n. (Bits.ofNat 64 (sb.code_base + n) == ret_rip) ≡ false)
           omega (apart 0 omega)))
-        (rw e1 (pop_reg sb image cpu entry.regs
+        (rw ← e1 (pop_reg sb image cpu entry.regs
           (record entry.regs {
             rip = Bits.ofNat 64 (sb.code_base + (List.length before + 1)) })
           entry.mem _ Gpr.rbp (rsp0 - 16) saved_rbp valid user at_rsp
@@ -184,7 +184,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
             low pop_rbx_decodes omega
             (held 1) (omega only (length_append before (as_bytes epi_bytes ++ after), fits))
             refl (apart 1 omega)
-            (rw e2 (pop_reg sb image cpu r1
+            (rw ← e2 (pop_reg sb image cpu r1
               (record r1 {
                 rip = Bits.ofNat 64 (sb.code_base + (List.length before + 1 + 1)) })
               entry.mem _ Gpr.rbx (rsp0 - 8) saved_rbx valid
