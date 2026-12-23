@@ -138,7 +138,7 @@ pub push_reg : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start 
     ProgWp sb code (dispatch (x86_push64 src) (record { cpu = cpu; start = start }) r) m Post
 unfolding ProgWp steps frame_steps
     Segmentation.checked Segmentation.canonicalRange Segmentation.start Segmentation.longModeBase
-    is64Bit long64 bits Size32Up-size Size16Up-size
+    is64Bit bits Size32Up-size Size16Up-size
     Physical.locate Physical.locateLines Physical.locateInPage Physical.translate
     Physical.store Physical.storePieces Physical.storePiece Physical.mayRepeat Physical.split
     Physical.tears Physical.tearing Physical.within Physical.Atomicity-isMove

@@ -148,6 +148,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
       toNat ret_rip < 2 ^ 47 →
       (toNat ret_rip < sb.code_base) ⊎ (sb.code_base + sb.code_len ≤ toNat ret_rip) →
       ModelWp 3 cpu sb image ret_rip entry Q0
+  unfolding ModelWp
   execute rip aligned lo hi at_rsp slot_bp slot_bx slot_ret ret_low ret_out =
       let apart : (o : Nat) → o < 3 →
           (Bits.ofNat 64 (sb.code_base + (List.length before + o)) == ret_rip) ≡ false =
