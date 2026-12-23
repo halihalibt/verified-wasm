@@ -179,7 +179,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
           (one D1 1 1 1 g1 entry.regs.flags _ second
             (push_reg sb image cpu _
               (record entry.regs {
-                rip = Bits.ofNat 64 (sb.code_base + (List.length before + 1 + 1));
+                rip = Bits.ofNat 64 (sb.code_base + (D1.start + (1 + 1)));
                 gpr = g1 })
               m1 _ Gpr.rbp (rsp0 - 8) valid
               (still_user entry.regs _ g1 entry.regs.flags refl user)
@@ -188,20 +188,20 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
               (one D2 0 2 3 g2 entry.regs.flags _ third
                 (mov_ctx sb image cpu _
                   (record entry.regs {
-                    rip = Bits.ofNat 64 (sb.code_base + (List.length before + 2 + 3));
+                    rip = Bits.ofNat 64 (sb.code_base + (D2.start + (2 + 3)));
                     gpr = g2 })
                   m2 (λ r' m' acc. Q0 (record { regs = r'; mem = m' })
                     (acc1 ++ (acc2 ++ acc)))
                   (subst (λ v. Q0 (record {
                         regs = record entry.regs {
-                          rip = Bits.ofNat 64 (sb.code_base + (List.length before + 2 + 3));
+                          rip = Bits.ofNat 64 (sb.code_base + (D2.start + (2 + 3)));
                           gpr = set g2 Gpr.rbx v; flags = entry.regs.flags };
                         mem = m2 }) (acc1 ++ (acc2 ++ [])))
                     (sym (other g1 Gpr.rsp Gpr.rdi (Bits.ofNat 64 (rsp0 - 16))
                         (λ e. absurd cc)
                       ∙ other entry.regs.gpr Gpr.rsp Gpr.rdi (Bits.ofNat 64 (rsp0 - 8))
                           (λ e. absurd cc)))
-                    (done (Bits.ofNat 64 (sb.code_base + (List.length before + 2 + 3)))
+                    (done (Bits.ofNat 64 (sb.code_base + (D2.start + (2 + 3))))
                       lo hi)))))))
 
   pub execute : entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
