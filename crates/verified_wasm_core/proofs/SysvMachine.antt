@@ -43,7 +43,7 @@ use X86.Std.List
 from X86.Syntax.Instr use Instr
 from std.Bool use and-false
 from std.List use append-nil
-from std.Path use ap, ◌∙◌
+from std.Path use ap, subst, ◌∙◌
 
 unfoldable pub frame_steps : Unit {0}
 unfolding StackSem.run StackSem.popInto Stack.pushValue Stack.stackSlot
