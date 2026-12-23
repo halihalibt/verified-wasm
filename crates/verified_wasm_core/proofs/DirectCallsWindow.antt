@@ -7,29 +7,29 @@ from Rattle.verified_wasm_core.specs.DirectCalls use
     LinkedDirectCallsExecuteCalleeEntryOnX86Model
 from Rattle.verified_wasm_core.types use directcalls-CallPatch as Patch
 from VerifiedWasmJitProofs.LinkedCall use call_bytes,call_word,disjoint_writes,fetch_linked,signed_target
-from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes, x86_call_rel32
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes,x86_call_rel32
 from VerifiedWasmSpec.Semantics use write_bytes_at
 use X86.Base.Bits
 from X86.Base.Bits use Byte
-from X86.Init use List, Option, [], addBits, false, none, some, true, ◌#◌, ◌++◌, ◌+◌ as add_bits, ◌∷◌, ◌≡◌
+from X86.Init use List,Option,[],addBits,false,none,some,true,◌#◌,◌++◌,◌+◌ as add_bits,◌∷◌,◌≡◌
 from X86.Base.Table use get
-from X86.Base.Address use Contents, Size32Up-wrap
+from X86.Base.Address use Contents,Size32Up-wrap
 from X86.Config.Config use CpuModel
-from X86.Insn.Instr use dispatch, exec
+from X86.Insn.Instr use dispatch,exec
 from X86.Proofs.Basics use by_cases
-from X86.State.Regs use Gpr, Regs
+from X86.State.Regs use Gpr,Regs
 use X86.Std.Nat
 from VerifiedWasmSpec.X86JitSpec use
-    AllAccessesContained, IsUserState64, ProgWp, SandboxRegions, SysVReturnPreserved,
-    ValidSandbox, X86MachineState, fetch_decode_at_rip, read_u64_mem,
-    loc_to_accesses, bytes_to_accesses, read_code_loc, flat_translate, sandbox_allows_access
+    AllAccessesContained,IsUserState64,ProgWp,SandboxRegions,SysVReturnPreserved,
+    ValidSandbox,X86MachineState,fetch_decode_at_rip,read_u64_mem,
+    loc_to_accesses,bytes_to_accesses,read_code_loc,flat_translate,sandbox_allows_access
 use X86.Std.List
-from native.Bool use eqb, leb, ltb
-from native.List use get_elem?, length, take, drop, set
-from std.Bool use cond, and-false
+from native.Bool use eqb,leb,ltb
+from native.List use get_elem?,length,take,drop,set
+from std.Bool use cond,and-false
 use X86.Std.BitVec
-from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
-from std.Path use ap, refl, subst, sym, ◌∙◌
+from std.Logic use inl,inr,◌⊎◌,◌≢◌
+from std.Path use ap,refl,subst,sym,◌∙◌
 use X86.Insn.ExecUnit
 use X86.Insn.General.Branch as BranchSem
 use X86.Insn.General.FlagChange
@@ -41,27 +41,27 @@ use X86.Sem.Segmentation
 use X86.Sem.Sem
 use X86.Sem.Stack
 from X86.Base.Size use bytes as Size-bytes
-from X86.State.Mode use Regs-addressWidth, Regs-in64BitMode, is64Bit, Regs-shadowActive, Regs-mode, Mode,
-    Regs-shadowEnabled, Regs-cetControl
-from X86.State.Translation use Access-isFetch, Access-isShadow, Access-isUser, AccessKind
+from X86.State.Mode use Regs-addressWidth,Regs-in64BitMode,is64Bit,Regs-shadowActive,Regs-mode,Mode,
+    Regs-shadowEnabled,Regs-cetControl
+from X86.State.Translation use Access-isFetch,Access-isShadow,Access-isUser,AccessKind
 use X86.State.Mode as ModeDefs
 use X86.State.Translation as TransDefs
 from X86.State.Control use Cr4-linearBits
-from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
+from RattleX86Words.Proofs.Addresses use canonical_of_low,not-lassViolation_of_low
 from X86.Proofs.Encode.Address use zext_self
 from Rattle.verified_wasm_core.crate.proofs.SfiPlaces use user_access
 from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use still_user
 use X86.Sem.Physical
 from X86.Proofs.Bytes use Contents-get_write
 from Rattle.verified_wasm_core.crate.proofs.DirectCallsModel {𝓁} use
-    apart_from, Apart, SiteValid, build_calls, AllValid, ApartFromAll, PairwiseApart, apply_calls,
-    valid_at, apart_from_all_at, apart_at, set_length, write_length, apply_length, get_set_same,
-    get_set_other, write_outside, apply_outside, word_length, apply_commute_write,
+    apart_from,Apart,SiteValid,build_calls,AllValid,ApartFromAll,PairwiseApart,apply_calls,
+    valid_at,apart_from_all_at,apart_at,set_length,write_length,apply_length,get_set_same,
+    get_set_other,write_outside,apply_outside,word_length,apply_commute_write,
     apply_calls_cons
 from Rattle.verified_wasm_core.crate.proofs.DirectCallsBuild {𝓁} use
-    apart_from_true, apart_from_inv, build_some, apart_from_all_of_inv, build_inv, reject,
-    reject_of_not_valid, reject_of_overlap, get_elem_lt, mapped_get, mapped_size, take_drop,
-    length_take, take_all, get_take
+    apart_from_true,apart_from_inv,build_some,apart_from_all_of_inv,build_inv,reject,
+    reject_of_not_valid,reject_of_overlap,get_elem_lt,mapped_get,mapped_size,take_drop,
+    length_take,take_all,get_take
 pub write_at_get : (bytes bs : List Byte) (p j : ℕ) (b : Byte)
     → get_elem? bs j ≡ some b → p + List.length bs ≤ List.length bytes
     → get_elem? (write_bytes_at bytes p bs) (p + j) ≡ some b
@@ -290,7 +290,7 @@ take_call_r sb image cpu s r mem p dst slot valid user_s user_r gpr_same rip_r r
         user_r.no_tracking,
         user_r.no_uaie, user_r.no_ignores_tags, user_r.no_pvi, user_r.has_sse, user_r.no_em,
         user_r.no_ts, user_r.default_mxcsr, gpr_same, rip_r,
-        rsp, aligned, starts, ends, pc_bound, dst_bound, slot_bound, reached, target_low, slot_low,
+        rsp, aligned, starts, ends, ppos, fits, codefits, lower, upper, pc_bound, dst_bound, slot_bound, reached, target_low, slot_low,
         slot_start_low, slot_last_low, no_lass, unaligned, z, zz, stack_down,
         pe_is, lma_is,
         canonical_of_low (Bits.ofNat 64 (sb.code_base + dst)) target_low r,
