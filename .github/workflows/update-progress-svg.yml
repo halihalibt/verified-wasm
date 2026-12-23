@@ -1,0 +1,130 @@
+name: Update README progress wafer & live telemetry
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows:
+      - Open research adjudication
+    types:
+      - completed
+  schedule:
+    - cron: '9,24,39,54 * * * *'
+  push:
+    branches:
+      - main
+    paths:
+      - 'scripts/generate_live_badges.py'
+      - '.github/workflows/update-progress-svg.yml'
+      - 'bricks/manifest.json'
+      - '.open-math/open-policy.json'
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: update-progress-svg
+  cancel-in-progress: true
+
+jobs:
+  publish-badges:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout main generator
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Fetch latest evidence, research, open PR radar & badges state
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin evidence:refs/remotes/origin/evidence
+          git fetch --depth=64 origin research:refs/remotes/origin/research
+          git fetch --depth=1 origin badges:refs/remotes/origin/badges || true
+
+          INFLIGHT_FILE="${RUNNER_TEMP}/in_flight.json"
+          python3 - "$INFLIGHT_FILE" <<'PY'
+          import json, os, re, subprocess, sys
+          out_p = sys.argv[1]
+          repo = os.environ.get("GITHUB_REPOSITORY", "MuncleUscles/verified-wasm")
+          by_brick: dict[str, list[int]] = {}
+          cp = subprocess.run(
+              ["gh", "pr", "list", "-R", repo, "--state", "open", "-L", "50", "--json", "number,title,body"],
+              capture_output=True, text=True, check=False,
+          )
+          if cp.returncode == 0 and cp.stdout.strip():
+              try:
+                  prs = json.loads(cp.stdout)
+                  manifest = json.loads(open("bricks/manifest.json", encoding="utf-8").read())
+                  known = {b["id"] for b in manifest.get("bricks", []) if isinstance(b, dict) and "id" in b}
+                  pat = re.compile(r"\b(s[1-4]-[a-z0-9][a-z0-9-]{1,55})\b")
+                  for pr in prs:
+                      num = int(pr.get("number", 0))
+                      txt = f"{pr.get('title') or ''} {pr.get('body') or ''}"
+                      for m in pat.finditer(txt):
+                          bid = m.group(1)
+                          if bid in known and num > 0:
+                              by_brick.setdefault(bid, []).append(num)
+              except Exception:
+                  pass
+          for k in list(by_brick.keys()):
+              by_brick[k] = sorted(set(by_brick[k]))
+          with open(out_p, "w", encoding="utf-8") as fh:
+              json.dump(by_brick, fh, sort_keys=True)
+          PY
+
+          EVIDENCE_SHA="$(git rev-parse origin/evidence)"
+          RESEARCH_SHA="$(git rev-parse origin/research)"
+          GEN_SHA="$(git hash-object scripts/generate_live_badges.py)"
+          MAN_SHA="$(git hash-object bricks/manifest.json)"
+          INF_SHA="$(git hash-object "$INFLIGHT_FILE")"
+          STAMP="evidence=${EVIDENCE_SHA} research=${RESEARCH_SHA} generator=${GEN_SHA} manifest=${MAN_SHA} inflight=${INF_SHA}"
+          echo "stamp=${STAMP}" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.event_name }}" == "schedule" || "${{ github.event_name }}" == "workflow_run" ]]; then
+            PREV_STAMP="$(git show origin/badges:stamp.txt 2>/dev/null || true)"
+            if [[ "$PREV_STAMP" == "$STAMP" ]]; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "badges already match ${STAMP}; skipping."
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Generate and validate readme-wafer.svg & live-state.json
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/badges-out"
+          python3 scripts/generate_live_badges.py \
+            --evidence-ref origin/evidence \
+            --research-ref origin/research \
+            --in-flight-json "${RUNNER_TEMP}/in_flight.json" \
+            --svg-out "${RUNNER_TEMP}/badges-out/readme-wafer.svg" \
+            --json-out "${RUNNER_TEMP}/badges-out/live-state.json"
+          python3 - "${RUNNER_TEMP}/badges-out/readme-wafer.svg" "${RUNNER_TEMP}/badges-out/live-state.json" <<'PY'
+          import json, sys, xml.etree.ElementTree as ET
+          ET.parse(sys.argv[1])
+          doc = json.load(open(sys.argv[2], encoding="utf-8"))
+          assert doc["total_bricks"] == 180 and doc["proved_count"] >= 4
+          print("Validated XML & JSON:", sys.argv[1], sys.argv[2])
+          PY
+          printf '%s\n' "${{ steps.check.outputs.stamp }}" > "${RUNNER_TEMP}/badges-out/stamp.txt"
+
+      - name: Publish rolling orphan badges branch
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          cd "${RUNNER_TEMP}/badges-out"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add readme-wafer.svg live-state.json stamp.txt
+          git commit -q -m "chore(badges): update live swarm wafer and telemetry"
+          git push -q --force "$REMOTE_URL" HEAD:refs/heads/badges

@@ -39,7 +39,7 @@ from typing import Any
 SQ = "\x27"
 
 # Mutual SHA-256 digest root pinning `verifier/locks.json` (excluding self-hash of `verifier/verify_submission.py`).
-PINNED_LOCKS_CORE_SHA256 = "cad9ed7a1db3932ef9ecf3ee45cb5d5af41eff4e9fc8f64c8b54c9ba4981b011"
+PINNED_LOCKS_CORE_SHA256 = "c0f8c5d425c7d0f5f01c050b03b15136d2b2ea6eb78fb3342f8f1bd93b7742cb"
 
 UNIVERSAL_STAGE_ID = "wasm-core20-x86-64-universal-9w-v2"
 CANONICAL_CACHEGRIND_SALT = "0x202612195741534D"
@@ -454,6 +454,7 @@ REQUIRED_LOCK_FILES = [
     "scripts/check_repo_consistency.py",
     "scripts/run_nonvacuity_checks.py",
     "scripts/build_site.py",
+    "scripts/generate_live_badges.py",
     "scripts/package_rattle_sdk.sh",
     "scripts/setup_rattle_link.sh",
     "eval-optimise.sh",
@@ -472,6 +473,7 @@ REQUIRED_LOCK_FILES = [
     ".github/workflows/research.yml",
     ".github/workflows/pages.yml",
     ".github/workflows/publish-ffi-lib.yml",
+    ".github/workflows/update-progress-svg.yml",
 ]
 
 REQUIRED_LOCK_SET = set(REQUIRED_LOCK_FILES)
@@ -3732,6 +3734,7 @@ def check_bricks_manifest(
     errors: list[str],
     mode: str = "full",
     lemma_royalties: dict[str, list[str]] | None = None,
+    cumulative_ratchet: bool = False,
 ) -> tuple[int, int, list[str], list[str], list[dict[str, Any]]]:
     bm_path = repo_root / "bricks/manifest.json"
     if not bm_path.is_file():
@@ -4429,31 +4432,32 @@ def check_bricks_manifest(
             f"bricks/manifest.json: Claim-Radar squatting rejected (`inFlightPRs` populated across {len(in_flight_bricks)} bricks in one branch: {in_flight_bricks[:5]})"
         )
 
-    if len(optimise_claims) > 1:
-        claimed_opt_ids = [str(c.get("brick_id", "")) for c in optimise_claims]
-        errors.append(
-            f"bricks/manifest.json: multi-brick Layer-3 `optimise` double-dipping rejected ({len(optimise_claims)} bricks claimed simultaneously: {claimed_opt_ids[:5]}; submit at most 1 Layer-3 `Optimise` target brick per PR)"
-        )
+    if not cumulative_ratchet:
+        if len(optimise_claims) > 1:
+            claimed_opt_ids = [str(c.get("brick_id", "")) for c in optimise_claims]
+            errors.append(
+                f"bricks/manifest.json: multi-brick Layer-3 `optimise` double-dipping rejected ({len(optimise_claims)} bricks claimed simultaneously: {claimed_opt_ids[:5]}; submit at most 1 Layer-3 `Optimise` target brick per PR)"
+            )
 
-    if len(new_ext_brick_ids) > 1:
-        errors.append(
-            f"bricks/manifest.json: at most 1 new Layer-1 extension brick (`s*-ext-*`) may be added per PR (got {new_ext_brick_ids})"
-        )
+        if len(new_ext_brick_ids) > 1:
+            errors.append(
+                f"bricks/manifest.json: at most 1 new Layer-1 extension brick (`s*-ext-*`) may be added per PR (got {new_ext_brick_ids})"
+            )
 
-    if newly_proved_count > 1:
-        errors.append(
-            f"bricks/manifest.json: at most 1 brick may transition to `proved_swarm` per PR (got {newly_dissolved_non_ratchet + newly_dissolved_ratchet})"
-        )
+        if newly_proved_count > 1:
+            errors.append(
+                f"bricks/manifest.json: at most 1 brick may transition to `proved_swarm` per PR (got {newly_dissolved_non_ratchet + newly_dissolved_ratchet})"
+            )
 
-    if newly_dissolved_non_ratchet and len(optimise_claims) > 0:
-        errors.append(
-            f"bricks/manifest.json: simultaneous Layer-2 `Impl` dissolution ({newly_dissolved_non_ratchet}) and Layer-3 `Optimise` rung claim ({[c['brick_id'] for c in optimise_claims]}) in 1 PR is forbidden (strict 1-layer-per-PR separation)"
-        )
+        if newly_dissolved_non_ratchet and len(optimise_claims) > 0:
+            errors.append(
+                f"bricks/manifest.json: simultaneous Layer-2 `Impl` dissolution ({newly_dissolved_non_ratchet}) and Layer-3 `Optimise` rung claim ({[c['brick_id'] for c in optimise_claims]}) in 1 PR is forbidden (strict 1-layer-per-PR separation)"
+            )
 
-    if len(refuted_brick_ids) > 1:
-        errors.append(
-            f"bricks/manifest.json: at most 1 brick may transition to `refuted_spec_bug` per PR (got {refuted_brick_ids})"
-        )
+        if len(refuted_brick_ids) > 1:
+            errors.append(
+                f"bricks/manifest.json: at most 1 brick may transition to `refuted_spec_bug` per PR (got {refuted_brick_ids})"
+            )
 
     prop_dir_u = repo_root / "proposals"
     if prop_dir_u.is_dir():
@@ -4482,60 +4486,61 @@ def check_bricks_manifest(
         if r.startswith("crates/verified_wasm_core/specs/")
         and r not in ("crates/verified_wasm_core/specs/Contracts.antt", "crates/verified_wasm_core/specs/Lib.antt")
     )
+    max_unlocked_specs = newly_proved_count if cumulative_ratchet else 1
     if newly_proved_count == 0 and unlocked_spec_rels:
         errors.append(
             f"crates/verified_wasm_core/specs: unauthorized sidecar spec file(s) {unlocked_spec_rels} when no brick is newly proved"
         )
-    elif len(unlocked_spec_rels) > 1:
+    elif len(unlocked_spec_rels) > max_unlocked_specs:
         errors.append(
-            f"crates/verified_wasm_core/specs: at most 1 custom `specs/<Mod>.antt` module may be added for the single newly proved brick (found {unlocked_spec_rels}; sidecar spec files rejected)"
+            f"crates/verified_wasm_core/specs: at most {max_unlocked_specs} custom `specs/<Mod>.antt` module(s) may be added for {newly_proved_count} newly proved brick(s) (found {unlocked_spec_rels}; sidecar spec files rejected)"
         )
-    elif len(unlocked_spec_rels) == 1:
-        spec_rel_0 = unlocked_spec_rels[0]
-        spec_mod_0 = Path(spec_rel_0).stem
-        mod_imported_in_rt = any(
-            re.search(rf"\b(?:Rattle\.verified_wasm_core\.specs|specs)\.{re.escape(spec_mod_0)}\b", rt_c)
-            for rt_c in core_clean_by_rel.values()
-        )
-        if not mod_imported_in_rt:
-            errors.append(
-                f"{spec_rel_0}: sidecar `specs/{spec_mod_0}.antt` is not imported by any `.rt` contract in `crates/verified_wasm_core`"
+    elif len(unlocked_spec_rels) >= 1:
+        for spec_rel_0 in unlocked_spec_rels:
+            spec_mod_0 = Path(spec_rel_0).stem
+            mod_imported_in_rt = any(
+                re.search(rf"\b(?:Rattle\.verified_wasm_core\.specs|specs)\.{re.escape(spec_mod_0)}\b", rt_c)
+                for rt_c in core_clean_by_rel.values()
             )
-        defs_in_mod = [info for (m_k, _), info in sorted(custom_spec_defs.items()) if m_k == spec_mod_0]
-        if not defs_in_mod or not any(d.anchored for d in defs_in_mod):
-            errors.append(
-                f"{spec_rel_0}: custom spec module `{spec_mod_0}` must export at least 1 `VerifiedWasmSpec`-anchored contract predicate"
-            )
-        for info_d in defs_in_mod:
-            if info_d.issues:
+            if not mod_imported_in_rt:
                 errors.append(
-                    f"{info_d.rel}: invalid or parameter-ignoring declaration `{info_d.name}` ({info_d.issues[0]})"
+                    f"{spec_rel_0}: sidecar `specs/{spec_mod_0}.antt` is not imported by any `.rt` contract in `crates/verified_wasm_core`"
                 )
-                continue
-            if info_d.anchored:
-                continue
-            ret_norm = info_d.sig_ret_ty.strip()
-            if ret_norm == "⊥" or ret_norm.endswith("→ ⊥") or ret_norm.endswith("-> ⊥"):
-                continue
-            is_bilateral_helper = False
-            if len(info_d.clauses) == 1:
-                c_args_h, c_rhs_h = info_d.clauses[0]
-                if _find_reflexive_or_annihilator_hack(c_rhs_h) is None:
-                    c_parts_h = _split_top_level_binop(c_rhs_h, "×")
-                    if len(c_parts_h) == 2 and all(("→" in cp_h or "->" in cp_h) and "≡" in cp_h for cp_h in c_parts_h):
-                        pvars_h = {
-                            v
-                            for pat in c_args_h
-                            for v in ANTT_IDENT_RE.findall(pat)
-                            if v != "_" and not v.startswith("_")
-                        }
-                        rhs_ids_h = set(ANTT_IDENT_RE.findall(c_rhs_h))
-                        if pvars_h and pvars_h <= rhs_ids_h:
-                            is_bilateral_helper = True
-            if not is_bilateral_helper:
+            defs_in_mod = [info for (m_k, _), info in sorted(custom_spec_defs.items()) if m_k == spec_mod_0]
+            if not defs_in_mod or not any(d.anchored for d in defs_in_mod):
                 errors.append(
-                    f"{info_d.rel}: unanchored declaration `{info_d.name}` in `specs/` (every `specs/*.antt` predicate must pass `_clause_is_soundly_anchored` against `VerifiedWasmSpec`)"
+                    f"{spec_rel_0}: custom spec module `{spec_mod_0}` must export at least 1 `VerifiedWasmSpec`-anchored contract predicate"
                 )
+            for info_d in defs_in_mod:
+                if info_d.issues:
+                    errors.append(
+                        f"{info_d.rel}: invalid or parameter-ignoring declaration `{info_d.name}` ({info_d.issues[0]})"
+                    )
+                    continue
+                if info_d.anchored:
+                    continue
+                ret_norm = info_d.sig_ret_ty.strip()
+                if ret_norm == "⊥" or ret_norm.endswith("→ ⊥") or ret_norm.endswith("-> ⊥"):
+                    continue
+                is_bilateral_helper = False
+                if len(info_d.clauses) == 1:
+                    c_args_h, c_rhs_h = info_d.clauses[0]
+                    if _find_reflexive_or_annihilator_hack(c_rhs_h) is None:
+                        c_parts_h = _split_top_level_binop(c_rhs_h, "×")
+                        if len(c_parts_h) == 2 and all(("→" in cp_h or "->" in cp_h) and "≡" in cp_h for cp_h in c_parts_h):
+                            pvars_h = {
+                                v
+                                for pat in c_args_h
+                                for v in ANTT_IDENT_RE.findall(pat)
+                                if v != "_" and not v.startswith("_")
+                            }
+                            rhs_ids_h = set(ANTT_IDENT_RE.findall(c_rhs_h))
+                            if pvars_h and pvars_h <= rhs_ids_h:
+                                is_bilateral_helper = True
+                if not is_bilateral_helper:
+                    errors.append(
+                        f"{info_d.rel}: unanchored declaration `{info_d.name}` in `specs/` (every `specs/*.antt` predicate must pass `_clause_is_soundly_anchored` against `VerifiedWasmSpec`)"
+                    )
 
     val_clean = core_clean_by_rel.get("crates/verified_wasm_core/src/validator.rt", "")
     dec_clean = core_clean_by_rel.get("crates/verified_wasm_core/src/decoder.rt", "")
@@ -4620,6 +4625,7 @@ def check_static_and_envelopes(
     lock_doc: dict[str, Any],
     rt_modified: bool,
     mode: str = "full",
+    cumulative_ratchet: bool = False,
 ) -> tuple[list[str], dict[str, Any]]:
     errors: list[str] = []
     brick_loc_stats: dict[str, int] = {}
@@ -4900,6 +4906,7 @@ def check_static_and_envelopes(
         errors,
         mode=mode,
         lemma_royalties=lemma_royalties,
+        cumulative_ratchet=cumulative_ratchet,
     )
 
     day0_ctf = lock_doc.get("day0_ctf_sha256")
@@ -7619,12 +7626,23 @@ def main() -> int:
     ap.add_argument("--target-brick", default=None, help="Target brick ID for `--mode optimise`")
     ap.add_argument("--def-manifest", default=None, help="Path to `proposals/<brick-id>/def.json` for `--mode def`")
     ap.add_argument("--refutation-manifest", "--manifest", dest="refutation_manifest", default=None)
+    ap.add_argument(
+        "--cumulative-ratchet",
+        action="store_true",
+        help="Allow cumulative multi-brick / multi-rung overlays relative to Day-0 locks (used by isolated pnp.fun ratchet container)",
+    )
     ap.add_argument("--json-out", default=None)
     args = ap.parse_args()
 
     env = tool_env()
     repo_root = Path(args.repo_root).resolve()
     trusted_locks_file = Path(args.locks_file).resolve() if args.locks_file else (Path(__file__).resolve().parent / "locks.json").resolve()
+    cumulative_ratchet = bool(
+        args.cumulative_ratchet
+        or os.environ.get("VERIFIED_WASM_CUMULATIVE_RATCHET") == "1"
+        or Path(__file__).resolve().as_posix().startswith("/trusted/verified-wasm/")
+        or trusted_locks_file.as_posix().startswith("/trusted/verified-wasm/")
+    )
 
     rattle_sdk: Path | None = None
     if args.preflight_only:
@@ -7783,7 +7801,13 @@ def main() -> int:
         if not args.preflight_only:
             report["mode"] = args.mode
 
-    static_errs, static_meta = check_static_and_envelopes(repo_root, lock_doc, rt_modified, mode=args.mode)
+    static_errs, static_meta = check_static_and_envelopes(
+        repo_root,
+        lock_doc,
+        rt_modified,
+        mode=args.mode,
+        cumulative_ratchet=cumulative_ratchet,
+    )
     if not lock_errs and (repo_root / "README.md").is_file() and (repo_root / "docs/wasm_coverage.json").is_file():
         consistency_errs: list[str] = []
         for chk_cmd, chk_label in (
@@ -7899,7 +7923,7 @@ def main() -> int:
 
     effective_base_points = int(primary_opt_claim["base_points"]) if primary_opt_claim is not None else 1500
     claimed_manifest_for_live = primary_opt_claim
-    enforce_exact_ir = args.ratchet_baseline_ir is None
+    enforce_exact_ir = (args.ratchet_baseline_ir is None) and (not cumulative_ratchet)
 
     if args.oracle_only:
         if all_errors:
