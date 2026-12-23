@@ -307,24 +307,23 @@ codesection-decode_code_section-returns-in_default it = grind (
     lengths, elements, Start.byte_value, runs_eq,
     it.uleb_prefix-4.ensures.exact, it.loop-todo.invariant.at, bytes_length, bytes_empty,
     bytes_next, finish_nil, scalar_of_byte, runs_bad)
-pub copies_init : (raw : List ℕ) (start end left limit todo p budget rep tag_pos b : ℕ)
-    (bodies : List Body) (locals : List (types-ValType)) (t : ValType)
+pub copies_init : (raw : List ℕ) (start end left limit todo p budget rep tag_pos b nb : ℕ)
+    (bodies : List Body) (locals : List (types-ValType)) (t : ValType) (ty : types-ValType)
     → 0 < todo → tag_pos < limit → rep ≤ budget → b < 256
     → get_elem? raw tag_pos ≡ some b → scalar_of (b # 8) ≡ Some t
     → decode_uleb32 (bytes_of raw p limit) ≡ some (rep, bytes_of raw tag_pos limit)
+    → nb ≡ budget - rep → live_of t ≡ ty
     → AtTodo raw start end left bodies limit todo p budget locals
-    → AtCopies raw start end left bodies limit todo p (budget - rep) locals tag_pos (live_of t) rep
+    → AtCopies raw start end left bodies limit todo p nb locals tag_pos ty rep
 unfolding AtTodo AtCopies body_finish
-copies_init raw start end left limit todo p budget rep tag_pos b bodies locals t a c d e f g h at =
-    grind only (at, body_finish_copies,
+copies_init raw start end left limit todo p budget rep tag_pos b nb bodies locals t ty a c d e f g h u v at =
+    grind only (at, u, v, body_finish_copies,
       runs_step raw todo budget p limit rep tag_pos b t a c d e f g h)
 pub codesection-decode_code_section-loop-copies-init : needs.codesection-decode_code_section-loop-copies-init-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of VerifiedWasmSpec.Validation.decode_uleb_bounded
 codesection-decode_code_section-loop-copies-init it = grind (
     copies_init, scalar_of_byte, Start.byte_value, lengths, elements,
-    it.uleb_prefix-4.ensures.exact, it.loop-todo.invariant.at,
-    it.loop-todo.invariant.left_pos, it.loop-todo.invariant.p_le,
-    it.loop-todo.invariant.limit_le)
+    it.uleb_prefix-4.ensures.exact, it.loop-todo.invariant.at)
 pub codesection-decode_code_section-loop-copies-preserved : needs.codesection-decode_code_section-loop-copies-preserved-goal
 unfolding ExactCodeSection AtLeft AtTodo AtCopies bodies_of runs_of framed_of body_finish finish prepend scalar_of live_of copies_of copies_live bytes_of
 codesection-decode_code_section-loop-copies-preserved it = grind (append-nil, append_assoc, map-append, lengths, elements, copies_map, Start.byte_value, it.loop-copies.invariant.at)
