@@ -136,6 +136,10 @@ pub fn to_signed_words(v: Vec128) -> [i32; 4] {
     [x[0].cast_signed(), x[1].cast_signed(), x[2].cast_signed(), x[3].cast_signed()]
 }
 
+pub fn from_signed_words(x: [i32; 4]) -> Vec128 {
+    from_words([x[0].cast_unsigned(), x[1].cast_unsigned(), x[2].cast_unsigned(), x[3].cast_unsigned()])
+}
+
 pub fn from_longs(x: [u64; 2]) -> Vec128 {
     Vec128 { lo: x[0], hi: x[1] }
 }
@@ -256,7 +260,7 @@ fn step_plain(vstack: &mut Vec<u64>, floor: usize, op: u16, index: u8) -> Result
             }
         }
         77 | 96..=98 | 103..=106 | 116 | 117 | 122 | 124..=129 | 135..=138 | 148 | 160 | 161 | 167..=170
-        | 192 | 193 | 199..=202 | 224..=227 | 236..=239 => {
+        | 192 | 193 | 199..=202 | 224..=227 | 236..=239 | 248 => {
             let v = pop_vec(vstack, floor)?;
             match simd_proved(op, index, v, v, 0) {
                 Some(r) => r,

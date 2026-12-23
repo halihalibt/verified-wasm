@@ -2,21 +2,21 @@
 -- and the predicates for those use `eval_simd_binop` on the whole 128-bit value. Every other operation is stated lane
 -- by lane with the frozen scalar operation that the W3C text uses for it, after the widening that the text prescribes.
 -- Each predicate fixes the number of lanes and all bits of each one.
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
 from RattleGenerated.Prelude use Err, Ok, Result as Actual
-from RattleIntegers.Integer use ℤ
+from RattleIntegers.Integer use neg_ℤ, ℤ
 from RattleLemmas.Widths use of_ℤ, w16, w32, w64
 from VerifiedWasmSpec.Semantics use
     Result, Trap, WasmVal, decode_load_val, eval_f32_binop, eval_f64_binop, eval_i32_binop, eval_i32_relop,
-    eval_i64_binop, eval_simd_binop, mem_load_bytes
+    eval_i64_binop, eval_simd_binop, is_nan_f32, mem_load_bytes
 from VerifiedWasmSpec.Syntax use FloatBinOp, I32BinOp, I32RelOp, I64BinOp, MemWidth, SimdOp, V128, ValType
 from X86.Arith.Lanes use saturateSigned, saturateUnsigned
 use X86.Base.Bits
 from X86.Base.Bits use Bits, Byte
 from X86.Init use List, ◌#◌
 use X86.Std.List
-from native.Bool use eqb
+from native.Bool use eqb, leb
 from std.Bool use cond
 from std.List use map
 from std.Path use ◌≡◌
@@ -132,3 +132,26 @@ AllLanesCanonicalNanF32 a b out =
 abbrev pub AllLanesCanonicalNanF64 : List ℕ → List ℕ → List ℕ → Type 0
 AllLanesCanonicalNanF64 a b out =
     map (λ i. eval_f64_binop FloatBinOp.add (List.getD a i 0 # 64) (List.getD b i 0 # 64)) (List.range 2) ≡ map (λ z. z # 64) out
+
+-- Saturating truncation of each f32 lane to i32. The frozen syntax has no
+-- float-to-int instruction, so the rule is applied directly to each frozen
+-- binary32 lane, as in `specs/Truncation.antt`: a NaN lane (the frozen
+-- `is_nan_f32` test) becomes zero, an exponent from 158 upward means the
+-- magnitude reaches 2^31 and clamps to the endpoint the sign selects
+-- (infinities included), an exponent below 127 means the magnitude is
+-- under one, and otherwise `q` is the truncated magnitude: the significand
+-- scaled by 2^7 over 2^(157 - e) is `(2^23 + fraction) * 2^(e - 150)`
+-- rounded toward zero. Each lane is decided independently.
+abbrev pub MatchesW3CI32x4TruncSatF32x4S : List ℕ → List ℤ → Type 0
+MatchesW3CI32x4TruncSatF32x4S a out =
+    map (λ i. let bits = List.getD a i 0 in
+      let e = Bits.field (bits # 32) 23 8 in
+      let fraction = Bits.field (bits # 32) 0 23 in
+      let q = ((2 ^ 23 + fraction) * 128) / 2 ^ (157 - e) in
+      cond (is_nan_f32 (bits # 32)) (ℤ.pos 0)
+        (cond (leb 158 e)
+          (cond (leb (2 ^ 31) bits) (neg_ℤ (ℤ.pos (2 ^ 31))) (ℤ.pos (2 ^ 31 - 1)))
+          (cond (leb 127 e)
+            (cond (leb (2 ^ 31) bits) (neg_ℤ (ℤ.pos q)) (ℤ.pos q))
+            (ℤ.pos 0)))) (List.range 4)
+    ≡ out

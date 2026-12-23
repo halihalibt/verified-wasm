@@ -292,6 +292,29 @@ fn emit_unary(code: &mut Vec<u8>, op: u16) {
             constant_splat(code, 1, if op == 237 { 0x8000_0000_0000_0000 } else { 0x8000_0000_8000_0000 });
             sse(code, 0xEF, 0, 1);
         }
+        248 => {
+            // `i32x4.trunc_sat_f32x4_s`. `cvttps2dq` truncates but yields the
+            // indefinite 0x80000000 for NaN and for overflow of either sign;
+            // negative overflow already wants that word (i32::MIN), so only
+            // NaN lanes (to zero) and lanes at or above 2^31 (to i32::MAX)
+            // need the masks below. The input stays in xmm1 for both tests.
+            copy(code, 1, 0);
+            packed(code, false, 0x5B, 0, 0); // cvttps2dq xmm0, xmm0
+            copy(code, 2, 1);
+            packed(code, false, 0xC2, 2, 2); // cmpunordps xmm2, xmm2
+            code.push(3);
+            sse(code, 0xDF, 2, 0); // pandn xmm2, xmm0: zero the NaN lanes
+            copy(code, 0, 2);
+            constant_splat(code, 3, 0x4F00_0000_4F00_0000); // 2^31 as f32, per lane
+            packed(code, false, 0xC2, 3, 1); // cmpleps xmm3, xmm1: 2^31 <= lane
+            code.push(2);
+            copy(code, 4, 3);
+            constant_splat(code, 5, 0x7FFF_FFFF_7FFF_FFFF); // i32::MAX, per lane
+            sse(code, 0xDB, 3, 5); // pand xmm3, xmm5
+            sse(code, 0xDF, 4, 0); // pandn xmm4, xmm0
+            sse(code, 0xEB, 3, 4); // por xmm3, xmm4
+            copy(code, 0, 3);
+        }
         _ => {
             packed(code, op == 239, 0x51, 0, 0); // sqrt
             canonicalize(code, op == 239);
@@ -343,7 +366,7 @@ fn lower_plain(code: &mut Vec<u8>, op: u16, index: u8) {
             emit_shift(code, op / 32 - 3, op % 32 - 11);
         }
         77 | 96..=98 | 103..=106 | 116 | 117 | 122 | 124..=129 | 135..=138 | 148 | 160 | 161 | 167..=170
-        | 192 | 193 | 199..=202 | 224..=227 | 236..=239 => {
+        | 192 | 193 | 199..=202 | 224..=227 | 236..=239 | 248 => {
             load_vec(code, 0, 1);
             emit_unary(code, op);
         }

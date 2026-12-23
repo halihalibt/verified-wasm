@@ -1,0 +1,77 @@
+-- One lane of saturating f32-to-i32 truncation. The branch facts decide
+-- every `cond` in the contract once the frozen NaN test and the two fields
+-- are rewritten to the arithmetic the implementation tests: exponent 255
+-- with a nonzero fraction is NaN and becomes zero, exponent from 158
+-- upward clamps to the endpoint the sign selects, exponent below 127 is
+-- under one in magnitude, and otherwise the shifted significand is the
+-- exact truncated magnitude `q` of the contract.
+from RattleGenerated.Prelude use ThisTarget
+mod SimdConvert {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌
+from Rattle.verified_wasm_core.crate.proofs.CanonNan {𝓁} use field32_exp, field32_mant
+from VerifiedWasmSpec.Semantics use is_nan_f32
+from X86.Init use false, true, ◌#◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+-- The frozen NaN test on a binary32 lane is the exponent-and-fraction
+-- test the implementation performs.
+nan_eval : (bits : ℕ) → bits < 2 ^ 32 →
+    is_nan_f32 (bits # 32) ≡
+      cond (eqb ((bits / 8388608) % 256) 255)
+        (cond (eqb (bits % 8388608) 0) false true) false
+unfolding is_nan_f32
+nan_eval bits bound =
+    grind_qf only (field32_exp bits bound, field32_mant bits bound)
+
+pub simd_convert-trunc_sat_lane-returns-then-nan :
+    needs.simd_convert-trunc_sat_lane-returns-then-nan-goal
+simd_convert-trunc_sat_lane-returns-then-nan it =
+    rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
+        field32_mant it.args.bits it.ranges.bits)
+      (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is))
+
+pub simd_convert-trunc_sat_lane-returns-then-bits-ge2147483648 :
+    needs.simd_convert-trunc_sat_lane-returns-then-bits-ge2147483648-goal
+simd_convert-trunc_sat_lane-returns-then-bits-ge2147483648 it =
+    rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
+        field32_mant it.args.bits it.ranges.bits)
+      (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
+        it.if-exponent-ge158.is, it.if-bits-ge2147483648.is))
+
+pub simd_convert-trunc_sat_lane-returns-then-exponent-ge158 :
+    needs.simd_convert-trunc_sat_lane-returns-then-exponent-ge158-goal
+simd_convert-trunc_sat_lane-returns-then-exponent-ge158 it =
+    rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
+        field32_mant it.args.bits it.ranges.bits)
+      (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
+        it.if-exponent-ge158.is, it.if-bits-ge2147483648.is))
+
+pub simd_convert-trunc_sat_lane-returns-then-exponent-lt127 :
+    needs.simd_convert-trunc_sat_lane-returns-then-exponent-lt127-goal
+simd_convert-trunc_sat_lane-returns-then-exponent-lt127 it =
+    rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
+        field32_mant it.args.bits it.ranges.bits)
+      (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
+        it.if-exponent-ge158.is, it.if-exponent-lt127.is))
+
+pub simd_convert-trunc_sat_lane-returns-else-then-bits-ge2147483648 :
+    needs.simd_convert-trunc_sat_lane-returns-else-then-bits-ge2147483648-goal
+simd_convert-trunc_sat_lane-returns-else-then-bits-ge2147483648 it =
+    rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
+        field32_mant it.args.bits it.ranges.bits)
+      (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
+        it.if-exponent-ge158.is, it.if-exponent-lt127.is, it.significand.is,
+        it.magnitude.is, it.if-bits-ge2147483648.is, it.ranges.bits))
+
+pub simd_convert-trunc_sat_lane-returns :
+    needs.simd_convert-trunc_sat_lane-returns-goal
+simd_convert-trunc_sat_lane-returns it =
+    rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
+        field32_mant it.args.bits it.ranges.bits)
+      (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
+        it.if-exponent-ge158.is, it.if-exponent-lt127.is, it.significand.is,
+        it.magnitude.is, it.if-bits-ge2147483648.is, it.ranges.bits))

@@ -216,6 +216,7 @@ pub mod SimdTerms
 pub mod SimdWords
 pub mod SimdSmall
 pub mod SimdLists
+pub mod SimdConvert
 pub mod LabelArity
 pub mod RegBinary
 pub mod LowerArith32

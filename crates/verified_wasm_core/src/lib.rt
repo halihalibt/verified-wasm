@@ -88,6 +88,7 @@ pub mod block_type;
 pub mod simd_lanes;
 pub mod simd_small;
 pub mod simd_float;
+pub mod simd_convert;
 pub mod simd_ops;
 pub mod simd_vec;
 pub mod jit_simd;

@@ -13,6 +13,7 @@ use crate::float_signs::{
 use crate::mem_bulk::{exec_memory_copy, exec_memory_fill};
 use crate::float_det::{f32_div_det, f32_mul_det, f32_sqrt_det, f64_div_det, f64_mul_det, f64_sqrt_det};
 use crate::float_ops::*;
+use crate::simd_convert::*;
 use crate::simd_float::*;
 use crate::simd_lanes::*;
 use crate::simd_small::*;
@@ -1073,6 +1074,7 @@ pub fn simd_proved(op: u16, index: u8, a: Vec128, b: Vec128, x: u32) -> Option<V
         220 => from_signed_longs(eval_i64x2_extmul_low_s(to_signed_words(a), to_signed_words(b))),
         228 => from_words(eval_f32x4_add_canon(to_words(a), to_words(b))),
         240 => from_longs(eval_f64x2_add_canon([a.lo, a.hi], [b.lo, b.hi])),
+        248 => from_signed_words(eval_i32x4_trunc_sat_f32x4_s(to_words(a))),
         _ => return None,
     })
 }
