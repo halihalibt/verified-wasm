@@ -247,7 +247,7 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter BranchSem.run 
     ModeDefs.Regs-cetControl ModeDefs.Regs-in8086Mode ModeDefs.Regs-inRealMode
     ModeDefs.Regs-inV86Mode ModeDefs.Regs-shadowActive ModeDefs.Regs-shadowEnabled
     X86.Base.Table.const X86.Machine.Memory.initial BitVec.add
-    X86.State.Mxcsr.initial
+    X86.State.Mxcsr.initial Bits.sext Segmentation.lassViolation
 call_steps = tt
 
 pub take_call_r : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (s r : Regs)
