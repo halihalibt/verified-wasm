@@ -1,4 +1,3 @@
--- Lemmas for brick `s3-multi-func-call-linker` (two-pass direct-call linker).
 from RattleGenerated.Prelude use ThisTarget
 mod DirectCallsWindow {𝓁} ⦃this_target : ThisTarget⦄ where
 
