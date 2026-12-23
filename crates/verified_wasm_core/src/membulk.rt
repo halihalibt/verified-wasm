@@ -36,7 +36,7 @@ pub fn exec_memory_fill(mem: &mut [u8], dst: u32, val: u32, len: u32) -> Result<
     if end_dst > mem.len() as u64 {
         return Err(TrapCode::OutOfBoundsMemory);
     }
-    let byte = (val & 255) as u8;
+    let byte = (val % 256) as u8;
     let mut i = 0usize;
     while i < len as usize {
         mem[dst as usize + i] = byte;

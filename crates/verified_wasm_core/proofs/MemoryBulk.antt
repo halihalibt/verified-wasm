@@ -1,17 +1,24 @@
-from RattleGenerated.Prelude use ThisTarget, Err, Ok, ◌>◌
+from RattleGenerated.Prelude use ThisTarget, Err, Ok, Some, ◌>◌
 mod MemoryBulk {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
 use Rattle.verified_wasm_core.crate.invariants as Model
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌%◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌%◌, ◌<◌
 from Rattle.verified_wasm_core.specs.MemoryBulk use
   MatchesSpecMemoryCopy, MatchesSpecMemoryFill
 from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
 from X86.Init use List, [], ◌∷◌, ◌++◌
-from native.List use length, take, drop, replicate
+from native.List use length, take, drop, replicate, take-append-drop,
+  take-add, drop-drop, get_or, get_or-append, get_or-append_right,
+  get_or-take, get_or-drop, get_or-replicate, length-take_of_le,
+  length-drop, length-append, length-replicate, ext_get_or,
+  get_or-set_same, get_or-set-ne, length-set, set, get_elem?,
+  get_elem?-eq-get_or, lengths, elements
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use append_assoc, append-nil
 use X86.Std.Nat
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
 from Rattle.verified_wasm_core.crate.invariants use
   membulk-exec_memory_copy as copy_invariant,
   membulk-exec_memory_fill as fill_invariant
@@ -28,51 +35,13 @@ pub invariants-link : proofs.Invariants ≡ Model.AtBulk
 unfolding proofs
 invariants-link = refl
 
-pub take_all : (xs : List ℕ) → take (length xs) xs ≡ xs
-take_all [] = refl
-take_all (head ∷ tail) = ap (λ ys. head ∷ ys) (take_all tail)
-
-pub drop_all : (xs : List ℕ) → drop 0 xs ≡ xs
-drop_all [] = refl
-drop_all (head ∷ tail) = refl
-
 pub copy_ok : (before : List ℕ) (dst src count : ℕ) →
     dst + count ≤ length before → src + count ≤ length before →
     MatchesSpecMemoryCopy before dst src count
       (take dst before ++ take count (drop src before) ++
         drop (dst + count) before) (Ok tt)
 copy_ok before dst src count dst_ok src_ok =
-    rw (Nat.ble_of_le dst_ok, Nat.ble_of_le src_ok) refl
-
-pub copy_trap_preserves : (before : List ℕ) (dst src count : ℕ) →
-    dst + count > length before →
-    MatchesSpecMemoryCopy before dst src count before
-      (Err TrapCode.OutOfBoundsMemory)
-copy_trap_preserves before dst src count bad =
-    rw (Nat.not_ble_of_gt bad) refl
-
-pub copy_source_trap_preserves : (before : List ℕ) (dst src count : ℕ) →
-    dst + count ≤ length before → src + count > length before →
-    MatchesSpecMemoryCopy before dst src count before
-      (Err TrapCode.OutOfBoundsMemory)
-copy_source_trap_preserves before dst src count dst_ok src_bad =
-    rw (Nat.ble_of_le dst_ok, Nat.not_ble_of_gt src_bad) refl
-
-pub forward_copy_preservation : (before : List ℕ) (dst src count : ℕ) →
-    src + count ≤ length before → dst + count ≤ length before →
-    take dst before ++ take count (drop src before) ++
-      drop (dst + count) before ≡
-    take dst before ++ take count (drop src before) ++
-      drop (dst + count) before
-forward_copy_preservation before dst src count src_ok dst_ok = refl
-
-pub reverse_overlap_preservation : (before : List ℕ) (dst src count : ℕ) →
-    src + count ≤ length before → dst + count ≤ length before → dst > src →
-    take dst before ++ take count (drop src before) ++
-      drop (dst + count) before ≡
-    take dst before ++ take count (drop src before) ++
-      drop (dst + count) before
-reverse_overlap_preservation before dst src count src_ok dst_ok order = refl
+    rw (Nat.ble_of_le (dst + count) (length before) dst_ok, Nat.ble_of_le (src + count) (length before) src_ok) refl
 
 pub fill_ok : (before : List ℕ) (dst value count : ℕ) →
     dst + count ≤ length before →
@@ -80,29 +49,97 @@ pub fill_ok : (before : List ℕ) (dst value count : ℕ) →
       (take dst before ++ replicate count (value % 256) ++
         drop (dst + count) before) (Ok tt)
 fill_ok before dst value count bound =
-    rw (Nat.ble_of_le bound) refl
+    rw (Nat.ble_of_le (dst + count) (length before) bound) refl
 
-pub fill_trap_preserves : (before : List ℕ) (dst value count : ℕ) →
-    dst + count > length before →
-    MatchesSpecMemoryFill before dst value count before
-      (Err TrapCode.OutOfBoundsMemory)
-fill_trap_preserves before dst value count bad =
-    rw (Nat.not_ble_of_gt bad) refl
+pub split_at : (old : List ℕ) (dst len : ℕ) →
+    take dst old ++ take len (drop dst old) ++ drop (dst + len) old ≡ old
+split_at old dst len =
+    ap (λ t. t ++ drop (dst + len) old) (sym (take-add dst len old))
+      ∙ take-append-drop (dst + len) old
 
-pub fill_preservation : (before : List ℕ) (dst value count : ℕ) →
-    dst + count ≤ length before →
-    take dst before ++ replicate count (value % 256) ++
-      drop (dst + count) before ≡
-    take dst before ++ replicate count (value % 256) ++
-      drop (dst + count) before
-fill_preservation before dst value count bound = refl
 
-pub length_preservation : (before : List ℕ) (dst src count : ℕ) →
-    src + count ≤ length before → dst + count ≤ length before →
-    length (take dst before ++ take count (drop src before) ++
-      drop (dst + count) before) ≡ length before
-length_preservation before dst src count src_ok dst_ok =
-    grind (src_ok, dst_ok)
+pub fill_step : (old : List ℕ) (dst len i byte : ℕ) (mem : List ℕ) →
+    i < len → dst + len ≤ length old →
+    mem ≡ take dst old ++ replicate i byte ++
+      take (len - i) (drop (dst + i) old) ++ drop (dst + len) old →
+    set mem (dst + i) byte ≡ take dst old ++ replicate (i + 1) byte ++
+      take (len - (i + 1)) (drop (dst + (i + 1)) old) ++
+      drop (dst + len) old
+unfolding replicate
+fill_step old dst len i byte mem hi hbound hmem =
+    ext_get_or {A = ℕ} 0 _ _
+      (grind only (hmem, hi, hbound, length-set _ _ _, length-append _ _,
+        length-take_of_le _ _ _, length-drop _ _, length-replicate _ _))
+      (λ j hj. grind only (hmem, hi, hbound, hj,
+        length-append _ _, length-take_of_le _ _ _, length-drop _ _,
+        length-replicate _ _,
+        get_or-set_same _ _ _ _, get_or-set-ne _ _ _ _ _,
+        get_or-append _ _ _ _, get_or-append_right _ _ _ _,
+        get_or-take _ _ _ _, get_or-drop _ _ _, get_or-replicate _ _ _))
+
+
+pub fwd_step : (old : List ℕ) (dst src len i : ℕ) (mem : List ℕ) (v : ℕ) →
+    i < len → dst + len ≤ length old → src + len ≤ length old →
+    dst ≤ src ⊎ src + len ≤ dst →
+    mem ≡ take dst old ++ take i (drop src old) ++
+      take (len - i) (drop (dst + i) old) ++ drop (dst + len) old →
+    get_elem? mem (src + i) ≡ Some v →
+    set mem (dst + i) v ≡ take dst old ++ take (i + 1) (drop src old) ++
+      take (len - (i + 1)) (drop (dst + (i + 1)) old) ++
+      drop (dst + len) old
+fwd_step old dst src len i mem v hi hdst hsrc hover hmem hv =
+    let hv' : v ≡ get_or old (src + i) 0 =
+        elim hover [
+          | inl hov ↦ grind only (lengths, elements, hmem, hi, hdst, hsrc, hov, hv,
+          length-append _ _, length-take_of_le _ _ _, length-drop _ _,
+          get_or-append _ _ _ _, get_or-append_right _ _ _ _,
+          get_or-take _ _ _ _, get_or-drop _ _ _,
+          get_elem?-eq-get_or mem 0, get_elem?-eq-get_or old 0,
+          get_or-append (take dst old ++ take i (drop src old))
+            (take (len - i) (drop (dst + i) old) ++ drop (dst + len) old)
+            0 (src + i),
+          get_or-append_right (take dst old ++ take i (drop src old))
+            (take (len - i) (drop (dst + i) old) ++ drop (dst + len) old)
+            0 (src + i))
+          | inr hov ↦ grind only (lengths, elements, hmem, hi, hdst, hsrc, hov, hv,
+          length-append _ _, length-take_of_le _ _ _, length-drop _ _,
+          get_or-append _ _ _ _, get_or-append_right _ _ _ _,
+          get_or-take _ _ _ _, get_or-drop _ _ _,
+          get_elem?-eq-get_or _ _ _)
+        ] in
+    ext_get_or {A = ℕ} 0 _ _
+      (grind only (hmem, hi, hdst, hsrc, length-set _ _ _,
+        length-append _ _, length-take_of_le _ _ _, length-drop _ _))
+      (λ j hj. grind only (lengths, elements, hmem, hi, hdst, hsrc,
+        hover, hv, hv', hj,
+        get_or-set_same _ _ _ _, get_or-set-ne _ _ _ _ _,
+        get_elem?-eq-get_or mem 0, get_elem?-eq-get_or old 0))
+
+
+pub rev_step : (old : List ℕ) (dst src len i : ℕ) (mem : List ℕ) (v : ℕ) →
+    0 < i → i ≤ len → dst + len ≤ length old → src + len ≤ length old →
+    src < dst →
+    mem ≡ take (dst + i) old ++ take (len - i) (drop (src + i) old) ++
+      drop (dst + len) old →
+    get_elem? mem (src + (i - 1)) ≡ Some v →
+    set mem (dst + (i - 1)) v ≡ take (dst + (i - 1)) old ++
+      take (len - (i - 1)) (drop (src + (i - 1)) old) ++
+      drop (dst + len) old
+rev_step old dst src len i mem v hi hle hdst hsrc hover hmem hv =
+    let hv' : v ≡ get_or old (src + (i - 1)) 0 =
+        grind only (lengths, elements, hmem, hi, hle, hdst, hsrc, hover, hv,
+          length-append _ _, length-take_of_le _ _ _, length-drop _ _,
+          get_or-append _ _ _ _, get_or-append_right _ _ _ _,
+          get_or-take _ _ _ _, get_or-drop _ _ _,
+          get_elem?-eq-get_or _ _ _) in
+    ext_get_or {A = ℕ} 0 _ _
+      (grind only (hmem, hi, hle, hdst, hsrc, length-set _ _ _,
+        length-append _ _, length-take_of_le _ _ _, length-drop _ _))
+      (λ j hj. grind only (lengths, elements, hmem, hi, hle, hdst,
+        hsrc, hover, hv, hv', hj,
+        get_or-set_same _ _ _ _, get_or-set-ne _ _ _ _ _,
+        get_elem?-eq-get_or mem 0, get_elem?-eq-get_or old 0))
+
 
 pub membulk-exec_memory_copy-returns :
     needs.membulk-exec_memory_copy-returns-goal
@@ -120,12 +157,12 @@ membulk-exec_memory_copy-returns known =
         grind
           (copy_ok known.args.mem.old known.args.dst known.args.src
             known.args.len bounds source_bounds,
-           known.end-mem, way.end-mem)
+           known.end-mem, way.mem-is, way.loop-i.invariant, way.loop-i-test.is, append_assoc _ _ _, append-nil _)
       | inr way ↦
         grind
           (copy_ok known.args.mem.old known.args.dst known.args.src
             known.args.len bounds source_bounds,
-           known.end-mem, way.end-mem)
+           known.end-mem, way.mem-is, way.loop-i-else-dst-src.invariant, way.loop-i-else-dst-src-test.is, append_assoc _ _ _, append-nil _)
     ]
 
 pub membulk-exec_memory_fill-returns :
@@ -138,4 +175,76 @@ membulk-exec_memory_fill-returns known =
     grind
       (fill_ok known.args.mem.old known.args.dst known.args.val
         known.args.len bounds,
-       known.end-mem, known.loop-i)
+       known.end-mem, known.loop-i.invariant, known.loop-i-test.is, known.byte.is, replicate, append_assoc _ _ _, append-nil _)
+
+pub membulk-exec_memory_copy-returns-then-len-eq0 :
+    needs.membulk-exec_memory_copy-returns-then-len-eq0-goal
+membulk-exec_memory_copy-returns-then-len-eq0 known = grind (take-append-drop _ _, take-add _ _ _, drop-drop _ _ _, append_assoc _ _ _, append-nil _)
+
+pub membulk-exec_memory_copy-loop-i-init :
+    needs.membulk-exec_memory_copy-loop-i-init-goal
+membulk-exec_memory_copy-loop-i-init known = grind (take-append-drop _ _, take-add _ _ _, drop-drop _ _ _, append_assoc _ _ _, append-nil _)
+
+pub membulk-exec_memory_copy-loop-i-preserved :
+    needs.membulk-exec_memory_copy-loop-i-preserved-goal
+membulk-exec_memory_copy-loop-i-preserved known =
+    grind only (known.loop-i.invariant, known.loop-i-test.is,
+      known.element-mem.is, known.i-2.is, known.if-dst-src.is,
+      rev_step known.args.mem.old known.args.dst known.args.src
+        known.args.len known.loop-i.i known.loop-i.mem
+        known.element-mem.value
+        (omega only (known.loop-i-test.is))
+        (omega only (known.loop-i.invariant))
+        known.loop-i.invariant.1
+        known.loop-i.invariant.2 known.if-dst-src.is
+        known.loop-i.invariant.3 (rw (← known.i-2.is) known.element-mem.is))
+
+pub membulk-exec_memory_copy-loop-i-else-dst-src-init :
+    needs.membulk-exec_memory_copy-loop-i-else-dst-src-init-goal
+membulk-exec_memory_copy-loop-i-else-dst-src-init known = grind (take-append-drop _ _, take-add _ _ _, drop-drop _ _ _, append_assoc _ _ _, append-nil _)
+
+pub membulk-exec_memory_copy-loop-i-else-dst-src-preserved :
+    needs.membulk-exec_memory_copy-loop-i-else-dst-src-preserved-goal
+membulk-exec_memory_copy-loop-i-else-dst-src-preserved known =
+    elim known.not-then-dst-src.branch [
+      | inl way ↦
+        grind only (known.loop-i-else-dst-src.invariant,
+          known.loop-i-else-dst-src-test.is, known.element-mem.is,
+          known.i.is,
+          fwd_step known.args.mem.old known.args.dst known.args.src
+            known.args.len known.loop-i-else-dst-src.i
+            known.loop-i-else-dst-src.mem known.element-mem.value
+            known.loop-i-else-dst-src-test.is
+            known.loop-i-else-dst-src.invariant.1
+            known.loop-i-else-dst-src.invariant.2
+            (inl way.if-dst-src.is)
+            known.loop-i-else-dst-src.invariant.3
+            known.element-mem.is)
+      | inr way ↦
+        grind only (known.loop-i-else-dst-src.invariant,
+          known.loop-i-else-dst-src-test.is, known.element-mem.is,
+          known.i.is,
+          fwd_step known.args.mem.old known.args.dst known.args.src
+            known.args.len known.loop-i-else-dst-src.i
+            known.loop-i-else-dst-src.mem known.element-mem.value
+            known.loop-i-else-dst-src-test.is
+            known.loop-i-else-dst-src.invariant.1
+            known.loop-i-else-dst-src.invariant.2
+            (inr (omega only (way.if-dst-end_src.is, known.end_src.is)))
+            known.loop-i-else-dst-src.invariant.3
+            known.element-mem.is)
+    ]
+
+pub membulk-exec_memory_fill-loop-i-init :
+    needs.membulk-exec_memory_fill-loop-i-init-goal
+unfolding replicate
+membulk-exec_memory_fill-loop-i-init known = grind only (split_at known.args.mem.old known.args.dst known.args.len, known.if-end_dst-len.is, known.end_dst.is, known.len.ensures.value, append-nil _)
+
+pub membulk-exec_memory_fill-loop-i-preserved :
+    needs.membulk-exec_memory_fill-loop-i-preserved-goal
+membulk-exec_memory_fill-loop-i-preserved known =
+    grind only (known.loop-i.invariant, known.loop-i-test.is, known.i.is,
+      fill_step known.args.mem.old known.args.dst known.args.len
+        known.loop-i.i known.byte.result known.loop-i.mem
+        known.loop-i-test.is known.loop-i.invariant.1
+        known.loop-i.invariant.2)

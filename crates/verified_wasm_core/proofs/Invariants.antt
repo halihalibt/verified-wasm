@@ -17,19 +17,19 @@ membulk-exec_memory_copy =
         s.i ≤ s.len ×
         s.dst + s.len ≤ length s.mem-initial.old ×
         s.src + s.len ≤ length s.mem-initial.old ×
-        s.mem ≡
-          take s.dst s.mem-initial.old ++
-          take s.i (drop s.src s.mem-initial.old) ++
-          take (s.len - s.i) (drop (s.dst + s.i) s.mem-initial.old) ++
+        s.mem.old ≡
+          take (s.dst + s.i) s.mem-initial.old ++
+          take (s.len - s.i) (drop (s.src + s.i) s.mem-initial.old) ++
           drop (s.dst + s.len) s.mem-initial.old;
     loop-i-else-dst-src =
       λ s.
         s.i ≤ s.len ×
         s.dst + s.len ≤ length s.mem-initial.old ×
         s.src + s.len ≤ length s.mem-initial.old ×
-        s.mem ≡
-          take (s.dst + s.len - s.i) s.mem-initial.old ++
-          take s.i (drop (s.src + s.len - s.i) s.mem-initial.old) ++
+        s.mem.old ≡
+          take s.dst s.mem-initial.old ++
+          take s.i (drop s.src s.mem-initial.old) ++
+          take (s.len - s.i) (drop (s.dst + s.i) s.mem-initial.old) ++
           drop (s.dst + s.len) s.mem-initial.old
   }
 
@@ -41,9 +41,9 @@ membulk-exec_memory_fill =
       λ s.
         s.i ≤ s.len ×
         s.dst + s.len ≤ length s.mem-initial.old ×
-        s.mem ≡
+        s.mem.old ≡
           take s.dst s.mem-initial.old ++
-          replicate s.i (s.byte % 256) ++
+          replicate s.i s.byte ++
           take (s.len - s.i) (drop (s.dst + s.i) s.mem-initial.old) ++
           drop (s.dst + s.len) s.mem-initial.old
   }
