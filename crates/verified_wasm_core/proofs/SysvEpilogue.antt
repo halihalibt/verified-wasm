@@ -211,7 +211,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
                   ∙ same g1 Gpr.rsp (Bits.ofNat 64 (rsp0 - 8 + 8))
                   ∙ ap (Bits.ofNat 64) e2)
                   aligned (omega only lo) hi slot_ret ret_low
-                  (refl, done lo hi))))))))
+                  (refl, done lo hi))))))
 
 pub epilogue : SimulatesSysVEpilogueOnX86Model epi_bytes
 epilogue sb before after cpu entry rsp0 saved_rbx saved_rbp ret_rip valid fits user rip

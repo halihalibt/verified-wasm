@@ -168,7 +168,7 @@ push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi nex
       grind_qf only (la_nat, aligned) in
     let line_ok : (8 ≤ᵇ 64 - toNat la % 64) ≡ true = grind_qf only (la_nat, aligned) in
     let whole : ((rsp0 - 8) % 8 + 8 ≤ᵇ 8) ≡ true = grind_qf only aligned in
-    rw (user.long_mode, user.no_ignores_tags, sp_down, wrap_same la, zero_add la, wrap_same la,
+    rw (user.long_mode, user.no_ignores_tags, sp_down,
         canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,
         user.user_mode, user.long_mode, no_lass, align_off,
         page_ok, line_ok, user.user_mode, user.long_mode, wrap_same la,
@@ -243,7 +243,6 @@ pop_reg sb code cpu start r m post dst addr v valid user at_rsp aligned lo hi sl
         page_ok, line_ok, user.user_mode, user.long_mode, wrap_same la,
         translation_read sb (List.length code) la addr la_nat lo hi,
         whole, slot, val_simp,
-        append-nil (loc_to_accesses false (List.range' addr 8)),
         user.long_mode, at_rsp, splice_all la (add_bits la (8 # 64)), up_eq)
       next
 
@@ -258,7 +257,7 @@ pub ret_rule : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start 
     Post (record r { rip = ret_rip; gpr = set r.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 + 8)) })
       m (loc_to_accesses false (List.range' rsp0 8)) →
     ProgWp sb code (dispatch x86_ret (record { cpu = cpu; start = start }) r) m Post
-unfolding ProgWp steps read_u64_mem
+unfolding ProgWp steps frame_steps read_u64_mem
     Physical.locate Physical.locateLines Physical.locateInPage Physical.translate
     Physical.load Physical.loadPieces Physical.loadPiece Physical.split Physical.tears
     Physical.tearing Physical.within
@@ -306,15 +305,15 @@ ret_rule sb code cpu start r m post rsp0 ret_rip valid user at_rsp aligned lo hi
           ≡ set r.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 + 8)) =
       rw (add_zero (Bits.ofNat 64 (rsp0 + 8)))
         (Table.ext _ _ λ _. unfold get set in grind_qf) in
-    rw (at_rsp, sp_same, user.no_ignores_tags,
+    rw (user.no_shadow, user.long_mode, at_rsp, sp_same, user.no_ignores_tags,
         zero_add la, wrap_same la,
         canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,
         user.user_mode, user.long_mode, no_lass, align_off,
         page_ok, line_ok, user.user_mode, user.long_mode, wrap_same la,
         translation_read sb (List.length code) la rsp0 la_nat lo hi,
-        whole, slot, val_simp, zext_self ret_rip, wrap_same ret_rip,
+        whole, slot, val_simp,
         user.long_mode, at_rsp, splice_all la (add_bits la (8 # 64)), up_eq,
-        zext_self ret_rip, zero_add ret_rip, wrap_same ret_rip, last1, can_ret,
+        zext_self ret_rip, u_sp1.long_mode, zero_add ret_rip, wrap_same ret_rip, last1, can_ret,
         u_ret.long_mode, z16_0,
         splice_all (Bits.ofNat 64 (rsp0 + 8))
           (add_bits (Bits.ofNat 64 (rsp0 + 8)) (0 # 64)),
