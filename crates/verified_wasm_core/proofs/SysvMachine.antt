@@ -37,7 +37,7 @@ use X86.Sem.Segmentation
 use X86.Sem.Stack
 from X86.State.Mode use is64Bit, long64
 from X86.State.Regs use Gpr, Regs, eqGpr, segment, ss
-from X86.State.Translation use Access-isShadow, Access-isUser, AccessKind, Privilege, Translation
+from X86.State.Translation use Access-isShadow, Access-isUser, AccessKind, Privilege, Translation, supervisor
 use X86.Std.BitVec
 use X86.Std.List
 from X86.Syntax.Instr use Instr
@@ -190,8 +190,20 @@ push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi nex
           (BitVec.add x (Bits.ofNat 64 (bits (Size16Up-size Size16Up.b64) / 8 - 1))) ≡ true)
         (sym (ap (Bits.zext 64) (ap (Bits.zext 64) (zero_add la)) ∙ wrap_same la))
         (canonical_of_low (Segmentation.lastByte la 8) low_last r) in
+    let no_lass2 : Segmentation.lassViolation r
+          (record { kind = AccessKind.write;
+            privilege = if true then Privilege.user else supervisor r.systemFlags.ac;
+            width = if is64Bit long64 then Size32Up.b64 else Size32Up.b32 })
+          (Bits.zext 64 (Bits.zext
+            (bits (Size32Up-size (if is64Bit long64 then Size32Up.b64 else Size32Up.b32)))
+            (BitVec.add (if is64Bit long64 then Segmentation.longModeBase r ss
+              else (segment r ss).base) la)))
+          (bits (Size16Up-size Size16Up.b64) / 8) ≡ false =
+      subst (λ x. Segmentation.lassViolation r _ x _ ≡ false)
+        (sym (ap (Bits.zext 64) (ap (Bits.zext 64) (zero_add la)) ∙ wrap_same la))
+        no_lass in
     rw (user.long_mode, user.no_ignores_tags, sp_down, can1, can2,
-        user.user_mode, user.long_mode, no_lass, align_off,
+        user.user_mode, user.long_mode, no_lass2, align_off,
         page_ok, line_ok, user.user_mode, user.long_mode, wrap_same la,
         translation_write sb (List.length code) la (rsp0 - 8) la_nat (omega only lo)
           (omega only (lo, hi)),
