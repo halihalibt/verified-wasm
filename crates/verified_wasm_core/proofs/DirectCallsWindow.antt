@@ -288,7 +288,7 @@ take_call_r sb image cpu s r mem p dst slot valid user_s user_r gpr_same rip_r r
     let slot_last_low : Bits.toNat (Segmentation.lastByte (Bits.ofNat 64 slot) 8) < 2 ^ 47 =
         unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only slot_low in
     let no_lass = not-lassViolation_of_low r (Bits.ofNat 64 slot) 8 slot_low
-        (user_access AccessKind.write) refl in
+        (user_access AccessKind.write) (unfold TransDefs.Access-isUser in refl) in
     let unaligned : Access.checksAlignment r ≡ false =
         unfold Access.checksAlignment in rw (user_r.no_ac, and-false r.cr0.am) in
     let z = zext_self 64 (Bits.ofNat 64 (sb.code_base + dst)) in
