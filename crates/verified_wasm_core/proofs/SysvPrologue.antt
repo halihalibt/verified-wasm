@@ -4,7 +4,7 @@
 -- to RBX and RBP in between.
 from Prim.Native.Nat use suc, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in, still_user
-from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here, Runs, one, regs_at
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here, Runs, Then, one, regs_at
 from Rattle.verified_wasm_core.crate.proofs.FuelMachine use
     elsewhere, readback, store_contained, written
 from Rattle.verified_wasm_core.crate.proofs.SfiRun use other, same
@@ -186,7 +186,24 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
               (still_user entry.regs _ g1 entry.regs.flags refl user)
               (same entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 8)))
               (omega only aligned) (omega only lo) (omega only (lo, hi))
-              (one D2 0 2 3 g2 entry.regs.flags _ third
+              (subst (λ a. Then D1 1
+                    (record entry.regs {
+                      rip = Bits.ofNat 64 (sb.code_base + (D1.start + (1 + 1)));
+                      gpr = set g1 Gpr.rsp (Bits.ofNat 64 a);
+                      flags = entry.regs.flags })
+                    (written m1 a saved_bp)
+                    (bytes_to_accesses (Loc-place (List.range' a 8) saved_bp)))
+                (omega only lo)
+                (subst (λ v. Then D1 1
+                      (record entry.regs {
+                        rip = Bits.ofNat 64 (sb.code_base + (D1.start + (1 + 1)));
+                        gpr = set g1 Gpr.rsp (Bits.ofNat 64 (rsp0 - 16));
+                        flags = entry.regs.flags })
+                      (written m1 (rsp0 - 16) v)
+                      (bytes_to_accesses (Loc-place (List.range' (rsp0 - 16) 8) v)))
+                  (sym (other entry.regs.gpr Gpr.rsp Gpr.rbp
+                    (Bits.ofNat 64 (rsp0 - 8)) (λ e. absurd cc)))
+                  (one D2 0 2 3 g2 entry.regs.flags _ third
                 (mov_ctx sb image cpu _
                   (record entry.regs {
                     rip = Bits.ofNat 64 (sb.code_base + (D2.start + (2 + 3)));
@@ -205,7 +222,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
                       ∙ other entry.regs.gpr Gpr.rsp Gpr.rdi (Bits.ofNat 64 (rsp0 - 8))
                           (λ e. absurd cc)))
                     (done (Bits.ofNat 64 (sb.code_base + (D2.start + (2 + 3))))
-                      lo hi)))))))
+                      lo hi)))))))))
 
   pub execute : entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
       rsp0 % 8 ≡ 0 → sb.scratch_base + 16 ≤ rsp0 →
