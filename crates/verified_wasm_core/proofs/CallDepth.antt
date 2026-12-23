@@ -101,8 +101,10 @@ pub guard_suffix_length :
 guard_suffix_length before after fb bytes =
     let grouped : after ≡ before
         ++ (call_depth_guard ++ ([ 0x48, 0x81, 0xEE ] ++ frame_le fb)) =
-        bytes ∙ append_assoc before call_depth_guard
-          ([ 0x48, 0x81, 0xEE ] ++ frame_le fb) in
+        bytes ∙ append_assoc (before ++ call_depth_guard)
+            [ 0x48, 0x81, 0xEE ] (frame_le fb)
+          ∙ append_assoc before call_depth_guard
+            ([ 0x48, 0x81, 0xEE ] ++ frame_le fb) in
     rw grouped (ap List.length
       (drop_prefix {𝓁} before
         (call_depth_guard ++ ([ 0x48, 0x81, 0xEE ] ++ frame_le fb))))
@@ -117,7 +119,8 @@ call_depth-emit_call_depth_enter-returns it =
     let bytes : it.args.buf.new ≡ it.args.buf.old
         ++ (call_depth_guard ++ ([ 0x48, 0x81, 0xEE ]
             ++ frame_le it.args.frame_bytes)) =
-        ap (λ xs. xs ++ it.to_le_bytes.result)
+        it.extend_from_bytes-3.ensures.value
+          ∙ ap (λ xs. xs ++ it.to_le_bytes.result)
             it.extend_from_bytes-2.ensures.value
           ∙ ap (λ xs. (xs ++ [ 0x48, 0x81, 0xEE ])
               ++ it.to_le_bytes.result)

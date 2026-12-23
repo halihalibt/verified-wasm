@@ -135,7 +135,7 @@ lower_global_mem-lower_global_or_mem_op-returns-in-GlobalGet it =
           ([ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
            , 0x48, 0x8B, 0x82 ]
            ++ Le.le32_bytes (8 * it.in-GlobalGet.field-0))) in
-    rw (it.in-GlobalGet.is, guard, cond_false_nil _, chunk_eq, it.end-st,
+    rw (it.in-GlobalGet.is, guard, cond_false_nil _, ← chunk_eq, it.end-st,
         it.extend_from_bytes-in-GlobalGet.ensures.value,
         it.extend_from_bytes.ensures.value,
         it.to_le_bytes.ensures.value,
@@ -174,7 +174,7 @@ lower_global_mem-lower_global_or_mem_op-returns-in-GlobalSet it =
           ([ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
            , 0x48, 0x89, 0x82 ]
            ++ Le.le32_bytes (8 * it.in-GlobalSet.field-0))) in
-    rw (it.in-GlobalSet.is, guard, cond_false_nil _, chunk_eq, it.end-st,
+    rw (it.in-GlobalSet.is, guard, cond_false_nil _, ← chunk_eq, it.end-st,
         it.extend_from_bytes-in-GlobalSet-2.ensures.value,
         it.extend_from_bytes-in-GlobalSet.ensures.value,
         it.to_le_bytes-in-GlobalSet.ensures.value,
@@ -198,7 +198,7 @@ lower_global_mem-lower_global_or_mem_op-returns-in-MemorySize it =
         rw bytes (drop_prefix {𝓁} it.args.st.old.code
           [ 0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00
           , 0x48, 0xC1, 0xE8, 0x10 ]) in
-    rw (it.in-MemorySize.is, chunk_eq, it.end-st,
+    rw (it.in-MemorySize.is, ← chunk_eq, it.end-st,
         it.extend_from_bytes-in-MemorySize.ensures.value) refl
 
 pub lower_global_mem-lower_global_or_mem_op-returns-in-MemoryGrow :
@@ -222,5 +222,5 @@ lower_global_mem-lower_global_or_mem_op-returns-in-MemoryGrow it =
           , 0x48, 0xC1, 0xE8, 0x10
           , 0x48, 0x89, 0xC7, 0x48, 0x01, 0xCF
           , 0x48, 0x3B, 0xBB, 0x48, 0x00, 0x00, 0x00 ]) in
-    rw (it.in-MemoryGrow.is, chunk_eq, it.end-st,
+    rw (it.in-MemoryGrow.is, ← chunk_eq, it.end-st,
         it.extend_from_bytes-in-MemoryGrow.ensures.value) refl
