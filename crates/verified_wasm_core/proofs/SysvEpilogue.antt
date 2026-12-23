@@ -37,6 +37,7 @@ from X86.Init use
     ◌#◌, ◌++◌, ◌==◌, ◌≡◌,
     ◌⊎◌, ◌∷◌, ◌+◌ as add_bits, ◌&&◌
 from X86.Insn.Instr use dispatch
+from X86.Proofs.Basics use by_cases, eq_of_beq
 from X86.Proofs.Encode.Feed use Parser-feed, bits, length_append, none_ne, some_inj
 use X86.Proofs.Unfold
 from X86.State.Regs use Gpr, Regs, eqGpr
@@ -148,15 +149,20 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
       (toNat ret_rip < sb.code_base) ⊎ (sb.code_base + sb.code_len ≤ toNat ret_rip) →
       ModelWp 3 cpu sb image ret_rip entry Q0
   execute rip aligned lo hi at_rsp slot_bp slot_bx slot_ret ret_low ret_out =
-      let apart : (o : Nat) → o ≤ 3 →
+      let apart : (o : Nat) → o < 3 →
           (Bits.ofNat 64 (sb.code_base + (List.length before + o)) == ret_rip) ≡ false =
         λ o small.
           let nat_eq : toNat (Bits.ofNat 64 (sb.code_base + (List.length before + o))) ≡
               sb.code_base + (List.length before + o) =
-            unfold BitVec.ofNat BitVec.toNat in omega only (low, fits, small) in
-          elim ret_out
-            [ | inl h ↦ grind_qf only (h, nat_eq, low, fits, small)
-             | inr h ↦ grind_qf only (h, nat_eq, low, fits, small) ] in
+            unfold BitVec.ofNat BitVec.toNat in
+              omega only (low, fits, small,
+                length_append before (as_bytes epi_bytes ++ after),
+                length_append (as_bytes epi_bytes) after) in
+          by_cases (Bits.ofNat 64 (sb.code_base + (List.length before + o)) == ret_rip)
+            (λ h. grind_qf only (h, ap toNat (eq_of_beq _ _ h), nat_eq, ret_out, fits, small,
+              length_append before (as_bytes epi_bytes ++ after),
+              length_append (as_bytes epi_bytes) after))
+            (λ h. h) in
       let e1 : rsp0 - 16 + 8 ≡ rsp0 - 8 = omega only lo in
       let e2 : rsp0 - 8 + 8 ≡ rsp0 = omega only lo in
       step_to cpu sb image entry.regs entry.mem 2 (List.length before)
@@ -164,7 +170,9 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
         low pop_rbp_decodes omega
         (ap (λ n. List.drop n image) omega ∙ held 0)
         (omega only (length_append before (as_bytes epi_bytes ++ after), fits))
-        rip (rw rip (apart 0 omega))
+        rip (rw rip (subst
+          (λ n. (Bits.ofNat 64 (sb.code_base + n) == ret_rip) ≡ false)
+          omega (apart 0 omega)))
         (rw e1 (pop_reg sb image cpu entry.regs
           (record entry.regs {
             rip = Bits.ofNat 64 (sb.code_base + (List.length before + 1)) })

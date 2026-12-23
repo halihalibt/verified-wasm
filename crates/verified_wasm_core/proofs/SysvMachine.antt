@@ -7,7 +7,7 @@ from Rattle.verified_wasm_core.crate.proofs.FuelMachine use elsewhere, written
 from Rattle.verified_wasm_core.crate.proofs.SfiMachine use steps
 from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
 from RattleX86Words.Proofs.Bits use bitwise_rules, same_bits, toNat-splice_low
-from RattleX86Words.Proofs.Words use slice_lowest, zext_self
+from RattleX86Words.Proofs.Words use slice_lowest, toNat-add, zext_self
 from VerifiedWasmJitProofs.X86EncoderProofs use x86_mov64, x86_pop64, x86_push64, x86_ret
 from VerifiedWasmSpec.Syntax use U64
 from VerifiedWasmSpec.X86JitSpec use
@@ -21,7 +21,7 @@ from X86.Base.Size use Size32Up
 from X86.Base.Table use get, set
 from X86.Config.Config use CpuModel
 from X86.Init use
-    DecidableEq, List, Nat, [], addBits, false, inl, inr, min, refl, subBits, true,
+    DecidableEq, List, Nat, [], addBits, eqNat, false, inl, inr, min, refl, subBits, true,
     ◌#◌, ◌&&◌, ◌<<<◌, ◌==◌, ◌⊎◌,
     ◌>>>◌, ◌≡◌, ◌+◌ as add_bits, ◌-◌ as sub_bits, ◌|||◌
 from X86.Insn.Instr use dispatch
@@ -146,15 +146,15 @@ push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi nex
     let low_start : toNat la < 2 ^ 47 = omega only low_end in
     let low_last : toNat (Segmentation.lastByte la 8) < 2 ^ 47 =
       unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
-    let sp_down : Bits.zext 64
-          (Bits.slice (add_bits (get r.gpr Gpr.rsp) (BitVec.neg (8 # 64))) 0 64) ≡ la =
-      rw at_rsp (BitVec.ext _ _
-        (unfold BitVec.add BitVec.neg BitVec.ofNat BitVec.toNat in
-          omega only (hi, valid.scratch_canonical, lo))) in
     let down_eq : add_bits (Bits.ofNat 64 rsp0) (BitVec.neg (8 # 64)) ≡ la =
       BitVec.ext _ _
-        (unfold BitVec.add BitVec.neg BitVec.ofNat BitVec.toNat in
-          omega only (hi, valid.scratch_canonical, lo)) in
+        (unfold BitVec.neg BitVec.ofNat BitVec.toNat in
+          omega only (toNat-add (Bits.ofNat 64 rsp0) (BitVec.neg (8 # 64)),
+            hi, valid.scratch_canonical, lo)) in
+    let sp_down : Bits.zext 64
+          (Bits.slice (add_bits (get r.gpr Gpr.rsp) (BitVec.neg (8 # 64))) 0 64) ≡ la =
+      rw at_rsp (ap (Bits.zext 64) (slice_lowest _ 64)
+        ∙ ap (Bits.zext 64) down_eq ∙ wrap_same la) in
     let no_lass = not-lassViolation_of_low r la 8 low_end
       (record { kind = AccessKind.write; privilege = Privilege.user; width = Size32Up.b64 })
       refl in
