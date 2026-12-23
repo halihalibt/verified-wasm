@@ -1,7 +1,4 @@
--- Model and lemmas for brick `s3-multi-func-call-linker`: the two-pass direct-call
--- linker in src/directcalls.rt against LinkedDirectCallsExecuteCalleeEntryOnX86Model.
--- The reference build/apart functions are restated here as named definitions
--- (the spec keeps them let-bound); SiteValid/Apart are the per-site facts.
+-- Lemmas for brick `s3-multi-func-call-linker` (two-pass direct-call linker).
 from RattleGenerated.Prelude use ThisTarget
 mod DirectCallsWindow {𝓁} ⦃this_target : ThisTarget⦄ where
 
@@ -205,7 +202,6 @@ apply_window_drop old offsets sites i s dst bytes valid apart found lookup size 
         drop_here_byte image (p + 3) b3 at3 ∙ ap (λ n. b3 ∷ drop n image) same in
     step0 ∙ ap (λ tail. (232 # 8) ∷ tail) (step1 ∙ ap (λ tail. b0 ∷ tail) (step2 ∙ ap (λ tail. b1 ∷ tail) (step3 ∙ ap (λ tail. b2 ∷ tail) step4))) ∙ ap (λ bs. (232 # 8) ∷ (bs ++ drop (p + 4) image)) (sym word_is)
 
-
 pub join_length : (xs ys : List Byte) → List.length (xs ++ ys) ≡ List.length xs + List.length ys
 join_length [] ys = omega
 join_length (x ∷ xs) ys = omega only (join_length xs ys)
@@ -218,7 +214,6 @@ pub mapped_size_native : (xs : List ℕ) → length (as_bytes xs) ≡ length xs
 mapped_size_native [] = refl
 mapped_size_native (x ∷ xs) = ap suc (mapped_size_native xs)
 
-
 pub pe_of_long : (r : Regs) → Regs-mode r ≡ Mode.long64 → r.cr0.pe ≡ true
 unfolding ModeDefs.Regs-mode ModeDefs.Regs-inRealMode ModeDefs.Regs-in8086Mode ModeDefs.Regs-inV86Mode ModeDefs.Regs-in64BitMode ModeDefs.is64Bit ModeDefs.CodeSize-realMode X86.State.Segment.codeSize ModeDefs.CodeSize-v86Mode
 pe_of_long r mode = grind only mode
@@ -226,7 +221,6 @@ pe_of_long r mode = grind only mode
 pub lma_of_long : (r : Regs) → Regs-mode r ≡ Mode.long64 → r.efer.lma ≡ true
 unfolding ModeDefs.Regs-mode ModeDefs.Regs-inRealMode ModeDefs.Regs-in8086Mode ModeDefs.Regs-inV86Mode ModeDefs.Regs-in64BitMode ModeDefs.is64Bit ModeDefs.CodeSize-realMode X86.State.Segment.codeSize ModeDefs.CodeSize-v86Mode ModeDefs.CodeSize-mode
 lma_of_long r mode = grind only mode
-
 
 unfoldable call_steps : Unit {0}
 unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter BranchSem.run BranchSem.taken
