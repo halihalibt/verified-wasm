@@ -44,7 +44,8 @@ use X86.Sem.Segmentation
 use X86.Sem.Sem
 use X86.Sem.Stack
 from X86.Base.Size use bytes as Size-bytes
-from X86.State.Mode use Regs-addressWidth, Regs-in64BitMode, is64Bit, Regs-shadowActive, Regs-mode, Mode
+from X86.State.Mode use Regs-addressWidth, Regs-in64BitMode, is64Bit, Regs-shadowActive, Regs-mode, Mode,
+    Regs-shadowEnabled, Regs-cetControl
 from X86.State.Translation use Access-isFetch, Access-isShadow, Access-isUser, AccessKind
 from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
 from X86.Proofs.Encode.Address use zext_self
@@ -176,7 +177,7 @@ apply_window_drop old offsets sites i s dst bytes valid apart found lookup size 
     let window = apply_window_get old offsets sites i s dst bytes valid apart found lookup size opcode in
     let (b0, b1, b2, b3, word_is) = list4 (Bits.toBytes (call_word p dst)) (word_length p dst) in
     let at0 : get_elem? image p ≡ some b0 =
-        let p0 : p + 0 ≡ p = omega in rw p0 (window.1 zero b0 (rw word_is refl)) in
+        let p0 : p ≡ p + 0 = omega in rw p0 (window.1 zero b0 (rw word_is refl)) in
     let at1 : get_elem? image (p + 1) ≡ some b1 = window.1 1 b1 (rw word_is refl) in
     let at2 : get_elem? image (p + 2) ≡ some b2 = window.1 2 b2 (rw word_is refl) in
     let at3 : get_elem? image (p + 3) ≡ some b3 = window.1 3 b3 (rw word_is refl) in
@@ -258,7 +259,7 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter
     Sem.shows Sem.showsIf Sem.beforeFault
     Prog.bind Prog.request Prog.attempt Prog.mapM Prog.forM Prog.shows
     Regs-in64BitMode is64Bit Regs-addressWidth Size-bytes
-    Regs-shadowActive Regs-mode
+    Regs-shadowActive Regs-mode Regs-shadowEnabled Regs-cetControl
     Access-isUser Access-isShadow Access-isFetch
 take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
     ppos fits dstin codefits lower upper =
@@ -295,7 +296,7 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
           BitVec.ext _ _ (omega only slot_bound) in
     let shadow_is : Regs-shadowActive
         (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }) ≡ false =
-        unfold Regs-shadowActive in user.no_shadow in
+        unfold Regs-shadowActive Regs-shadowEnabled Regs-cetControl in user.no_shadow in
     let mode_is : Regs-mode
         (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }) ≡ Mode.long64 =
         unfold Regs-mode in user.long_mode in

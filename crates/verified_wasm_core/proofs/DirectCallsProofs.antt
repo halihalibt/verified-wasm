@@ -252,9 +252,10 @@ directcalls-link_direct_calls-loop-i-preserved known =
                    way.if-high-after.is)
                | inr way ↦ omega only (inv.3 j q before found, way.high-is) ]
          | inr same ↦
+             let same_site : q ≡ site =
+                 cc only (rw same at found, known.element-call_sites.is) in
              let q_eq : q.patch_pos ≡ site.patch_pos =
-                 ap (λ (s : Patch). s.patch_pos) (cc only (rw same at found,
-                   known.element-call_sites.is)) in
+                 ap (λ (s : Patch). s.patch_pos) same_site in
              elim known.if-high-after.branch [
                | inl way ↦ omega only (q_eq, known.after.is, way.high-is)
                | inr way ↦ omega only (q_eq, known.after.is, way.high-is,
