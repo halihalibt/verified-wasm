@@ -142,7 +142,11 @@ lower_global_mem-lower_global_or_mem_op-returns-in-GlobalGet it =
         append_assoc it.args.st.old.code
           [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
           , 0x48, 0x8B, 0x82 ]
-          (Le.le32_bytes (8 * it.in-GlobalGet.field-0))) refl
+          (Le.le32_bytes (8 * it.in-GlobalGet.field-0)),
+        drop_prefix {𝓁} it.args.st.old.code
+          ([ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
+           , 0x48, 0x8B, 0x82 ]
+           ++ Le.le32_bytes (8 * it.in-GlobalGet.field-0))) refl
 
 pub lower_global_mem-lower_global_or_mem_op-returns-in-GlobalSet :
     needs.lower_global_mem-lower_global_or_mem_op-returns-in-GlobalSet-goal
@@ -181,7 +185,11 @@ lower_global_mem-lower_global_or_mem_op-returns-in-GlobalSet it =
         append_assoc it.args.st.old.code
           [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
           , 0x48, 0x89, 0x82 ]
-          (Le.le32_bytes (8 * it.in-GlobalSet.field-0))) refl
+          (Le.le32_bytes (8 * it.in-GlobalSet.field-0)),
+        drop_prefix {𝓁} it.args.st.old.code
+          ([ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
+           , 0x48, 0x89, 0x82 ]
+           ++ Le.le32_bytes (8 * it.in-GlobalSet.field-0))) refl
 
 pub lower_global_mem-lower_global_or_mem_op-returns-in-MemorySize :
     needs.lower_global_mem-lower_global_or_mem_op-returns-in-MemorySize-goal
@@ -199,7 +207,10 @@ lower_global_mem-lower_global_or_mem_op-returns-in-MemorySize it =
           [ 0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00
           , 0x48, 0xC1, 0xE8, 0x10 ]) in
     rw (it.in-MemorySize.is, ← chunk_eq, it.end-st,
-        it.extend_from_bytes-in-MemorySize.ensures.value) refl
+        it.extend_from_bytes-in-MemorySize.ensures.value,
+        drop_prefix {𝓁} it.args.st.old.code
+          [ 0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00
+          , 0x48, 0xC1, 0xE8, 0x10 ]) refl
 
 pub lower_global_mem-lower_global_or_mem_op-returns-in-MemoryGrow :
     needs.lower_global_mem-lower_global_or_mem_op-returns-in-MemoryGrow-goal
@@ -223,4 +234,9 @@ lower_global_mem-lower_global_or_mem_op-returns-in-MemoryGrow it =
           , 0x48, 0x89, 0xC7, 0x48, 0x01, 0xCF
           , 0x48, 0x3B, 0xBB, 0x48, 0x00, 0x00, 0x00 ]) in
     rw (it.in-MemoryGrow.is, ← chunk_eq, it.end-st,
-        it.extend_from_bytes-in-MemoryGrow.ensures.value) refl
+        it.extend_from_bytes-in-MemoryGrow.ensures.value,
+        drop_prefix {𝓁} it.args.st.old.code
+          [ 0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00
+          , 0x48, 0xC1, 0xE8, 0x10
+          , 0x48, 0x89, 0xC7, 0x48, 0x01, 0xCF
+          , 0x48, 0x3B, 0xBB, 0x48, 0x00, 0x00, 0x00 ]) refl

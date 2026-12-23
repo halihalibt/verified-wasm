@@ -116,9 +116,8 @@ depth_bound_corollary depth below = omega
 pub call_depth-emit_call_depth_enter-returns :
     needs.call_depth-emit_call_depth_enter-returns-goal
 call_depth-emit_call_depth_enter-returns it =
-    let bytes : it.args.buf.new ≡ it.args.buf.old
-        ++ (call_depth_guard ++ ([ 0x48, 0x81, 0xEE ]
-            ++ frame_le it.args.frame_bytes)) =
+    let bytes : it.args.buf.new ≡ it.args.buf.old ++ call_depth_guard
+        ++ [ 0x48, 0x81, 0xEE ] ++ frame_le it.args.frame_bytes =
         it.extend_from_bytes-3.ensures.value
           ∙ ap (λ xs. xs ++ it.to_le_bytes.result)
             it.extend_from_bytes-2.ensures.value
@@ -127,11 +126,5 @@ call_depth-emit_call_depth_enter-returns it =
               it.extend_from_bytes.ensures.value
           ∙ ap (λ xs. ((it.args.buf.old ++ call_depth_guard)
               ++ [ 0x48, 0x81, 0xEE ]) ++ xs)
-              it.to_le_bytes.ensures.value
-          ∙ append_assoc (it.args.buf.old ++ call_depth_guard)
-              [ 0x48, 0x81, 0xEE ]
-              (Le.le32_bytes it.args.frame_bytes)
-          ∙ append_assoc it.args.buf.old call_depth_guard
-              ([ 0x48, 0x81, 0xEE ]
-              ++ Le.le32_bytes it.args.frame_bytes) in
+              it.to_le_bytes.ensures.value in
     rw bytes refl
