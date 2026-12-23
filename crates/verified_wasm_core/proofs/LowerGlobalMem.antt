@@ -1,8 +1,8 @@
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, false, true
 mod LowerGlobalMem {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌*◌
 from Rattle.verified_wasm_core.specs.VmCtx use ValidVmCtxOffset
 from Rattle.verified_wasm_core.types use vmctx-VmCtxField as Field
 from RattleIntegers.Integer use pos
@@ -16,6 +16,7 @@ use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as Le
 from Rattle.verified_wasm_core.crate.proofs.DivEnc use drop_prefix
 from native.Bool use ltb
 from std.List use append_assoc
+from std.Path use ap, ◌∙◌
 from X86.Base.Size use Size
 from X86.State.Regs use Gpr, Seg
 from X86.Syntax.General use Move
@@ -100,13 +101,17 @@ lower_global_mem-lower_global_or_mem_op-returns-in-GlobalGet it =
         ++ ([ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
             , 0x48, 0x8B, 0x82 ]
             ++ Le.le32_bytes (8 * it.in-GlobalGet.field-0)) =
-        rw (← it.extend_from_bytes.ensures.value,
-            ← it.extend_from_bytes-in-GlobalGet.ensures.value,
-            ← it.to_le_bytes.ensures.value, it.end-st)
-          (append_assoc it.args.st.old.code
-            [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
-            , 0x48, 0x8B, 0x82 ]
-            (Le.le32_bytes (8 * it.in-GlobalGet.field-0))) in
+        it.extend_from_bytes-in-GlobalGet.ensures.value
+          ∙ ap (◌++ it.to_le_bytes.result)
+              it.extend_from_bytes.ensures.value
+          ∙ ap ((it.args.st.old.code
+              ++ [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
+                 , 0x48, 0x8B, 0x82 ]) ++◌)
+              it.to_le_bytes.ensures.value
+          ∙ append_assoc it.args.st.old.code
+              [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
+              , 0x48, 0x8B, 0x82 ]
+              (Le.le32_bytes (8 * it.in-GlobalGet.field-0)) in
     let chunk_eq : List.drop (List.length it.args.st.old.code)
           it.args.st.new.code
         ≡ [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
@@ -116,7 +121,14 @@ lower_global_mem-lower_global_or_mem_op-returns-in-GlobalGet it =
           ([ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
            , 0x48, 0x8B, 0x82 ]
            ++ Le.le32_bytes (8 * it.in-GlobalGet.field-0))) in
-    rw (it.in-GlobalGet.is, guard, it.end-st, bytes, chunk_eq) refl
+    rw (it.in-GlobalGet.is, guard, chunk_eq, it.end-st,
+        it.extend_from_bytes-in-GlobalGet.ensures.value,
+        it.extend_from_bytes.ensures.value,
+        it.to_le_bytes.ensures.value,
+        append_assoc it.args.st.old.code
+          [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
+          , 0x48, 0x8B, 0x82 ]
+          (Le.le32_bytes (8 * it.in-GlobalGet.field-0))) refl
 
 pub lower_global_mem-lower_global_or_mem_op-returns-in-GlobalSet :
     needs.lower_global_mem-lower_global_or_mem_op-returns-in-GlobalSet-goal
@@ -127,13 +139,17 @@ lower_global_mem-lower_global_or_mem_op-returns-in-GlobalSet it =
         ++ ([ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
             , 0x48, 0x89, 0x82 ]
             ++ Le.le32_bytes (8 * it.in-GlobalSet.field-0)) =
-        rw (← it.extend_from_bytes-in-GlobalSet.ensures.value,
-            ← it.extend_from_bytes-in-GlobalSet-2.ensures.value,
-            ← it.to_le_bytes-in-GlobalSet.ensures.value, it.end-st)
-          (append_assoc it.args.st.old.code
-            [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
-            , 0x48, 0x89, 0x82 ]
-            (Le.le32_bytes (8 * it.in-GlobalSet.field-0))) in
+        it.extend_from_bytes-in-GlobalSet-2.ensures.value
+          ∙ ap (◌++ it.to_le_bytes-in-GlobalSet.result)
+              it.extend_from_bytes-in-GlobalSet.ensures.value
+          ∙ ap ((it.args.st.old.code
+              ++ [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
+                 , 0x48, 0x89, 0x82 ]) ++◌)
+              it.to_le_bytes-in-GlobalSet.ensures.value
+          ∙ append_assoc it.args.st.old.code
+              [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
+              , 0x48, 0x89, 0x82 ]
+              (Le.le32_bytes (8 * it.in-GlobalSet.field-0)) in
     let chunk_eq : List.drop (List.length it.args.st.old.code)
           it.args.st.new.code
         ≡ [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
@@ -143,7 +159,14 @@ lower_global_mem-lower_global_or_mem_op-returns-in-GlobalSet it =
           ([ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
            , 0x48, 0x89, 0x82 ]
            ++ Le.le32_bytes (8 * it.in-GlobalSet.field-0))) in
-    rw (it.in-GlobalSet.is, guard, it.end-st, bytes, chunk_eq) refl
+    rw (it.in-GlobalSet.is, guard, chunk_eq, it.end-st,
+        it.extend_from_bytes-in-GlobalSet-2.ensures.value,
+        it.extend_from_bytes-in-GlobalSet.ensures.value,
+        it.to_le_bytes-in-GlobalSet.ensures.value,
+        append_assoc it.args.st.old.code
+          [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
+          , 0x48, 0x89, 0x82 ]
+          (Le.le32_bytes (8 * it.in-GlobalSet.field-0))) refl
 
 pub lower_global_mem-lower_global_or_mem_op-returns-in-MemorySize :
     needs.lower_global_mem-lower_global_or_mem_op-returns-in-MemorySize-goal
@@ -151,8 +174,7 @@ lower_global_mem-lower_global_or_mem_op-returns-in-MemorySize it =
     let bytes : it.args.st.new.code ≡ it.args.st.old.code
         ++ [ 0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00
            , 0x48, 0xC1, 0xE8, 0x10 ] =
-        rw (← it.extend_from_bytes-in-MemorySize.ensures.value, it.end-st)
-          refl in
+        it.extend_from_bytes-in-MemorySize.ensures.value in
     let chunk_eq : List.drop (List.length it.args.st.old.code)
           it.args.st.new.code
         ≡ [ 0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00
@@ -160,7 +182,8 @@ lower_global_mem-lower_global_or_mem_op-returns-in-MemorySize it =
         rw bytes (drop_prefix {𝓁} it.args.st.old.code
           [ 0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00
           , 0x48, 0xC1, 0xE8, 0x10 ]) in
-    rw (it.in-MemorySize.is, it.end-st, bytes, chunk_eq) refl
+    rw (it.in-MemorySize.is, chunk_eq, it.end-st,
+        it.extend_from_bytes-in-MemorySize.ensures.value) refl
 
 pub lower_global_mem-lower_global_or_mem_op-returns-in-MemoryGrow :
     needs.lower_global_mem-lower_global_or_mem_op-returns-in-MemoryGrow-goal
@@ -170,8 +193,7 @@ lower_global_mem-lower_global_or_mem_op-returns-in-MemoryGrow it =
            , 0x48, 0xC1, 0xE8, 0x10
            , 0x48, 0x89, 0xC7, 0x48, 0x01, 0xCF
            , 0x48, 0x3B, 0xBB, 0x48, 0x00, 0x00, 0x00 ] =
-        rw (← it.extend_from_bytes-in-MemoryGrow.ensures.value, it.end-st)
-          refl in
+        it.extend_from_bytes-in-MemoryGrow.ensures.value in
     let chunk_eq : List.drop (List.length it.args.st.old.code)
           it.args.st.new.code
         ≡ [ 0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00
@@ -183,4 +205,5 @@ lower_global_mem-lower_global_or_mem_op-returns-in-MemoryGrow it =
           , 0x48, 0xC1, 0xE8, 0x10
           , 0x48, 0x89, 0xC7, 0x48, 0x01, 0xCF
           , 0x48, 0x3B, 0xBB, 0x48, 0x00, 0x00, 0x00 ]) in
-    rw (it.in-MemoryGrow.is, it.end-st, bytes, chunk_eq) refl
+    rw (it.in-MemoryGrow.is, chunk_eq, it.end-st,
+        it.extend_from_bytes-in-MemoryGrow.ensures.value) refl

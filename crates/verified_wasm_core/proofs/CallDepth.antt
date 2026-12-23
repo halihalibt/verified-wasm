@@ -20,7 +20,7 @@ from X86.Init use List, [], ◌#◌, ◌++◌, ◌≡◌, ◌∷◌, refl
 from X86.Syntax.Operand use Cond
 use X86.Std.List
 from std.List use append_assoc
-from std.Path use ap
+from std.Path use ap, ◌∙◌
 
 from Prim.Native.Nat use ◌%◌, ◌/◌
 from VerifiedWasmJitProofs.X86EncoderProofs use disp32_addr
@@ -101,8 +101,8 @@ pub guard_suffix_length :
 guard_suffix_length before after fb bytes =
     let grouped : after ≡ before
         ++ (call_depth_guard ++ [ 0x48, 0x81, 0xEE ] ++ frame_le fb) =
-        rw bytes (append_assoc before call_depth_guard
-          ([ 0x48, 0x81, 0xEE ] ++ frame_le fb)) in
+        bytes ∙ append_assoc before call_depth_guard
+          ([ 0x48, 0x81, 0xEE ] ++ frame_le fb) in
     rw grouped (ap List.length
       (drop_prefix {𝓁} before
         (call_depth_guard ++ [ 0x48, 0x81, 0xEE ] ++ frame_le fb)))
@@ -114,11 +114,14 @@ depth_bound_corollary depth below = omega
 pub call_depth-emit_call_depth_enter-returns :
     needs.call_depth-emit_call_depth_enter-returns-goal
 call_depth-emit_call_depth_enter-returns it =
-    let bytes : it.args.buf.new ≡ it.args.buf.old ++ call_depth_guard
-        ++ [ 0x48, 0x81, 0xEE ] ++ frame_le it.args.frame_bytes =
-        rw (← it.extend_from_bytes.ensures.value,
-            ← it.extend_from_bytes-2.ensures.value,
-            ← it.to_le_bytes.ensures.value)
-          (append_assoc it.args.buf.old call_depth_guard
-            ([ 0x48, 0x81, 0xEE ] ++ Le.le32_bytes it.args.frame_bytes)) in
+    let bytes : it.args.buf.new ≡ it.args.buf.old
+        ++ (call_depth_guard ++ [ 0x48, 0x81, 0xEE ]
+            ++ frame_le it.args.frame_bytes) =
+        it.extend_from_bytes-2.ensures.value
+          ∙ ap (◌++ it.to_le_bytes.result)
+              it.extend_from_bytes.ensures.value
+          ∙ ap ((it.args.buf.old ++ call_depth_guard) ++◌)
+              it.to_le_bytes.ensures.value
+          ∙ append_assoc it.args.buf.old call_depth_guard
+              (Le.le32_bytes it.args.frame_bytes) in
     rw bytes refl
