@@ -192,8 +192,17 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
                     gpr = g2 })
                   m2 (λ r' m' acc. Q0 (record { regs = r'; mem = m' })
                     (acc1 ++ (acc2 ++ acc)))
-                  (done (Bits.ofNat 64 (sb.code_base + (List.length before + 2 + 3)))
-                    lo hi))))))
+                  (subst (λ v. Q0 (record {
+                        regs = record entry.regs {
+                          rip = Bits.ofNat 64 (sb.code_base + (List.length before + 2 + 3));
+                          gpr = set g2 Gpr.rbx v; flags = entry.regs.flags };
+                        mem = m2 }) (acc1 ++ (acc2 ++ [])))
+                    (sym (other g1 Gpr.rsp Gpr.rdi (Bits.ofNat 64 (rsp0 - 16))
+                        (λ e. absurd cc)
+                      ∙ other entry.regs.gpr Gpr.rsp Gpr.rdi (Bits.ofNat 64 (rsp0 - 8))
+                          (λ e. absurd cc)))
+                    (done (Bits.ofNat 64 (sb.code_base + (List.length before + 2 + 3)))
+                      lo hi))))))
 
   pub execute : entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
       rsp0 % 8 ≡ 0 → sb.scratch_base + 16 ≤ rsp0 →
