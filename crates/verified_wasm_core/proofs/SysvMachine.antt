@@ -178,13 +178,18 @@ push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi nex
           (bits (Size32Up-size (if is64Bit long64 then Size32Up.b64 else Size32Up.b32)))
           (BitVec.add (if is64Bit long64 then Segmentation.longModeBase r ss
             else (segment r ss).base) la))) ≡ true =
-      canonical_of_low la low_start r in
+      subst (λ x. Segmentation.canonical r x ≡ true)
+        (ap (Bits.zext 64) (ap (Bits.zext 64) (zero_add la)) ∙ wrap_same la)
+        (canonical_of_low la low_start r) in
     let can2 : Segmentation.canonical r (BitVec.add (Bits.zext 64 (Bits.zext
           (bits (Size32Up-size (if is64Bit long64 then Size32Up.b64 else Size32Up.b32)))
           (BitVec.add (if is64Bit long64 then Segmentation.longModeBase r ss
             else (segment r ss).base) la)))
           (Bits.ofNat 64 (bits (Size16Up-size Size16Up.b64) / 8 - 1))) ≡ true =
-      canonical_of_low (Segmentation.lastByte la 8) low_last r in
+      subst (λ x. Segmentation.canonical r
+          (BitVec.add x (Bits.ofNat 64 (bits (Size16Up-size Size16Up.b64) / 8 - 1))) ≡ true)
+        (ap (Bits.zext 64) (ap (Bits.zext 64) (zero_add la)) ∙ wrap_same la)
+        (canonical_of_low (Segmentation.lastByte la 8) low_last r) in
     rw (user.long_mode, user.no_ignores_tags, sp_down, can1, can2,
         user.user_mode, user.long_mode, no_lass, align_off,
         page_ok, line_ok, user.user_mode, user.long_mode, wrap_same la,
