@@ -253,7 +253,7 @@ directcalls-link_direct_calls-loop-i-preserved known =
                | inr way ↦ omega only (inv.3 j q before found, way.high-is) ]
          | inr same ↦
              let q_eq : q.patch_pos ≡ site.patch_pos =
-                 ap (λ s. s.patch_pos) (cc only (rw same at found,
+                 ap (λ (s : Patch). s.patch_pos) (cc only (rw same at found,
                    known.element-call_sites.is)) in
              elim known.if-high-after.branch [
                | inl way ↦ omega only (q_eq, known.after.is, way.high-is)
@@ -272,10 +272,13 @@ directcalls-link_direct_calls-loop-k-preserved known =
     let site = known.element-call_sites.value in
     let succ_eq : known.loop-k.k + 1 ≡ suc known.loop-k.k = omega in
     let sv = valid_at _ _ _ known.loop-k.k site inv.1 known.element-call_sites.is in
+    let dst_eq : sv.3.0 ≡ known.element-func_offsets.value =
+        cc only (sv.3.1, known.element-func_offsets.is) in
     let word_eq : (known.wrapping_sub-word.result # 32)
         ≡ call_word site.patch_pos known.element-func_offsets.value =
         BitVec.ext _ _ (grind_qf only (known.wrapping_sub-word.ensures.value,
           known.after.is, known.target-width, sv.1, known.ranges.code-length,
+          dst_eq, sv.3.3, sv.3.4,
           BitVec.toNat_ofNat 32 known.wrapping_sub-word.result,
           BitVec.toNat_ofNat 32 (known.element-func_offsets.value + 2 ^ 32
             - (site.patch_pos + 4)))) in
