@@ -169,15 +169,28 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
       Runs C 3 (regs_at C 0 entry.regs.gpr entry.regs.flags)
   run aligned lo hi at_rsp =
       one C 2 0 1 entry.regs.gpr entry.regs.flags _ first
-        (push_reg sb image cpu _ _ entry.mem _ Gpr.rbx rsp0 valid user at_rsp aligned
+        (push_reg sb image cpu _
+          (record entry.regs {
+            rip = Bits.ofNat 64 (sb.code_base + (List.length before + 1)) })
+          entry.mem _ Gpr.rbx rsp0 valid
+          (still_user entry.regs _ entry.regs.gpr entry.regs.flags refl user)
+          at_rsp aligned
           (omega only lo) (omega only (lo, hi))
           (one D1 1 1 1 g1 entry.regs.flags _ second
-            (push_reg sb image cpu _ _ m1 _ Gpr.rbp (rsp0 - 8) valid
+            (push_reg sb image cpu _
+              (record entry.regs {
+                rip = Bits.ofNat 64 (sb.code_base + (List.length before + 1 + 1));
+                gpr = g1 })
+              m1 _ Gpr.rbp (rsp0 - 8) valid
               (still_user entry.regs _ g1 entry.regs.flags refl user)
               (same entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 8)))
               (omega only aligned) (omega only lo) (omega only (lo, hi))
               (one D2 0 2 3 g2 entry.regs.flags _ third
-                (mov_ctx sb image cpu _ _ m2 _ (done _ lo hi))))))
+                (mov_ctx sb image cpu _
+                  (record entry.regs {
+                    rip = Bits.ofNat 64 (sb.code_base + (List.length before + 2 + 3));
+                    gpr = g2 })
+                  m2 _ (done _ lo hi))))))
 
   pub execute : entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
       rsp0 % 8 ≡ 0 → sb.scratch_base + 16 ≤ rsp0 →
