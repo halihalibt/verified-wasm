@@ -25,7 +25,8 @@ from X86.State.Regs use Gpr, Regs
 use X86.Std.Nat
 from VerifiedWasmSpec.X86JitSpec use
     AllAccessesContained, IsUserState64, ProgWp, SandboxRegions, SysVReturnPreserved,
-    ValidSandbox, X86MachineState, fetch_decode_at_rip, read_u64_mem
+    ValidSandbox, X86MachineState, fetch_decode_at_rip, read_u64_mem,
+    loc_to_accesses, bytes_to_accesses, read_code_loc
 use X86.Std.List
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length, take, drop, set
@@ -258,6 +259,7 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter
     Segmentation.linear Segmentation.flat Segmentation.checked Segmentation.canonicalRange
     Segmentation.start Segmentation.longModeBase Segmentation.fault Segmentation.canonicalBase
     Segmentation.wrapsUp Segmentation.canonical Segmentation.lassViolation Segmentation.lastByte
+    Segmentation.segmented loc_to_accesses bytes_to_accesses read_code_loc
     Stack.popValue Stack.pushValue Stack.stackOffset Stack.stackBits Stack.moveStack
     Stack.setStack Stack.jump Stack.checkTarget Stack.stackSlot
     Registers.gpr Registers.setGpr Registers.setFlags
@@ -321,19 +323,13 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
         ≡ true = pe_of_long (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) })
           user_next.long_mode in
     rw (next, reached, z, z, shadow_is, pe_is)
-      (grind only (valid.mem_bounded,
-        valid.code_canonical, valid.scratch_canonical, valid.mem_canonical,
-        valid.code_mem_disjoint, valid.code_scratch_disjoint, valid.mem_scratch_disjoint,
-        user.long_mode, user.user_mode, user.df_clear, user.no_tf, user.no_ac,
-        user.no_breakpoints, user.no_trap_pending, user.no_shadow, user.no_tracking,
-        user.no_uaie, user.no_ignores_tags, user.no_pvi, user.has_sse, user.no_em,
-        user.no_ts, user.default_mxcsr,
+      (grind only (valid.scratch_canonical,
         user_next.long_mode, user_next.user_mode, user_next.df_clear, user_next.no_tf,
         user_next.no_ac, user_next.no_breakpoints, user_next.no_trap_pending,
         user_next.no_shadow, user_next.no_tracking, user_next.no_uaie,
         user_next.no_ignores_tags, user_next.no_pvi, user_next.has_sse, user_next.no_em,
         user_next.no_ts, user_next.default_mxcsr,
-        rip, rsp, aligned, starts, ends, ppos, fits, dstin, codefits, lower, upper,
+        rsp, aligned, starts, ends,
         pc_bound, dst_bound, slot_bound, next, reached, target_low, slot_low,
         slot_start_low, slot_last_low, no_lass, unaligned, z, zz, stack_down,
         shadow_is, mode_is, pe_is, pe_next,
