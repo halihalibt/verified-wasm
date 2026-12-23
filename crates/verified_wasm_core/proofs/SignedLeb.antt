@@ -1,0 +1,62 @@
+from RattleGenerated.Prelude use ThisTarget
+mod SignedLeb {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.SignedCompare use cast32
+from Rattle.verified_wasm_core.specs.Magnitude use MagnitudePrefix
+from Rattle.verified_wasm_core.specs.SignedLeb use MatchesSleb32
+from RattleGenerated.Prelude use None, Some
+from RattleLemmas.Widths use to_ℤ, w32
+from VerifiedWasmLemmas.SignedImmediate use signed_stream, exclusive_sign
+from X86.Init use List, false, true
+from native.List use length
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Lift the exact cursor from the successful polarity. In particular
+-- an invalid negative candidate cannot rescue a malformed positive one.
+positive : (raw : List ℕ) (pos n next : ℕ)
+    → MagnitudePrefix signed_stream raw pos 5 31 false (Some (n, next))
+    → MatchesSleb32 signed_stream raw pos (Some (to_ℤ w32 n, next))
+positive raw pos n next ok = rw (sym ok) refl
+
+negative : (raw : List ℕ) (pos k next : ℕ)
+    → MagnitudePrefix signed_stream raw pos 5 31 true (Some (k, next))
+    → MatchesSleb32 signed_stream raw pos (Some (to_ℤ w32 (4294967295 - k), next))
+negative raw pos k next ok =
+    let input = Prefix.bytes_of raw pos (length raw) in
+    let tail = Prefix.bytes_of raw next (length raw) in
+    let absent = exclusive_sign true 5 31 input k tail (sym ok) in
+    rw (absent, sym ok) refl
+
+neither : (raw : List ℕ) (pos : ℕ)
+    → MagnitudePrefix signed_stream raw pos 5 31 false None
+    → MagnitudePrefix signed_stream raw pos 5 31 true None
+    → MatchesSleb32 signed_stream raw pos None
+neither raw pos absent bad = rw (sym absent, sym bad) refl
+
+pub signed_leb-decode_s32_leb-returns-in-Some :
+    needs.signed_leb-decode_s32_leb-returns-in-Some-goal
+signed_leb-decode_s32_leb-returns-in-Some it =
+    let parsed = it.in-Some.field-0 in
+    let pair = it.in-Some.is ∙ ap Some (Prefix.tuple_view parsed) in
+    let small = it.magnitude.ensures.bounded parsed.0 parsed.1 pair in
+    rw (it.cast_signed.ensures.value, ← cast32 parsed.0 (omega only small)) (positive it.args.bytes.now it.args.pos parsed.0 parsed.1
+      (rw pair at it.magnitude.ensures.exact))
+
+pub signed_leb-decode_s32_leb-returns-in-None :
+    needs.signed_leb-decode_s32_leb-returns-in-None-goal
+signed_leb-decode_s32_leb-returns-in-None it =
+    neither it.args.bytes.now it.args.pos
+      (rw it.in-None.is at it.magnitude.ensures.exact)
+      (rw it.in-None-magnitude.is at it.magnitude-2.ensures.exact)
+
+pub signed_leb-decode_s32_leb-returns :
+    needs.signed_leb-decode_s32_leb-returns-goal
+signed_leb-decode_s32_leb-returns it =
+    let parsed = it.in-Some-magnitude.field-0 in
+    let pair = it.in-Some-magnitude.is ∙ ap Some (Prefix.tuple_view parsed) in
+    rw (it.cast_signed-2.ensures.value, it.word.is, ← cast32 (4294967295 - parsed.0) (omega))
+      (negative it.args.bytes.now it.args.pos parsed.0 parsed.1
+        (rw pair at it.magnitude-2.ensures.exact))

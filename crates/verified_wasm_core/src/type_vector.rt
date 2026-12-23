@@ -1,0 +1,68 @@
+//! Type-section vectors. Parameter lists have no scalar-result restriction.
+use crate::prefix::uleb_prefix;
+use crate::types::ValType;
+use crate::value_type::supported_type;
+
+ghost { from VerifiedWasmLemmas.SignatureTable use parse_vector, vector_tags };
+ghost { from Rattle.verified_wasm_core.specs.TypeVector use AppendsTypes, ExactTypeVector };
+ghost { from Rattle.verified_wasm_core.types use types-ValType as LiveType };
+ghost { from native.Bool use leb };
+
+#[total]
+fn vector_arity(single: bool, count: u32) -> bool
+    ensures { result ≡ cond single (leb count 1) true }
+{
+    if single {
+        return count <= 1;
+    }
+    true
+}
+
+// Descent is bounded by the bit width of count. Do not reserve from an
+// unchecked count or push a slot until the corresponding byte is accepted.
+fn append_types(bytes: &[u8], start: usize, end: usize, count: u32, floats: bool, out: &mut Vec<ValType>) -> Option<usize>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures exact { AppendsTypes vector_tags bytes.now start end count floats out.old out.new result }
+    ensures cursor { (next : ℕ) → result ≡ Some next → (start ≤ next) × (next ≤ end) × (next ≡ start + count) }
+{
+    if count == 0 {
+        return Some(start);
+    }
+    if count == 1 {
+        if start == end {
+            return None;
+        }
+        let ty = match supported_type(bytes[start], floats) {
+            Some(ty) => ty,
+            None => return None,
+        };
+        out.push(ty);
+        return Some(start + 1);
+    }
+    let left = count / 2;
+    let mid = match append_types(bytes, start, end, left, floats, out) {
+        Some(next) => next,
+        None => return None,
+    };
+    append_types(bytes, mid, end, count - left, floats, out)
+}
+
+pub fn decode_type_vector(bytes: &[u8], start: usize, end: usize, floats: bool, single: bool) -> Option<(Vec<ValType>, usize)>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures exact { ExactTypeVector parse_vector bytes.now start end floats single result }
+    ensures cursor { (types : List LiveType) (next : ℕ) → result ≡ Some (types, next) → (start < next) × (next ≤ end) }
+{
+    let count = match uleb_prefix(bytes, start, end, 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    if !vector_arity(single, count.0) {
+        return None;
+    }
+    let mut types = Vec::new();
+    let next = match append_types(bytes, count.1, end, count.0, floats, &mut types) {
+        Some(next) => next,
+        None => return None,
+    };
+    Some((types, next))
+}

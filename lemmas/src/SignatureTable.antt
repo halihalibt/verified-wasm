@@ -1,0 +1,308 @@
+-- Function signatures in section 1. The split and complete-input arguments
+-- follow IndexVector and IndexSection. The lookup proofs reuse
+-- FuncSignatureResolution on the table recovered from this exact payload.
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌≤◌
+from VerifiedWasmLemmas.FuncSignatureResolution use
+    missing_type_witness, resolve_func_sigs_from_indices, resolve_type_indices, resolved_signature_at
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, ValType
+from VerifiedWasmSpec.Validation use decode_uleb32, resolve_func_sigs, type_allowed
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, [], false, none, some, true, ◌++◌, ◌∷◌
+use X86.Std.BitVec
+use X86.Std.List
+from native.Bool use eqb, leb
+from std.Bool use cond
+from std.List use append_assoc
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- SIMD is unsupported here, independently of the floating-point flag.
+abbrev pub vector_tag : Bool → Byte → SpecOption ValType
+vector_tag floats byte =
+    let b = BitVec.toNat byte in
+    let decoded : SpecOption ValType =
+        cond (eqb b 127) (some ValType.i32)
+          (cond (eqb b 126) (some ValType.i64)
+            (cond (eqb b 125) (some ValType.f32)
+              (cond (eqb b 124) (some ValType.f64)
+                (cond (eqb b 123) (some ValType.v128) none)))) in
+    elim decoded [
+      | none ↦ none
+      | some ValType.v128 ↦ none
+      | some t ↦ cond (type_allowed floats t) (some t) none
+    ]
+
+-- Each declaration consumes exactly one tag. Failure discards all output.
+unfoldable pub vector_tags : Bool → ℕ → List Byte → SpecOption (List ValType × List Byte)
+vector_tags floats zero input = some ([], input)
+vector_tags floats (suc n) [] = none
+vector_tags floats (suc n) (b ∷ bs) = elim (vector_tag floats b) [
+  | none ↦ none
+  | some ty ↦ elim (vector_tags floats n bs) [
+      | none ↦ none
+      | some (types, rest) ↦ some (ty ∷ types, rest)
+    ]
+]
+
+abbrev pub parse_vector : Bool → Bool → List Byte → SpecOption (List ValType × List Byte)
+parse_vector floats single input = elim (decode_uleb32 input) [
+  | none ↦ none
+  | some (n, tags) ↦ cond (cond single (leb n 1) true) (vector_tags floats n tags) none
+]
+
+abbrev Parsed : Type 0
+Parsed = SpecOption (List ValType × List Byte)
+
+abbrev extend : List ValType → Parsed → Parsed
+extend first = elim [ none ↦ none | some (later, rest) ↦ some (first ++ later, rest) ]
+
+abbrev follow : Bool → ℕ → Parsed → Parsed
+follow floats right = elim [
+  | none ↦ none
+  | some (first, mid) ↦ extend first (vector_tags floats right mid)
+]
+
+abbrev add_tag : SpecOption ValType → Parsed → Parsed
+add_tag tag parsed = elim tag [
+  | none ↦ none
+  | some ty ↦ elim parsed [
+      | none ↦ none
+      | some (types, rest) ↦ some (ty ∷ types, rest)
+    ]
+]
+
+extend_empty : (out : Parsed) → extend [] out ≡ out
+extend_empty none = refl
+extend_empty (some (later, rest)) = refl
+
+extend_twice : (before first : List ValType) (out : Parsed)
+    → extend (before ++ first) out ≡ extend before (extend first out)
+extend_twice before first none = refl
+extend_twice before first (some (later, rest)) = ap (λ vs. some (vs, rest)) (append_assoc before first later)
+
+follow_extend : (floats : Bool) (before : List ValType) (right : ℕ) (first : Parsed)
+    → follow floats right (extend before first) ≡ extend before (follow floats right first)
+follow_extend floats before right none = refl
+follow_extend floats before right (some (types, mid)) = extend_twice before types (vector_tags floats right mid)
+
+-- Classifying the first tag commutes with extending the right-hand parse.
+-- In particular, a failure at either position discards the entire list.
+follow_tag : (floats : Bool) (right : ℕ) (tag : SpecOption ValType) (first : Parsed)
+    → add_tag tag (follow floats right first) ≡ follow floats right (add_tag tag first)
+follow_tag floats right none first = refl
+follow_tag floats right (some ty) first = sym (follow_extend floats [ ty ] right first)
+
+pub tags_split : (floats : Bool) (left right : ℕ) (input : List Byte)
+    → vector_tags floats (left + right) input ≡ elim (vector_tags floats left input) [
+        | none ↦ none
+        | some (front, mid) ↦ elim (vector_tags floats right mid) [
+            | none ↦ none
+            | some (back, rest) ↦ some (front ++ back, rest)
+          ]
+      ]
+unfolding vector_tags
+tags_split floats zero right input =
+    let eq : zero + right ≡ right = omega only in
+    ap (λ n. vector_tags floats n input) eq ∙ sym (extend_empty (vector_tags floats right input))
+tags_split floats (suc left) right [] =
+    let eq : suc left + right ≡ suc (left + right) = omega only in
+    rw eq refl
+tags_split floats (suc left) right (b ∷ bs) =
+    let eq : suc left + right ≡ suc (left + right) = omega only in
+    let tag = vector_tag floats b in
+    ap (λ n. vector_tags floats n (b ∷ bs)) eq ∙
+      ap (add_tag tag) (tags_split floats left right bs) ∙
+      follow_tag floats right tag (vector_tags floats left bs)
+
+-- Each vector uses the frozen ULEB decoder and the feature-aware type
+-- policy. Only the second vector has the one-result restriction.
+abbrev pub parse_entry : Bool → List Byte → SpecOption (FuncType × List Byte)
+parse_entry floats input = elim input [
+  | [] ↦ none
+  | tag ∷ tail ↦ cond (eqb (BitVec.toNat tag) 0x60)
+      (elim (parse_vector floats false tail) [
+        | none ↦ none
+        | some (ps, more) ↦ elim (parse_vector floats true more) [
+            | none ↦ none
+            | some (rs, rest) ↦ some (record { params = ps; results = rs }, rest)
+          ]
+      ]) none
+]
+
+-- Compose two checked lists and retain exactly the bytes for later fields.
+pub entry_from_vectors : (floats : Bool) (tag : Byte) (tail mid rest : List Byte) (ps rs : List ValType)
+    → BitVec.toNat tag ≡ 96
+    → parse_vector floats false tail ≡ some (ps, mid)
+    → parse_vector floats true mid ≡ some (rs, rest)
+    → parse_entry floats (tag ∷ tail) ≡ some (record { params = ps; results = rs }, rest)
+entry_from_vectors floats tag tail mid rest ps rs form params results = rw (form, params, results) refl
+
+-- A linear specification independent of the runtime's balanced traversal.
+unfoldable pub entries : Bool → ℕ → List Byte → SpecOption (List FuncType × List Byte)
+entries floats zero input = some ([], input)
+entries floats (suc count) input = elim (parse_entry floats input) [
+  | none ↦ none
+  | some (sig, middle) ↦ elim (entries floats count middle) [
+      | none ↦ none
+      | some (sigs, rest) ↦ some (sig ∷ sigs, rest)
+    ]
+]
+
+abbrev TablePrefix : Type 0
+TablePrefix = SpecOption (List FuncType × List Byte)
+
+abbrev cons_sig : FuncType → TablePrefix → TablePrefix
+cons_sig sig = elim [ none ↦ none | some (sigs, rest) ↦ some (sig ∷ sigs, rest) ]
+
+abbrev prepend_table : List FuncType → TablePrefix → TablePrefix
+prepend_table front = elim [ none ↦ none | some (later, rest) ↦ some (front ++ later, rest) ]
+
+abbrev continue_table : Bool → ℕ → TablePrefix → TablePrefix
+continue_table floats right = elim [
+  | none ↦ none
+  | some (front, middle) ↦ prepend_table front (entries floats right middle)
+]
+
+abbrev continue_entry : Bool → ℕ → SpecOption (FuncType × List Byte) → TablePrefix
+continue_entry floats count = elim [
+  | none ↦ none
+  | some (sig, middle) ↦ cons_sig sig (entries floats count middle)
+]
+
+prepend_empty : (out : TablePrefix) → prepend_table [] out ≡ out
+prepend_empty none = refl
+prepend_empty (some (later, rest)) = refl
+
+prepend_cons : (sig : FuncType) (front : List FuncType) (out : TablePrefix)
+    → cons_sig sig (prepend_table front out) ≡ prepend_table (sig ∷ front) out
+prepend_cons sig front none = refl
+prepend_cons sig front (some (later, rest)) = refl
+
+continue_cons : (floats : Bool) (sig : FuncType) (right : ℕ) (out : TablePrefix)
+    → cons_sig sig (continue_table floats right out) ≡ continue_table floats right (cons_sig sig out)
+continue_cons floats sig right none = refl
+continue_cons floats sig right (some (front, middle)) = prepend_cons sig front (entries floats right middle)
+
+split_entry : (floats : Bool) (left right : ℕ) (head : SpecOption (FuncType × List Byte))
+    → ((middle : List Byte) → entries floats (left + right) middle
+        ≡ continue_table floats right (entries floats left middle))
+    → continue_entry floats (left + right) head ≡ continue_table floats right (continue_entry floats left head)
+split_entry floats left right none split = refl
+split_entry floats left right (some (sig, middle)) split =
+    ap (cons_sig sig) (split middle) ∙ continue_cons floats sig right (entries floats left middle)
+
+-- A balanced implementation may split at any declaration boundary.
+-- Propagate either failure and preserve the order and complete suffix.
+pub entries_split : (floats : Bool) (left right : ℕ) (input : List Byte)
+    → entries floats (left + right) input ≡ elim (entries floats left input) [
+        | none ↦ none
+        | some (first, middle) ↦ elim (entries floats right middle) [
+            | none ↦ none
+            | some (later, rest) ↦ some (first ++ later, rest)
+          ]
+      ]
+unfolding entries
+entries_split floats zero right input =
+    let sum : zero + right ≡ right = omega in
+    ap (λ count. entries floats count input) sum ∙ sym (prepend_empty (entries floats right input))
+entries_split floats (suc left) right input =
+    let sum : suc left + right ≡ suc (left + right) = omega in
+    ap (λ count. entries floats count input) sum ∙
+      split_entry floats left right (parse_entry floats input) (entries_split floats left right)
+
+pub entries_join : (floats : Bool) (left right : ℕ) (input middle rest : List Byte) (first later : List FuncType)
+    → entries floats left input ≡ some (first, middle)
+    → entries floats right middle ≡ some (later, rest)
+    → entries floats (left + right) input ≡ some (first ++ later, rest)
+entries_join floats left right input middle rest first later front back =
+    entries_split floats left right input ∙ ap (continue_table floats right) front ∙ ap (prepend_table first) back
+
+-- Count signatures, independently of their parameter lengths. In particular
+-- empty signatures are retained, and duplicate declarations count separately.
+cons_length : (sig : FuncType) (count : ℕ) (out : TablePrefix) (types : List FuncType) (rest : List Byte)
+    → cons_sig sig out ≡ some (types, rest)
+    → ((later : List FuncType) (tail : List Byte) → out ≡ some (later, tail) → List.length later ≡ count)
+    → List.length types ≡ suc count
+cons_length sig count none types rest parsed shorter = absurd (cc only parsed)
+cons_length sig count (some (later, tail)) types rest parsed shorter =
+    let same : types ≡ sig ∷ later = cc only parsed in
+    rw same (omega only (shorter later tail refl))
+
+entry_length : (floats : Bool) (count : ℕ) (head : SpecOption (FuncType × List Byte))
+    (types : List FuncType) (rest : List Byte)
+    → continue_entry floats count head ≡ some (types, rest)
+    → ((middle : List Byte) (later : List FuncType) (tail : List Byte)
+        → entries floats count middle ≡ some (later, tail) → List.length later ≡ count)
+    → List.length types ≡ suc count
+entry_length floats count none types rest parsed shorter = absurd (cc only parsed)
+entry_length floats count (some (sig, middle)) types rest parsed shorter =
+    cons_length sig count (entries floats count middle) types rest parsed (shorter middle)
+
+pub entries_length : (floats : Bool) (count : ℕ) (input : List Byte) (types : List FuncType) (rest : List Byte)
+    → entries floats count input ≡ some (types, rest) → List.length types ≡ count
+unfolding entries
+entries_length floats zero input types rest parsed =
+    let empty : types ≡ [] = cc only parsed in rw empty refl
+entries_length floats (suc count) input types rest parsed =
+    entry_length floats count (parse_entry floats input) types rest parsed (entries_length floats count)
+
+abbrev complete_table : TablePrefix → SpecOption (List FuncType)
+complete_table = elim [
+  | none ↦ none
+  | some (types, rest) ↦ elim rest [ [] ↦ some types | b ∷ bs ↦ none ]
+]
+
+abbrev read_table : Bool → SpecOption (ℕ × List Byte) → SpecOption (List FuncType)
+read_table floats = elim [
+  | none ↦ none
+  | some (count, body) ↦ complete_table (entries floats count body)
+]
+
+abbrev pub parse_table : Bool → List Byte → SpecOption (List FuncType)
+parse_table floats input = read_table floats (decode_uleb32 input)
+
+no_suffix : (out : TablePrefix) (types : List FuncType)
+    → complete_table out ≡ some types → out ≡ some (types, [])
+no_suffix none types done = absurd (cc only done)
+no_suffix (some (sigs, [])) types done =
+    let same : sigs ≡ types = cc only done in ap (λ xs. some (xs, [])) same
+no_suffix (some (sigs, b ∷ bs)) types done = absurd (cc only done)
+
+header_size : (floats : Bool) (input : List Byte) (types : List FuncType) (header : SpecOption (ℕ × List Byte))
+    → decode_uleb32 input ≡ header → read_table floats header ≡ some types
+    → (body : List Byte) × (decode_uleb32 input ≡ some (List.length types, body))
+      × (entries floats (List.length types) body ≡ some (types, []))
+header_size floats input types none header done = absurd (cc only done)
+header_size floats input types (some (count, body)) header done =
+    let full = no_suffix (entries floats count body) types done in
+    let arity = entries_length floats count body types [] full in
+    (body, header ∙ ap (λ n. some (n, body)) (sym arity),
+      ap (λ n. entries floats n body) arity ∙ full)
+
+pub table_parts : (floats : Bool) (input : List Byte) (types : List FuncType)
+    → parse_table floats input ≡ some types
+    → (body : List Byte) × (decode_uleb32 input ≡ some (List.length types, body))
+      × (entries floats (List.length types) body ≡ some (types, []))
+table_parts floats input types done = header_size floats input types (decode_uleb32 input) refl done
+
+-- A matching function-section vector can be resolved before reading the
+-- bodies. Every successful lookup agrees with the body's table slot. On
+-- failure an actual body names a missing slot at or beyond the wire count.
+pub table_resolution : (floats : Bool) (input : List Byte) (types : List FuncType)
+    (funcs : List FuncBody) (indices : List ℕ)
+    → parse_table floats input ≡ some types
+    → List.map (λ (f : FuncBody). f.type_idx) funcs ≡ indices
+    → (body : List Byte) × (decode_uleb32 input ≡ some (List.length types, body))
+      × (entries floats (List.length types) body ≡ some (types, []))
+      × (resolve_func_sigs types funcs ≡ resolve_type_indices types indices)
+      × ((sigs : List FuncType) (position : ℕ) (f : FuncBody)
+          → resolve_type_indices types indices ≡ some sigs → List.get? funcs position ≡ some f
+          → List.get? sigs position ≡ List.get? types f.type_idx)
+      × (resolve_type_indices types indices ≡ none
+          → (position : ℕ) × (f : FuncBody) × (List.get? funcs position ≡ some f)
+            × (List.get? types f.type_idx ≡ none) × (List.length types ≤ f.type_idx))
+table_resolution floats input types funcs indices parsed aligned =
+    let (body, header, full) = table_parts floats input types parsed in
+    let same = resolve_func_sigs_from_indices types funcs ∙ ap (resolve_type_indices types) aligned in
+    (body, header, full, same,
+      (λ sigs position f ok found. resolved_signature_at types funcs sigs position f (same ∙ ok) found),
+      λ failed. missing_type_witness types funcs (same ∙ failed))

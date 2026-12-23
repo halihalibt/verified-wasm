@@ -1,0 +1,113 @@
+-- Exact bounds and zero cases for `X86.Arith.Lanes.leadingZeros`/`trailingZeros`,
+-- the operations `VerifiedWasmSpec.Semantics.eval_i32_unop`/`eval_i64_unop`
+-- use for Wasm `clz`/`ctz`.  At every width the count lies in `[0, n]`, the
+-- value `n` is attained exactly at zero (for `clz`; for `ctz` the count is
+-- the least set-bit position, hence `n` exactly when no bit is set).
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Arith.Lanes use leadingZeros, trailingZeros
+use X86.Std.BitVec
+use X86.Std.List
+use X86.Std.Nat
+from X86.Init use
+    Nat, Bool, eqBits, addNat, subNat, true, false, suc, zero, [], refl,
+    ◌#◌, ◌≡◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌==◌, ◌^◌
+from X86.Proofs.Basics use by_cases
+
+-- The head of a filtered interval, defaulting to the interval end, never
+-- exceeds that end.
+headD_filter_range'_le : (len s : Nat) (p : Nat → Bool) →
+    List.headD (List.filter p (List.range' s len)) (s + len) ≤ s + len
+headD_filter_range'_le zero s p = omega
+headD_filter_range'_le (suc len) s p = grind (headD_filter_range'_le len (suc s) p)
+
+-- If that head is inside the interval, it satisfies the predicate.
+headD_filter_range'_sat : (len s : Nat) (p : Nat → Bool) →
+    List.headD (List.filter p (List.range' s len)) (s + len) < s + len →
+    p (List.headD (List.filter p (List.range' s len)) (s + len)) ≡ true
+headD_filter_range'_sat zero s p h = absurd omega
+headD_filter_range'_sat (suc len) s p h =
+    grind (headD_filter_range'_sat len (suc s) p, headD_filter_range'_le len (suc s) p, h)
+
+-- And it is no larger than any satisfying position in the interval:
+-- it is the least such position, or the interval end if there is none.
+headD_filter_range'_le_of : (len s i : Nat) (p : Nat → Bool) →
+    s ≤ i → i < s + len → p i ≡ true →
+    List.headD (List.filter p (List.range' s len)) (s + len) ≤ i
+headD_filter_range'_le_of zero s i p h1 h2 h3 = absurd omega
+headD_filter_range'_le_of (suc len) s i p h1 h2 h3 =
+    grind (headD_filter_range'_le_of len (suc s) i p, h1, h2, h3)
+
+filter_range'_none : (len s : Nat) (p : Nat → Bool) →
+    ((i : Nat) → p i ≡ false) → List.filter p (List.range' s len) ≡ []
+filter_range'_none zero s p h = refl
+filter_range'_none (suc len) s p h = grind (h s, filter_range'_none len (suc s) p h)
+
+bit_zero_word : {n : Nat} (i : Nat) → Bits.bit (0 # n) i ≡ false
+unfolding Bits.bit BitVec.getLsbD BitVec.◌>>>◌ BitVec.ofNat BitVec.toNat
+bit_zero_word i = grind
+
+-- `clz` of zero is the full width, at every width: the zero word is
+-- the word the defining test compares against, so the count takes the
+-- full-width branch, and its value is zero.
+pub clz_zero : {n : Nat} → leadingZeros (0 # n) ≡ n
+unfolding leadingZeros BitVec.ofNat BitVec.toNat
+clz_zero {n} =
+    let hself : (0 # n) ≡ 0 # n = refl in
+    let hval : X86.Base.Bits.toNat (0 # n) ≡ zero = grind in
+    grind (hself, hval)
+
+-- `ctz` of zero is the full width, at every width: no bit of the zero
+-- word is set, so the filtered list of set-bit positions is empty and
+-- the head-with-default falls back to the width itself.
+pub ctz_zero : {n : Nat} → trailingZeros (0 # n) ≡ n
+unfolding trailingZeros Bits.onePositions
+ctz_zero {n} =
+    let hnone : List.filter (X86.Base.Bits.bit (0 # n)) (List.range' zero n) ≡ [] =
+          filter_range'_none n zero (Bits.bit (0 # n)) bit_zero_word in
+    let hhead : List.headD [] n ≡ n = refl in
+    grind (hnone, hhead)
+
+-- `clz` never exceeds the width.  Split on the defining test: the zero
+-- word counts exactly the width, and a nonzero word counts down from
+-- the width to its highest set bit (`n - 1 - log2 value`, a truncated
+-- subtraction, hence at most `n` whatever the logarithm is).
+pub clz_le_width : {n : Nat} (x : Bits n) → leadingZeros x ≤ n
+unfolding leadingZeros
+clz_le_width {n} x = by_cases (x == 0 # n)
+    (λ hzero.
+      let hcount : leadingZeros x ≡ n = grind (hzero) in
+      grind (hcount))
+    (λ hnonzero.
+      let hlt : Bits.toNat x < 2 ^ n = BitVec.toNat_lt x in
+      let hsub : n - 1 - Nat.log2 (Bits.toNat x) ≤ n = omega in
+      grind (hnonzero, hlt, hsub))
+
+-- `ctz` never exceeds the width: it is the head-with-default of the
+-- set-bit positions inside `[0, n)`, defaulting to `n`, and that head
+-- never exceeds the interval end `zero + n`.
+pub ctz_le_width : {n : Nat} (x : Bits n) → trailingZeros x ≤ n
+unfolding trailingZeros Bits.onePositions
+ctz_le_width {n} x =
+    let hle : List.headD (List.filter (X86.Base.Bits.bit x) (List.range' zero n))
+            (zero + n) ≤ zero + n =
+          headD_filter_range'_le n zero (Bits.bit x) in
+    let hend : zero + n ≡ n = omega in
+    grind (hle, hend)
+
+-- `clz` attains the width only at zero: a nonzero word has its highest
+-- set bit inside the width, so the count is at most `n - 1`.
+pub clz_eq_width_zero : {n : Nat} (x : Bits n) → leadingZeros x ≡ n → x ≡ 0 # n
+unfolding leadingZeros BitVec.ofNat BitVec.toNat
+clz_eq_width_zero {n} x h = BitVec.ext _ _ (grind (h, BitVec.toNat_lt x))
+
+-- `ctz` is exact: when it is below the width it names a set bit, and it
+-- is below every set-bit position.  In particular `ctz x = n` iff no bit
+-- of `x` is set, and `ctz x = 0` whenever bit 0 is set.
+pub ctz_exact : {n : Nat} (x : Bits n) →
+    (trailingZeros x < n → X86.Base.Bits.bit x (trailingZeros x) ≡ true)
+    × ((i : Nat) → i < n → X86.Base.Bits.bit x i ≡ true → trailingZeros x ≤ i)
+unfolding trailingZeros Bits.onePositions
+ctz_exact {n} x =
+    (λ h. grind (headD_filter_range'_sat n zero (Bits.bit x), h),
+     λ i hi hbit. grind (headD_filter_range'_le_of n zero i (Bits.bit x), hi, hbit))

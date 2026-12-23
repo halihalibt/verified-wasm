@@ -1,0 +1,12 @@
+-- The socket contract for the entry frame: the emitted chunk runs the
+-- prologue, and the canonical epilogue chunk reverses exactly the frame
+-- it built, restoring the saved pair before consuming the return slot.
+from Rattle.verified_wasm_core.specs.SysvFrame use
+    SimulatesSysVEpilogueOnX86Model, SimulatesSysVPrologueOnX86Model
+from X86.Init use List, Nat, ◌×◌, ◌≡◌
+
+abbrev pub SimulatesSysVPrologueEpilogueOnX86Model : List Nat → Type 0
+SimulatesSysVPrologueEpilogueOnX86Model chunk =
+    SimulatesSysVPrologueOnX86Model chunk
+    × ((epi : List Nat) → epi ≡ [ 0x5D, 0x5B, 0xC3 ] →
+        SimulatesSysVEpilogueOnX86Model epi)

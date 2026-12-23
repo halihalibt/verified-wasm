@@ -1,0 +1,30 @@
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-FuncTypeDef as LiveSig, types-ValType as LiveType
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Syntax use FuncType, ValType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, [], none, some, true, ◌#◌, ◌++◌, ◌∷◌
+from native.List use drop, take
+from Prim.Native.Nat use ◌-◌
+from std.List use map
+from std.Path use ◌≡◌
+
+abbrev pub ExactTypeEntry : (Bool → List Byte → SpecOption (FuncType × List Byte))
+    → List ℕ → ℕ → ℕ → Bool → Option (LiveSig × ℕ) → Type 0
+ExactTypeEntry parse_entry raw start end floats result =
+    let vector_slice = λ (i : ℕ). map (λ b. b # 8) (take (end - i) (drop i raw)) in
+    let vector_view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32
+      | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32
+      | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let entry_view : (LiveSig → FuncType) = λ sig.
+      record { params = map vector_view sig.params; results = map vector_view sig.results } in
+    let expected : SpecOption (FuncType × List Byte) = parse_entry floats (vector_slice start) in
+    (elim result [
+      | None ↦ none
+      | Some (sig, next) ↦ some (entry_view sig, vector_slice next)
+    ]) ≡ expected

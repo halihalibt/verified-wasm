@@ -1,0 +1,48 @@
+-- The frozen syntax admits empty, a single value, or a type-table index.
+-- A tag is one byte. An index is the positive-polarity branch of signed
+-- LEB at width 33, with 32 data bits and an unchanged suffix.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.verified_wasm_core.types use block_type-WasmBlockType as LiveBlock, types-ValType as LiveType
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Syntax use BlockType, ValType
+from VerifiedWasmSpec.Validation use decode_uleb_bounded
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, false, none, some, ◌#◌
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, take
+from std.Bool use cond
+from std.List use map
+from std.Path use ◌≡◌
+
+abbrev pub ValidBlockTypeEncoding : (Bool → List Byte → List Byte) → List ℕ → ℕ
+    → Option (LiveBlock × ℕ) → Type 0
+ValidBlockTypeEncoding signed_stream raw pos result =
+    let suffix = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let block_type_value : LiveBlock → BlockType = λ token. elim token [
+      | LiveBlock.Empty ↦ BlockType.empty
+      | LiveBlock.Value t ↦ BlockType.val (elim t [
+          | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+          | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+        ])
+      | LiveBlock.TypeIndex i ↦ BlockType.type_idx i
+    ] in
+    let decoded : SpecOption (BlockType × List Byte) = elim result [
+      | None ↦ none
+      | Some (token, next) ↦ some (block_type_value token, suffix next)
+    ] in
+    let inline_type = λ (b : ℕ). cond (eqb b 127) (some ValType.i32)
+      (cond (eqb b 126) (some ValType.i64)
+        (cond (eqb b 125) (some ValType.f32)
+          (cond (eqb b 124) (some ValType.f64)
+            (cond (eqb b 123) (some ValType.v128) none)))) in
+    decoded ≡ elim (get_elem? raw pos) [
+      | none ↦ none
+      | some b ↦ cond (eqb b 64) (some (BlockType.empty, suffix (pos + 1)))
+          (elim (inline_type b) [
+            | some ty ↦ some (BlockType.val ty, suffix (pos + 1))
+            | none ↦ elim (decode_uleb_bounded 5 32 (signed_stream false (suffix pos))) [
+                | none ↦ none
+                | some (idx, tail) ↦ some (BlockType.type_idx idx, tail)
+              ]
+          ])
+    ]

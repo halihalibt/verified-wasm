@@ -1,0 +1,214 @@
+-- Exact two-instruction execution in a larger code image. The prefix
+-- argument specializes the earlier CachedStack materialization proof.
+from RattleGenerated.Prelude use ThisTarget
+mod VStack {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here, Runs, one, regs_at
+from Rattle.verified_wasm_core.crate.proofs.FuelMachine use
+    elsewhere, rax_store, readback, save_disp, store_contained, written
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use steps
+from Rattle.verified_wasm_core.specs.VStack use SimulatesScratchVstackPushOnX86Model
+from RattleX86Words.Proofs.Words use zext_self
+from VerifiedWasmJitProofs.LoweringProofs use model_wp_every_exec, model_wp_exists_exec
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth, as_bytes, vendor_pair_decode
+from VerifiedWasmSpec.Semantics use WasmVal
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, ExecutesOnModel, HasSlotVals, IsUserState64, MemoryAccess, ModelWp,
+    ProgWp, SandboxRegions, ValidSandbox, X86MachineState, bytes_to_accesses, encode_wasm_val64, read_u64_mem
+from X86.Base.Address use Contents, Loc-place
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Size use Size
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use
+    List, Nat, [], addBits, eqBits, eqNat, inl, refl, true, ◌#◌, ◌++◌, ◌==◌, ◌≡◌, ◌⊎◌, ◌∷◌, ◌+◌ as add_bits
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Bytes use Contents-read_congr
+from X86.Proofs.Encode.Feed use Parser-feed, bits, length_append
+use X86.Proofs.Unfold
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use AluOp, Arithmetic, FlagEffect
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Ndd, Reg, RegMemImm, RmwOperands
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev put : List Nat
+put = [ 0x48, 0x89, 0x86, 0, 0, 0, 0 ]
+
+abbrev advance : List Nat
+advance = [ 0x48, 0x81, 0xC6, 8, 0, 0, 0 ]
+
+abbrev body : List Byte
+body = as_bytes (put ++ advance)
+
+abbrev inc : Instr
+inc = Instr.arithmetic (Arithmetic.alu AluOp.add Size.b64
+    (Ndd.inPlace (RmwOperands.reg (Reg.low Gpr.rsi) (RegMemImm.imm (8 # 64)))) FlagEffect.set)
+
+put_decodes : DecodesBoth (as_bytes put) (rax_store Gpr.rsi (0 # 64))
+unfolding Unfold.all vendor_pair_decode Parser-feed bits
+put_decodes = refl
+
+advance_decodes : DecodesBoth (as_bytes advance) inc
+unfolding Unfold.all vendor_pair_decode Parser-feed bits
+advance_decodes = refl
+
+increment : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r : Regs) (m : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) →
+    ((f : Flags) → f.df ≡ r.flags.df →
+      Post (record r { gpr = set r.gpr Gpr.rsi (add_bits (get r.gpr Gpr.rsi) (8 # 64)); flags = f }) m []) →
+    ProgWp sb code (dispatch inc (record { cpu = cpu; start = start }) r) m Post
+unfolding ProgWp steps
+increment sb code cpu start r m post done =
+    rw (zext_self (get r.gpr Gpr.rsi), zext_self (add_bits (get r.gpr Gpr.rsi) (8 # 64))) (done _ refl)
+
+-- A write at the end of the current prefix preserves every complete
+-- earlier slot, including the immediately adjacent slot.
+materialize : (m : Contents) (start addr : Nat) (lower : List WasmVal) (top : WasmVal) (v : U64) →
+    addr ≡ start + 8 * List.length lower → v ≡ encode_wasm_val64 top →
+    HasSlotVals m start lower → HasSlotVals (written m addr v) start (lower ++ [ top ])
+unfolding read_u64_mem
+materialize m start addr [] top v place cached _ =
+    let same : start ≡ addr = omega only place in
+    rw same (readback m addr v ∙ cached, tt)
+materialize m start addr (x ∷ xs) top v place cached (head, tail) =
+    let bound : start + 8 ≤ addr = omega only place in
+    let kept : read_u64_mem (written m addr v) start ≡ read_u64_mem m start =
+      Contents-read_congr _ _ (List.range' start 8) 64
+        (λ a hit. elsewhere m addr v a (inl (grind_qf only (hit, bound)))) in
+    (kept ∙ head, materialize m (start + 8) addr xs top v (omega only place) cached tail)
+
+abbrev pub Pushed : SandboxRegions → X86MachineState → Nat → X86MachineState → List MemoryAccess → Type 0
+Pushed sb entry addr final acc =
+    let value = get entry.regs.gpr Gpr.rax in
+    AllAccessesContained sb acc
+    × (acc ≡ bytes_to_accesses (Loc-place (List.range' addr 8) value))
+    × IsUserState64 final.regs
+    × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rsi (Bits.ofNat 64 (addr + 8)))
+    × (get final.regs.gpr Gpr.rsp ≡ get entry.regs.gpr Gpr.rsp)
+    × (read_u64_mem final.mem addr ≡ value)
+    × ((x : Nat) → (x < addr) ⊎ (addr + 8 ≤ x) → get final.mem x ≡ get entry.mem x)
+    × ((start : Nat) (lower : List WasmVal) (top : WasmVal) →
+        addr ≡ start + 8 * List.length lower → value ≡ encode_wasm_val64 top →
+        HasSlotVals entry.mem start lower → HasSlotVals final.mem start (lower ++ [ top ]))
+
+module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
+    (entry : X86MachineState) (addr : Nat) (valid : ValidSandbox sb)
+    (fits : List.length (before ++ (body ++ after)) ≤ sb.code_len) (user : IsUserState64 entry.regs) where
+  abbrev image : List Byte
+  image = before ++ (body ++ after)
+
+  abbrev stop : Nat
+  stop = List.length before + 14
+
+  abbrev value : U64
+  value = get entry.regs.gpr Gpr.rax
+
+  abbrev trace : List MemoryAccess
+  trace = bytes_to_accesses (Loc-place (List.range' addr 8) value)
+
+  abbrev C : Frame
+  C = record {
+    cpu = cpu; sb = sb; code = image; body = body; after = after;
+    r = entry.regs; m = entry.mem; start = List.length before; size = 14; stop = stop;
+    Q = Pushed sb entry addr;
+    near = omega only (valid.code_canonical, fits);
+    held = drop_in before (body ++ after);
+    room = omega;
+    inside = omega only (length_append before (body ++ after), length_append body after);
+    mode = user.long_mode;
+  }
+
+  -- The second instruction sees the updated memory. Its empty access
+  -- list is appended to the exact trace produced by the first instruction.
+  abbrev D : Frame
+  D = record C {
+    m = written entry.mem addr value;
+    Q = λ final more. Pushed sb entry addr final (trace ++ more);
+  }
+
+  first : Here C 0 7 (rax_store Gpr.rsi (0 # 64))
+  first = record { bytes = as_bytes put; rest = as_bytes advance ++ after;
+    sized = refl; filled = omega; fits = omega; found = refl; both = put_decodes }
+
+  second : Here D 7 7 inc
+  second = record { bytes = as_bytes advance; rest = after;
+    sized = refl; filled = omega; fits = omega; found = refl; both = advance_decodes }
+
+  run : sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+      addr % 8 ≡ 0 → toNat (get entry.regs.gpr Gpr.rsi) ≡ addr →
+      Runs C 2 (regs_at C 0 entry.regs.gpr entry.regs.flags)
+  unfolding ModelWp
+  run lo hi aligned ptr =
+      let x = get entry.regs.gpr Gpr.rsi in
+      let here : toNat (add_bits (add_bits x (0 # 64)) (0 # 64)) ≡ addr =
+        unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only (ptr, hi, valid.scratch_canonical) in
+      let moved : add_bits x (8 # 64) ≡ Bits.ofNat 64 (addr + 8) =
+        unfold BitVec.add BitVec.ofNat BitVec.toNat in BitVec.ext _ _ (omega only (ptr, hi, valid.scratch_canonical)) in
+      let kept : get (set entry.regs.gpr Gpr.rsi (add_bits x (8 # 64))) Gpr.rsp ≡ get entry.regs.gpr Gpr.rsp =
+        unfold get set in refl in
+      one C 1 0 7 _ _ _ first
+        (save_disp sb image cpu _ _ entry.mem _ addr value Gpr.rsi (0 # 64) valid
+          (still_user entry.regs _ _ _ refl user) here aligned lo hi refl
+          (one D 0 7 7 _ _ _ second
+            (increment sb image cpu _ _ _ _ λ f df.
+              (refl, rw (append-nil trace)
+                (store_contained sb addr value lo hi, refl,
+                 still_user entry.regs _ _ f df user, ap (set entry.regs.gpr Gpr.rsi) moved, kept,
+                 readback entry.mem addr value, elsewhere entry.mem addr value,
+                 λ start lower top. materialize entry.mem start addr lower top value)))))
+
+  execute : entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+      sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+      addr % 8 ≡ 0 → toNat (get entry.regs.gpr Gpr.rsi) ≡ addr →
+      ModelWp 2 cpu sb image (Bits.ofNat 64 (sb.code_base + stop)) entry (Pushed sb entry addr)
+  execute rip lo hi aligned ptr =
+      let here : Bits.ofNat 64 (sb.code_base + (List.length before + 0)) ≡ entry.regs.rip =
+        ap (λ n. Bits.ofNat 64 (sb.code_base + n)) omega ∙ sym rip in
+      subst (λ p. ModelWp 2 cpu sb image (Bits.ofNat 64 (sb.code_base + stop))
+        (record { regs = record entry.regs { rip = p }; mem = entry.mem }) (Pushed sb entry addr))
+        here (run lo hi aligned ptr)
+
+pub push : (offset : Nat) → SimulatesScratchVstackPushOnX86Model offset (put ++ advance)
+push offset sb before after cpu entry base valid fits user rip lo hi aligned ptr =
+    execute sb before after cpu entry (base + offset) valid fits user rip (omega only lo) hi aligned ptr
+
+-- Both existence and universality are consequences of the actual emitter
+-- postcondition. In particular the scratch assertion is not conditional on
+-- the user supplying a successful execution.
+pub executions : (offset : Nat) (chunk : List Nat) → SimulatesScratchVstackPushOnX86Model offset chunk →
+    (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel) (entry : X86MachineState) (base : Nat) →
+    ValidSandbox sb → List.length (before ++ (as_bytes chunk ++ after)) ≤ sb.code_len →
+    IsUserState64 entry.regs → entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+    sb.scratch_base ≤ base → base + offset + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    (base + offset) % 8 ≡ 0 → toNat (get entry.regs.gpr Gpr.rsi) ≡ base + offset →
+    let image = before ++ (as_bytes chunk ++ after) in
+    let end_ip = Bits.ofNat 64 (sb.code_base + (List.length before + List.length chunk)) in
+    ((final : X86MachineState) × (acc : List MemoryAccess) ×
+      ExecutesOnModel cpu sb image end_ip entry final acc × Pushed sb entry (base + offset) final acc)
+    × ((final : X86MachineState) (acc : List MemoryAccess) →
+      ExecutesOnModel cpu sb image end_ip entry final acc → Pushed sb entry (base + offset) final acc)
+executions offset chunk contract sb before after cpu entry base valid fits user rip lo hi aligned ptr =
+    let wp = contract sb before after cpu entry base valid fits user rip lo hi aligned ptr in
+    (model_wp_exists_exec 2 wp, λ final acc steps. model_wp_every_exec 2 wp steps)
+
+drop_prefix : (xs ys : List Nat) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+drop_prefix [] ys = refl
+drop_prefix (x ∷ xs) ys = drop_prefix xs ys
+
+pub vstack-emit_vpush_rax-returns : needs.vstack-emit_vpush_rax-returns-goal
+vstack-emit_vpush_rax-returns it =
+    rw (it.append_scratch_push.ensures.value, drop_prefix it.args.buf.old (put ++ advance))
+      (push (8 * it.args.slot))
+
+pub vstack-append_scratch_push-returns : needs.vstack-append_scratch_push-returns-goal
+vstack-append_scratch_push-returns it = it.extend_from_bytes.ensures.value

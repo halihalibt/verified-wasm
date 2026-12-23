@@ -1,0 +1,129 @@
+from RattleGenerated.Prelude use ThisTarget
+mod TableEntry {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.DataBytes {𝓁} use raw_suffix
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.FramingSpec use length_map_byte
+from Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} use past
+from Rattle.verified_wasm_core.specs.Prefix use ValidSpecLimits
+from Rattle.verified_wasm_core.specs.TableSection use TableEntry as Exact
+from Rattle.verified_wasm_core.types use types-WasmTableType as Decl, types-MemLimits as Bounds
+from RattleGenerated.Prelude use None, Some
+from VerifiedWasmSpec.Syntax use Limits, TableType
+from VerifiedWasmSpec.Validation use decode_uleb32, limits_valid
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, false, none, some, true
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, length-drop
+from std.Bool use cond
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Row : Type 0
+Row = ℕ × TableType
+
+abbrev pub project : Decl → Row
+project = λ d.
+        let high : SpecOption ℕ = elim d.limits.max_pages [ None ↦ none | Some n ↦ some n ] in
+        (d.tag, record { limits = record { min = d.limits.min_pages; max = high } })
+
+abbrev pub parse_entry : List ℕ → ℕ → SpecOption (Row × ℕ)
+parse_entry raw index =
+    let suffix = view raw in
+    let limits : (ℕ → SpecOption (Limits × List Byte)) = λ pos. elim (get_elem? raw pos) [
+      | none ↦ none
+      | some flag ↦ cond (leb flag 1)
+        (elim (decode_uleb32 (suffix (pos + 1))) [
+          | none ↦ none
+          | some (lo, tail) ↦
+              let keep : SpecOption ℕ → List Byte → SpecOption (Limits × List Byte) = λ (high : SpecOption ℕ) (rest : List Byte).
+                let lim : Limits = record { min = lo; max = high } in
+                cond (limits_valid 4294967295 lim) (some (lim, rest)) none in
+              cond (eqb flag 0) (keep none tail)
+                (elim (decode_uleb32 tail) [
+                  | none ↦ none
+                  | some (hi, rest) ↦ keep (some hi) rest
+                ])
+        ]) none
+    ] in
+    elim (get_elem? raw index) [
+      | none ↦ none
+      | some tag ↦ cond (cond (eqb tag 112) true (eqb tag 111))
+          (elim (limits (index + 1)) [
+            | none ↦ none
+            | some (lim, rest) ↦ some ((tag, record { limits = lim }), length raw - length rest)
+          ]) none
+    ]
+
+-- The frozen decoder returns the unconsumed bytes. Its suffix length
+-- uniquely determines every cursor within the section.
+pub position : (raw : List ℕ) (next : ℕ) → next ≤ length raw
+    → length raw - length (view raw next) ≡ next
+position raw next bound =
+    let size = ap length (raw_suffix raw next) ∙ length_map_byte (drop next raw) ∙ length-drop next raw in
+    omega only (size, bound)
+
+abbrev permitted : ℕ → Bool
+permitted tag = cond (eqb tag 112) true (eqb tag 111)
+
+absent : (raw : List ℕ) (start : ℕ) → length raw ≤ start → Exact raw start None
+absent raw start missing = rw (past raw start missing) refl
+
+bad_tag : (raw : List ℕ) (start tag : ℕ)
+    → get_elem? raw start ≡ some tag → false ≡ permitted tag → Exact raw start None
+bad_tag raw start tag read bad = rw (read, sym bad) refl
+
+bad_limits : (raw : List ℕ) (start tag pos : ℕ)
+    → get_elem? raw start ≡ some tag → pos ≡ start + 1 → true ≡ permitted tag
+    → ValidSpecLimits raw pos 4294967295 None → Exact raw start None
+bad_limits raw start tag pos read cursor good failed =
+    rw (read, sym good, sym cursor, sym failed) refl
+
+one : (raw : List ℕ) (start tag pos next : ℕ) (lim : Bounds)
+    → get_elem? raw start ≡ some tag → pos ≡ start + 1 → true ≡ permitted tag
+    → ValidSpecLimits raw pos 4294967295 (Some (lim, next)) → next ≤ length raw
+    → Exact raw start (Some (record { tag = tag; limits = lim }, next))
+one raw start tag pos next lim read cursor good parsed bound =
+    rw (read, sym good, sym cursor, sym parsed, position raw next bound) refl
+
+limits_pair : (pair : Bounds × ℕ) → pair ≡ (pair.0, pair.1)
+limits_pair (lim, next) = refl
+
+pub table_section-table_entry-returns-in-None :
+    needs.table_section-table_entry-returns-in-None-goal
+table_section-table_entry-returns-in-None it =
+    absent it.args.bytes.now it.args.start (it.read_byte.ensures.missing it.in-None.is)
+
+pub table_section-table_entry-returns-then-not-valid_ref_type :
+    needs.table_section-table_entry-returns-then-not-valid_ref_type-goal
+table_section-table_entry-returns-then-not-valid_ref_type it =
+    let form = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view form) in
+    let (_, read, _) = it.read_byte.ensures.found form.0 form.1 got in
+    bad_tag it.args.bytes.now it.args.start form.0 read
+      (rw it.if-not-valid_ref_type.is at it.valid_ref_type.ensures.value)
+
+pub table_section-table_entry-returns-in-None-2 :
+    needs.table_section-table_entry-returns-in-None-2-goal
+table_section-table_entry-returns-in-None-2 it =
+    let form = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view form) in
+    let (_, read, cursor) = it.read_byte.ensures.found form.0 form.1 got in
+    bad_limits it.args.bytes.now it.args.start form.0 form.1 read cursor
+      (rw it.if-not-valid_ref_type.is at it.valid_ref_type.ensures.value)
+      (rw it.in-None-decode_limits.is at it.decode_limits.ensures.value)
+
+pub table_section-table_entry-returns :
+    needs.table_section-table_entry-returns-goal
+table_section-table_entry-returns it =
+    let form = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view form) in
+    let (_, read, cursor) = it.read_byte.ensures.found form.0 form.1 got in
+    let entry = it.in-Some-decode_limits.field-0 in
+    let pair = it.in-Some-decode_limits.is ∙ ap Some (limits_pair entry) in
+    let bound = it.decode_limits.ensures.cursor entry.0 entry.1 pair in
+    one it.args.bytes.now it.args.start form.0 form.1 entry.1 entry.0 read cursor
+      (rw it.if-not-valid_ref_type.is at it.valid_ref_type.ensures.value)
+      (rw pair at it.decode_limits.ensures.value) bound.1

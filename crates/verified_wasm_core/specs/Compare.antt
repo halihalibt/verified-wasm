@@ -1,0 +1,35 @@
+-- Number the relational operators in the order used by Wasm. EQZ is
+-- equality against zero, including for the 64-bit input and 32-bit result.
+from Prim.Native.Nat use ℕ
+from VerifiedWasmSpec.Semantics use eval_i32_relop, eval_i64_relop
+from VerifiedWasmSpec.Syntax use I32RelOp, I64RelOp
+from X86.Init use ◌#◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+abbrev pub MatchesSpecI32Relop : ℕ → ℕ → ℕ → ℕ → Type 0
+MatchesSpecI32Relop op a b out =
+    let kind = cond (eqb op 0) I32RelOp.eq
+               (cond (eqb op 1) I32RelOp.ne
+               (cond (eqb op 2) I32RelOp.lt_s
+               (cond (eqb op 3) I32RelOp.lt_u
+               (cond (eqb op 4) I32RelOp.gt_s
+               (cond (eqb op 5) I32RelOp.gt_u
+               (cond (eqb op 6) I32RelOp.le_s
+               (cond (eqb op 7) I32RelOp.le_u
+               (cond (eqb op 8) I32RelOp.ge_s I32RelOp.ge_u)))))))) in
+    eval_i32_relop kind (a # 32) (b # 32) ≡ (out # 32)
+
+abbrev pub MatchesSpecI64Relop : ℕ → ℕ → ℕ → ℕ → Type 0
+MatchesSpecI64Relop op a b out =
+    let kind = cond (eqb op 0) I64RelOp.eq
+               (cond (eqb op 1) I64RelOp.ne
+               (cond (eqb op 2) I64RelOp.lt_s
+               (cond (eqb op 3) I64RelOp.lt_u
+               (cond (eqb op 4) I64RelOp.gt_s
+               (cond (eqb op 5) I64RelOp.gt_u
+               (cond (eqb op 6) I64RelOp.le_s
+               (cond (eqb op 7) I64RelOp.le_u
+               (cond (eqb op 8) I64RelOp.ge_s I64RelOp.ge_u)))))))) in
+    eval_i64_relop kind (a # 64) (b # 64) ≡ (out # 32)

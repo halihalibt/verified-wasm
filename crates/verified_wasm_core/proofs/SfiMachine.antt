@@ -1,0 +1,264 @@
+-- The guarded access's instructions on the x86-model, one rule each: the bound check against `[rbx + 8]`, the base load
+-- from `[rbx]`, and the 4-byte load and store at `[rdx + rax]`. The evaluation list and the two aligned context loads
+-- follow verifier/nonvacuity/AddFuncWitness.antt of this repository, restated for any code image.
+from Prim.Native.Nat use ◌+◌, ◌≤◌, ◌<◌, ◌-◌, ◌^◌, ◌%◌
+from Rattle.verified_wasm_core.crate.proofs.SfiPlaces use guest, quiet_load, quiet_locate, reads, user_access, writes
+from Rattle.verified_wasm_core.crate.proofs.SfiQuiet use Quiet, quiet_then
+from Rattle.verified_wasm_core.crate.proofs.SfiStores use Holds, store_whole
+from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
+from RattleX86Words.Proofs.Bits use bitwise_rules, msb-eq-bit, msb-eq-leb, same_bits
+from RattleX86Words.Proofs.Words use toNat-sub, zext_self
+from VerifiedWasmJitProofs.LoweringProofs use accesses_contained_append
+from VerifiedWasmJitProofs.X86EncoderProofs use disp32_addr, sfi_guest_addr, x86_alu64, x86_mov64, x86_mov_imm32
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use
+    AccessContained, AllAccessesContained, IsUserState64, MemoryAccess, ProgWp, SandboxRegions, ValidSandbox, flat_translate,
+    loc_to_accesses, read_u64_mem, sandbox_allows_access
+from X86.Arith.Scalar use AluOp-apply, Cond-holds, addFlags, compareFlags, resultFlags, subFlags
+from X86.Base.Address use Contents, Contents-read, Size32Up-wrap
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Base.Size use Size, bytes as Size-bytes
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use
+    List, [], Nat, addBits, eqBits, eqNat, min, modNat, subBits, true, false, inr, refl, ◌++◌, ~~~◌, ◌#◌, ◌&&&◌, ◌&&◌, ◌<<<◌,
+    ◌==◌, ◌|||◌, ◌≡◌, ◌+◌ as add_bits, ◌-◌ as sub_bits
+use X86.Insn.ExecUnit
+use X86.Insn.General.Arithmetic as ArithSem
+use X86.Insn.General.Branch as BranchSem
+use X86.Insn.General.FlagChange
+use X86.Insn.General.Move as MoveSem
+from X86.Insn.Instr use dispatch, exec
+use X86.Insn.ReadWrite
+use X86.Machine.Prog
+from X86.Proofs.Basics use or_true
+from X86.Proofs.Monad use Prog-bind_assoc
+use X86.Sem.Access
+use X86.Sem.Physical
+from X86.Sem.Physical use Atomicity
+use X86.Sem.Registers
+use X86.Sem.Segmentation
+use X86.Sem.Sem
+use X86.Sem.Stack
+from X86.State.Control use Flags
+from X86.State.Mode use Regs-addressWidth, Regs-in64BitMode, is64Bit
+from X86.State.Regs use Gpr, Regs, Seg, eqGpr
+from X86.State.Translation use Access-isFetch, Access-isShadow, Access-isUser, AccessKind
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use AluOp, Arithmetic, FlagEffect, Move
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Ndd, Reg, RegImm, RegMemImm, RmwOperands, Scale-shift, TwoOperands
+from native.Bits use test_bit
+from native.Bool use leb
+from std.Bool use and-false
+from std.List use append-nil
+from std.Path use ap, sym, ◌∙◌
+
+unfoldable pub steps : Unit {0}
+unfolding dispatch exec ExecUnit.Instr-unit ExecUnit.enter MoveSem.run ArithSem.run
+    ArithSem.comparePair ArithSem.AluOp-flags BranchSem.run BranchSem.taken BranchSem.jumpIf
+    BranchSem.jumpTo BranchSem.relativeTarget BranchSem.popReturn FlagChange.FlagEffect-write
+    FlagChange.write ReadWrite.TwoOperands-left ReadWrite.TwoOperands-readRight
+    ReadWrite.RegMem-read ReadWrite.RegMem-write ReadWrite.RegMemImm-read ReadWrite.RegImm-read
+    ReadWrite.Ndd-readSource
+    ReadWrite.Ndd-dest ReadWrite.Ndd-flagsFirst ReadWrite.RmwDest-flagsFirst ReadWrite.Ndd-modify
+    ReadWrite.RmwDest-modify ReadWrite.readReg ReadWrite.writeReg ReadWrite.readGpr
+    ReadWrite.writeGpr ReadWrite.writeGprZx ReadWrite.readMem ReadWrite.locateMem
+    ReadWrite.effectiveAddress ReadWrite.AddrOrigin-value
+    Access.locate Access.linearAligned Access.linearAddress Access.checkLass
+    Access.checkAlignment Access.programAccess Access.load Access.loadAs
+    Access.store Access.storeAs Access.fence Access.baseCheck
+    Segmentation.linear Segmentation.flat Segmentation.checked Segmentation.canonicalRange
+    Segmentation.start Segmentation.longModeBase Segmentation.fault Segmentation.canonicalBase
+    Segmentation.wrapsUp
+    Stack.popValue Stack.stackOffset Stack.stackBits Stack.moveStack Stack.setStack Stack.jump
+    Stack.checkTarget
+    Registers.gpr Registers.setGpr Registers.setFlags
+    Sem.pure Sem.◌>>=◌ Sem.regs Sem.cpu Sem.modifyRegs Sem.lift Sem.detach Sem.when Sem.void
+    Sem.attempt Sem.raiseIf Sem.raise Sem.ask Sem.usuallyIf Sem.whenShown
+    Prog.bind Prog.request Prog.attempt Prog.mapM Prog.forM Prog.shows
+    Regs-in64BitMode is64Bit Regs-addressWidth Size32Up-wrap
+    Size-bytes Access-isUser Access-isShadow Access-isFetch
+    AluOp-apply Cond-holds addFlags subFlags resultFlags
+steps = tt
+
+
+wrap_same : (x : U64) → Bits.zext 64 (Bits.zext 64 x) ≡ x
+wrap_same x = ap (Bits.zext 64) (zext_self x) ∙ zext_self x
+
+left_zero : (x : U64) → add_bits (0 # 64) x ≡ x
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+left_zero x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+right_zero : (x : U64) → add_bits x (0 # 64) ≡ x
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+right_zero x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+shift_none : (x : U64) → (x <<< 0) ≡ x
+unfolding BitVec.◌<<<◌ BitVec.ofNat BitVec.toNat
+shift_none x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+nothing_or : {n : Nat} (x : Bits n) → (0 # n) ||| x ≡ x
+nothing_or x = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+-- The borrow of a 64-bit subtraction is the unsigned order.
+pub borrow : (a b : U64) (f : Flags) → (compareFlags a b f).cf ≡ (Bits.toNat a <ᵇ Bits.toNat b)
+unfolding subFlags resultFlags BitVec.toNat BitVec.ofNat test_bit
+borrow a b _ =
+    let msb_a : Bits.bit a 63 ≡ leb (2 ^ 63) (Bits.toNat a) = sym (msb-eq-bit a) ∙ msb-eq-leb a in
+    let msb_b : Bits.bit b 63 ≡ leb (2 ^ 63) (Bits.toNat b) = sym (msb-eq-bit b) ∙ msb-eq-leb b in
+    let msb_d : Bits.bit (sub_bits a b) 63 ≡ leb (2 ^ 63) ((Bits.toNat a + 2 ^ 64 - Bits.toNat b) % 2 ^ 64) =
+      sym (msb-eq-bit (sub_bits a b)) ∙ msb-eq-leb (sub_bits a b) ∙ ap (leb (2 ^ 63)) (toNat-sub a b) in
+    rw (msb-eq-bit ((~~~ a &&& b) ||| ((~~~ a ||| b) &&& (sub_bits a b))))
+      (simp (bitwise_rules, msb_a, msb_b, msb_d) (grind_qf only (BitVec.toNat_lt a, BitVec.toNat_lt b)))
+
+guest_low : (sb : SandboxRegions) → ValidSandbox sb → (a : Nat) → ((k : Nat) → k < 4 → guest sb (a + k) ≡ true) → a + 4 ≤ 2 ^ 47
+guest_low sb valid a inside = omega only (valid.mem_canonical, (let last : a + 3 < sb.mem_base + sb.mem_cap = grind_qf only (inside 3 omega) in last))
+
+module _ (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (s r : Regs) (m : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) (valid : ValidSandbox sb) (u : IsUserState64 r) where
+  abbrev pub Runs : Instr → Type 0
+  Runs ins = ProgWp sb code (dispatch ins (record { cpu = cpu; start = s }) r) m Post
+
+  module _ (a : Nat) (here : Bits.toNat (add_bits (get r.gpr Gpr.rdx) (get r.gpr Gpr.rax)) ≡ a)
+      (inside : (k : Nat) → k < 4 → guest sb (a + k) ≡ true) where
+    pub guest_load :
+        ((acc : List MemoryAccess) → AllAccessesContained sb acc →
+          Post (record r { gpr = set r.gpr Gpr.rax (Bits.zext 64 (Contents-read m 32 (List.range' a 4))) }) m acc) →
+        Runs (Instr.move (Move.mov Size.b32 (TwoOperands.reg (Reg.low Gpr.rax) (RegMemImm.mem sfi_guest_addr))))
+    unfolding ProgWp steps Scale-shift
+    guest_load post =
+        let la = add_bits (get r.gpr Gpr.rdx) (get r.gpr Gpr.rax) in
+        let below : a + 4 ≤ 2 ^ 47 = guest_low sb valid a inside in
+        let low_end : Bits.toNat la + (4 - 1) < 2 ^ 47 = omega only (here, below) in
+        let low_start : Bits.toNat la < 2 ^ 47 = omega only low_end in
+        let low_last : Bits.toNat (Segmentation.lastByte la 4) < 2 ^ 47 =
+          unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
+        let no_lass = not-lassViolation_of_low r la 4 low_end (user_access AccessKind.read) refl in
+        let unaligned : Access.checksAlignment r ≡ false = unfold Access.checksAlignment in rw (u.no_ac, and-false r.cr0.am) in
+        let unscaled : (get r.gpr Gpr.rax <<< 0) ≡ get r.gpr Gpr.rax = shift_none _ in
+        rw (u.long_mode, u.no_ignores_tags, unscaled, right_zero la, wrap_same la, left_zero la, wrap_same la,
+            canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 4) low_last r,
+            u.user_mode, u.long_mode, no_lass, unaligned, u.user_mode, u.long_mode)
+          (simp Prog-bind_assoc
+            (quiet_then sb code m _ _ {P = ◌≡ List.range' (Bits.toNat la) 4} Post (quiet_locate sb code m reads la (omega only (here, below)) (rw here inside))
+              λ loc before found kept. rw (found, here)
+                (quiet_then sb code m _ _ {P = ◌≡ Contents-read m 32 (List.range' a 4)} _ (quiet_load sb code m reads a inside cpu)
+                  λ v more same held. rw (same, append-nil more) (post (before ++ more) (accesses_contained_append sb before more kept held)))))
+
+    pub guest_store :
+        ((now : Contents) (acc : List MemoryAccess) → Holds a (Bits.zext 32 (get r.gpr Gpr.rcx)) (List.contains (List.range' a 4)) m now →
+          AllAccessesContained sb acc → Post r now acc) →
+        Runs (Instr.move (Move.mov Size.b32 (TwoOperands.mem sfi_guest_addr (RegImm.reg (Reg.low Gpr.rcx)))))
+    unfolding ProgWp steps Scale-shift
+    guest_store post =
+        let la = add_bits (get r.gpr Gpr.rdx) (get r.gpr Gpr.rax) in
+        let below : a + 4 ≤ 2 ^ 47 = guest_low sb valid a inside in
+        let low_end : Bits.toNat la + (4 - 1) < 2 ^ 47 = omega only (here, below) in
+        let low_start : Bits.toNat la < 2 ^ 47 = omega only low_end in
+        let low_last : Bits.toNat (Segmentation.lastByte la 4) < 2 ^ 47 =
+          unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
+        let no_lass = not-lassViolation_of_low r la 4 low_end (user_access AccessKind.write) refl in
+        let unaligned : Access.checksAlignment r ≡ false = unfold Access.checksAlignment in rw (u.no_ac, and-false r.cr0.am) in
+        let unscaled : (get r.gpr Gpr.rax <<< 0) ≡ get r.gpr Gpr.rax = shift_none _ in
+        rw (u.long_mode, u.no_ignores_tags, unscaled, right_zero la, wrap_same la, left_zero la, wrap_same la,
+            canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 4) low_last r,
+            u.user_mode, u.long_mode, no_lass, unaligned, u.user_mode, u.long_mode)
+          (simp Prog-bind_assoc
+            (quiet_then sb code m _ _ {P = ◌≡ List.range' (Bits.toNat la) 4} Post (quiet_locate sb code m writes la (omega only (here, below)) (rw here inside))
+              λ loc before found kept. rw (found, here)
+                (store_whole sb code cpu a _ m _ _ inside λ now more holds held.
+                  rw (append-nil more) (post now (before ++ more) holds (accesses_contained_append sb before more kept held)))))
+
+  -- An aligned 8-byte slot of the context, which lies in scratch memory.
+  module _ (disp : U64) (a : Nat) (here : Bits.toNat (add_bits (get r.gpr Gpr.rbx) disp) ≡ a) (aligned : a % 8 ≡ 0)
+      (starts : sb.scratch_base ≤ a) (ends : a + 8 ≤ sb.scratch_base + sb.scratch_cap) where
+    la : U64
+    la = add_bits (get r.gpr Gpr.rbx) disp
+
+    slot_found : Quiet sb code m (Physical.locate la 8 (user_access AccessKind.read)) (◌≡ List.range' a 8)
+    unfolding la Physical.locate Physical.locateLines Physical.locateInPage Physical.translate Size32Up-wrap Prog.request Prog.bind
+        flat_translate sandbox_allows_access Access-isUser Access-isShadow
+    slot_found =
+        let page : (min 8 (4096 - Bits.toNat la % 4096) == 8) ≡ true = grind_qf only (here, aligned) in
+        let line : (8 ≤ᵇ 64 - Bits.toNat la % 64) ≡ true = grind_qf only (here, aligned) in
+        let scratch : ((sb.scratch_base ≤ᵇ a) && (a <ᵇ sb.scratch_base + sb.scratch_cap)) ≡ true = grind_qf only (starts, ends) in
+        rw (page, line) (tt, λ t found. rw (found, wrap_same la, here, scratch, or_true ((sb.mem_base ≤ᵇ a) && (a <ᵇ sb.mem_base + sb.mem_cap))) refl)
+
+    slot_read : Quiet sb code m (Physical.load cpu Atomicity.ordinary 64 (List.range' a 8)) (◌≡ read_u64_mem m a)
+    unfolding Physical.load Physical.loadPieces Physical.loadPiece Physical.split Physical.tears Physical.tearing Physical.within
+        Prog.mapM Prog.request Prog.bind read_u64_mem loc_to_accesses
+    slot_read =
+        let slot : (k : Nat) → k < 8 → (x : Nat) → a + k ≡ x → AccessContained sb (record { addr = x; width = 1; is_write = false }) =
+          λ k small x is. inr (omega only (starts, is), omega only (ends, small, is)) in
+        let whole : (a % 8 + 8 ≤ᵇ 8) ≡ true = grind_qf only aligned in
+        rw whole
+          ((slot 0 omega _ omega, (slot 1 omega _ omega, (slot 2 omega _ omega, (slot 3 omega _ omega, (slot 4 omega _ omega, (slot 5 omega _ omega, (slot 6 omega _ omega, (slot 7 omega _ omega, tt)))))))),
+            λ v same. nothing_or _ ∙ shift_none _ ∙ zext_self v ∙ same)
+
+    pub load_slot : (dst : Gpr) →
+        ((acc : List MemoryAccess) → AllAccessesContained sb acc → Post (record r { gpr = set r.gpr dst (read_u64_mem m a) }) m acc) →
+        Runs (Instr.move (Move.mov Size.b64 (TwoOperands.reg (Reg.low dst) (RegMemImm.mem (disp32_addr Gpr.rbx Seg.ds disp)))))
+    unfolding ProgWp steps
+    load_slot dst post =
+        let low_end : Bits.toNat la + (8 - 1) < 2 ^ 47 = unfold la in omega only (here, ends, valid.scratch_canonical) in
+        let low_start : Bits.toNat la < 2 ^ 47 = omega only low_end in
+        let low_last : Bits.toNat (Segmentation.lastByte la 8) < 2 ^ 47 =
+          unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
+        let no_lass = not-lassViolation_of_low r la 8 low_end (user_access AccessKind.read) refl in
+        let unaligned : Access.checksAlignment r ≡ false = unfold Access.checksAlignment in rw (u.no_ac, and-false r.cr0.am) in
+        let based : add_bits (add_bits (get r.gpr Gpr.rbx) (0 # 64)) disp ≡ la = unfold la in ap (λ x. add_bits x disp) (right_zero (get r.gpr Gpr.rbx)) in
+        rw (u.long_mode, u.no_ignores_tags, based, wrap_same la, left_zero la, wrap_same la,
+            canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,
+            u.user_mode, u.long_mode, no_lass, unaligned, u.user_mode, u.long_mode)
+          (simp Prog-bind_assoc
+            (quiet_then sb code m _ _ {P = ◌≡ List.range' a 8} Post slot_found λ loc before found kept. rw found
+              (quiet_then sb code m _ _ {P = ◌≡ read_u64_mem m a} _ slot_read λ v more same held.
+                rw (same, zext_self (read_u64_mem m a), append-nil more) (post (before ++ more) (accesses_contained_append sb before more kept held)))))
+
+    pub load_base :
+        ((acc : List MemoryAccess) → AllAccessesContained sb acc → Post (record r { gpr = set r.gpr Gpr.rdx (read_u64_mem m a) }) m acc) →
+        Runs (Instr.move (Move.mov Size.b64 (TwoOperands.reg (Reg.low Gpr.rdx) (RegMemImm.mem (disp32_addr Gpr.rbx Seg.ds disp)))))
+    load_base = load_slot Gpr.rdx
+
+    pub compare_length :
+        ((acc : List MemoryAccess) → AllAccessesContained sb acc →
+          Post (record r { flags = compareFlags (get r.gpr Gpr.rdi) (read_u64_mem m a) r.flags }) m acc) →
+        Runs (Instr.arithmetic (Arithmetic.cmp Size.b64 (TwoOperands.reg (Reg.low Gpr.rdi) (RegMemImm.mem (disp32_addr Gpr.rbx Seg.ds disp)))))
+    unfolding ProgWp steps
+    compare_length post =
+        let low_end : Bits.toNat la + (8 - 1) < 2 ^ 47 = unfold la in omega only (here, ends, valid.scratch_canonical) in
+        let low_start : Bits.toNat la < 2 ^ 47 = omega only low_end in
+        let low_last : Bits.toNat (Segmentation.lastByte la 8) < 2 ^ 47 =
+          unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
+        let no_lass = not-lassViolation_of_low r la 8 low_end (user_access AccessKind.read) refl in
+        let unaligned : Access.checksAlignment r ≡ false = unfold Access.checksAlignment in rw (u.no_ac, and-false r.cr0.am) in
+        let based : add_bits (add_bits (get r.gpr Gpr.rbx) (0 # 64)) disp ≡ la = unfold la in ap (λ x. add_bits x disp) (right_zero (get r.gpr Gpr.rbx)) in
+        rw (u.long_mode, u.no_ignores_tags, based, wrap_same la, left_zero la, wrap_same la,
+            canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,
+            u.user_mode, u.long_mode, no_lass, unaligned, u.user_mode, u.long_mode)
+          (simp Prog-bind_assoc
+            (quiet_then sb code m _ _ {P = ◌≡ List.range' a 8} Post slot_found λ loc before found kept. rw found
+              (quiet_then sb code m _ _ {P = ◌≡ read_u64_mem m a} _ slot_read λ v more same held.
+                rw (same, zext_self (get r.gpr Gpr.rdi), append-nil more) (post (before ++ more) (accesses_contained_append sb before more kept held)))))
+
+  pub copy_address : Post (record r { gpr = set r.gpr Gpr.rdi (get r.gpr Gpr.rax) }) m [] → Runs (x86_mov64 Gpr.rdi Gpr.rax)
+  unfolding ProgWp steps
+  copy_address post = rw (zext_self (get r.gpr Gpr.rax), zext_self (get r.gpr Gpr.rax)) post
+
+  pub load_offset : (v : Bits 32) → Post (record r { gpr = set r.gpr Gpr.rdx (Bits.zext 64 v) }) m [] → Runs (x86_mov_imm32 Gpr.rdx v)
+  unfolding ProgWp steps
+  load_offset v post = post
+
+  pub add_offset : ((f : Flags) → f.df ≡ r.flags.df → Post (record r { gpr = set r.gpr Gpr.rax (add_bits (get r.gpr Gpr.rax) (get r.gpr Gpr.rdx)); flags = f }) m []) →
+      Runs (x86_alu64 AluOp.add Gpr.rax Gpr.rdx)
+  unfolding ProgWp steps
+  add_offset post = rw (zext_self (get r.gpr Gpr.rax), zext_self (get r.gpr Gpr.rdx), zext_self (add_bits (get r.gpr Gpr.rax) (get r.gpr Gpr.rdx))) (post _ refl)
+
+  pub add_width : (v : U64) → ((f : Flags) → f.df ≡ r.flags.df → Post (record r { gpr = set r.gpr Gpr.rdi (add_bits (get r.gpr Gpr.rdi) v); flags = f }) m []) →
+      Runs (Instr.arithmetic (Arithmetic.alu AluOp.add Size.b64 (Ndd.inPlace (RmwOperands.reg (Reg.low Gpr.rdi) (RegMemImm.imm v))) FlagEffect.set))
+  unfolding ProgWp steps
+  add_width v post = rw (zext_self (get r.gpr Gpr.rdi), zext_self (add_bits (get r.gpr Gpr.rdi) v)) (post _ refl)

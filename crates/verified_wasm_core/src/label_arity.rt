@@ -1,0 +1,42 @@
+//! An active prefix holds labels in frame insertion order. A Wasm depth
+//! counts from the end of this prefix. Borrow the complete target row.
+use crate::types::DecodeErr;
+use crate::value_type::WasmValType;
+
+ghost { from Rattle.verified_wasm_core.specs.LabelArity use MatchesSpecLabelLookup };
+ghost { from X86.Init use none, some };
+
+#[total]
+pub fn resolve_label_arity(labels: &[Vec<WasmValType>], depth: u32) -> Option<&[WasmValType]>
+    ensures {
+        MatchesSpecLabelLookup labels.now depth (elim result [
+          | None ↦ none
+          | Some row ↦ some row.now
+        ])
+    }
+{
+    let distance = depth as usize;
+    if distance >= labels.len() {
+        return None;
+    }
+    let slot = labels.len() - 1 - distance;
+    Some(labels[slot].as_slice())
+}
+
+// The validator currently accepts zero parameters and at most one result
+// for structured blocks. Retain the high-water rows across frame pops
+// and functions. Only the active prefix is exposed to lookup.
+pub fn set_label(labels: &mut Vec<Vec<WasmValType>>, slot: usize, ty: Option<WasmValType>) -> Result<(), DecodeErr> {
+    if slot == labels.len() {
+        labels.push(Vec::new());
+    }
+    if slot >= labels.len() {
+        return Err(DecodeErr::ControlMismatch);
+    }
+    let row = &mut labels[slot];
+    row.truncate(0);
+    if let Some(t) = ty {
+        row.push(t);
+    }
+    Ok(())
+}

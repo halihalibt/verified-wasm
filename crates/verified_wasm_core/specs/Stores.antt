@@ -1,0 +1,23 @@
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from VerifiedWasmSpec.Semantics use Result, Trap, WasmVal, encode_store_val, mem_store_bytes
+from VerifiedWasmSpec.Syntax use MemWidth
+from X86.Base.Bits use Byte
+from X86.Init use List, ◌#◌
+from std.List use map
+from std.Path use ◌≡◌
+
+-- The frozen store returns the complete new byte vector on success.
+-- When the full span does not fit, Wasm traps before any byte is written.
+abbrev pub MatchesSpecMemStore32 :
+    List ℕ → ℕ → ℕ → ℕ → List ℕ → Actual (Unit {0}) TrapCode → Type 0
+MatchesSpecMemStore32 before base offset val after (Ok _) =
+    let payload = encode_store_val MemWidth.w32 (WasmVal.v32 (val # 32)) in
+    mem_store_bytes (map (λ b. b # 8) before) (base # 32) (record { align = 0; offset = offset }) payload
+      ≡ Result.ok (map (λ b. b # 8) after)
+MatchesSpecMemStore32 before base offset val after (Err e) =
+    (let payload = encode_store_val MemWidth.w32 (WasmVal.v32 (val # 32)) in
+     let actual : TrapCode × List ℕ × Result (List Byte) =
+       (e, after, mem_store_bytes (map (λ b. b # 8) before) (base # 32) (record { align = 0; offset = offset }) payload) in
+       actual) ≡ (TrapCode.OutOfBoundsMemory, before, Result.trap Trap.OutOfBoundsMemory)

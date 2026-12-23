@@ -1,0 +1,176 @@
+from RattleGenerated.Prelude use ThisTarget
+mod TypeSection {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.FunctionSection {𝓁} as Section
+from Rattle.verified_wasm_core.crate.proofs.TypeViews {𝓁} use vector_slice, entry_view
+from Rattle.verified_wasm_core.specs.TypeSection use AppendsSignatures, ExactSignatureTable
+from Rattle.verified_wasm_core.specs.TypeEntry use ExactTypeEntry
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.types use types-FuncTypeDef as LiveSig
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmSpec.Syntax use FuncType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from VerifiedWasmLemmas.SignatureTable use entries, entries_split, parse_entry
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, [], none, some, ◌++◌, ◌∷◌
+from native.List use length
+from std.List use map, map-append, append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev Parsed : Type 0
+Parsed = SpecOption (List FuncType × List Byte)
+
+abbrev extend : List FuncType → Parsed → Parsed
+extend first = elim [ none ↦ none | some (later, rest) ↦ some (first ++ later, rest) ]
+
+abbrev follow : Bool → ℕ → Parsed → Parsed
+follow floats right = elim [
+  | none ↦ none
+  | some (first, mid) ↦ extend first (entries floats right mid)
+]
+
+extend_empty : (out : Parsed) → extend [] out ≡ out
+extend_empty none = refl
+extend_empty (some (later, rest)) = refl
+
+extend_twice : (before first : List FuncType) (out : Parsed)
+    → extend (before ++ first) out ≡ extend before (extend first out)
+extend_twice before first none = refl
+extend_twice before first (some (later, rest)) = ap (λ vs. some (vs, rest)) (append_assoc before first later)
+
+follow_extend : (floats : Bool) (before : List FuncType) (right : ℕ) (first : Parsed)
+    → follow floats right (extend before first) ≡ extend before (follow floats right first)
+follow_extend floats before right none = refl
+follow_extend floats before right (some (types, mid)) = extend_twice before types (entries floats right mid)
+
+split_before : (floats : Bool) (before : List LiveSig) (left right : ℕ) (input : List Byte)
+    → follow floats right (extend (map entry_view before) (entries floats left input))
+      ≡ extend (map entry_view before) (entries floats (left + right) input)
+split_before floats before left right input =
+    follow_extend floats (map entry_view before) right (entries floats left input) ∙
+      ap (extend (map entry_view before)) (sym (entries_split floats left right input))
+
+append_left_failed : (raw : List ℕ) (start end left right : ℕ) (floats : Bool) (before after : List LiveSig)
+    → AppendsSignatures entries raw start end left floats before after None
+    → AppendsSignatures entries raw start end (left + right) floats before after None
+append_left_failed raw start end left right floats before after failed =
+    ap (follow floats right) failed ∙ split_before floats before left right (vector_slice raw start end)
+
+append_split : (raw : List ℕ) (start mid end left right : ℕ) (floats : Bool)
+    (before between after : List LiveSig) (result : Option ℕ)
+    → AppendsSignatures entries raw start end left floats before between (Some mid)
+    → AppendsSignatures entries raw mid end right floats between after result
+    → AppendsSignatures entries raw start end (left + right) floats before after result
+append_split raw start mid end left right floats before between after result first later =
+    later ∙ ap (follow floats right) first ∙ split_before floats before left right (vector_slice raw start end)
+
+append_zero : (raw : List ℕ) (start end : ℕ) (floats : Bool) (before : List LiveSig)
+    → AppendsSignatures entries raw start end 0 floats before before (Some start)
+unfolding entries
+append_zero raw start end floats before =
+    ap (λ vs. some (vs, vector_slice raw start end)) (sym (append-nil (map entry_view before)))
+
+
+append_rejected : (raw : List ℕ) (start end : ℕ) (floats : Bool) (before after : List LiveSig)
+    → ExactTypeEntry parse_entry raw start end floats None
+    → AppendsSignatures entries raw start end 1 floats before after None
+unfolding entries
+append_rejected raw start end floats before after failed =
+    let bad : parse_entry floats (vector_slice raw start end) ≡ none = sym failed in
+    rw bad refl
+
+append_one : (raw : List ℕ) (start end next : ℕ) (floats : Bool) (before after : List LiveSig) (sig : LiveSig)
+    → ExactTypeEntry parse_entry raw start end floats (Some (sig, next))
+    → after ≡ before ++ [ sig ]
+    → AppendsSignatures entries raw start end 1 floats before after (Some next)
+unfolding entries
+append_one raw start end next floats before after sig first push =
+    let added = ap (map entry_view) push ∙ map-append entry_view before [ sig ] in
+    rw (← first, added) refl
+
+entry_pair : (p : LiveSig × ℕ) → p ≡ (p.0, p.1)
+entry_pair (sig, next) = refl
+
+pub type_section-append_signatures-returns-then-count-eq0-clause-exact :
+    needs.type_section-append_signatures-returns-then-count-eq0-clause-exact-goal
+type_section-append_signatures-returns-then-count-eq0-clause-exact it =
+    rw (it.if-count-eq0.is, it.end-out)
+      (append_zero it.args.bytes.now it.args.start it.args.end it.args.floats it.args.out.old)
+
+pub type_section-append_signatures-returns-in-None-clause-exact :
+    needs.type_section-append_signatures-returns-in-None-clause-exact-goal
+type_section-append_signatures-returns-in-None-clause-exact it =
+    rw it.if-count-eq1.is
+      (append_rejected it.args.bytes.now it.args.start it.args.end it.args.floats it.args.out.old it.args.out.new
+         (rw it.in-None.is at it.decode_type_entry.ensures.exact))
+
+pub type_section-append_signatures-returns-then-count-eq1-clause-exact :
+    needs.type_section-append_signatures-returns-then-count-eq1-clause-exact-goal
+type_section-append_signatures-returns-then-count-eq1-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (entry_pair item) in
+    rw it.if-count-eq1.is
+      (append_one it.args.bytes.now it.args.start it.args.end item.1 it.args.floats it.args.out.old it.args.out.new item.0
+         (rw eq at it.decode_type_entry.ensures.exact) it.push.ensures.value)
+
+pub type_section-append_signatures-returns-in-None-2-clause-exact :
+    needs.type_section-append_signatures-returns-in-None-2-clause-exact-goal
+type_section-append_signatures-returns-in-None-2-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split (append_left_failed it.args.bytes.now it.args.start it.args.end left right it.args.floats
+      it.args.out.old it.borrow-append_signatures.new (rw it.in-None-append_signatures.is at it.append_signatures.ensures.exact))
+
+pub type_section-append_signatures-returns-clause-exact :
+    needs.type_section-append_signatures-returns-clause-exact-goal
+type_section-append_signatures-returns-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    let mid = it.in-Some-append_signatures.field-0 in
+    rw split (append_split it.args.bytes.now it.args.start mid it.args.end left right it.args.floats
+      it.args.out.old it.borrow-append_signatures.new it.args.out.new it.append_signatures-2.result
+      (rw it.in-Some-append_signatures.is at it.append_signatures.ensures.exact) it.append_signatures-2.ensures.exact)
+
+-- The suffix comparison decides exact section consumption. These facts cover
+-- both a complete table and a valid prefix with excess trailing bytes.
+
+pub no_count : (raw : List ℕ) (start end : ℕ) (floats : Bool)
+    → UlebPrefix 5 32 raw start end None
+    → ExactSignatureTable entries raw start end floats None
+no_count raw start end floats failed =
+    let bad : decode_uleb32 (vector_slice raw start end) ≡ none = sym failed in
+    rw bad refl
+
+pub rejected : (raw : List ℕ) (start end count first : ℕ) (floats : Bool) (after : List LiveSig)
+    → UlebPrefix 5 32 raw start end (Some (count, first))
+    → AppendsSignatures entries raw first end count floats [] after None
+    → ExactSignatureTable entries raw start end floats None
+rejected raw start end count first floats after head failed =
+    let bad : none ≡ entries floats count (vector_slice raw first end) =
+          failed ∙ extend_empty (entries floats count (vector_slice raw first end)) in
+    rw (← head, ← bad) refl
+
+pub excess : (raw : List ℕ) (start end count first next : ℕ) (floats : Bool) (after : List LiveSig)
+    → UlebPrefix 5 32 raw start end (Some (count, first))
+    → AppendsSignatures entries raw first end count floats [] after (Some next)
+    → next < end → end ≤ length raw
+    → ExactSignatureTable entries raw start end floats None
+excess raw start end count first next floats after head parsed short bound =
+    let (b, more) = Section.suffix_before_end raw next end short bound in
+    let ok : some (map entry_view after, vector_slice raw next end) ≡ entries floats count (vector_slice raw first end) =
+          parsed ∙ extend_empty (entries floats count (vector_slice raw first end)) in
+    rw (← head, ← ok, more) refl
+
+pub accepted : (raw : List ℕ) (start end count first : ℕ) (floats : Bool) (after : List LiveSig)
+    → UlebPrefix 5 32 raw start end (Some (count, first))
+    → AppendsSignatures entries raw first end count floats [] after (Some end)
+    → ExactSignatureTable entries raw start end floats (Some after)
+accepted raw start end count first floats after head parsed =
+    let ok : some (map entry_view after, vector_slice raw end end) ≡ entries floats count (vector_slice raw first end) =
+          parsed ∙ extend_empty (entries floats count (vector_slice raw first end)) in
+    rw (← head, ← ok, Section.suffix_at_end raw end) refl

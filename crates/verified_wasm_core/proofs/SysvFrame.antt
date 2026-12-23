@@ -1,0 +1,26 @@
+-- The entry frame's two emitters, answered from the prologue and
+-- epilogue runs over the exact bytes each one appends.
+from RattleGenerated.Prelude use ThisTarget
+mod SysvFrame {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.SysvEpilogue use epilogue
+from Rattle.verified_wasm_core.crate.proofs.SysvPrologue use prologue
+from Rattle.verified_wasm_core.crate.proofs.SysvStep use epi_bytes, pro_bytes
+from X86.Init use List, Nat, [], ◌++◌, ◌≡◌, ◌∷◌
+from std.Path use ◌∙◌
+
+drop_prefix : (xs ys : List Nat) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+drop_prefix [] ys = refl
+drop_prefix (x ∷ xs) ys = drop_prefix xs ys
+
+pub sysv_frame-emit_entry_prologue-returns :
+    needs.sysv_frame-emit_entry_prologue-returns-goal
+sysv_frame-emit_entry_prologue-returns it =
+    rw (it.extend_from_bytes.ensures.value, drop_prefix it.args.buf.old pro_bytes)
+      (prologue, λ epi eq. rw eq epilogue)
+
+pub sysv_frame-emit_entry_epilogue-returns :
+    needs.sysv_frame-emit_entry_epilogue-returns-goal
+sysv_frame-emit_entry_epilogue-returns it =
+    rw (it.extend_from_bytes.ensures.value, drop_prefix it.args.buf.old epi_bytes) epilogue

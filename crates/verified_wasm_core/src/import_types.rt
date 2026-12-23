@@ -1,0 +1,18 @@
+//! An import is identified by two separately length-delimited UTF-8 strings.
+//! Repeated pairs are legal. Keep each occurrence and its entire descriptor.
+use crate::types::{MemLimits, ValType, WasmTableType};
+
+#[derive(Clone, Copy)]
+pub enum ImportDesc {
+    Func(u32),
+    Table(WasmTableType),
+    Mem(MemLimits),
+    Global { val_type: ValType, mutable: bool },
+}
+
+#[derive(Clone, Drop)]
+pub struct WasmImport {
+    pub module_name: Vec<u8>,
+    pub field_name: Vec<u8>,
+    pub desc: ImportDesc,
+}

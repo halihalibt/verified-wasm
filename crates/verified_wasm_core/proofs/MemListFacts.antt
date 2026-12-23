@@ -1,0 +1,58 @@
+-- List facts for the page and segment bricks: zero filling, clones, and `write_bytes_at` as one splice.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.core.specs.Traits.Clone use AreClones, Equal, or_itself
+from VerifiedWasmSpec.Semantics use write_bytes_at, zero_bytes
+from X86.Base.Bits use Byte
+from X86.Init use BitVec, List, inl, inr, [], ◌#◌, ◌∷◌, ◌++◌
+use X86.Std.List
+from native.List use drop, length, replicate, take
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub zeros : (n : ℕ) → List.map (λ (b : ℕ). b # 8) (replicate n 0) ≡ zero_bytes n
+unfolding zero_bytes replicate
+zeros zero = refl
+zeros (suc n) = ap (λ rest. (0 # 8) ∷ rest) (zeros n)
+
+pub clones_same : (xs ys : List ℕ) → AreClones (or_itself Equal) xs ys → ys ≡ xs
+clones_same [] [] _ = refl
+clones_same (x ∷ xs) (y ∷ ys) each =
+    let head : y ≡ x = elim each.0 [ inl same ↦ same | inr same ↦ same ] in
+    λ i. head i ∷ clones_same xs ys each.1 i
+clones_same [] (_ ∷ _) none = absurd none
+clones_same (_ ∷ _) [] none = absurd none
+
+pub map_append : (f : ℕ → Byte) (xs ys : List ℕ) → List.map f (xs ++ ys) ≡ List.map f xs ++ List.map f ys
+map_append f [] _ = refl
+map_append f (x ∷ xs) ys = ap (λ rest. f x ∷ rest) (map_append f xs ys)
+
+pub take_all : (xs : List ℕ) (n : ℕ) → length xs ≤ n → take n xs ≡ xs
+take_all [] _ _ = grind
+take_all (x ∷ xs) zero small = absurd (grind only small)
+take_all (x ∷ xs) (suc n) small = grind only (take_all xs n (grind only small))
+
+-- Writing `bs` at `i`, when it fits, keeps what is before and after and puts `bs` between.
+pub write_cons : (bs ys : List Byte) (x : Byte) (j : ℕ) → write_bytes_at (x ∷ ys) (suc j) bs ≡ x ∷ write_bytes_at ys j bs
+unfolding write_bytes_at
+write_cons [] _ _ _ = refl
+write_cons (b ∷ bs) ys x j = write_cons bs (List.set ys j b) x (suc j)
+
+pub write_front : (bs mem : List Byte) → List.length bs ≤ List.length mem
+    → write_bytes_at mem 0 bs ≡ bs ++ List.drop (List.length bs) mem
+unfolding write_bytes_at
+write_front [] mem _ = refl
+write_front (b ∷ bs) [] small = absurd (grind only small)
+write_front (b ∷ bs) (x ∷ xs) small =
+    write_cons bs xs b 0 ∙ ap (λ rest. b ∷ rest) (write_front bs xs (grind only small))
+
+pub write_splice : (bs mem : List Byte) (i : ℕ) → i + List.length bs ≤ List.length mem
+    → write_bytes_at mem i bs ≡ List.take i mem ++ (bs ++ List.drop (i + List.length bs) mem)
+write_splice bs mem zero fits =
+    let small : List.length bs ≤ List.length mem = omega fits in
+    let at : 0 + List.length bs ≡ List.length bs = omega in
+    write_front bs mem small ∙ ap (λ k. bs ++ List.drop k mem) (sym at)
+write_splice bs [] (suc i) fits = absurd (grind only fits)
+write_splice bs (x ∷ xs) (suc i) fits =
+    let small : i + List.length bs ≤ List.length xs = grind only fits in
+    let at : suc i + List.length bs ≡ suc (i + List.length bs) = omega in
+    write_cons bs xs x i ∙ ap (λ rest. x ∷ rest) (write_splice bs xs i small)
+      ∙ ap (λ k. x ∷ (List.take i xs ++ (bs ++ List.drop k (x ∷ xs)))) (sym at)

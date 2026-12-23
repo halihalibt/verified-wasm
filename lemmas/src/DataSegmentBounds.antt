@@ -1,0 +1,79 @@
+-- Data-segment containment algebra over the frozen syntax spec:
+-- exact fit frontier for a segment inside a memory of a given size,
+-- append monotonicity, and offset-shift laws for instantiation and
+-- memory.init bricks.
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from VerifiedWasmSpec.Syntax use DataSegment
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ltb_iff, ◌<ᵇ◌
+from X86.Init use List, Nat, ◌++◌, ◌≡◌
+from native.List use length, length-append
+from std.Logic use ◌⊎◌
+
+-- Exact fit dichotomy: a segment either fits wholly below the
+-- memory size or its end crosses it; no third case.
+pub data_segment_fit_dichotomy :
+    (seg : DataSegment) (mem_size : Nat)
+    → (seg.offset + length seg.init ≤ mem_size)
+      ⊎ (mem_size < seg.offset + length seg.init)
+data_segment_fit_dichotomy seg mem_size =
+    let key_fact = (ltb_iff mem_size (seg.offset + length seg.init)) in
+    grind key_fact
+
+-- A fitting segment's offset and length are each below the size.
+pub data_segment_offset_le :
+    (seg : DataSegment) (mem_size : Nat)
+    → seg.offset + length seg.init ≤ mem_size → seg.offset ≤ mem_size
+data_segment_offset_le seg mem_size h =
+    let key_fact = h in
+    omega only key_fact
+
+pub data_segment_length_le :
+    (seg : DataSegment) (mem_size : Nat)
+    → seg.offset + length seg.init ≤ mem_size
+    → length seg.init ≤ mem_size
+data_segment_length_le seg mem_size h =
+    let key_fact = h in
+    omega only key_fact
+
+-- Growing memory preserves segment fit (memory.grow monotonicity).
+pub data_segment_grow_mono :
+    (seg : DataSegment) (old_size grow : Nat)
+    → seg.offset + length seg.init ≤ old_size
+    → seg.offset + length seg.init ≤ old_size + grow
+data_segment_grow_mono seg old_size grow h =
+    let key_fact = h in
+    omega only key_fact
+
+-- Concatenating segment payloads adds their lengths exactly, and a
+-- concatenated segment fits iff the combined end fits.
+pub data_segment_append_length :
+    (a b : List Byte) → length (a ++ b) ≡ length a + length b
+data_segment_append_length a b = length-append a b
+
+pub data_segment_append_fit :
+    (offset : Nat) (a b : List Byte) (mem_size : Nat)
+    → offset + length (a ++ b) ≤ mem_size
+    → offset + length a ≤ mem_size × offset + length a + length b ≤ mem_size
+data_segment_append_fit offset a b mem_size h =
+    let key_fact = (length-append a b) in
+    grind key_fact
+
+-- An empty segment fits at any offset up to the memory end, and
+-- shifting a fitting segment left keeps it fitting.
+pub data_segment_empty_fit :
+    (seg : DataSegment) (mem_size : Nat)
+    → length seg.init ≡ 0 → seg.offset ≤ mem_size
+    → seg.offset + length seg.init ≤ mem_size
+data_segment_empty_fit seg mem_size h1 h2 =
+    omega only (h1,
+           h2)
+
+pub data_segment_shift_left :
+    (seg : DataSegment) (shift mem_size : Nat)
+    → seg.offset + length seg.init ≤ mem_size
+    → shift ≤ seg.offset
+    → (seg.offset - shift) + length seg.init ≤ mem_size
+data_segment_shift_left seg shift mem_size h1 h2 =
+    omega only (h1,
+           h2)

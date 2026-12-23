@@ -1,0 +1,169 @@
+-- The contracts of src/jit_divrem.rt: the emitted bytes, then their runs, then the interpreter's step.
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod DivRemLowering {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌+◌, ◌-◌
+from Rattle.verified_wasm_core.crate.proofs.DivEnc {𝓁} use div_bytes
+from Rattle.verified_wasm_core.crate.proofs.DivRemStep {𝓁} use
+    at_both, at_zero, quotient_links, remainder_links, simulates, steps32, steps64, unsigned32, unsigned64,
+    unsigned_links
+from Rattle.verified_wasm_core.crate.proofs.DivRemLink use quotient_code, remainder_code, unsigned_code
+from Rattle.verified_wasm_core.specs.DivEnc use DecodesOnX86ModelDiv
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as JitFuncState, jit_divrem-TrapPadKind as TrapPadKind,
+    jit_divrem-TrapReloc as TrapReloc, x86_enc-Reg as Reg
+from VerifiedWasmSpec.Semantics use eval_i32_binop, eval_i64_binop
+from VerifiedWasmSpec.Syntax use I32BinOp, I64BinOp
+use X86.Base.Bits
+from X86.Init use Bool, List, Nat, [], false, true, refl, if◌then◌else◌, ◌++◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+from X86.Proofs.Encode.Feed use length_append
+from std.Bool use cond
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+-- The contract of `emit_div` pins its bytes.
+pub divides : (before after : List Nat) (wide signed : Bool) → DecodesOnX86ModelDiv before after wide signed Reg.Rcx →
+    after ≡ before ++ div_bytes wide signed 1
+divides before after true true emitted i = (emitted.0 i).0
+divides before after true false emitted i = (emitted.0 i).0
+divides before after false true emitted i = (emitted.0 i).0
+divides before after false false emitted i = (emitted.0 i).0
+
+-- Appending in several goes is appending once.
+flat : (a p q r s : List Nat) → (((a ++ p) ++ q) ++ r) ++ s ≡ a ++ (p ++ (q ++ (r ++ s)))
+flat a p q r s = rw (append_assoc a p q, append_assoc a (p ++ q) r, append_assoc a ((p ++ q) ++ r) s, append_assoc p q r,
+    append_assoc p (q ++ r) s, append_assoc q r s) refl
+
+flat_more : (a p q r s t : List Nat) → ((((a ++ p) ++ q) ++ r) ++ s) ++ t ≡ a ++ (p ++ (q ++ (r ++ (s ++ t))))
+flat_more a p q r s t = append_assoc (((a ++ p) ++ q) ++ r) s t ∙ flat a p q r (s ++ t)
+
+assembled : {code : List Nat} {traps : List TrapReloc} {sp : Nat} (new : JitFuncState) →
+    {code' : List Nat} {traps' : List TrapReloc} {sp' : Nat} → new ≡ record { code = code'; traps = traps'; sp = sp' } →
+    code' ≡ code → traps' ≡ traps → sp' ≡ sp → new ≡ record { code = code; traps = traps; sp = sp }
+assembled new is c t s = is ∙ λ i. record { code = c i; traps = t i; sp = s i }
+
+abbrev guard_code : Bool → List Nat
+guard_code wide = cond wide [ 0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0 ] [ 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0 ]
+
+plain_quotient : (wide : Bool) → guard_code wide ++ ([ 0x31, 0xD2 ] ++ (div_bytes wide false 1 ++ [])) ≡ unsigned_code wide false
+plain_quotient true = refl
+plain_quotient false = refl
+
+pub jit_divrem-lower_unsigned-returns : needs.jit_divrem-lower_unsigned-returns-goal
+jit_divrem-lower_unsigned-returns it =
+    let old = it.args.st.old in
+    let guard = it.emit_zero_guard.ensures.value in
+    let first = ap (λ st. st.code) guard in
+    let divided = divides _ _ it.args.is_64 false it.emit_div_rcx.ensures.value in
+    let code : it.if-is_rem.st-code ≡ old.code ++ unsigned_code it.args.is_64 it.args.is_rem =
+      elim it.if-is_rem.branch [
+        | inl way ↦ elim way.if-is_64.branch [
+            | inl w ↦ rw (way.st-code-is, w.st-code-is, w.extend_from_bytes-then-is_64.ensures.value, divided,
+                it.extend_from_bytes.ensures.value, first, way.if-is_rem.is, w.if-is_64.is) (flat old.code _ _ _ _)
+            | inr w ↦ rw (way.st-code-is, w.st-code-is, w.extend_from_bytes-else-is_64.ensures.value, divided,
+                it.extend_from_bytes.ensures.value, first, way.if-is_rem.is, w.if-is_64.is) (flat old.code _ _ _ _)
+          ]
+        | inr way ↦ rw (way.st-code-is, divided, it.extend_from_bytes.ensures.value, first, way.if-is_rem.is)
+            (sym (append-nil _) ∙ flat old.code _ _ _ [] ∙ ap (λ l. old.code ++ l) (plain_quotient it.args.is_64))
+      ] in
+    assembled it.args.st.new it.end-st code (ap (λ st. st.traps) guard) (ap (λ st. st.sp - 1) guard)
+
+pub jit_divrem-lower_signed_remainder-returns : needs.jit_divrem-lower_signed_remainder-returns-goal
+jit_divrem-lower_signed_remainder-returns it =
+    let old = it.args.st.old in
+    let guard = it.emit_zero_guard.ensures.value in
+    let first = ap (λ st. st.code) guard in
+    let code : it.if-is_64.st-code ≡ old.code ++ remainder_code it.args.is_64 =
+      elim it.if-is_64.branch [
+        | inl w ↦ rw (w.st-code-is, w.extend_from_bytes-then-is_64-2.ensures.value, divides _ _ true true w.emit_div_rcx.ensures.value,
+            w.extend_from_bytes-then-is_64.ensures.value, w.extend_from_bytes.ensures.value, first, w.if-is_64.is)
+            (flat_more old.code _ _ _ _ _)
+        | inr w ↦ rw (w.st-code-is, w.extend_from_bytes-else-is_64-3.ensures.value, divides _ _ false true w.emit_div_rcx-else-is_64.ensures.value,
+            w.extend_from_bytes-else-is_64-2.ensures.value, w.extend_from_bytes-else-is_64.ensures.value, first, w.if-is_64.is)
+            (flat_more old.code _ _ _ _ _)
+      ] in
+    assembled it.args.st.new it.end-st code (ap (λ st. st.traps) guard) (ap (λ st. st.sp - 1) guard)
+
+-- The signed quotient up to its second trap jump.
+abbrev checks_code : Bool → List Nat
+checks_code wide = cond wide
+    [ 0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x48, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 19, 0, 0, 0,
+      0x48, 0xBA, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x48, 0x39, 0xD0, 0x0F, 0x84, 0, 0, 0, 0 ]
+    [ 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 12, 0, 0, 0,
+      0x81, 0xF8, 0, 0, 0, 0x80, 0x0F, 0x84, 0, 0, 0, 0 ]
+
+second_field : (before checks : List Nat) (wide : Bool) → checks ≡ before ++ checks_code wide →
+    List.length checks - 4 ≡ List.length before + cond wide 37 28
+second_field before checks true is = rw (is, length_append before (checks_code true)) omega
+second_field before checks false is = rw (is, length_append before (checks_code false)) omega
+
+pub jit_divrem-lower_signed_quotient-returns : needs.jit_divrem-lower_signed_quotient-returns-goal
+jit_divrem-lower_signed_quotient-returns it =
+    let old = it.args.st.old in
+    let guard = it.emit_zero_guard.ensures.value in
+    let first = ap (λ st. st.code) guard in
+    let checks : it.if-is_64.st-code ≡ old.code ++ checks_code it.args.is_64 =
+      elim it.if-is_64.branch [
+        | inl w ↦ rw (w.st-code-is, w.extend_from_bytes-then-is_64-2.ensures.value, w.extend_from_bytes-then-is_64.ensures.value,
+            w.extend_from_bytes.ensures.value, first, w.if-is_64.is) (flat old.code _ _ _ _)
+        | inr w ↦ rw (w.st-code-is, w.extend_from_bytes-else-is_64-3.ensures.value, w.extend_from_bytes-else-is_64-2.ensures.value,
+            w.extend_from_bytes-else-is_64.ensures.value, first, w.if-is_64.is) (flat old.code _ _ _ _)
+      ] in
+    let code : it.if-is_64-2.st-code ≡ old.code ++ quotient_code it.args.is_64 =
+      elim it.if-is_64-2.branch [
+        | inl w ↦ rw (w.st-code-is, divides _ _ true true w.emit_div_rcx.ensures.value, w.extend_from_bytes-then-is_64-3.ensures.value,
+            checks, w.if-is_64-2.is) (sym (append-nil _) ∙ flat old.code _ _ _ [])
+        | inr w ↦ rw (w.st-code-is, w.extend_from_bytes-else-is_64-5.ensures.value, divides _ _ false true w.emit_div_rcx-else-is_64.ensures.value,
+            w.extend_from_bytes-else-is_64-4.ensures.value, checks, w.if-is_64-2.is) (flat old.code _ _ _ _)
+      ] in
+    let field : it.len.result - 4 ≡ List.length old.code + cond it.args.is_64 37 28 =
+      ap (λ n. n - 4) it.len.ensures.value ∙ second_field old.code _ it.args.is_64 checks in
+    let traps = it.push.ensures.value
+      ∙ ap (λ ts. ts ++ [ record { patch_pos = it.len.result - 4; kind = TrapPadKind.IntOverflow } ]) (ap (λ st. st.traps) guard)
+      ∙ append_assoc old.traps _ _
+      ∙ ap (λ n. old.traps ++ (at_zero it.args.is_64 (List.length old.code)
+          ++ [ record { patch_pos = n; kind = TrapPadKind.IntOverflow } ])) field in
+    assembled it.args.st.new it.end-st code traps (ap (λ st. st.sp - 1) guard)
+
+pub jit_divrem-lower_i32_div_s-returns : needs.jit_divrem-lower_i32_div_s-returns-goal
+unfolding eval_i32_binop
+jit_divrem-lower_i32_div_s-returns it =
+    simulates false _ (quotient_code false) (at_both false) _
+      (steps32 I32BinOp.div_s _ (λ a b. refl)) (quotient_links false) it.args.st.old it.args.st.new it.requires
+      it.lower_signed_quotient.ensures.value
+
+pub jit_divrem-lower_i32_rem_s-returns : needs.jit_divrem-lower_i32_rem_s-returns-goal
+unfolding eval_i32_binop
+jit_divrem-lower_i32_rem_s-returns it =
+    simulates false _ (remainder_code false) (at_zero false) _
+      (steps32 I32BinOp.rem_s _ (λ a b. refl)) (remainder_links false) it.args.st.old it.args.st.new it.requires
+      it.lower_signed_remainder.ensures.value
+
+pub jit_divrem-lower_i32_udiv_urem-returns : needs.jit_divrem-lower_i32_udiv_urem-returns-goal
+unfolding eval_i32_binop
+jit_divrem-lower_i32_udiv_urem-returns it =
+    simulates false _ (unsigned_code false it.args.is_rem) (at_zero false) _
+      (steps32 _ _ (unsigned32 it.args.is_rem)) (unsigned_links false it.args.is_rem) it.args.st.old it.args.st.new
+      it.requires it.lower_unsigned.ensures.value
+
+pub jit_divrem-lower_i64_div_rem-returns : needs.jit_divrem-lower_i64_div_rem-returns-goal
+unfolding eval_i64_binop
+jit_divrem-lower_i64_div_rem-returns it =
+    elim it.if-not-signed.branch [
+      | inl way ↦ rw (way.if-not-signed.is)
+          (simulates true _ (unsigned_code true it.args.is_rem) (at_zero true) _
+            (steps64 _ _ (unsigned64 it.args.is_rem)) (unsigned_links true it.args.is_rem) it.args.st.old it.args.st.new
+            it.requires way.lower_unsigned.ensures.value)
+      | inr way ↦ elim way.if-is_rem.branch [
+          | inl rem ↦ rw (way.if-not-signed.is, rem.if-is_rem.is)
+              (simulates true _ (remainder_code true) (at_zero true) _
+                (steps64 I64BinOp.rem_s _ (λ a b. refl)) (remainder_links true) it.args.st.old it.args.st.new
+                it.requires rem.lower_signed_remainder.ensures.value)
+          | inr quot ↦ rw (way.if-not-signed.is, quot.if-is_rem.is)
+              (simulates true _ (quotient_code true) (at_both true) _
+                (steps64 I64BinOp.div_s _ (λ a b. refl)) (quotient_links true) it.args.st.old it.args.st.new
+                it.requires quot.lower_signed_quotient.ensures.value)
+        ]
+    ]

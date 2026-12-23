@@ -1,0 +1,126 @@
+-- Append the parsed prefix to a live vector and recover a cursor for the
+-- remaining declarations. The reference fold takes one declaration per step.
+from RattleGenerated.Prelude use ThisTarget
+mod TableVector {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌
+from Rattle.verified_wasm_core.crate.proofs.TableEntry {𝓁} use Row, parse_entry, project
+from Rattle.verified_wasm_core.specs.TableSection use AppendsTables, TableEntry
+from Rattle.verified_wasm_core.types use types-WasmTableType as Decl
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmSpec.Syntax use TableType
+from X86.Init use List, Option as SpecOption, [], none, some, ◌++◌, ◌∷◌
+from native.List use replicate
+from std.List use append-nil, append_assoc, foldr, map, map-append
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Parsed : Type 0
+Parsed = SpecOption (List Row × ℕ)
+
+abbrev pub entries : List ℕ → ℕ → ℕ → Parsed
+entries raw count =
+    let entry = parse_entry raw in
+    let step : (ℕ → (ℕ → SpecOption (List (ℕ × TableType) × ℕ)) → ℕ → SpecOption (List (ℕ × TableType) × ℕ)) =
+          λ ignored next input. elim (entry input) [
+            | none ↦ none
+            | some (d, mid) ↦ elim (next mid) [
+                | none ↦ none
+                | some (ds, rest) ↦ some (d ∷ ds, rest)
+              ]
+          ] in
+    foldr step (λ tail. some ([], tail)) (replicate count 0)
+
+abbrev pub extend : List Row → Parsed → Parsed
+extend first = elim [ none ↦ none | some (later, rest) ↦ some (first ++ later, rest) ]
+
+abbrev follow : List ℕ → ℕ → Parsed → Parsed
+follow raw right = elim [
+  | none ↦ none
+  | some (first, mid) ↦ extend first (entries raw right mid)
+]
+
+pub extend_empty : (out : Parsed) → extend [] out ≡ out
+extend_empty none = refl
+extend_empty (some (later, rest)) = refl
+
+extend_twice : (before first : List Row) (out : Parsed)
+    → extend (before ++ first) out ≡ extend before (extend first out)
+extend_twice before first none = refl
+extend_twice before first (some (later, rest)) = ap (λ ds. some (ds, rest)) (append_assoc before first later)
+
+follow_extend : (raw : List ℕ) (before : List Row) (right : ℕ) (first : Parsed)
+    → follow raw right (extend before first) ≡ extend before (follow raw right first)
+follow_extend raw before right none = refl
+follow_extend raw before right (some (ds, mid)) = extend_twice before ds (entries raw right mid)
+
+abbrev first_then : List ℕ → ℕ → SpecOption (Row × ℕ) → Parsed
+first_then raw count = elim [
+  | none ↦ none
+  | some (d, mid) ↦ extend [ d ] (entries raw count mid)
+]
+
+split_tail : (raw : List ℕ) (left right : ℕ) (head : SpecOption (Row × ℕ))
+    → ((middle : ℕ) → entries raw (left + right) middle ≡ follow raw right (entries raw left middle))
+    → first_then raw (left + right) head ≡ follow raw right (first_then raw left head)
+split_tail raw left right none split = refl
+split_tail raw left right (some (d, mid)) split =
+    ap (extend [ d ]) (split mid) ∙ sym (follow_extend raw [ d ] right (entries raw left mid))
+
+pub entries_split : (raw : List ℕ) (left right start : ℕ)
+    → entries raw (left + right) start ≡ follow raw right (entries raw left start)
+unfolding replicate
+entries_split raw zero right start =
+    let sum : zero + right ≡ right = omega only in
+    ap (λ n. entries raw n start) sum ∙ sym (extend_empty (entries raw right start))
+entries_split raw (suc left) right start =
+    let sum : suc left + right ≡ suc (left + right) = omega only in
+    ap (λ n. entries raw n start) sum ∙
+      split_tail raw left right (parse_entry raw start) (entries_split raw left right)
+
+entries_zero : (raw : List ℕ) (start : ℕ) → entries raw 0 start ≡ some ([], start)
+unfolding replicate
+entries_zero raw start = refl
+
+entries_one : (raw : List ℕ) (start : ℕ) → entries raw 1 start ≡ first_then raw 0 (parse_entry raw start)
+unfolding replicate
+entries_one raw start = refl
+
+split_before : (raw : List ℕ) (before : List Decl) (left right start : ℕ)
+    → follow raw right (extend (map project before) (entries raw left start))
+      ≡ extend (map project before) (entries raw (left + right) start)
+split_before raw before left right start =
+    follow_extend raw (map project before) right (entries raw left start) ∙
+      ap (extend (map project before)) (sym (entries_split raw left right start))
+
+pub append_left_failed : (raw : List ℕ) (start left right : ℕ) (before after : List Decl)
+    → AppendsTables raw start left before after None
+    → AppendsTables raw start (left + right) before after None
+append_left_failed raw start left right before after failed =
+    ap (follow raw right) failed ∙ split_before raw before left right start
+
+pub append_split : (raw : List ℕ) (start mid left right : ℕ)
+    (before between after : List Decl) (result : Option ℕ)
+    → AppendsTables raw start left before between (Some mid)
+    → AppendsTables raw mid right between after result
+    → AppendsTables raw start (left + right) before after result
+append_split raw start mid left right before between after result first later =
+    later ∙ ap (follow raw right) first ∙ split_before raw before left right start
+
+pub append_zero : (raw : List ℕ) (start : ℕ) (before : List Decl)
+    → AppendsTables raw start 0 before before (Some start)
+append_zero raw start before =
+    rw (entries_zero raw start) (ap (λ ds. some (ds, start)) (sym (append-nil (map project before))))
+
+pub append_rejected : (raw : List ℕ) (start : ℕ) (before after : List Decl)
+    → TableEntry raw start None
+    → AppendsTables raw start 1 before after None
+append_rejected raw start before after failed =
+    let bad : parse_entry raw start ≡ none = sym failed in
+    rw (entries_one raw start, bad) refl
+
+pub append_one : (raw : List ℕ) (start next : ℕ) (before after : List Decl) (d : Decl)
+    → TableEntry raw start (Some (d, next)) → after ≡ before ++ [ d ]
+    → AppendsTables raw start 1 before after (Some next)
+append_one raw start next before after d first push =
+    let added = ap (map project) push ∙ map-append project before [ d ] in
+    rw (entries_one raw start, sym first, entries_zero raw next, added) refl

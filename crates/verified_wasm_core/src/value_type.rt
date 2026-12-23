@@ -1,0 +1,56 @@
+//! Binary classification of WebAssembly numeric and vector value types.
+use crate::types::ValType;
+
+ghost { from Rattle.verified_wasm_core.specs.ValueType use MatchesSpecValType, SupportedValType };
+
+pub type WasmValType = ValType;
+
+#[total]
+pub fn decode_valtype(b: u8) -> Option<WasmValType>
+    ensures { MatchesSpecValType b result }
+{
+    if b == 127 {
+        return Some(ValType::I32);
+    }
+    if b == 126 {
+        return Some(ValType::I64);
+    }
+    if b == 125 {
+        return Some(ValType::F32);
+    }
+    if b == 124 {
+        return Some(ValType::F64);
+    }
+    if b == 123 {
+        return Some(ValType::V128);
+    }
+    None
+}
+
+/// Apply the current runtime's local-type policy after classifying the byte.
+#[total]
+pub fn supported_type(b: u8, floats: bool) -> Option<WasmValType>
+    ensures { SupportedValType b floats result }
+{
+    let ty = match decode_valtype(b) {
+        Some(ty) => ty,
+        None => return None,
+    };
+    match ty {
+        ValType::I32 => return Some(ValType::I32),
+        ValType::I64 => return Some(ValType::I64),
+        ValType::F32 => {
+            if floats {
+                return Some(ValType::F32);
+            }
+            return None;
+        }
+        ValType::F64 => {
+            if floats {
+                return Some(ValType::F64);
+            }
+            return None;
+        }
+        ValType::V128 => return None,
+    }
+}

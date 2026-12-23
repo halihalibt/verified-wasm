@@ -1,0 +1,83 @@
+//! Validate length-prefixed WebAssembly names before allocating a vector.
+//! A split can fall between any two bytes of a scalar, so each recursive
+//! call returns the continuation state rather than a validity bit.
+use crate::prefix::uleb_prefix;
+
+ghost { from VerifiedWasmLemmas.Utf8Scan use utf8_begin, utf8_tail, utf8_step, utf8_run };
+ghost { from Rattle.verified_wasm_core.specs.Utf8Name use ValidUtf8NameSlice };
+
+// States 1..3 count unrestricted continuation bytes. 4..7 constrain
+// the second byte after E0, ED, F0 and F4. State 8 is absorbing.
+#[total]
+fn begin(b: u8) -> u8
+    ensures { result ≡ utf8_begin b }
+{
+    if b < 128 { return 0; }
+    if b < 194 { return 8; }
+    if b < 224 { return 1; }
+    if b == 224 { return 4; }
+    if b == 237 { return 5; }
+    if b < 240 { return 2; }
+    if b == 240 { return 6; }
+    if b < 244 { return 3; }
+    if b == 244 { return 7; }
+    8
+}
+
+#[total]
+fn tail(state: u8, b: u8) -> u8
+    ensures { result ≡ utf8_tail state b }
+{
+    if b < 128 { return 8; }
+    if b > 191 { return 8; }
+    if state == 1 { return 0; }
+    if state == 2 { return 1; }
+    if state == 3 { return 2; }
+    if state == 4 && b >= 160 { return 1; }
+    if state == 5 && b < 160 { return 1; }
+    if state == 6 && b >= 144 { return 2; }
+    if state == 7 && b < 144 { return 2; }
+    8
+}
+
+#[total]
+fn step(state: u8, b: u8) -> u8
+    ensures { result ≡ utf8_step state b }
+{
+    if state == 0 { return begin(b); }
+    tail(state, b)
+}
+
+fn scan(octets: &[u8], state: u8) -> u8
+    ensures { result ≡ utf8_run octets.now state }
+{
+    let n = octets.len();
+    if n == 0 { return state; }
+    if n == 1 { return step(state, octets[0]); }
+    let cut = n / 2;
+    let mid = scan(&octets[0..cut], state);
+    scan(&octets[cut..], mid)
+}
+
+pub fn decode_name(bytes: &[u8], pos: usize) -> Option<(Vec<u8>, usize)>
+    requires { pos ≤ length bytes.now }
+    ensures { ValidUtf8NameSlice utf8_run bytes.now pos result }
+    ensures cursor {
+        (name : List ℕ) (next : ℕ) → result ≡ Some (name, next) →
+            (pos < next) × (next ≤ length bytes.now)
+    }
+{
+    let pair = match uleb_prefix(bytes, pos, bytes.len(), 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let start = pair.1;
+    let size = pair.0 as usize;
+    if size > bytes.len() - start { return None; }
+    let next = start + size;
+    let octets = &bytes[start..next];
+    if scan(octets, 0) != 0 { return None; }
+    let mut name = Vec::new();
+    name.extend_from_slice(octets);
+    Some((name, next))
+}

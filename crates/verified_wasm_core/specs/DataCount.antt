@@ -1,0 +1,20 @@
+-- The section body is exactly one ULEB32. Only a successful decode can
+-- supply a declaration to the delayed check against the actual data vector.
+from Prim.Native.Nat use ℕ, ◌-◌
+from RattleGenerated.Prelude use Option, Some
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use Bool, List, [], some, true, ◌#◌
+from native.List use drop, take
+from std.List use map
+from std.Path use ◌≡◌
+
+abbrev pub ExactDataCount : List ℕ → ℕ → ℕ → Option ℕ → Type 0
+ExactDataCount raw start end result =
+    ((n : ℕ) → result ≡ Some n → decode_uleb32 (map (λ b. b # 8) (take (end - start) (drop start raw))) ≡ some (n, []))
+    × ((n : ℕ) → decode_uleb32 (map (λ b. b # 8) (take (end - start) (drop start raw))) ≡ some (n, []) → result ≡ Some n)
+
+abbrev pub CountConsistent : ℕ → ℕ → Bool → Type 0
+CountConsistent declared size result =
+    (raw : List ℕ) (start end : ℕ) → ExactDataCount raw start end (Some declared) →
+    (result ≡ true → decode_uleb32 (map (λ b. b # 8) (take (end - start) (drop start raw))) ≡ some (size, []))
+    × (decode_uleb32 (map (λ b. b # 8) (take (end - start) (drop start raw))) ≡ some (size, []) → result ≡ true)

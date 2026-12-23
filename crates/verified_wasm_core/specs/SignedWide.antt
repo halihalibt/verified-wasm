@@ -1,0 +1,41 @@
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use ℤ
+from RattleLemmas.Widths use to_ℤ, w64
+from VerifiedWasmSpec.Validation use decode_uleb64
+from X86.Init use List, none, some, ◌#◌
+from native.Bool use leb
+from native.List use drop, get_elem?, length, take
+from std.Bool use cond
+from std.List use map
+from std.Path use ◌≡◌
+
+-- The unsigned decoder receives the unmodified suffix after a continuing
+-- first group. Recover the exact absolute cursor from its remaining bytes.
+abbrev pub MatchesSleb64 : List ℕ → ℕ → Option (ℤ × ℕ) → Type 0
+MatchesSleb64 raw pos result =
+    let join : (ℕ → ℕ → ℕ → ℕ → Option (ℤ × ℕ)) = λ low high groups next.
+        let span = 2 ^ (7 * groups) in
+        let distance = span - 1 - high in
+        cond (leb 10 groups) None
+          (cond (leb span high) None
+            (cond (leb (span / 2) high)
+              (cond (leb (2 ^ 56) distance) None
+                (Some (to_ℤ w64 (18446744073709551615 - ((127 - low) + 128 * distance)), next)))
+              (cond (leb (2 ^ 56) high) None
+                (Some (to_ℤ w64 (low + 128 * high), next))))) in
+    let first = pos + 1 in
+    let tail = map (λ b. b # 8) (take (length raw - first) (drop first raw)) in
+    result ≡ elim (get_elem? raw pos) [
+      | none ↦ None
+      | some b ↦ cond (leb 128 b)
+          (elim (decode_uleb64 tail) [
+            | none ↦ None
+            | some (high, rest) ↦
+                let next = length raw - length rest in
+                join (b % 128) high (next - first) next
+          ])
+          (cond (leb 64 b)
+            (Some (to_ℤ w64 (18446744073709551615 - (127 - b)), first))
+            (Some (to_ℤ w64 b, first)))
+    ]

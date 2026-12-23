@@ -1,0 +1,148 @@
+-- `MemArg` decomposition algebra for the spec's linear-memory addressing.
+-- `VerifiedWasmSpec.Syntax.MemArg` carries an alignment hint and a static
+-- offset; `VerifiedWasmSpec.Semantics.effective_addr` adds the offset to
+-- the dynamic base, and the load/store byte operations trap exactly when
+-- the effective address plus the access width leaves the memory.  The
+-- laws below separate the three ingredients -- base, offset, alignment --
+-- so a lowering or validation proof can rewrite each one independently.
+use X86.Base.Bits
+use X86.Std.List
+from X86.Base.Bits use Byte
+from X86.Init use
+    List, Nat, addNat, ◌+◌, ◌<◌, ◌≤◌, ◌≡◌
+from VerifiedWasmSpec.Semantics use Result, Trap, effective_addr, mem_load_bytes
+from VerifiedWasmSpec.Syntax use MemArg, U32
+from native.Nat use add_assoc, add_left_cancel, le-add_left, le-add_right
+from std.Path use sym
+
+-- Advancing the static offset by `d` advances the effective address by
+-- exactly `d`, whatever the base and alignment are.  This is the rewrite
+-- that turns a folded `base + offset` addressing mode into a displaced
+-- one without touching the dynamic part.  The proof reassociates the
+-- three summands (base value, old offset, displacement) explicitly, with
+-- the two ingredient bounds recorded along the way.
+pub effective_addr_offset_add : (base : U32) (arg : MemArg) (d : Nat)
+    → effective_addr base (record arg { offset = arg.offset + d })
+      ≡ effective_addr base arg + d
+unfolding effective_addr
+effective_addr_offset_add base arg d =
+    let hbase_le : Bits.toNat base ≤ Bits.toNat base + arg.offset =
+          le-add_right (Bits.toNat base) arg.offset in
+    let hoff_le : arg.offset ≤ Bits.toNat base + arg.offset =
+          le-add_left arg.offset (Bits.toNat base) in
+    let hassoc : Bits.toNat base + (arg.offset + d)
+            ≡ Bits.toNat base + arg.offset + d =
+          sym (add_assoc (Bits.toNat base) arg.offset d) in
+    omega (hbase_le, hoff_le, hassoc)
+
+-- The alignment hint is exactly that -- a hint.  Changing it (raising,
+-- lowering or clearing it) never changes the effective address, so an
+-- alignment check can be discharged or rewritten independently of the
+-- address computation.  The strengthened form also records what the
+-- update does to each field and that both address ingredients stay
+-- below the (unchanged) effective address.
+pub effective_addr_align_irrelevant : (base : U32) (arg : MemArg) (a : Nat)
+    → (effective_addr base (record arg { align = a }) ≡ effective_addr base arg)
+      × ((record arg { align = a }).offset ≡ arg.offset)
+      × ((record arg { align = a }).align ≡ a)
+      × (Bits.toNat base ≤ effective_addr base (record arg { align = a }))
+      × (arg.offset ≤ effective_addr base (record arg { align = a }))
+unfolding effective_addr
+effective_addr_align_irrelevant base arg a =
+    let hoff : (record arg { align = a }).offset ≡ arg.offset =
+          grind (le-add_right (Bits.toNat base) arg.offset,
+            le-add_left arg.offset (Bits.toNat base)) in
+    let halign : (record arg { align = a }).align ≡ a =
+          grind (hoff, le-add_right a arg.offset) in
+    let haddr : effective_addr base (record arg { align = a })
+            ≡ effective_addr base arg =
+          omega (hoff, halign) in
+    let hbase_le : Bits.toNat base
+            ≤ effective_addr base (record arg { align = a }) =
+          omega (hoff, haddr, le-add_right (Bits.toNat base) arg.offset) in
+    let hoff_le : arg.offset
+            ≤ effective_addr base (record arg { align = a }) =
+          omega (hoff, haddr, le-add_left arg.offset (Bits.toNat base)) in
+    (haddr, hoff, halign, hbase_le, hoff_le)
+
+-- The effective address determines the static offset: two `MemArg`s that
+-- address the same location from the same base have the same offset.
+-- (Their alignments may still differ, by the previous law.)  The proof
+-- first exposes the equality of the two base-plus-offset sums and then
+-- cancels the common base value.
+pub effective_addr_offset_injective : (base : U32) (arg₁ arg₂ : MemArg)
+    → effective_addr base arg₁ ≡ effective_addr base arg₂
+    → arg₁.offset ≡ arg₂.offset
+unfolding effective_addr
+effective_addr_offset_injective base arg₁ arg₂ h =
+    let hbase_le : Bits.toNat base ≤ effective_addr base arg₁ =
+          le-add_right (Bits.toNat base) arg₁.offset in
+    let hoff_le : arg₁.offset ≤ effective_addr base arg₁ =
+          le-add_left arg₁.offset (Bits.toNat base) in
+    let hsum : Bits.toNat base + arg₁.offset
+            ≡ Bits.toNat base + arg₂.offset =
+          omega (h, hbase_le, hoff_le) in
+    add_left_cancel (Bits.toNat base) hsum
+
+-- Neither ingredient exceeds the sum: the effective address is an upper
+-- bound for both the dynamic base value and the static offset.  In
+-- particular there is no wraparound to reason about -- the address is a
+-- mathematical natural, not a 32-bit residue.
+pub effective_addr_bounds : (base : U32) (arg : MemArg)
+    → (Bits.toNat base ≤ effective_addr base arg)
+      × (arg.offset ≤ effective_addr base arg)
+unfolding effective_addr
+effective_addr_bounds base arg =
+    let hbase_le : Bits.toNat base ≤ effective_addr base arg =
+          le-add_right (Bits.toNat base) arg.offset in
+    let hoff_le : arg.offset ≤ effective_addr base arg =
+          le-add_left arg.offset (Bits.toNat base) in
+    let hsum_le : Bits.toNat base + arg.offset
+            ≤ effective_addr base arg + arg.offset =
+          omega (hbase_le, hoff_le) in
+    (omega (hbase_le, hsum_le),
+     omega (hoff_le, hsum_le))
+
+-- A load that succeeds was in bounds: success of `mem_load_bytes`
+-- certifies `effective_addr + width ≤ length mem`.  This is the
+-- contrapositive direction a safety proof needs after the fact, read
+-- off the trap condition in the semantics.  The address is first split
+-- into base value plus offset, and the width is recorded as part of
+-- the accessed span before the success hypothesis is consumed.
+pub mem_load_ok_in_bounds :
+    (mem : List Byte) (base : U32) (arg : MemArg) (width : Nat) (bs : List Byte)
+    → mem_load_bytes mem base arg width ≡ Result.ok bs
+    → effective_addr base arg + width ≤ List.length mem
+unfolding mem_load_bytes effective_addr
+mem_load_ok_in_bounds mem base arg width bs h =
+    let hea : effective_addr base arg ≡ Bits.toNat base + arg.offset =
+          omega (le-add_right (Bits.toNat base) arg.offset,
+            le-add_left arg.offset (Bits.toNat base)) in
+    let hbase_le : Bits.toNat base ≤ effective_addr base arg =
+          omega (hea, le-add_right (Bits.toNat base) arg.offset) in
+    let hwidth_le : width ≤ effective_addr base arg + width =
+          le-add_left width (effective_addr base arg) in
+    grind (h, hea,
+      hbase_le, hwidth_le)
+
+-- Dually, an offset that already overruns the memory traps regardless
+-- of the base: if `length mem < arg.offset + width` then no base value
+-- can rescue the access, because the effective address only adds the
+-- base on top of the offset.  The alignment plays no role either.  The
+-- proof lifts the offset overrun to an effective-address overrun first,
+-- then reads the trap branch off that.
+pub mem_load_trap_of_offset_overrun :
+    (mem : List Byte) (base : U32) (arg : MemArg) (width : Nat)
+    → List.length mem < arg.offset + width
+    → mem_load_bytes mem base arg width ≡ Result.trap Trap.OutOfBoundsMemory
+unfolding mem_load_bytes effective_addr
+mem_load_trap_of_offset_overrun mem base arg width h =
+    let hea : effective_addr base arg ≡ Bits.toNat base + arg.offset =
+          omega (le-add_right (Bits.toNat base) arg.offset,
+            le-add_left arg.offset (Bits.toNat base)) in
+    let hoff_le : arg.offset ≤ effective_addr base arg =
+          omega (hea, le-add_left arg.offset (Bits.toNat base)) in
+    let hover : List.length mem < effective_addr base arg + width =
+          omega (h, hoff_le, hea) in
+    grind (h, hea,
+      hoff_le, hover)

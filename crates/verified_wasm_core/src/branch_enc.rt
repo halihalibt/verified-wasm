@@ -1,0 +1,43 @@
+//! Six-byte near conditional jumps. The displacement is relative to the
+//! instruction following the four-byte field, including for backward jumps.
+use crate::x86_enc::CondCode;
+
+pub type X86Cond = CondCode;
+
+ghost { from Rattle.verified_wasm_core.specs.BranchEnc use DecodesOnX86ModelJcc };
+ghost { from Rattle.verified_wasm_core.types use x86_enc-CondCode as BranchCond };
+
+#[total]
+fn branch_opcode(cc: X86Cond) -> u8
+    ensures {
+        result ≡ elim cc [
+            | BranchCond.Eq ↦ 0x84 | BranchCond.Ne ↦ 0x85
+            | BranchCond.Below ↦ 0x82 | BranchCond.BelowEq ↦ 0x86
+            | BranchCond.Above ↦ 0x87 | BranchCond.AboveEq ↦ 0x83
+            | BranchCond.Less ↦ 0x8C | BranchCond.LessEq ↦ 0x8E
+            | BranchCond.Greater ↦ 0x8F | BranchCond.GreaterEq ↦ 0x8D
+        ]
+    }
+{
+    match cc {
+        CondCode::Below => 0x82,
+        CondCode::AboveEq => 0x83,
+        CondCode::Eq => 0x84,
+        CondCode::Ne => 0x85,
+        CondCode::BelowEq => 0x86,
+        CondCode::Above => 0x87,
+        CondCode::Less => 0x8C,
+        CondCode::GreaterEq => 0x8D,
+        CondCode::LessEq => 0x8E,
+        CondCode::Greater => 0x8F,
+    }
+}
+
+#[total]
+pub fn emit_jcc_rel32(buf: &mut Vec<u8>, cond: X86Cond, rel32: i32)
+    ensures { DecodesOnX86ModelJcc buf.old buf.new cond rel32 }
+{
+    let opcode = branch_opcode(cond);
+    buf.extend_from_bytes(&[0x0F, opcode]);
+    buf.extend_from_bytes(&rel32.cast_unsigned().to_le_bytes());
+}

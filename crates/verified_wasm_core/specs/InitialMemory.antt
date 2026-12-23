@@ -1,0 +1,59 @@
+-- Exact pre-start image. Fold into continuations so that the head runs first
+-- and an invalid segment ends initialization immediately, even for empty data.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.verified_wasm_core.types use
+    types-DataSegmentDef as Segment, types-TrapCode as TrapCode, types-VerifiedModule as VerifiedModule
+from RattleGenerated.Prelude use Err, None, Ok, Result as Actual, Some
+from VerifiedWasmSpec.Semantics use Result, Trap, write_bytes_at, zero_bytes
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Init use Bool, List, if◌then◌else◌, ◌#◌
+use X86.Std.List
+from native.List use length
+from std.Bool use cond
+from std.List use foldr, map
+from std.Path use ◌≡◌
+
+abbrev pub CopiesInto : List ℕ → ℕ → List ℕ → List ℕ → Type 0
+CopiesInto old start payload new =
+    map (λ b. b # 8) new ≡ write_bytes_at (map (λ b. b # 8) old) start (map (λ b. b # 8) payload)
+
+abbrev pub InstallsData : List ℕ → List Segment → List ℕ → Bool → Type 0
+InstallsData old ds new success =
+    let step : (Segment → (List Byte → Result (List Byte)) → List Byte → Result (List Byte)) =
+          λ d next mem.
+            if (d.offset + length d.bytes ≤ᵇ List.length mem)
+            then next (write_bytes_at mem d.offset (map (λ b. b # 8) d.bytes))
+            else Result.trap Trap.OutOfBoundsMemory in
+    let actual : Result (List Byte) = cond success (Result.ok (map (λ b. b # 8) new)) (Result.trap Trap.OutOfBoundsMemory) in
+    let expected : Result (List Byte) = foldr step (λ mem. Result.ok mem) ds (map (λ b. b # 8) old) in
+    actual ≡ expected
+
+-- The whole returned byte vector is checked. An error must have exactly the
+-- out-of-bounds code and the allocation model must fail with the same trap.
+abbrev pub ValidInitialMemory : VerifiedModule → ℕ → Actual (List ℕ) TrapCode → Type 0
+ValidInitialMemory m cap (Ok raw) =
+    let pages : ℕ = elim m.memory [ None ↦ 0 | Some lim ↦ lim.min_pages ] in
+    let step : (Segment → (List Byte → Result (List Byte)) → List Byte → Result (List Byte)) =
+          λ d next mem.
+            if (d.offset + length d.bytes ≤ᵇ List.length mem)
+            then next (write_bytes_at mem d.offset (map (λ b. b # 8) d.bytes))
+            else Result.trap Trap.OutOfBoundsMemory in
+    let expected : Result (List Byte) =
+          if (pages ≤ᵇ cap)
+          then foldr step (λ mem. Result.ok mem) m.datas (zero_bytes (pages * 65536))
+          else Result.trap Trap.OutOfBoundsMemory in
+    expected ≡ Result.ok (map (λ b. b # 8) raw)
+ValidInitialMemory m cap (Err t) =
+    let pages : ℕ = elim m.memory [ None ↦ 0 | Some lim ↦ lim.min_pages ] in
+    let step : (Segment → (List Byte → Result (List Byte)) → List Byte → Result (List Byte)) =
+          λ d next mem.
+            if (d.offset + length d.bytes ≤ᵇ List.length mem)
+            then next (write_bytes_at mem d.offset (map (λ b. b # 8) d.bytes))
+            else Result.trap Trap.OutOfBoundsMemory in
+    let expected : Result (List Byte) =
+          if (pages ≤ᵇ cap)
+          then foldr step (λ mem. Result.ok mem) m.datas (zero_bytes (pages * 65536))
+          else Result.trap Trap.OutOfBoundsMemory in
+    let observed : (TrapCode × Result (List Byte)) = (t, expected) in
+    observed ≡ (TrapCode.OutOfBoundsMemory, Result.trap Trap.OutOfBoundsMemory)

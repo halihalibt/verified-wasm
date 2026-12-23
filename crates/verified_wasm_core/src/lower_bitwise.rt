@@ -1,0 +1,35 @@
+//! s3-lower-i32-bitwise. Between the two operand loads and the result push,
+//! EAX holds the lower operand and ECX holds the top operand.
+use crate::jit_divrem::JitFuncState;
+use crate::x86_enc::Reg;
+use crate::x86_ops::{AluOp, emit_alu32};
+
+ghost { from Rattle.verified_wasm_core.specs.LowerBitwise use SimulatesI32BitwiseChunkOnX86Model };
+ghost { from Rattle.verified_wasm_core.types use x86_ops-AluOp as Sel };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+
+#[total]
+fn logical_alu(op: u8) -> AluOp
+    ensures { result ≡ cond (eqb op 0) Sel.And (cond (eqb op 1) Sel.Or Sel.Xor) }
+{
+    if op == 0 {
+        return AluOp::And;
+    }
+    if op == 1 {
+        return AluOp::Or;
+    }
+    AluOp::Xor
+}
+
+#[total]
+pub fn lower_i32_bitwise(st: &mut JitFuncState, op: u8)
+    requires { st.old.sp ≥ 2 × op < 3 }
+    ensures {
+        SimulatesI32BitwiseChunkOnX86Model op (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    let alu = logical_alu(op);
+    emit_alu32(&mut st.code, alu, Reg::Rax, Reg::Rcx);
+    st.sp -= 1;
+}

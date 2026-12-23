@@ -1,0 +1,22 @@
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌^◌
+from Rattle.verified_wasm_core.types use vmctx-VmCtxField as Field
+from RattleIntegers.Integer use ℤ, modulo, pos
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use read_u64_mem
+from X86.Base.Address use Contents
+from std.Path use ◌≡◌
+
+-- The signed displacement, its actual imm32 bit pattern and the resulting
+-- read in any memory at any context base must all identify the same slot.
+abbrev pub ValidVmCtxOffset : Field → ℤ → Type 0
+ValidVmCtxOffset field result =
+    let slot : ℕ = elim field [
+      | Field.MemBase ↦ 0 | Field.MemLen ↦ 1 | Field.ScratchBase ↦ 2
+      | Field.Fuel ↦ 3 | Field.CallDepth ↦ 4 | Field.RetVal ↦ 5
+      | Field.TrapCode ↦ 6 | Field.GlobalsBase ↦ 7 | Field.ScratchCap ↦ 8
+      | Field.MemCapPages ↦ 9
+    ] in
+    let bits = modulo result (2 ^ 32) in
+    let observed : (ℤ × ℕ × (Contents → ℕ → U64)) =
+        (result, bits, λ mem base. read_u64_mem mem (base + bits)) in
+    observed ≡ (pos (8 * slot), 8 * slot, λ mem base. read_u64_mem mem (base + 8 * slot))

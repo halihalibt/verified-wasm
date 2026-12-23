@@ -1,0 +1,28 @@
+//! System V AMD64 entry frame for the C-ABI trampolines.
+//! The caller-saved pair the trampoline repurposes is stacked before
+//! either register is overwritten: RBX first, then RBP, so the epilogue
+//! restores them in the opposite order and the return slot above both
+//! saved slots is never written. Only once the caller's RBX is in memory
+//! does the context pointer move from RDI into RBX.
+ghost { from Rattle.verified_wasm_core.specs.SysvFrame use SimulatesSysVEpilogueOnX86Model };
+ghost { from Rattle.verified_wasm_core.specs.SysvEntry use SimulatesSysVPrologueEpilogueOnX86Model };
+
+/// `push rbx; push rbp; mov rbx, rdi`
+#[total]
+pub fn emit_entry_prologue(buf: &mut Vec<u8>)
+    ensures {
+        SimulatesSysVPrologueEpilogueOnX86Model (drop (length buf.old) buf.new)
+    }
+{
+    buf.extend_from_bytes(&[0x53, 0x55, 0x48, 0x89, 0xFB]);
+}
+
+/// `pop rbp; pop rbx; ret`
+#[total]
+pub fn emit_entry_epilogue(buf: &mut Vec<u8>)
+    ensures {
+        SimulatesSysVEpilogueOnX86Model (drop (length buf.old) buf.new)
+    }
+{
+    buf.extend_from_bytes(&[0x5D, 0x5B, 0xC3]);
+}

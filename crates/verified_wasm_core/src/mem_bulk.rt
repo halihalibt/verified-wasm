@@ -1,0 +1,32 @@
+//! s2-mem-bulk-copy-fill. `memory.copy` and `memory.fill`: both check every range before writing, so a trap leaves
+//! memory unchanged, and a copy between overlapping ranges reads the old bytes.
+use crate::types::TrapCode;
+
+ghost { from Rattle.verified_wasm_core.specs.MemBulk use MatchesSpecMemoryCopy, MatchesSpecMemoryFill };
+
+pub fn exec_memory_copy(mem: &mut [u8], dst: u32, src: u32, len: u32) -> Result<(), TrapCode>
+    ensures { MatchesSpecMemoryCopy mem.old dst src len mem.new result }
+{
+    let size = mem.len() as u64;
+    if (src as u64) + (len as u64) > size {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    if (dst as u64) + (len as u64) > size {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let from = src as usize;
+    mem.copy_within(from..from + (len as usize), dst as usize);
+    Ok(())
+}
+
+pub fn exec_memory_fill(mem: &mut [u8], dst: u32, val: u32, len: u32) -> Result<(), TrapCode>
+    ensures { MatchesSpecMemoryFill mem.old dst val len mem.new result }
+{
+    if (dst as u64) + (len as u64) > (mem.len() as u64) {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let (_, tail) = mem.split_at_mut(dst as usize);
+    let (run, _) = tail.split_at_mut(len as usize);
+    run.fill((val % 256) as u8);
+    Ok(())
+}

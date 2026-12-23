@@ -1,0 +1,116 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ExportNameGoals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.ExportDistinct {𝓁} use
+    Fresh, Later, unequal_size, zero_bytes, one_byte, bad_byte, bad_prefix, both_halves,
+    equal_rejected, unequal_accepted, empty_span, one_fresh, one_later, failed_span, split_span
+from std.Path use sym, ◌∙◌
+
+pub export_section-same_name-returns-then-n-len :
+    needs.export_section-same_name-returns-then-n-len-goal
+export_section-same_name-returns-then-n-len it =
+    unequal_size it.args.a.now it.args.b.now
+      (omega only (it.len-n.ensures.value, it.if-n-len.is, it.len.ensures.value))
+
+pub export_section-same_name-returns-then-n-eq0 :
+    needs.export_section-same_name-returns-then-n-eq0-goal
+export_section-same_name-returns-then-n-eq0 it =
+    zero_bytes it.args.a.now it.args.b.now
+      (sym it.len-n.ensures.value ∙ it.if-n-eq0.is)
+      (omega only (it.if-n-len.is, it.len.ensures.value, it.if-n-eq0.is))
+
+pub export_section-same_name-returns-then-x-y :
+    needs.export_section-same_name-returns-then-x-y-goal
+export_section-same_name-returns-then-x-y it =
+    one_byte it.args.a.now it.args.b.now it.element-a.value it.element-b.value
+      (sym it.len-n.ensures.value ∙ it.if-n-eq1.is)
+      (omega only (it.if-n-len.is, it.len.ensures.value, it.if-n-eq1.is))
+      it.element-a.is it.element-b.is it.if-x-y.is
+
+pub export_section-same_name-returns-then-n-eq1 :
+    needs.export_section-same_name-returns-then-n-eq1-goal
+export_section-same_name-returns-then-n-eq1 it =
+    bad_byte it.args.a.now it.args.b.now it.element-a.value it.element-b.value
+      it.element-a.is it.element-b.is it.if-x-y.is
+
+pub export_section-same_name-returns-then-not-same_name :
+    needs.export_section-same_name-returns-then-not-same_name-goal
+export_section-same_name-returns-then-not-same_name it =
+    bad_prefix it.args.a.now it.args.b.now it.cut.result
+      (rw (it.index.ensures.value, it.index-2.ensures.value, it.if-not-same_name.is) at it.same_name.ensures.value)
+
+pub export_section-same_name-returns :
+    needs.export_section-same_name-returns-goal
+export_section-same_name-returns it =
+    both_halves it.args.a.now it.args.b.now it.cut.result it.same_name-2.result
+      (rw (it.index.ensures.value, it.index-2.ensures.value, it.if-not-same_name.is) at it.same_name.ensures.value)
+      (rw (it.index-3.ensures.value, it.index-4.ensures.value) at it.same_name-2.ensures.value)
+
+pub export_section-names_differ-returns-then-same_name :
+    needs.export_section-names_differ-returns-then-same_name-goal
+export_section-names_differ-returns-then-same_name it =
+    equal_rejected it.args.a.now.name it.args.b.now.name
+      (rw (it.deref.ensures.value, it.deref-2.ensures.value, it.if-same_name.is) at it.same_name.ensures.value)
+
+pub export_section-names_differ-returns :
+    needs.export_section-names_differ-returns-goal
+export_section-names_differ-returns it =
+    unequal_accepted it.args.a.now.name it.args.b.now.name
+      (rw (it.deref.ensures.value, it.deref-2.ensures.value, it.if-same_name.is) at it.same_name.ensures.value)
+
+pub export_section-fresh-returns-then-count-eq0 :
+    needs.export_section-fresh-returns-then-count-eq0-goal
+export_section-fresh-returns-then-count-eq0 it =
+    rw it.if-count-eq0.is
+      (empty_span (Fresh it.args.table.now it.args.current.now) it.args.first)
+
+pub export_section-fresh-returns-then-count-eq1 :
+    needs.export_section-fresh-returns-then-count-eq1-goal
+export_section-fresh-returns-then-count-eq1 it =
+    rw it.if-count-eq1.is
+      (one_fresh it.args.table.now it.args.current.now it.args.first it.element-table.value it.names_differ.result
+        it.element-table.is it.names_differ.ensures.value)
+
+pub export_section-fresh-returns-then-not-fresh :
+    needs.export_section-fresh-returns-then-not-fresh-goal
+export_section-fresh-returns-then-not-fresh it =
+    failed_span (Fresh it.args.table.now it.args.current.now) it.args.first it.args.count it.cut.result
+      (omega only it.cut.is)
+      (rw it.if-not-fresh.is at it.fresh.ensures.value)
+
+pub export_section-fresh-returns :
+    needs.export_section-fresh-returns-goal
+export_section-fresh-returns it =
+    split_span (Fresh it.args.table.now it.args.current.now) it.args.first it.args.count it.cut.result it.fresh-2.result
+      (omega only it.cut.is)
+      (rw it.if-not-fresh.is at it.fresh.ensures.value)
+      it.fresh-2.ensures.value
+
+pub export_section-unique_export_names-returns-then-count-eq0 :
+    needs.export_section-unique_export_names-returns-then-count-eq0-goal
+export_section-unique_export_names-returns-then-count-eq0 it =
+    rw it.if-count-eq0.is
+      (empty_span (Later it.args.table.now) it.args.first)
+
+pub export_section-unique_export_names-returns-then-count-eq1 :
+    needs.export_section-unique_export_names-returns-then-count-eq1-goal
+export_section-unique_export_names-returns-then-count-eq1 it =
+    rw it.if-count-eq1.is
+      (one_later it.args.table.now it.args.first it.element-table.value it.fresh.result
+        it.element-table.is it.fresh.ensures.value)
+
+pub export_section-unique_export_names-returns-then-not-unique_export_names :
+    needs.export_section-unique_export_names-returns-then-not-unique_export_names-goal
+export_section-unique_export_names-returns-then-not-unique_export_names it =
+    failed_span (Later it.args.table.now) it.args.first it.args.count it.cut.result
+      (omega only it.cut.is)
+      (rw it.if-not-unique_export_names.is at it.unique_export_names.ensures.value)
+
+pub export_section-unique_export_names-returns :
+    needs.export_section-unique_export_names-returns-goal
+export_section-unique_export_names-returns it =
+    split_span (Later it.args.table.now) it.args.first it.args.count it.cut.result it.unique_export_names-2.result
+      (omega only it.cut.is)
+      (rw it.if-not-unique_export_names.is at it.unique_export_names.ensures.value)
+      it.unique_export_names-2.ensures.value

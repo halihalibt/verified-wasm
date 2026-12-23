@@ -1,0 +1,219 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ExportModel {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.types use types-ExportDef as Export, types-ExportKind as Kind
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use List, [], none, some, ◌#◌, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, replicate, take
+from std.Bool use cond, true, false
+from std.List use foldr, map
+from std.Logic use ◌≢◌
+from std.Path use refl, ap, sym, ◌∙◌, ◌≡◌
+from Rattle.verified_wasm_core.crate.proofs.DataBytes {𝓁} use raw_suffix
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.FramingSpec use length_drop, past
+from Rattle.verified_wasm_core.crate.proofs.StateModel use mem_length
+from Rattle.verified_wasm_core.specs.ExportSection use ExportEntry, AppendsExports, ExportBody
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.specs.Utf8Name use ValidUtf8NameSlice
+
+abbrev pub Scanner : Type 0
+Scanner = List ℕ → ℕ → ℕ
+
+abbrev pub word : List ℕ → ℕ → Option (ℕ × ℕ)
+word raw pos = elim (decode_uleb32 (view raw pos)) [
+  | none ↦ None
+  | some (index, rest) ↦ Some (index, length raw - List.length rest)
+]
+
+-- A padded ULEB does not have a canonical encoded width. Recover the
+-- actual next cursor from the physical size of the returned suffix.
+pub no_word : (raw : List ℕ) (pos : ℕ)
+    → UlebPrefix 5 32 raw pos (length raw) None → word raw pos ≡ None
+no_word raw pos failed =
+    let bad : decode_uleb32 (view raw pos) ≡ none = sym failed in
+    rw bad refl
+
+pub got_word : (raw : List ℕ) (pos n next : ℕ)
+    → UlebPrefix 5 32 raw pos (length raw) (Some (n, next))
+    → next ≤ length raw → word raw pos ≡ Some (n, next)
+got_word raw pos n next parsed bound =
+    let size : List.length (view raw next) ≡ length raw - next =
+        ap List.length (raw_suffix raw next) ∙ mem_length (drop next raw) ∙ length_drop raw next bound in
+    let back : length raw - (length raw - next) ≡ next = omega only bound in
+    rw (← parsed, size, back) refl
+
+abbrev pub kind : ℕ → Option Kind
+kind tag = cond (eqb tag 0) (Some Kind.Func)
+          (cond (eqb tag 1) (Some Kind.Table)
+            (cond (eqb tag 2) (Some Kind.Mem)
+              (cond (eqb tag 3) (Some Kind.Global) None)))
+
+pub no_name : {scan : Scanner} (raw : List ℕ) (pos : ℕ)
+    → ValidUtf8NameSlice scan raw pos None → ExportEntry scan raw pos None
+no_name raw pos bad = rw (← bad) refl
+
+pub no_tag : {scan : Scanner} (raw : List ℕ) (pos : ℕ) (bs : List ℕ) (at : ℕ)
+    → ValidUtf8NameSlice scan raw pos (Some (bs, at))
+    → length raw ≤ at → ExportEntry scan raw pos None
+no_tag raw pos bs at name outside = rw (← name, past raw at outside) refl
+
+pub no_kind : {scan : Scanner} (raw : List ℕ) (pos : ℕ) (bs : List ℕ) (at tag : ℕ)
+    → ValidUtf8NameSlice scan raw pos (Some (bs, at))
+    → get_elem? raw at ≡ some tag → None ≡ kind tag → ExportEntry scan raw pos None
+no_kind raw pos bs at tag name byte wrong = rw (← name, byte, ← wrong) refl
+
+pub no_index : {scan : Scanner} (raw : List ℕ) (pos : ℕ) (bs : List ℕ) (at tag next : ℕ) (k : Kind)
+    → ValidUtf8NameSlice scan raw pos (Some (bs, at))
+    → get_elem? raw at ≡ some tag → next ≡ at + 1 → Some k ≡ kind tag
+    → word raw next ≡ None → ExportEntry scan raw pos None
+no_index raw pos bs at tag next k name byte cursor desc wrong =
+    rw (← name, byte, ← desc, ← cursor, wrong) refl
+
+pub got_entry : {scan : Scanner} (raw : List ℕ) (pos : ℕ) (bs : List ℕ) (at tag next : ℕ) (k : Kind) (idx stop : ℕ)
+    → ValidUtf8NameSlice scan raw pos (Some (bs, at))
+    → get_elem? raw at ≡ some tag → next ≡ at + 1 → Some k ≡ kind tag
+    → word raw next ≡ Some (idx, stop)
+    → ExportEntry scan raw pos (Some (record { name = bs; kind = k; index = idx }, stop))
+got_entry raw pos bs at tag next k idx stop name byte cursor desc read =
+    rw (← name, byte, ← desc, ← cursor, read) refl
+
+abbrev entry : Scanner → List ℕ → ℕ → Option (Export × ℕ)
+entry scan raw pos =
+    let view = λ (pos : ℕ). map (λ b. b # 8) (take (length raw - pos) (drop pos raw)) in
+    let name : (ℕ → Option (List ℕ × ℕ)) = λ pos. elim (decode_uleb32 (view pos)) [
+      | none ↦ None
+      | some (n, rest) ↦
+          let first = length raw - List.length rest in
+          let octets = take n (drop first raw) in
+          cond (leb n (List.length rest))
+            (cond (eqb (scan octets 0) 0) (Some (octets, first + n)) None) None
+    ] in
+    let word : (ℕ → Option (ℕ × ℕ)) = λ pos. elim (decode_uleb32 (view pos)) [
+      | none ↦ None
+      | some (index, rest) ↦ Some (index, length raw - List.length rest)
+    ] in
+    let kind : (ℕ → Option Kind) = λ tag. cond (eqb tag 0) (Some Kind.Func)
+          (cond (eqb tag 1) (Some Kind.Table)
+            (cond (eqb tag 2) (Some Kind.Mem)
+              (cond (eqb tag 3) (Some Kind.Global) None))) in
+    let entry : (ℕ → Option (Export × ℕ)) = λ pos. elim (name pos) [
+      | None ↦ None
+      | Some (bs, at) ↦ elim (get_elem? raw at) [
+          | none ↦ None
+          | some tag ↦ elim (kind tag) [
+              | None ↦ None
+              | Some desc ↦ elim (word (at + 1)) [
+                  | None ↦ None
+                  | Some (i, next) ↦ Some (record { name = bs; kind = desc; index = i }, next)
+                ]
+            ]
+        ]
+    ] in
+    entry pos
+
+abbrev Parsed : Type 0
+Parsed = Option (List Export × ℕ)
+
+abbrev entries : Scanner → List ℕ → ℕ → List Export → ℕ → Parsed
+entries scan raw count =
+    let step : (ℕ → (List Export → ℕ → Option (List Export × ℕ)) → List Export → ℕ → Option (List Export × ℕ)) =
+        λ ignored next acc pos. elim (entry scan raw pos) [
+          | None ↦ None
+          | Some (e, cursor) ↦ next (acc ++ [ e ]) cursor
+        ] in
+    let vector = λ (n : ℕ). foldr step (λ acc pos. Some (acc, pos)) (replicate n 0) in
+    vector count
+
+abbrev follow : Scanner → List ℕ → ℕ → Parsed → Parsed
+follow scan raw right = elim [
+  | None ↦ None
+  | Some (before, pos) ↦ entries scan raw right before pos
+]
+
+abbrev first_then : Scanner → List ℕ → ℕ → List Export → Option (Export × ℕ) → Parsed
+first_then scan raw n before = elim [
+  | None ↦ None
+  | Some (e, mid) ↦ entries scan raw n (before ++ [ e ]) mid
+]
+
+-- Split at an arbitrary number of successful declarations. The left
+-- parse supplies both the accumulator and the cursor to the right.
+split_tail : (scan : Scanner) (raw : List ℕ) (left right : ℕ) (before : List Export) (head : Option (Export × ℕ))
+    → ((ds : List Export) (pos : ℕ) → entries scan raw (left + right) ds pos ≡ follow scan raw right (entries scan raw left ds pos))
+    → first_then scan raw (left + right) before head ≡ follow scan raw right (first_then scan raw left before head)
+split_tail scan raw left right before None split = refl
+split_tail scan raw left right before (Some (e, mid)) split = split (before ++ [ e ]) mid
+
+split_entries : (scan : Scanner) (raw : List ℕ) (left right : ℕ) (before : List Export) (pos : ℕ)
+    → entries scan raw (left + right) before pos ≡ follow scan raw right (entries scan raw left before pos)
+unfolding replicate
+split_entries scan raw zero right before pos =
+    let sum : zero + right ≡ right = omega only in
+    ap (λ count. entries scan raw count before pos) sum
+split_entries scan raw (suc left) right before pos =
+    let sum : suc left + right ≡ suc (left + right) = omega only in
+    ap (λ count. entries scan raw count before pos) sum ∙
+      split_tail scan raw left right before (entry scan raw pos) (split_entries scan raw left right)
+
+pub append_zero : {scan : Scanner} (raw : List ℕ) (start : ℕ) (before : List Export)
+    → AppendsExports scan raw start 0 before before (Some start)
+unfolding replicate
+append_zero raw start before = refl
+
+pub append_rejected : {scan : Scanner} (raw : List ℕ) (start : ℕ) (before after : List Export)
+    → ExportEntry scan raw start None
+    → AppendsExports scan raw start 1 before after None
+unfolding replicate
+append_rejected raw start before after bad = rw (← bad) refl
+
+pub append_one : {scan : Scanner} (raw : List ℕ) (start next : ℕ) (before after : List Export) (e : Export)
+    → ExportEntry scan raw start (Some (e, next))
+    → after ≡ before ++ [ e ]
+    → AppendsExports scan raw start 1 before after (Some next)
+unfolding replicate
+append_one raw start next before after e parsed push = rw (← parsed, push) refl
+
+pub append_left_failed : {scan : Scanner} (raw : List ℕ) (start left right : ℕ) (before after : List Export)
+    → AppendsExports scan raw start left before after None
+    → AppendsExports scan raw start (left + right) before after None
+append_left_failed {scan} raw start left right before after failed =
+    ap (follow scan raw right) failed ∙ sym (split_entries scan raw left right before start)
+
+pub append_split : {scan : Scanner} (raw : List ℕ) (start mid left right : ℕ)
+    (before between after : List Export) (result : Option ℕ)
+    → AppendsExports scan raw start left before between (Some mid)
+    → AppendsExports scan raw mid right between after result
+    → AppendsExports scan raw start (left + right) before after result
+append_split {scan} raw start mid left right before between after result first later =
+    later ∙ ap (follow scan raw right) first ∙ sym (split_entries scan raw left right before start)
+
+pub no_count : {scan : Scanner} (raw : List ℕ)
+    → word raw 0 ≡ None → ExportBody scan raw None
+no_count raw bad = rw bad refl
+
+pub rejected : {scan : Scanner} (raw : List ℕ) (count first : ℕ) (after : List Export)
+    → word raw 0 ≡ Some (count, first)
+    → AppendsExports scan raw first count [] after None
+    → ExportBody scan raw None
+rejected raw count first after head parsed = rw (head, ← parsed) refl
+
+pub excess : {scan : Scanner} (raw : List ℕ) (count first next : ℕ) (after : List Export)
+    → word raw 0 ≡ Some (count, first)
+    → AppendsExports scan raw first count [] after (Some next)
+    → next < length raw → ExportBody scan raw None
+excess raw count first next after head parsed short =
+    let wrong : eqb next (length raw) ≡ false = grind_qf only short in
+    rw (head, ← parsed, wrong) refl
+
+pub accepted : {scan : Scanner} (raw : List ℕ) (count first : ℕ) (after : List Export)
+    → word raw 0 ≡ Some (count, first)
+    → AppendsExports scan raw first count [] after (Some (length raw))
+    → ExportBody scan raw (Some after)
+accepted raw count first after head parsed =
+    let ok : eqb (length raw) (length raw) ≡ true = grind_qf only in
+    rw (head, ← parsed, ok) refl

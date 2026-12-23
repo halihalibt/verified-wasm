@@ -1,0 +1,313 @@
+-- The specification's value of each sum, extremum, rounding and comparison, from the exact one.
+from Rattle.verified_wasm_core.crate.proofs.FloatOrder use
+    add-nan-left, add-nan-right, grid, kept, mixed_zeros, ofBool-value, relation,
+    satisfies-canonical, sub-nan-left, sub-nan-right, whole-nan
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.FloatNanBridge use
+    IsCanonical, canonical, canonical-binary, canonical-unary, canonicalize_f32-is,
+    canonicalize_f64-is, is_nan_f32-bits, is_nan_f64-bits
+from Rattle.verified_wasm_core.crate.proofs.X86FloatCompare use FloatPredicate-bit_value
+from Rattle.verified_wasm_core.crate.proofs.X86FloatFormats use rounding_of
+from Rattle.verified_wasm_core.crate.proofs.X86FloatOperations use
+    toNat-FloatOp-apply, toNat-round_whole
+from Rattle.verified_wasm_core.crate.proofs.X86FloatResults use satisfies
+from Rattle.verified_wasm_core.specs.FloatOps use
+    CanonicalNanF32Add, CanonicalNanF32Max, CanonicalNanF32Min, CanonicalNanF32Round,
+    CanonicalNanF32Sub, CanonicalNanF64Add, CanonicalNanF64Max, CanonicalNanF64Min,
+    CanonicalNanF64Round, CanonicalNanF64Sub, MatchesIeee754F32Relop, MatchesIeee754F64Relop
+from RattleIeee.Arithmetic use add, sub, to_whole
+from RattleIeee.Bits use nan_bits, of_bits
+from RattleIeee.Compare use lt
+from RattleIeee.Float use binary32, binary64, is_nan
+from RattleLists.Cases use by_test
+from RattleSep.Proofs.Ieee.Bits use nan_bits_is
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmSpec.Semantics use
+    canonicalize_f32, canonicalize_f64, eval_f32_binop, eval_f64_binop, is_nan_f32, is_nan_f64
+from X86.Base.Bits use toNat
+from X86.Init use eqBits, eqBool, ◌#◌, ◌==◌
+use X86.State.Mxcsr
+use X86.Std.BitVec
+from X86.State.Mxcsr use RoundMode
+from X86.Syntax.Simd use FloatOp
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- ## The specification's value at 32 bits
+
+pub f32_add_exact : (a b out : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → IsCanonical binary32 (add binary32 (of_bits binary32 a) (of_bits binary32 b)) out
+    → CanonicalNanF32Add a b out
+unfolding eval_f32_binop Mxcsr.initial
+f32_add_exact a b out ha hb is =
+    canonicalize_f32-is _ out (
+      rw (toNat-FloatOp-apply binary32 Mxcsr.initial FloatOp.add (0 # 32) (a # 32) (b # 32),
+          toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb)
+        (canonical-binary binary32 (add binary32) a b out
+          (add-nan-left binary32) (add-nan-right binary32) is))
+
+pub f32_sub_exact : (a b out : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → IsCanonical binary32 (sub binary32 (of_bits binary32 a) (of_bits binary32 b)) out
+    → CanonicalNanF32Sub a b out
+unfolding eval_f32_binop Mxcsr.initial
+f32_sub_exact a b out ha hb is =
+    canonicalize_f32-is _ out (
+      rw (toNat-FloatOp-apply binary32 Mxcsr.initial FloatOp.sub (0 # 32) (a # 32) (b # 32),
+          toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb)
+        (canonical-binary binary32 (sub binary32) a b out
+          (sub-nan-left binary32) (sub-nan-right binary32) is))
+
+pub f32_round_exact : (way : RoundMode) (a out : ℕ) → a < 2 ^ 32
+    → IsCanonical binary32 (to_whole (rounding_of way) binary32 (of_bits binary32 a)) out
+    → CanonicalNanF32Round way a out
+unfolding Mxcsr.initial BitVec.toNat BitVec.ofNat
+f32_round_exact way a out ha is =
+    canonicalize_f32-is _ out (
+      rw (toNat-round_whole binary32 Mxcsr.initial way (grid way) refl refl (a # 32), toNat-ofNat_of_lt 32 a ha)
+        (canonical-unary binary32 (to_whole (rounding_of way) binary32) a out
+          (whole-nan (rounding_of way) binary32) is))
+
+canonical32-fits : (a : ℕ) → a < 2 ^ 32 → canonical binary32 a < 2 ^ 32
+canonical32-fits a ha = by_test (nan_bits binary32 a) (λ it. rw it omega) λ it. rw it ha
+
+canonical32-word : (a : ℕ) → a < 2 ^ 32
+    → toNat (canonicalize_f32 (a # 32)) ≡ canonical binary32 a
+canonical32-word a ha =
+    ap toNat (canonicalize_f32-is (a # 32) (canonical binary32 a) (ap (canonical binary32) (toNat-ofNat_of_lt 32 a ha)))
+    ∙ toNat-ofNat_of_lt 32 (canonical binary32 a) (canonical32-fits a ha)
+
+pub f32_relop_exact : (op a b : ℕ) (answer : Bool) → a < 2 ^ 32 → b < 2 ^ 32
+    → satisfies (relation op) (of_bits binary32 a) (of_bits binary32 b) ≡ answer
+    → MatchesIeee754F32Relop op a b (cond answer 1 0)
+unfolding Mxcsr.initial
+f32_relop_exact op a b answer ha hb same =
+    ap toNat (FloatPredicate-bit_value binary32 Mxcsr.initial
+      (canonicalize_f32 (a # 32)) (canonicalize_f32 (b # 32)) (relation op))
+    ∙ ofBool-value _
+    ∙ ap (λ it. cond it 1 0) (
+        rw (canonical32-word a ha, canonical32-word b hb)
+          (satisfies-canonical (relation op) binary32 a b ∙ same))
+
+word32-is : (x y : ℕ) → x < 2 ^ 32 → y < 2 ^ 32 → ((x # 32) == (y # 32)) ≡ eqb x y
+word32-is x y hx hy = rw (toNat-ofNat_of_lt 32 x hx, toNat-ofNat_of_lt 32 y hy) refl
+
+nan32-is : (a : ℕ) → a < 2 ^ 32 → is_nan_f32 (a # 32) ≡ is_nan (of_bits binary32 a)
+nan32-is a ha = is_nan_f32-bits (a # 32) ∙ ap (nan_bits binary32) (toNat-ofNat_of_lt 32 a ha) ∙ nan_bits_is binary32 a
+
+pub f32_min_nan : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → (is_nan (of_bits binary32 a) || is_nan (of_bits binary32 b)) ≡ true
+    → CanonicalNanF32Min a b 0x7FC00000
+unfolding eval_f32_binop
+f32_min_nan a b ha hb it = rw (nan32-is a ha, nan32-is b hb, it) refl
+
+pub f32_min_zeros : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → (is_nan (of_bits binary32 a) || is_nan (of_bits binary32 b)) ≡ false
+    → mixed_zeros 0x80000000 a b ≡ true
+    → CanonicalNanF32Min a b 0x80000000
+unfolding eval_f32_binop
+f32_min_zeros a b ha hb number it =
+    rw (nan32-is a ha, nan32-is b hb, number, word32-is a 0x80000000 ha omega,
+        word32-is b 0 hb omega, word32-is a 0 ha omega, word32-is b 0x80000000 hb omega, it) refl
+
+pub f32_min_else : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → (is_nan (of_bits binary32 a) || is_nan (of_bits binary32 b)) ≡ false
+    → mixed_zeros 0x80000000 a b ≡ false
+    → let x = of_bits binary32 a in let y = of_bits binary32 b in
+      CanonicalNanF32Min a b (cond (lt x y) a b)
+unfolding eval_f32_binop Mxcsr.initial
+f32_min_else a b ha hb number it =
+    rw (nan32-is a ha, nan32-is b hb, number, word32-is a 0x80000000 ha omega,
+        word32-is b 0 hb omega, word32-is a 0 ha omega, word32-is b 0x80000000 hb omega, it)
+      (canonicalize_f32-is _ _ (
+        rw (toNat-FloatOp-apply binary32 Mxcsr.initial FloatOp.min (0 # 32) (a # 32) (b # 32),
+            toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb)
+          (kept binary32 _ a b
+            (nan_bits_is binary32 a ∙ grind_qf only number) (nan_bits_is binary32 b ∙ grind_qf only number))))
+
+pub f32_min_pick : (a b out : ℕ) (first : Bool) → a < 2 ^ 32 → b < 2 ^ 32
+    → (is_nan (of_bits binary32 a) || is_nan (of_bits binary32 b)) ≡ false
+    → mixed_zeros 0x80000000 a b ≡ false
+    → (let x = of_bits binary32 a in let y = of_bits binary32 b in lt x y) ≡ first
+    → out ≡ cond first a b
+    → CanonicalNanF32Min a b out
+f32_min_pick a b out first ha hb number it order is =
+    rw (is, ← order) (f32_min_else a b ha hb number it)
+
+pub f32_max_nan : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → (is_nan (of_bits binary32 a) || is_nan (of_bits binary32 b)) ≡ true
+    → CanonicalNanF32Max a b 0x7FC00000
+unfolding eval_f32_binop
+f32_max_nan a b ha hb it = rw (nan32-is a ha, nan32-is b hb, it) refl
+
+pub f32_max_zeros : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → (is_nan (of_bits binary32 a) || is_nan (of_bits binary32 b)) ≡ false
+    → mixed_zeros 0x80000000 a b ≡ true
+    → CanonicalNanF32Max a b 0
+unfolding eval_f32_binop
+f32_max_zeros a b ha hb number it =
+    rw (nan32-is a ha, nan32-is b hb, number, word32-is a 0x80000000 ha omega,
+        word32-is b 0 hb omega, word32-is a 0 ha omega, word32-is b 0x80000000 hb omega, it) refl
+
+pub f32_max_else : (a b : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → (is_nan (of_bits binary32 a) || is_nan (of_bits binary32 b)) ≡ false
+    → mixed_zeros 0x80000000 a b ≡ false
+    → let x = of_bits binary32 a in let y = of_bits binary32 b in
+      CanonicalNanF32Max a b (cond (lt y x) a b)
+unfolding eval_f32_binop Mxcsr.initial
+f32_max_else a b ha hb number it =
+    rw (nan32-is a ha, nan32-is b hb, number, word32-is a 0x80000000 ha omega,
+        word32-is b 0 hb omega, word32-is a 0 ha omega, word32-is b 0x80000000 hb omega, it)
+      (canonicalize_f32-is _ _ (
+        rw (toNat-FloatOp-apply binary32 Mxcsr.initial FloatOp.max (0 # 32) (a # 32) (b # 32),
+            toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb)
+          (kept binary32 _ a b
+            (nan_bits_is binary32 a ∙ grind_qf only number) (nan_bits_is binary32 b ∙ grind_qf only number))))
+
+pub f32_max_pick : (a b out : ℕ) (first : Bool) → a < 2 ^ 32 → b < 2 ^ 32
+    → (is_nan (of_bits binary32 a) || is_nan (of_bits binary32 b)) ≡ false
+    → mixed_zeros 0x80000000 a b ≡ false
+    → (let x = of_bits binary32 a in let y = of_bits binary32 b in lt y x) ≡ first
+    → out ≡ cond first a b
+    → CanonicalNanF32Max a b out
+f32_max_pick a b out first ha hb number it order is =
+    rw (is, ← order) (f32_max_else a b ha hb number it)
+
+-- ## The specification's value at 64 bits
+
+pub f64_add_exact : (a b out : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → IsCanonical binary64 (add binary64 (of_bits binary64 a) (of_bits binary64 b)) out
+    → CanonicalNanF64Add a b out
+unfolding eval_f64_binop Mxcsr.initial
+f64_add_exact a b out ha hb is =
+    canonicalize_f64-is _ out (
+      rw (toNat-FloatOp-apply binary64 Mxcsr.initial FloatOp.add (0 # 64) (a # 64) (b # 64),
+          toNat-ofNat_of_lt 64 a ha, toNat-ofNat_of_lt 64 b hb)
+        (canonical-binary binary64 (add binary64) a b out
+          (add-nan-left binary64) (add-nan-right binary64) is))
+
+pub f64_sub_exact : (a b out : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → IsCanonical binary64 (sub binary64 (of_bits binary64 a) (of_bits binary64 b)) out
+    → CanonicalNanF64Sub a b out
+unfolding eval_f64_binop Mxcsr.initial
+f64_sub_exact a b out ha hb is =
+    canonicalize_f64-is _ out (
+      rw (toNat-FloatOp-apply binary64 Mxcsr.initial FloatOp.sub (0 # 64) (a # 64) (b # 64),
+          toNat-ofNat_of_lt 64 a ha, toNat-ofNat_of_lt 64 b hb)
+        (canonical-binary binary64 (sub binary64) a b out
+          (sub-nan-left binary64) (sub-nan-right binary64) is))
+
+pub f64_round_exact : (way : RoundMode) (a out : ℕ) → a < 2 ^ 64
+    → IsCanonical binary64 (to_whole (rounding_of way) binary64 (of_bits binary64 a)) out
+    → CanonicalNanF64Round way a out
+unfolding Mxcsr.initial BitVec.toNat BitVec.ofNat
+f64_round_exact way a out ha is =
+    canonicalize_f64-is _ out (
+      rw (toNat-round_whole binary64 Mxcsr.initial way (grid way) refl refl (a # 64), toNat-ofNat_of_lt 64 a ha)
+        (canonical-unary binary64 (to_whole (rounding_of way) binary64) a out
+          (whole-nan (rounding_of way) binary64) is))
+
+canonical64-fits : (a : ℕ) → a < 2 ^ 64 → canonical binary64 a < 2 ^ 64
+canonical64-fits a ha = by_test (nan_bits binary64 a) (λ it. rw it omega) λ it. rw it ha
+
+canonical64-word : (a : ℕ) → a < 2 ^ 64
+    → toNat (canonicalize_f64 (a # 64)) ≡ canonical binary64 a
+canonical64-word a ha =
+    ap toNat (canonicalize_f64-is (a # 64) (canonical binary64 a) (ap (canonical binary64) (toNat-ofNat_of_lt 64 a ha)))
+    ∙ toNat-ofNat_of_lt 64 (canonical binary64 a) (canonical64-fits a ha)
+
+pub f64_relop_exact : (op a b : ℕ) (answer : Bool) → a < 2 ^ 64 → b < 2 ^ 64
+    → satisfies (relation op) (of_bits binary64 a) (of_bits binary64 b) ≡ answer
+    → MatchesIeee754F64Relop op a b (cond answer 1 0)
+unfolding Mxcsr.initial
+f64_relop_exact op a b answer ha hb same =
+    ap toNat (FloatPredicate-bit_value binary64 Mxcsr.initial
+      (canonicalize_f64 (a # 64)) (canonicalize_f64 (b # 64)) (relation op))
+    ∙ ofBool-value _
+    ∙ ap (λ it. cond it 1 0) (
+        rw (canonical64-word a ha, canonical64-word b hb)
+          (satisfies-canonical (relation op) binary64 a b ∙ same))
+
+word64-is : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 → ((x # 64) == (y # 64)) ≡ eqb x y
+word64-is x y hx hy = rw (toNat-ofNat_of_lt 64 x hx, toNat-ofNat_of_lt 64 y hy) refl
+
+nan64-is : (a : ℕ) → a < 2 ^ 64 → is_nan_f64 (a # 64) ≡ is_nan (of_bits binary64 a)
+nan64-is a ha = is_nan_f64-bits (a # 64) ∙ ap (nan_bits binary64) (toNat-ofNat_of_lt 64 a ha) ∙ nan_bits_is binary64 a
+
+pub f64_min_nan : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → (is_nan (of_bits binary64 a) || is_nan (of_bits binary64 b)) ≡ true
+    → CanonicalNanF64Min a b 0x7FF8000000000000
+unfolding eval_f64_binop
+f64_min_nan a b ha hb it = rw (nan64-is a ha, nan64-is b hb, it) refl
+
+pub f64_min_zeros : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → (is_nan (of_bits binary64 a) || is_nan (of_bits binary64 b)) ≡ false
+    → mixed_zeros 0x8000000000000000 a b ≡ true
+    → CanonicalNanF64Min a b 0x8000000000000000
+unfolding eval_f64_binop
+f64_min_zeros a b ha hb number it =
+    rw (nan64-is a ha, nan64-is b hb, number, word64-is a 0x8000000000000000 ha omega,
+        word64-is b 0 hb omega, word64-is a 0 ha omega, word64-is b 0x8000000000000000 hb omega, it) refl
+
+pub f64_min_else : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → (is_nan (of_bits binary64 a) || is_nan (of_bits binary64 b)) ≡ false
+    → mixed_zeros 0x8000000000000000 a b ≡ false
+    → let x = of_bits binary64 a in let y = of_bits binary64 b in
+      CanonicalNanF64Min a b (cond (lt x y) a b)
+unfolding eval_f64_binop Mxcsr.initial
+f64_min_else a b ha hb number it =
+    rw (nan64-is a ha, nan64-is b hb, number, word64-is a 0x8000000000000000 ha omega,
+        word64-is b 0 hb omega, word64-is a 0 ha omega, word64-is b 0x8000000000000000 hb omega, it)
+      (canonicalize_f64-is _ _ (
+        rw (toNat-FloatOp-apply binary64 Mxcsr.initial FloatOp.min (0 # 64) (a # 64) (b # 64),
+            toNat-ofNat_of_lt 64 a ha, toNat-ofNat_of_lt 64 b hb)
+          (kept binary64 _ a b
+            (nan_bits_is binary64 a ∙ grind_qf only number) (nan_bits_is binary64 b ∙ grind_qf only number))))
+
+pub f64_min_pick : (a b out : ℕ) (first : Bool) → a < 2 ^ 64 → b < 2 ^ 64
+    → (is_nan (of_bits binary64 a) || is_nan (of_bits binary64 b)) ≡ false
+    → mixed_zeros 0x8000000000000000 a b ≡ false
+    → (let x = of_bits binary64 a in let y = of_bits binary64 b in lt x y) ≡ first
+    → out ≡ cond first a b
+    → CanonicalNanF64Min a b out
+f64_min_pick a b out first ha hb number it order is =
+    rw (is, ← order) (f64_min_else a b ha hb number it)
+
+pub f64_max_nan : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → (is_nan (of_bits binary64 a) || is_nan (of_bits binary64 b)) ≡ true
+    → CanonicalNanF64Max a b 0x7FF8000000000000
+unfolding eval_f64_binop
+f64_max_nan a b ha hb it = rw (nan64-is a ha, nan64-is b hb, it) refl
+
+pub f64_max_zeros : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → (is_nan (of_bits binary64 a) || is_nan (of_bits binary64 b)) ≡ false
+    → mixed_zeros 0x8000000000000000 a b ≡ true
+    → CanonicalNanF64Max a b 0
+unfolding eval_f64_binop
+f64_max_zeros a b ha hb number it =
+    rw (nan64-is a ha, nan64-is b hb, number, word64-is a 0x8000000000000000 ha omega,
+        word64-is b 0 hb omega, word64-is a 0 ha omega, word64-is b 0x8000000000000000 hb omega, it) refl
+
+pub f64_max_else : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → (is_nan (of_bits binary64 a) || is_nan (of_bits binary64 b)) ≡ false
+    → mixed_zeros 0x8000000000000000 a b ≡ false
+    → let x = of_bits binary64 a in let y = of_bits binary64 b in
+      CanonicalNanF64Max a b (cond (lt y x) a b)
+unfolding eval_f64_binop Mxcsr.initial
+f64_max_else a b ha hb number it =
+    rw (nan64-is a ha, nan64-is b hb, number, word64-is a 0x8000000000000000 ha omega,
+        word64-is b 0 hb omega, word64-is a 0 ha omega, word64-is b 0x8000000000000000 hb omega, it)
+      (canonicalize_f64-is _ _ (
+        rw (toNat-FloatOp-apply binary64 Mxcsr.initial FloatOp.max (0 # 64) (a # 64) (b # 64),
+            toNat-ofNat_of_lt 64 a ha, toNat-ofNat_of_lt 64 b hb)
+          (kept binary64 _ a b
+            (nan_bits_is binary64 a ∙ grind_qf only number) (nan_bits_is binary64 b ∙ grind_qf only number))))
+
+pub f64_max_pick : (a b out : ℕ) (first : Bool) → a < 2 ^ 64 → b < 2 ^ 64
+    → (is_nan (of_bits binary64 a) || is_nan (of_bits binary64 b)) ≡ false
+    → mixed_zeros 0x8000000000000000 a b ≡ false
+    → (let x = of_bits binary64 a in let y = of_bits binary64 b in lt y x) ≡ first
+    → out ≡ cond first a b
+    → CanonicalNanF64Max a b out
+f64_max_pick a b out first ha hb number it order is =
+    rw (is, ← order) (f64_max_else a b ha hb number it)

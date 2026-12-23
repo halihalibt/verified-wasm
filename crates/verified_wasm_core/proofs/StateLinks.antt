@@ -1,0 +1,219 @@
+-- The contracts of the step functions of `interp.rt`, from the lemmas of `StateSteps.antt` and `StateStores.antt`.
+from RattleGenerated.Prelude use ThisTarget
+mod StateLinks {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.StateSteps {𝓁} use
+    Never, Steps, drop_never, drop_steps, local_get_never, local_set_empty, local_set_never, local_tee_empty,
+    local_tee_never, global_get_never, nop_steps, reads_global, reads_local, tees_local, writes_local
+from Rattle.verified_wasm_core.crate.proofs.StateStores {𝓁} use
+    global_set_empty, global_set_never, grows_memory, memory_grow_empty, select_empty, select_one, select_two,
+    selects, sizes_memory, writes_global
+from Rattle.verified_wasm_core.crate.proofs.StateForms use HoldsFrom, above_callers, at_heights, from_height
+from Rattle.verified_wasm_core.specs.InterpState use IsStateInstr, SimulatesStateOp
+from Rattle.verified_wasm_core.types use
+    interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame, types-TrapCode as TrapCode,
+    types-WasmOp as WasmOp
+from VerifiedWasmSpec.Semantics use exec_instr
+from VerifiedWasmSpec.Syntax use Instr, WasmModule
+from X86.Init use List, none, some
+from std.Bool use false, true
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- `op` is the instruction `i` of the specification and no other.
+abbrev pub Is : WasmOp → Instr → Type 0
+Is op i = (j : Instr) → IsStateInstr op (some j) → j ≡ i
+
+pub goes_on : (op : WasmOp) (i : Instr) (fr : ActiveFrame) (inst inst' : VerifiedInstance) (vstack vstack' arena arena' : List ℕ)
+    → Is op i → Steps i fr inst inst' vstack vstack' arena arena' → SimulatesStateOp op fr inst vstack arena inst' vstack' arena' none
+goes_on op i fr inst inst' vstack vstack' arena arena' same steps m C j rest s f types after callers caller_locals is high high' held typed ok =
+    let (under, under', at) = at_heights fr callers caller_locals inst vstack arena s f high high' held in
+    let (s', f', goes, held', typed', _, kept) = steps m C rest s f types after at typed (rw (same j is) at ok) in
+    (s', f', rw (same j is) goes,
+      above_callers fr callers caller_locals inst' vstack' arena' s' f' high high' (kept.operands ∙ under) (kept.locals ∙ under') held',
+      typed')
+
+-- A trap says nothing of the state after it, so any state will do for that.
+pub cannot : (op : WasmOp) (i : Instr) (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) (t : TrapCode)
+    → Is op i → ((m : WasmModule) → Never i fr inst vstack arena) → SimulatesStateOp op fr inst vstack arena inst vstack arena (some t)
+cannot op i fr inst vstack arena t same never m C j rest s f types after callers caller_locals is high high' held typed ok =
+    let (_, _, at) = at_heights fr callers caller_locals inst vstack arena s f high high' held in
+    absurd (never m C s f types after at typed (rw (same j is) at ok))
+
+pub interp-step_nop-returns : needs.interp-step_nop-returns-goal
+interp-step_nop-returns it fr inst vstack arena =
+    goes_on WasmOp.Nop Instr.nop fr inst inst vstack vstack arena arena (λ j e. cc only e) (nop_steps fr inst vstack arena)
+
+pub interp-step_unreachable-returns : needs.interp-step_unreachable-returns-goal
+unfolding exec_instr
+interp-step_unreachable-returns it fr inst vstack arena m C j rest s f types after callers caller_locals is high high' held typed ok =
+    let j_is : j ≡ Instr.unreachable = cc only is in
+    (j_is, rw j_is refl)
+
+pub interp-step_drop-returns-else-pop_u64 : needs.interp-step_drop-returns-else-pop_u64-goal
+interp-step_drop-returns-else-pop_u64 it inst arena =
+    cannot WasmOp.Drop Instr.drop it.args.fr.now inst _ arena TrapCode.InvalidModule (λ j e. cc only e)
+      (λ _. drop_never it.args.fr.now inst _ arena (it.pop_u64.ensures.empty it.in-Err.field-0 it.in-Err.is))
+
+pub interp-step_drop-returns : needs.interp-step_drop-returns-goal
+interp-step_drop-returns it inst arena =
+    let (inside, was) = it.pop_u64.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    rw was (goes_on WasmOp.Drop Instr.drop it.args.fr.now inst inst _ _ arena arena (λ j e. cc only e)
+      (drop_steps it.args.fr.now inst it.args.vstack.new arena it.in-Ok.field-0 (rw was at inside)))
+
+pub interp-step_select-returns-else-pop_u64 : needs.interp-step_select-returns-else-pop_u64-goal
+interp-step_select-returns-else-pop_u64 it inst arena =
+    cannot WasmOp.Select Instr.select it.args.fr.now inst _ arena TrapCode.InvalidModule (λ j e. cc only e)
+      (λ _. select_empty it.args.fr.now inst _ arena (it.pop_u64-c.ensures.empty it.in-Err.field-0 it.in-Err.is))
+
+pub interp-step_select-returns-else-pop_u64-2 : needs.interp-step_select-returns-else-pop_u64-2-goal
+interp-step_select-returns-else-pop_u64-2 it inst arena =
+    let (inside, was) = it.pop_u64-c.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    rw was (cannot WasmOp.Select Instr.select it.args.fr.now inst _ arena TrapCode.InvalidModule (λ j e. cc only e)
+      (λ _. select_one it.args.fr.now inst it.borrow-pop_u64.new arena it.in-Ok.field-0 (rw was at inside)
+        (it.pop_u64-v2.ensures.empty it.in-Err-pop_u64.field-0 it.in-Err-pop_u64.is)))
+
+pub interp-step_select-returns-else-pop_u64-3 : needs.interp-step_select-returns-else-pop_u64-3-goal
+interp-step_select-returns-else-pop_u64-3 it inst arena =
+    let (inside, was) = it.pop_u64-c.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    let (inside-2, was-2) = it.pop_u64-v2.ensures.popped it.in-Ok-pop_u64.field-0 it.in-Ok-pop_u64.is in
+    rw (was, was-2) (cannot WasmOp.Select Instr.select it.args.fr.now inst _ arena TrapCode.InvalidModule (λ j e. cc only e)
+      (λ _. select_two it.args.fr.now inst it.borrow-pop_u64-2.new arena it.in-Ok-pop_u64.field-0 it.in-Ok.field-0
+        (rw was-2 at inside-2) (rw (was, was-2) at inside)
+        (it.pop_u64-v1.ensures.empty it.in-Err-pop_u64-2.field-0 it.in-Err-pop_u64-2.is)))
+
+pub interp-step_select-returns : needs.interp-step_select-returns-goal
+interp-step_select-returns it inst arena =
+    let (inside, was) = it.pop_u64-c.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    let (inside-2, was-2) = it.pop_u64-v2.ensures.popped it.in-Ok-pop_u64.field-0 it.in-Ok-pop_u64.is in
+    let (inside-3, was-3) = it.pop_u64-v1.ensures.popped it.in-Ok-pop_u64-2.field-0 it.in-Ok-pop_u64-2.is in
+    rw (it.push.ensures.value, was, was-2, was-3)
+      (goes_on WasmOp.Select Instr.select it.args.fr.now inst inst _ _ arena arena (λ j e. cc only e)
+        (selects it.args.fr.now inst it.borrow-pop_u64-3.new arena it.in-Ok-pop_u64-2.field-0 it.in-Ok-pop_u64.field-0 it.in-Ok.field-0
+          it.low32.result it.exec_select.result (rw was-3 at inside-3) (rw (was-2, was-3) at inside-2) (rw (was, was-2, was-3) at inside)
+          it.low32.ensures.low it.exec_select.ensures.value))
+
+pub interp-step_local_get-returns-then-locals_base-len : needs.interp-step_local_get-returns-then-locals_base-len-goal
+unfolding HoldsFrom
+interp-step_local_get-returns-then-locals_base-len it inst =
+    cannot (WasmOp.LocalGet it.args.idx) (Instr.local_get it.args.idx) it.args.fr.now inst _ _ TrapCode.InvalidModule (λ j e. cc only e)
+      (λ _ C s f types after held typed ok. absurd (omega only (held.locals.0, it.if-locals_base-len.is, it.len.ensures.value)))
+
+pub interp-step_local_get-returns-else-local_get : needs.interp-step_local_get-returns-else-local_get-goal
+interp-step_local_get-returns-else-local_get it inst =
+    cannot (WasmOp.LocalGet it.args.idx) (Instr.local_get it.args.idx) it.args.fr.now inst _ _ TrapCode.InvalidModule (λ j e. cc only e)
+      (local_get_never it.args.fr.now inst _ it.args.locals.now it.args.idx
+        (rw (it.index.ensures.value, it.deref.ensures.value, it.in-None.is) at it.local_get-v.ensures.value))
+
+pub interp-step_local_get-returns : needs.interp-step_local_get-returns-goal
+interp-step_local_get-returns it inst =
+    rw it.push.ensures.value
+      (goes_on (WasmOp.LocalGet it.args.idx) (Instr.local_get it.args.idx) it.args.fr.now inst inst _ _ _ _ (λ j e. cc only e)
+        (reads_local it.args.fr.now inst it.args.vstack.old it.args.locals.now it.args.idx it.in-Some.field-0
+          (rw (it.index.ensures.value, it.deref.ensures.value, it.in-Some.is) at it.local_get-v.ensures.value)))
+
+pub interp-step_local_set-returns-else-pop_u64 : needs.interp-step_local_set-returns-else-pop_u64-goal
+interp-step_local_set-returns-else-pop_u64 it inst =
+    cannot (WasmOp.LocalSet it.args.idx) (Instr.local_set it.args.idx) it.args.fr.now inst _ _ TrapCode.InvalidModule (λ j e. cc only e)
+      (λ _. local_set_empty it.args.fr.now inst _ _ it.args.idx (it.pop_u64-v.ensures.empty it.in-Err.field-0 it.in-Err.is))
+
+pub interp-step_local_set-returns-then-not-local_set : needs.interp-step_local_set-returns-then-not-local_set-goal
+interp-step_local_set-returns-then-not-local_set it inst =
+    let (inside, was) = it.pop_u64-v.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    rw was (cannot (WasmOp.LocalSet it.args.idx) (Instr.local_set it.args.idx) it.args.fr.now inst _ _ TrapCode.InvalidModule (λ j e. cc only e)
+      (local_set_never it.args.fr.now inst it.args.vstack.new it.args.locals.old it.args.locals.new it.args.idx it.in-Ok.field-0
+        (rw was at inside) (from_height _ _ _ _ _ false (rw it.if-not-local_set.is at it.local_set.ensures.value))))
+
+pub interp-step_local_set-returns : needs.interp-step_local_set-returns-goal
+interp-step_local_set-returns it inst =
+    let (inside, was) = it.pop_u64-v.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    rw was (goes_on (WasmOp.LocalSet it.args.idx) (Instr.local_set it.args.idx) it.args.fr.now inst inst _ _ _ _ (λ j e. cc only e)
+      (writes_local it.args.fr.now inst it.args.vstack.new it.args.locals.old it.args.locals.new it.args.idx it.in-Ok.field-0
+        (rw was at inside) (from_height _ _ _ _ _ true (rw it.if-not-local_set.is at it.local_set.ensures.value))))
+
+pub interp-step_local_tee-returns-else-pop_u64 : needs.interp-step_local_tee-returns-else-pop_u64-goal
+interp-step_local_tee-returns-else-pop_u64 it inst =
+    cannot (WasmOp.LocalTee it.args.idx) (Instr.local_tee it.args.idx) it.args.fr.now inst _ _ TrapCode.InvalidModule (λ j e. cc only e)
+      (λ _. local_tee_empty it.args.fr.now inst _ _ it.args.idx (it.pop_u64-v.ensures.empty it.in-Err.field-0 it.in-Err.is))
+
+pub interp-step_local_tee-returns-then-not-local_set : needs.interp-step_local_tee-returns-then-not-local_set-goal
+interp-step_local_tee-returns-then-not-local_set it inst =
+    let (inside, was) = it.pop_u64-v.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    rw was (cannot (WasmOp.LocalTee it.args.idx) (Instr.local_tee it.args.idx) it.args.fr.now inst _ _ TrapCode.InvalidModule (λ j e. cc only e)
+      (local_tee_never it.args.fr.now inst it.borrow-pop_u64.new it.args.locals.old it.args.locals.new it.args.idx it.in-Ok.field-0
+        (rw was at inside) (from_height _ _ _ _ _ false (rw it.if-not-local_set.is at it.local_set.ensures.value))))
+
+pub interp-step_local_tee-returns : needs.interp-step_local_tee-returns-goal
+interp-step_local_tee-returns it inst =
+    let (inside, was) = it.pop_u64-v.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    rw (was, it.push.ensures.value)
+      (goes_on (WasmOp.LocalTee it.args.idx) (Instr.local_tee it.args.idx) it.args.fr.now inst inst _ _ _ _ (λ j e. cc only e)
+        (tees_local it.args.fr.now inst it.borrow-pop_u64.new it.args.locals.old it.args.locals.new it.args.idx it.in-Ok.field-0
+          (rw was at inside) (from_height _ _ _ _ _ true (rw it.if-not-local_set.is at it.local_set.ensures.value))))
+
+pub interp-step_global_get-returns-else-global_get : needs.interp-step_global_get-returns-else-global_get-goal
+interp-step_global_get-returns-else-global_get it arena =
+    cannot (WasmOp.GlobalGet it.args.idx) (Instr.global_get it.args.idx) it.args.fr.now _ _ arena TrapCode.InvalidModule (λ j e. cc only e)
+      (global_get_never it.args.fr.now it.args.inst.now _ arena it.args.idx
+        (rw (it.deref.ensures.value, it.in-None.is) at it.global_get-v.ensures.value))
+
+pub interp-step_global_get-returns : needs.interp-step_global_get-returns-goal
+interp-step_global_get-returns it arena =
+    rw it.push.ensures.value
+      (goes_on (WasmOp.GlobalGet it.args.idx) (Instr.global_get it.args.idx) it.args.fr.now _ _ _ _ arena arena (λ j e. cc only e)
+        (reads_global it.args.fr.now it.args.inst.now it.args.vstack.old arena it.args.idx it.in-Some.field-0
+          (rw (it.deref.ensures.value, it.in-Some.is) at it.global_get-v.ensures.value)))
+
+pub interp-step_global_set-returns-else-pop_u64 : needs.interp-step_global_set-returns-else-pop_u64-goal
+interp-step_global_set-returns-else-pop_u64 it =
+    (λ arena.
+      cannot (WasmOp.GlobalSet it.args.idx) (Instr.global_set it.args.idx) it.args.fr.now _ _ arena TrapCode.InvalidModule (λ j e. cc only e)
+        (λ _. global_set_empty it.args.fr.now it.args.inst.old _ arena it.args.idx (it.pop_u64-v.ensures.empty it.in-Err.field-0 it.in-Err.is)),
+      rw it.end-inst refl, rw it.end-inst refl)
+
+pub interp-step_global_set-returns-then-not-global_set : needs.interp-step_global_set-returns-then-not-global_set-goal
+interp-step_global_set-returns-then-not-global_set it =
+    (λ arena.
+      let (inside, was) = it.pop_u64-v.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+      rw was (cannot (WasmOp.GlobalSet it.args.idx) (Instr.global_set it.args.idx) it.args.fr.now _ _ arena TrapCode.InvalidModule (λ j e. cc only e)
+        (global_set_never it.args.fr.now it.args.inst.old it.args.vstack.new arena it.borrow-deref_mut.new it.args.idx it.in-Ok.field-0
+          (rw was at inside)
+          (rw (it.deref_mut.ensures.before, it.deref_mut.ensures.after, it.if-not-global_set.is) at it.global_set.ensures.value))),
+      rw it.end-inst refl, rw it.end-inst refl)
+
+pub interp-step_global_set-returns : needs.interp-step_global_set-returns-goal
+interp-step_global_set-returns it =
+    (λ arena.
+      let (inside, was) = it.pop_u64-v.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+      rw (was, it.end-inst)
+        (goes_on (WasmOp.GlobalSet it.args.idx) (Instr.global_set it.args.idx) it.args.fr.now _ _ _ _ arena arena (λ j e. cc only e)
+          (writes_global it.args.fr.now it.args.inst.old it.args.vstack.new arena it.borrow-deref_mut.new it.args.idx it.in-Ok.field-0
+            (rw was at inside)
+            (rw (it.deref_mut.ensures.before, it.deref_mut.ensures.after, it.if-not-global_set.is) at it.global_set.ensures.value))),
+      rw it.end-inst refl, rw it.end-inst refl)
+
+pub interp-step_memory_size-returns : needs.interp-step_memory_size-returns-goal
+interp-step_memory_size-returns it arena =
+    rw it.push.ensures.value
+      (goes_on WasmOp.MemorySize Instr.memory_size it.args.fr.now _ _ _ _ arena arena (λ j e. cc only e)
+        (sizes_memory it.args.fr.now it.args.inst.now it.args.vstack.old arena it.exec_memory_size.result it.exec_memory_size.range
+          (rw it.deref.ensures.value at it.exec_memory_size.ensures.value)))
+
+pub interp-step_memory_grow-returns-else-pop_u64 : needs.interp-step_memory_grow-returns-else-pop_u64-goal
+interp-step_memory_grow-returns-else-pop_u64 it =
+    (λ arena.
+      cannot WasmOp.MemoryGrow Instr.memory_grow it.args.fr.now _ _ arena TrapCode.InvalidModule (λ j e. cc only e)
+        (λ _. memory_grow_empty it.args.fr.now it.args.inst.old _ arena (it.pop_u64-delta.ensures.empty it.in-Err.field-0 it.in-Err.is)),
+      rw it.end-inst refl, rw it.end-inst refl)
+
+pub interp-step_memory_grow-returns : needs.interp-step_memory_grow-returns-goal
+interp-step_memory_grow-returns it =
+    (λ arena.
+      let (inside, was) = it.pop_u64-delta.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+      rw (was, it.push.ensures.value, it.end-inst)
+        (goes_on WasmOp.MemoryGrow Instr.memory_grow it.args.fr.now _ _ _ _ arena arena (λ j e. cc only e)
+          (grows_memory it.args.fr.now it.args.inst.old it.borrow-pop_u64.new arena it.borrow-exec_memory_grow.new it.in-Ok.field-0
+            it.low32.result it.exec_memory_grow.result (rw was at inside) it.low32.ensures.low it.exec_memory_grow.range
+            it.exec_memory_grow.ensures.value)),
+      rw it.end-inst refl, rw it.end-inst refl)

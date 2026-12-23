@@ -1,0 +1,162 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ExportDistinct {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.InitModel {𝓁} use empty, singleton
+from Rattle.verified_wasm_core.crate.proofs.ExportModel {𝓁} use Scanner
+from Rattle.verified_wasm_core.specs.ExportSection use ExactExportSection, ExportBody
+from Rattle.verified_wasm_core.types use types-ExportDef as Export
+from RattleGenerated.Prelude use None, Some
+from X86.Init use Bool, List, false, some, true, ◌++◌, [], ◌∷◌
+from native.List use drop, get_elem?, length, take, take-append-drop
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The two directions are needed separately. Rejection of a valid
+-- input is excluded even when the caller inspects only the Boolean.
+abbrev pub Checks : Bool → Type 0 → Type 0
+Checks ok P = (ok ≡ true → P) × (P → ok ≡ true)
+
+pub yes : {P : Type 0} → P → Checks true P
+yes p = (λ _. p, λ _. refl)
+
+pub no : {P : Type 0} → (P → ⊥) → Checks false P
+no bad = (λ impossible. absurd (cc only impossible), λ p. absurd (bad p))
+
+pub unequal_size : (a b : List ℕ) → length a ≢ length b → Checks false (a ≡ b)
+unequal_size a b diff = no (λ eq. diff (ap length eq))
+
+pub zero_bytes : (a b : List ℕ) → length a ≡ 0 → length b ≡ 0 → Checks true (a ≡ b)
+zero_bytes a b left right = yes (empty a left ∙ sym (empty b right))
+
+pub one_byte : (a b : List ℕ) (x y : ℕ)
+    → length a ≡ 1 → length b ≡ 1 → get_elem? a 0 ≡ some x → get_elem? b 0 ≡ some y → x ≡ y
+    → Checks true (a ≡ b)
+one_byte a b x y left right read_a read_b same =
+    yes (singleton a x left read_a ∙ ap (λ k. [ k ]) same ∙ sym (singleton b y right read_b))
+
+pub bad_byte : (a b : List ℕ) (x y : ℕ)
+    → get_elem? a 0 ≡ some x → get_elem? b 0 ≡ some y → x ≢ y → Checks false (a ≡ b)
+bad_byte a b x y read_a read_b diff =
+    no (λ eq. diff (cc only (read_a, read_b, eq)))
+
+pub bad_prefix : (a b : List ℕ) (cut : ℕ)
+    → Checks false (take cut a ≡ take cut b) → Checks false (a ≡ b)
+bad_prefix a b cut check =
+    (λ absurd_bool. absurd (cc only absurd_bool), λ eq. check.1 (ap (take cut) eq))
+
+pub both_halves : (a b : List ℕ) (cut : ℕ) (ok : Bool)
+    → Checks true (take cut a ≡ take cut b)
+    → Checks ok (drop cut a ≡ drop cut b)
+    → Checks ok (a ≡ b)
+both_halves a b cut ok prefix suffix =
+    (λ pass. sym (take-append-drop cut a)
+       ∙ ap (λ xs. xs ++ drop cut a) (prefix.0 refl)
+       ∙ ap (λ xs. take cut b ++ xs) (suffix.0 pass)
+       ∙ take-append-drop cut b,
+     λ eq. suffix.1 (ap (drop cut) eq))
+
+pub equal_rejected : (a b : List ℕ) → Checks true (a ≡ b) → Checks false (a ≢ b)
+equal_rejected a b check = no (λ differ. differ (check.0 refl))
+
+pub unequal_accepted : (a b : List ℕ) → Checks false (a ≡ b) → Checks true (a ≢ b)
+unequal_accepted a b check = yes (λ eq. let bad = check.1 eq in absurd (cc only bad))
+
+-- One shared interval proof for the two nested index traversals.
+abbrev pub Span : (ℕ → Type 0) → ℕ → ℕ → Type 0
+Span P first count = (i : ℕ) → first ≤ i → i < first + count → P i
+
+abbrev pub At : List Export → (Export → Type 0) → ℕ → Type 0
+At ds P i = (a : Export) → get_elem? ds i ≡ some a → P a
+
+abbrev pub Fresh : List Export → Export → ℕ → Type 0
+Fresh ds b = At ds (λ a. a.name ≢ b.name)
+
+abbrev pub Later : List Export → ℕ → Type 0
+Later ds j = At ds (λ b. Span (Fresh ds b) 0 j) j
+
+abbrev pub Distinct : List Export → Type 0
+Distinct ds = Span (Later ds) 0 (length ds)
+
+pub empty_span : (P : ℕ → Type 0) (first : ℕ) → Checks true (Span P first 0)
+empty_span P first = yes (λ i lo hi. absurd (omega only (lo, hi)))
+
+pub singleton_span : (P : ℕ → Type 0) (first : ℕ) (ok : Bool) → Checks ok (P first)
+    → Checks ok (Span P first 1)
+singleton_span P first ok check =
+    (λ pass i lo hi. let same : i ≡ first = omega only (lo, hi) in rw same (check.0 pass),
+     λ all. check.1 (all first (omega only) (omega only)))
+
+pub one_at : (ds : List Export) (P : Export → Type 0) (i : ℕ) (a : Export) (ok : Bool)
+    → get_elem? ds i ≡ some a → Checks ok (P a) → Checks ok (At ds P i)
+one_at ds P i a ok read check =
+    (λ pass b found. let same : b ≡ a = cc only (read, found) in rw same (check.0 pass),
+     λ all. check.1 (all a read))
+
+pub one_fresh : (ds : List Export) (b : Export) (first : ℕ) (a : Export) (ok : Bool)
+    → get_elem? ds first ≡ some a → Checks ok (a.name ≢ b.name)
+    → Checks ok (Span (Fresh ds b) first 1)
+one_fresh ds b first a ok read check =
+    singleton_span (Fresh ds b) first ok (one_at ds (λ x. x.name ≢ b.name) first a ok read check)
+
+pub one_later : (ds : List Export) (first : ℕ) (b : Export) (ok : Bool)
+    → get_elem? ds first ≡ some b → Checks ok (Span (Fresh ds b) 0 first)
+    → Checks ok (Span (Later ds) first 1)
+one_later ds first b ok read check =
+    singleton_span (Later ds) first ok (one_at ds (λ x. Span (Fresh ds x) 0 first) first b ok read check)
+
+pub failed_span : (P : ℕ → Type 0) (first count cut : ℕ)
+    → cut ≤ count → Checks false (Span P first cut)
+    → Checks false (Span P first count)
+failed_span P first count cut fits check =
+    (λ impossible. absurd (cc only impossible),
+     λ all. check.1 (λ i lo hi. all i lo (omega only (fits, hi))))
+
+pub split_span : (P : ℕ → Type 0) (first count cut : ℕ) (ok : Bool)
+    → cut ≤ count → Checks true (Span P first cut)
+    → Checks ok (Span P (first + cut) (count - cut))
+    → Checks ok (Span P first count)
+split_span P first count cut ok fits left right =
+    (λ pass i lo hi.
+        let cases : (i < first + cut) ⊎ (first + cut ≤ i) = omega only in
+        elim cases [
+          | inl earlier ↦ left.0 refl i lo earlier
+          | inr later ↦ right.0 pass i later (omega only (fits, hi))
+        ],
+     λ all. right.1 (λ i lo hi. all i (omega only lo) (omega only (hi, fits))))
+
+-- The body check and the independent uniqueness decision jointly
+-- imply the advertised exact public contract on the bounded slice.
+pub malformed : {scan : Scanner} (raw : List ℕ) (start end : ℕ)
+    → ExportBody scan (take (end - start) (drop start raw)) None
+    → ExactExportSection scan raw start end None
+malformed raw start end bad ds =
+    (λ yes. absurd (cc only yes),
+     λ parsed unique. let contradiction = bad ∙ sym parsed in absurd (cc only contradiction),
+     λ parsed j hi b found i high a read same. refl)
+
+pub duplicate : {scan : Scanner} (raw : List ℕ) (start end : ℕ) (ds : List Export)
+    → ExportBody scan (take (end - start) (drop start raw)) (Some ds)
+    → Checks false (Distinct ds) → ExactExportSection scan raw start end None
+duplicate raw start end ds parsed check table =
+    (λ yes. absurd (cc only yes),
+     λ other unique.
+        let h = parsed ∙ sym other in
+        let same : table ≡ ds = cc only h in
+        let all : Distinct table = λ j lo hi b found i low high a read.
+            unique j (omega only hi) b found i (omega only high) a read in
+        let contradiction = check.1 (rw same at all) in
+        absurd (cc only contradiction),
+     λ other j hi b found i high a read same. refl)
+
+pub verified : {scan : Scanner} (raw : List ℕ) (start end : ℕ) (ds : List Export)
+    → ExportBody scan (take (end - start) (drop start raw)) (Some ds)
+    → Checks true (Distinct ds) → ExactExportSection scan raw start end (Some ds)
+verified raw start end ds parsed check table =
+    (λ yes. sym yes ∙ parsed,
+     λ other unique. parsed ∙ sym other,
+     λ other j hi b found i high a read equal.
+        let h = parsed ∙ sym other in
+        let same : ds ≡ table = cc only h in
+        let ok : Distinct table = rw (← same) (check.0 refl) in
+        absurd (ok j (omega only) (omega only hi) b found i (omega only) (omega only high) a read equal))

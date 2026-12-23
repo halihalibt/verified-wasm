@@ -1,0 +1,162 @@
+-- Export names are length-delimited byte sequences, checked by the
+-- same scanner as decode_name. Tag bytes do not use LEB encoding.
+-- The decoder keeps all 32 index bits and checks no module index space.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.types use types-ExportDef as Export, types-ExportKind as Kind
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use List, [], none, some, ◌#◌, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, replicate, take
+from std.Bool use cond
+from std.List use foldr, map
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+
+abbrev pub ExportEntry : (List ℕ → ℕ → ℕ) → List ℕ → ℕ → Option (Export × ℕ) → Type 0
+ExportEntry scan raw start result =
+    let view = λ (pos : ℕ). map (λ b. b # 8) (take (length raw - pos) (drop pos raw)) in
+    let name : (ℕ → Option (List ℕ × ℕ)) = λ pos. elim (decode_uleb32 (view pos)) [
+      | none ↦ None
+      | some (n, rest) ↦
+          let first = length raw - List.length rest in
+          let octets = take n (drop first raw) in
+          cond (leb n (List.length rest))
+            (cond (eqb (scan octets 0) 0) (Some (octets, first + n)) None) None
+    ] in
+    let word : (ℕ → Option (ℕ × ℕ)) = λ pos. elim (decode_uleb32 (view pos)) [
+      | none ↦ None
+      | some (index, rest) ↦ Some (index, length raw - List.length rest)
+    ] in
+    let kind : (ℕ → Option Kind) = λ tag. cond (eqb tag 0) (Some Kind.Func)
+          (cond (eqb tag 1) (Some Kind.Table)
+            (cond (eqb tag 2) (Some Kind.Mem)
+              (cond (eqb tag 3) (Some Kind.Global) None))) in
+    let entry : (ℕ → Option (Export × ℕ)) = λ pos. elim (name pos) [
+      | None ↦ None
+      | Some (bs, at) ↦ elim (get_elem? raw at) [
+          | none ↦ None
+          | some tag ↦ elim (kind tag) [
+              | None ↦ None
+              | Some desc ↦ elim (word (at + 1)) [
+                  | None ↦ None
+                  | Some (i, next) ↦ Some (record { name = bs; kind = desc; index = i }, next)
+                ]
+            ]
+        ]
+    ] in
+    result ≡ entry start
+
+-- The continuation consumes one complete entry from the current cursor.
+-- The accumulator is extended on its right, never sorted or deduplicated.
+abbrev pub AppendsExports : (List ℕ → ℕ → ℕ) → List ℕ → ℕ → ℕ → List Export → List Export → Option ℕ → Type 0
+AppendsExports scan raw start count before after result =
+    let view = λ (pos : ℕ). map (λ b. b # 8) (take (length raw - pos) (drop pos raw)) in
+    let name : (ℕ → Option (List ℕ × ℕ)) = λ pos. elim (decode_uleb32 (view pos)) [
+      | none ↦ None
+      | some (n, rest) ↦
+          let first = length raw - List.length rest in
+          let octets = take n (drop first raw) in
+          cond (leb n (List.length rest))
+            (cond (eqb (scan octets 0) 0) (Some (octets, first + n)) None) None
+    ] in
+    let word : (ℕ → Option (ℕ × ℕ)) = λ pos. elim (decode_uleb32 (view pos)) [
+      | none ↦ None
+      | some (index, rest) ↦ Some (index, length raw - List.length rest)
+    ] in
+    let kind : (ℕ → Option Kind) = λ tag. cond (eqb tag 0) (Some Kind.Func)
+          (cond (eqb tag 1) (Some Kind.Table)
+            (cond (eqb tag 2) (Some Kind.Mem)
+              (cond (eqb tag 3) (Some Kind.Global) None))) in
+    let entry : (ℕ → Option (Export × ℕ)) = λ pos. elim (name pos) [
+      | None ↦ None
+      | Some (bs, at) ↦ elim (get_elem? raw at) [
+          | none ↦ None
+          | some tag ↦ elim (kind tag) [
+              | None ↦ None
+              | Some desc ↦ elim (word (at + 1)) [
+                  | None ↦ None
+                  | Some (i, next) ↦ Some (record { name = bs; kind = desc; index = i }, next)
+                ]
+            ]
+        ]
+    ] in
+    let step : (ℕ → (List Export → ℕ → Option (List Export × ℕ)) → List Export → ℕ → Option (List Export × ℕ)) =
+        λ ignored next acc pos. elim (entry pos) [
+          | None ↦ None
+          | Some (e, cursor) ↦ next (acc ++ [ e ]) cursor
+        ] in
+    let vector = λ (n : ℕ). foldr step (λ acc pos. Some (acc, pos)) (replicate n 0) in
+    let actual : Option (List Export × ℕ) = elim result [
+      | None ↦ None
+      | Some next ↦ Some (after, next)
+    ] in
+    actual ≡ vector count before start
+
+abbrev pub ExportBody : (List ℕ → ℕ → ℕ) → List ℕ → Option (List Export) → Type 0
+ExportBody scan raw result =
+    let view = λ (pos : ℕ). map (λ b. b # 8) (take (length raw - pos) (drop pos raw)) in
+    let name : (ℕ → Option (List ℕ × ℕ)) = λ pos. elim (decode_uleb32 (view pos)) [
+      | none ↦ None
+      | some (n, rest) ↦
+          let first = length raw - List.length rest in
+          let octets = take n (drop first raw) in
+          cond (leb n (List.length rest))
+            (cond (eqb (scan octets 0) 0) (Some (octets, first + n)) None) None
+    ] in
+    let word : (ℕ → Option (ℕ × ℕ)) = λ pos. elim (decode_uleb32 (view pos)) [
+      | none ↦ None
+      | some (index, rest) ↦ Some (index, length raw - List.length rest)
+    ] in
+    let kind : (ℕ → Option Kind) = λ tag. cond (eqb tag 0) (Some Kind.Func)
+          (cond (eqb tag 1) (Some Kind.Table)
+            (cond (eqb tag 2) (Some Kind.Mem)
+              (cond (eqb tag 3) (Some Kind.Global) None))) in
+    let entry : (ℕ → Option (Export × ℕ)) = λ pos. elim (name pos) [
+      | None ↦ None
+      | Some (bs, at) ↦ elim (get_elem? raw at) [
+          | none ↦ None
+          | some tag ↦ elim (kind tag) [
+              | None ↦ None
+              | Some desc ↦ elim (word (at + 1)) [
+                  | None ↦ None
+                  | Some (i, next) ↦ Some (record { name = bs; kind = desc; index = i }, next)
+                ]
+            ]
+        ]
+    ] in
+    let step : (ℕ → (List Export → ℕ → Option (List Export × ℕ)) → List Export → ℕ → Option (List Export × ℕ)) =
+        λ ignored next acc pos. elim (entry pos) [
+          | None ↦ None
+          | Some (e, cursor) ↦ next (acc ++ [ e ]) cursor
+        ] in
+    let vector = λ (n : ℕ). foldr step (λ acc pos. Some (acc, pos)) (replicate n 0) in
+    result ≡ elim (word 0) [
+      | None ↦ None
+      | Some (n, pos) ↦ elim (vector n [] pos) [
+          | None ↦ None
+          | Some (ds, cursor) ↦ cond (eqb cursor (length raw)) (Some ds) None
+        ]
+    ]
+
+-- Soundness and completeness for every candidate table. Entry equality
+-- fixes the concrete tag, name bytes, index and source order. The
+-- second direction rules out rejection of a valid duplicate-free body.
+-- The third rejects every repeated name, even across different kinds.
+abbrev pub ExactExportSection : (List ℕ → ℕ → ℕ) → List ℕ → ℕ → ℕ → Option (List Export) → Type 0
+ExactExportSection scan raw start end result =
+    (ds : List Export) →
+      (result ≡ Some ds → ExportBody scan (take (end - start) (drop start raw)) (Some ds)) ×
+      (ExportBody scan (take (end - start) (drop start raw)) (Some ds) →
+        ((j : ℕ) → j < length ds →
+         (b : Export) → get_elem? ds j ≡ some b →
+         (i : ℕ) → i < j →
+         (a : Export) → get_elem? ds i ≡ some a → a.name ≢ b.name) →
+        result ≡ Some ds) ×
+      (ExportBody scan (take (end - start) (drop start raw)) (Some ds) →
+        (j : ℕ) → j < length ds →
+        (b : Export) → get_elem? ds j ≡ some b →
+        (i : ℕ) → i < j →
+        (a : Export) → get_elem? ds i ≡ some a → a.name ≡ b.name →
+        result ≡ None)

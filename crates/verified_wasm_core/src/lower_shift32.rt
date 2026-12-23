@@ -1,0 +1,28 @@
+//! Between the operand pops and the result push, EAX holds the value
+//! and CL holds the low byte of the count.
+use crate::jit_divrem::JitFuncState;
+use crate::x86_enc::Reg;
+use crate::x86_shift::{X86ShiftKind, emit_shift_cl};
+
+ghost { from Rattle.verified_wasm_core.specs.LowerShift32 use SimulatesI32ShiftRotChunkOnX86Model };
+
+#[total]
+pub fn lower_i32_shift_rot(st: &mut JitFuncState, kind: X86ShiftKind)
+    requires { st.old.sp ≥ 2 }
+    ensures {
+        SimulatesI32ShiftRotChunkOnX86Model kind (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    st.sp -= 1;
+    match kind {
+        X86ShiftKind::Rol => return emit_shift_cl(&mut st.code, false, X86ShiftKind::Rol, Reg::Rax),
+        X86ShiftKind::Ror => return emit_shift_cl(&mut st.code, false, X86ShiftKind::Ror, Reg::Rax),
+        X86ShiftKind::Shl => return emit_shift_cl(&mut st.code, false, X86ShiftKind::Shl, Reg::Rax),
+        X86ShiftKind::Shr => return emit_shift_cl(&mut st.code, false, X86ShiftKind::Shr, Reg::Rax),
+        X86ShiftKind::Sar => {
+            emit_shift_cl(&mut st.code, false, X86ShiftKind::Sar, Reg::Rax);
+            // MOV EAX, EAX keeps the high half clear even at count zero.
+            return st.code.extend_from_bytes(&[0x89, 0xC0]);
+        }
+    }
+}

@@ -1,0 +1,195 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ExportGoals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.NameModel {𝓁} use scanner
+from Rattle.verified_wasm_core.crate.proofs.DataBytes {𝓁} use slice_window
+from Rattle.verified_wasm_core.crate.proofs.ExportModel {𝓁} use
+    no_name, no_tag, no_kind, no_index, got_entry, got_word, no_word,
+    append_zero, append_one, append_rejected, append_left_failed, append_split,
+    no_count, rejected, excess, accepted
+from Rattle.verified_wasm_core.crate.proofs.ExportDistinct {𝓁} use malformed, duplicate, verified
+from Rattle.verified_wasm_core.types use types-ExportDef as Export
+from RattleGenerated.Prelude use Some
+from X86.Init use List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+name_pair : (p : List ℕ × ℕ) → p ≡ (p.0, p.1)
+name_pair (bs, next) = refl
+
+entry_pair : (p : Export × ℕ) → p ≡ (p.0, p.1)
+entry_pair (e, next) = refl
+
+pub export_section-export_entry-returns-in-None :
+    needs.export_section-export_entry-returns-in-None-goal
+export_section-export_entry-returns-in-None it =
+    no_name {scan = scanner} it.args.bytes.now it.args.start
+      (rw it.in-None.is at it.decode_name.ensures.value)
+
+pub export_section-export_entry-returns-in-None-2 :
+    needs.export_section-export_entry-returns-in-None-2-goal
+export_section-export_entry-returns-in-None-2 it =
+    let name = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (name_pair name) in
+    no_tag {scan = scanner} it.args.bytes.now it.args.start name.0 name.1
+      (rw got at it.decode_name.ensures.value) (it.read_byte.ensures.missing it.in-None-read_byte.is)
+
+pub export_section-export_entry-returns-in-None-3 :
+    needs.export_section-export_entry-returns-in-None-3-goal
+export_section-export_entry-returns-in-None-3 it =
+    let name = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (name_pair name) in
+    let tag = it.in-Some-read_byte.field-0 in
+    let read = it.in-Some-read_byte.is ∙ ap Some (Prefix.tuple_view tag) in
+    let point = it.read_byte.ensures.found tag.0 tag.1 read in
+    no_kind {scan = scanner} it.args.bytes.now it.args.start name.0 name.1 tag.0
+      (rw got at it.decode_name.ensures.value) point.1
+      (rw it.in-None-export_kind.is at it.export_kind.ensures.value)
+
+pub export_section-export_entry-returns-in-None-4 :
+    needs.export_section-export_entry-returns-in-None-4-goal
+export_section-export_entry-returns-in-None-4 it =
+    let name = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (name_pair name) in
+    let tag = it.in-Some-read_byte.field-0 in
+    let read = it.in-Some-read_byte.is ∙ ap Some (Prefix.tuple_view tag) in
+    let point = it.read_byte.ensures.found tag.0 tag.1 read in
+    no_index {scan = scanner} it.args.bytes.now it.args.start name.0 name.1 tag.0 tag.1 it.in-Some-export_kind.field-0
+      (rw got at it.decode_name.ensures.value) point.1 point.2
+      (rw it.in-Some-export_kind.is at it.export_kind.ensures.value)
+      (no_word it.args.bytes.now tag.1
+        (rw (it.in-None-uleb_prefix.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact))
+
+pub export_section-export_entry-returns :
+    needs.export_section-export_entry-returns-goal
+export_section-export_entry-returns it =
+    let name = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (name_pair name) in
+    let tag = it.in-Some-read_byte.field-0 in
+    let read = it.in-Some-read_byte.is ∙ ap Some (Prefix.tuple_view tag) in
+    let point = it.read_byte.ensures.found tag.0 tag.1 read in
+    let idx = it.in-Some-uleb_prefix.field-0 in
+    let value = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view idx) in
+    let cursor = it.uleb_prefix.ensures.cursor idx.0 idx.1 value in
+    got_entry {scan = scanner} it.args.bytes.now it.args.start name.0 name.1 tag.0 tag.1 it.in-Some-export_kind.field-0 idx.0 idx.1
+      (rw got at it.decode_name.ensures.value) point.1 point.2
+      (rw it.in-Some-export_kind.is at it.export_kind.ensures.value)
+      (got_word it.args.bytes.now tag.1 idx.0 idx.1
+        (rw (value, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+        (rw it.len.ensures.value at cursor.1))
+
+-- The recursive split uses the same mutable vector convention as
+-- DataSection. Here its specification preserves the concrete entries.
+pub export_section-append_exports-returns-then-count-eq0 :
+    needs.export_section-append_exports-returns-then-count-eq0-goal
+export_section-append_exports-returns-then-count-eq0 it =
+    rw (it.if-count-eq0.is, it.end-out)
+      (append_zero {scan = scanner} it.args.bytes.now it.args.start it.args.out.old)
+
+pub export_section-append_exports-returns-in-None :
+    needs.export_section-append_exports-returns-in-None-goal
+export_section-append_exports-returns-in-None it =
+    rw it.if-count-eq1.is
+      (append_rejected {scan = scanner} it.args.bytes.now it.args.start it.args.out.old it.args.out.new
+         (rw it.in-None.is at it.export_entry.ensures.value))
+
+pub export_section-append_exports-returns-then-count-eq1 :
+    needs.export_section-append_exports-returns-then-count-eq1-goal
+export_section-append_exports-returns-then-count-eq1 it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (entry_pair item) in
+    rw it.if-count-eq1.is
+      (append_one {scan = scanner} it.args.bytes.now it.args.start item.1 it.args.out.old it.args.out.new item.0
+         (rw eq at it.export_entry.ensures.value) it.push.ensures.value)
+
+pub export_section-append_exports-returns-in-None-2 :
+    needs.export_section-append_exports-returns-in-None-2-goal
+export_section-append_exports-returns-in-None-2 it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split (append_left_failed {scan = scanner} it.args.bytes.now it.args.start left right
+      it.args.out.old it.borrow-append_exports.new (rw it.in-None-append_exports.is at it.append_exports.ensures.value))
+
+pub export_section-append_exports-returns :
+    needs.export_section-append_exports-returns-goal
+export_section-append_exports-returns it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    let mid = it.in-Some-append_exports.field-0 in
+    rw split (append_split {scan = scanner} it.args.bytes.now it.args.start mid left right
+      it.args.out.old it.borrow-append_exports.new it.args.out.new it.append_exports-2.result
+      (rw it.in-Some-append_exports.is at it.append_exports.ensures.value) it.append_exports-2.ensures.value)
+
+pub export_section-export_body-returns-in-None :
+    needs.export_section-export_body-returns-in-None-goal
+export_section-export_body-returns-in-None it =
+    no_count {scan = scanner} it.args.bytes.now
+      (no_word it.args.bytes.now 0
+        (rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact))
+
+pub export_section-export_body-returns-in-None-2 :
+    needs.export_section-export_body-returns-in-None-2-goal
+export_section-export_body-returns-in-None-2 it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let bounds = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    let head = got_word it.args.bytes.now 0 count.0 count.1
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at bounds.1) in
+    rejected {scan = scanner} it.args.bytes.now count.0 count.1 it.borrow-append_exports.new head
+      (rw (it.in-None-append_exports.is, it.new-table.ensures.value) at it.append_exports.ensures.value)
+
+pub export_section-export_body-returns-then-next-len :
+    needs.export_section-export_body-returns-then-next-len-goal
+export_section-export_body-returns-then-next-len it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let bounds = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    let head = got_word it.args.bytes.now 0 count.0 count.1
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at bounds.1) in
+    let next = it.in-Some-append_exports.field-0 in
+    let cursor = it.append_exports.ensures.unnamed-2 next it.in-Some-append_exports.is in
+    excess {scan = scanner} it.args.bytes.now count.0 count.1 next it.borrow-append_exports.new head
+      (rw (it.in-Some-append_exports.is, it.new-table.ensures.value) at it.append_exports.ensures.value)
+      (omega only (cursor.1, it.if-next-len.is, it.len-2.ensures.value))
+
+pub export_section-export_body-returns :
+    needs.export_section-export_body-returns-goal
+export_section-export_body-returns it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let bounds = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    let head = got_word it.args.bytes.now 0 count.0 count.1
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at bounds.1) in
+    let consumed = it.in-Some-append_exports.is ∙ ap Some (it.if-next-len.is ∙ it.len-2.ensures.value) in
+    accepted {scan = scanner} it.args.bytes.now count.0 count.1 it.borrow-append_exports.new head
+      (rw (consumed, it.new-table.ensures.value) at it.append_exports.ensures.value)
+
+pub export_section-decode_export_section-returns-in-None :
+    needs.export_section-decode_export_section-returns-in-None-goal
+export_section-decode_export_section-returns-in-None it =
+    malformed {scan = scanner} it.args.bytes.now it.args.start it.args.end
+      (rw (it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.args.end,
+           it.in-None.is) at it.export_body.ensures.value)
+
+pub export_section-decode_export_section-returns-then-not-unique_export_names :
+    needs.export_section-decode_export_section-returns-then-not-unique_export_names-goal
+export_section-decode_export_section-returns-then-not-unique_export_names it =
+    duplicate {scan = scanner} it.args.bytes.now it.args.start it.args.end it.in-Some.field-0
+      (rw (it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.args.end,
+           it.in-Some.is) at it.export_body.ensures.value)
+      (rw (it.deref.ensures.value, it.len.ensures.value, it.if-not-unique_export_names.is) at it.unique_export_names.ensures.value)
+
+pub export_section-decode_export_section-returns :
+    needs.export_section-decode_export_section-returns-goal
+export_section-decode_export_section-returns it =
+    verified {scan = scanner} it.args.bytes.now it.args.start it.args.end it.in-Some.field-0
+      (rw (it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.args.end,
+           it.in-Some.is) at it.export_body.ensures.value)
+      (rw (it.deref.ensures.value, it.len.ensures.value, it.if-not-unique_export_names.is) at it.unique_export_names.ensures.value)

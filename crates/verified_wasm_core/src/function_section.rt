@@ -1,0 +1,65 @@
+//! Section 3 is a count followed by exactly that many type indices.
+//! Type existence and matching the number of code bodies are checked later.
+use crate::prefix::uleb_prefix;
+
+ghost { from Rattle.verified_wasm_core.specs.FunctionSection use ExactFuncSection };
+ghost { from VerifiedWasmLemmas.IndexVector use decode_indices };
+ghost { from X86.Base.Bits use Byte };
+ghost { from X86.Init use Option as SpecOption, none, some, ◌#◌ };
+ghost { from std.List use map };
+
+/// Split the count in half so a u32 count needs at most 32 splits per
+/// path. Append only as bytes are consumed, with no count-sized reserve.
+/// A failed parse may leave partial output, which the caller discards.
+fn append_indices(bytes: &[u8], start: usize, end: usize, count: u32, out: &mut Vec<u32>) -> Option<usize>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures exact {
+        let suffix = λ (i : ℕ). map (λ b. b # 8) (take (end - i) (drop i bytes.now)) in
+        let actual : SpecOption (List ℕ × List Byte) = elim result [
+          | None ↦ none
+          | Some next ↦ some (out.new, suffix next)
+        ] in
+        actual ≡ elim (decode_indices count (suffix start)) [
+          | none ↦ none
+          | some (values, rest) ↦ some (out.old ++ values, rest)
+        ]
+    }
+    ensures cursor { (next : ℕ) → result ≡ Some next → (start ≤ next) × (next ≤ end) }
+{
+    if count == 0 {
+        return Some(start);
+    }
+    if count == 1 {
+        let item = match uleb_prefix(bytes, start, end, 5, 32) {
+            Some(parsed) => parsed,
+            None => return None,
+        };
+        out.push(item.0);
+        return Some(item.1);
+    }
+    let left = count / 2;
+    let mid = match append_indices(bytes, start, end, left, out) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    append_indices(bytes, mid, end, count - left, out)
+}
+
+pub fn decode_func_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<u32>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactFuncSection decode_indices bytes.now start end result }
+{
+    let count = match uleb_prefix(bytes, start, end, 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let mut indices = Vec::new();
+    let pos = match append_indices(bytes, count.1, end, count.0, &mut indices) {
+        Some(next) => next,
+        None => return None,
+    };
+    if pos != end {
+        return None;
+    }
+    Some(indices)
+}

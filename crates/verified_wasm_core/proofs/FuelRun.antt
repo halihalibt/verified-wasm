@@ -1,0 +1,252 @@
+-- Run four instructions on a successful charge, three on a fuel bailout.
+from RattleGenerated.Prelude use ThisTarget
+mod FuelRun {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.BranchEnc {𝓁} use decode_jcc_field
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use reaches, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here, Runs, one, regs_at
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use jump_not_taken, jump_taken
+from Rattle.verified_wasm_core.crate.proofs.FuelDecode use
+    body, branching, charging, dec, decode_load, decode_store, decode_sub, load, reading, size, store, writing
+from Rattle.verified_wasm_core.crate.proofs.FuelMachine use
+    charged, charged_flags, debit, elsewhere, exhausted, readback, save, store_contained, written
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use load_slot
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use frame, other, same, settle
+from Rattle.verified_wasm_core.specs.FuelStep use Reaches
+from Rattle.verified_wasm_core.types use x86_enc-CondCode as Code
+from RattleX86Words.Proofs.Words use toNat-sub
+from VerifiedWasmJitProofs.LoweringProofs use prove_chunk_sim_via_wp
+from VerifiedWasmJitProofs.X86EncoderProofs use x86_jcc_rel32
+from VerifiedWasmSpec.Semantics use step, step_zero_fuel_traps, Frame as SourceFrame, Store, StepResult, Trap, apply_fuel, exec_instr
+from VerifiedWasmSpec.Syntax use U32, U64, WasmModule, Instr, InstrSeq
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, ModelWp, RegTable, SandboxRegions, ValidSandbox, X86MachineState, read_u64_mem
+from X86.Arith.Scalar use resultFlags, subFlags
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, addBits, eqBits, ◌⊎◌, false, refl, true, ◌#◌, ◌++◌, ◌≡◌, ◌+◌ as add_bits
+from X86.State.Control use Flags
+from X86.State.Mode use Regs-mode
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Operand use Cond
+from std.Logic use ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub FrameKept : (entry final : X86MachineState) → Type 0
+FrameKept entry final =
+    IsUserState64 final.regs
+    × ((r : Gpr) → r ≢ Gpr.rax → get final.regs.gpr r ≡ get entry.regs.gpr r)
+
+-- On trap there is no store. On success the next source step uses precisely
+-- the value read back from the machine. All other bytes are preserved.
+abbrev pub Failed : (entry final : X86MachineState) → Type 0
+Failed entry final = FrameKept entry final × (final.mem ≡ entry.mem)
+    × ((m : WasmModule) (s : Store) (f : SourceFrame) (i : Instr) (rest : InstrSeq) →
+        step m zero s f (InstrSeq.scons i rest) ≡ StepResult.Trapped zero s Trap.OutOfFuel)
+
+abbrev pub Paid : (slot remaining : Nat) (entry final : X86MachineState) → Type 0
+Paid slot remaining entry final =
+    let actual = toNat (read_u64_mem final.mem slot) in
+    FrameKept entry final × (actual ≡ remaining)
+    × ((a : Nat) → (a < slot) ⊎ (slot + 8 ≤ a) → get final.mem a ≡ get entry.mem a)
+    × ((m : WasmModule) (s : Store) (f : SourceFrame) (i : Instr) (rest : InstrSeq) →
+        step m (suc remaining) s f (InstrSeq.scons i rest) ≡ apply_fuel actual (exec_instr m i rest s f))
+
+-- No wrap in the stored value when the branch falls through.
+one_less : (v : U64) (n : Nat) → toNat v ≡ suc n → toNat (charged v) ≡ n
+unfolding BitVec.ofNat BitVec.toNat
+one_less v n h = omega only (toNat-sub v (1 # 64), BitVec.toNat_lt v, h)
+
+module _ (sb : SandboxRegions) (before after : List Byte) (field : U32) (entry : X86MachineState) where
+  abbrev image : List Byte
+  image = before ++ (body field ++ after)
+
+  abbrev ctx : Nat
+  ctx = toNat (get entry.regs.gpr Gpr.rbx)
+
+  abbrev slot : Nat
+  slot = ctx + 24
+
+  abbrev value : U64
+  value = read_u64_mem entry.mem slot
+
+  abbrev loaded : RegTable
+  loaded = set entry.regs.gpr Gpr.rax value
+
+  abbrev lowered : RegTable
+  lowered = set loaded Gpr.rax (charged value)
+
+  abbrev flags : Flags
+  flags = charged_flags value entry.regs.flags
+
+  same_df : flags.df ≡ entry.regs.flags.df
+  unfolding subFlags resultFlags
+  same_df = refl
+
+  kept : (ip : U64) (m : Contents) → IsUserState64 entry.regs →
+      FrameKept entry (record { regs = record entry.regs { rip = ip; gpr = lowered; flags = flags }; mem = m })
+  kept ip m user = (still_user entry.regs ip lowered flags same_df user, λ x apart.
+      other loaded Gpr.rax x (charged value) apart ∙ other entry.regs.gpr Gpr.rax x value apart)
+
+  paid : (ip : U64) (n : Nat) → toNat value ≡ suc n → IsUserState64 entry.regs →
+      Paid slot n entry (record { regs = record entry.regs { rip = ip; gpr = lowered; flags = flags };
+        mem = written entry.mem slot (charged value) })
+  unfolding step
+  paid ip n fuel user =
+      let actual = ap toNat (readback entry.mem slot (charged value)) ∙ one_less value n fuel in
+      (kept ip (written entry.mem slot (charged value)) user, actual, elsewhere entry.mem slot (charged value), λ m s f i rest. rw actual refl)
+
+  module _ (stop : Nat) (Good : X86MachineState → Type 0)
+      (room : List.length before + List.length (body field) ≤ stop)
+      (inside : stop ≤ List.length image) where
+    abbrev context : (cpu : CpuModel) → ValidSandbox sb → List.length image ≤ sb.code_len →
+        IsUserState64 entry.regs → Frame
+    context cpu valid fits user =
+        frame sb valid cpu before (body field) after stop entry.regs user Good fits room inside entry.mem
+
+    -- Transfer the run built for this exact entry to the frozen universal simulator.
+    run_to : (k : Nat) →
+        ((cpu : CpuModel) (valid : ValidSandbox sb) (fits : List.length image ≤ sb.code_len) (user : IsUserState64 entry.regs) →
+          let C = context cpu valid fits user in Runs C k (regs_at C 0 entry.regs.gpr entry.regs.flags)) →
+        Reaches sb image (List.length before) stop entry Good
+    run_to k run =
+        prove_chunk_sim_via_wp λ cpu st valid fits usr (is, rip).
+          let regs_same = ap (λ s. s.regs) is in
+          let here : Bits.ofNat 64 (sb.code_base + (List.length before + 0)) ≡ entry.regs.rip =
+            ap (λ n. Bits.ofNat 64 (sb.code_base + n)) omega ∙ sym rip ∙ ap (λ r. r.rip) regs_same in
+          let wp = run cpu valid fits (subst IsUserState64 regs_same usr) in
+          (k, subst (λ s. ModelWp k cpu sb image (Bits.ofNat 64 (sb.code_base + stop)) s
+                (λ final acc. AllAccessesContained sb acc × Good final)) (sym is)
+              (subst (λ p. ModelWp k cpu sb image (Bits.ofNat 64 (sb.code_base + stop))
+                  (record { regs = record entry.regs { rip = p }; mem = entry.mem })
+                  (λ final acc. AllAccessesContained sb acc × Good final)) here wp))
+
+    module _ (cpu : CpuModel) (valid : ValidSandbox sb) (fits : List.length image ≤ sb.code_len)
+        (user : IsUserState64 entry.regs) where
+      abbrev C : Frame
+      C = context cpu valid fits user
+
+      first : Here C 0 4 load
+      unfolding Bits.toBytes
+      first = record { bytes = reading; rest = charging ++ (branching field ++ (writing ++ after));
+        sized = refl; filled = omega; fits = omega only (size field); found = refl; both = decode_load }
+
+      second : Here C 4 4 dec
+      unfolding Bits.toBytes
+      second = record { bytes = charging; rest = branching field ++ (writing ++ after);
+        sized = refl; filled = omega; fits = omega only (size field); found = refl; both = decode_sub }
+
+      third : Here C 8 6 (x86_jcc_rel32 Cond.below (Bits.sext 64 field))
+      unfolding Bits.toBytes
+      third = record { bytes = branching field; rest = writing ++ after;
+        sized = refl; filled = omega; fits = omega only (size field); found = refl; both = decode_jcc_field Code.Below field }
+
+      fourth : Here C 14 4 store
+      unfolding Bits.toBytes
+      fourth = record { bytes = writing; rest = after;
+        sized = refl; filled = omega; fits = omega only (size field); found = refl; both = decode_store }
+
+      module _ (aligned : ctx % 8 ≡ 0) (lo : sb.scratch_base ≤ ctx)
+          (hi : ctx + 80 ≤ sb.scratch_base + sb.scratch_cap) where
+        through_sub : (k : Nat) → Runs C k (regs_at C 8 lowered flags) →
+            Runs C (suc (suc k)) (regs_at C 0 entry.regs.gpr entry.regs.flags)
+        through_sub k next =
+            let here : toNat (add_bits (get entry.regs.gpr Gpr.rbx) (24 # 64)) ≡ slot =
+              unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only (hi, valid.scratch_canonical) in
+            one C (suc k) 0 4 _ _ _ first
+              (load_slot sb _ cpu _ _ entry.mem _ valid (still_user entry.regs _ _ _ refl user)
+                (24 # 64) slot here (omega only aligned) (omega only lo) (omega only hi) Gpr.rax
+                λ acc held. settle sb valid cpu before (body field) after stop entry.regs user Good fits room inside
+                  entry.mem entry.mem (suc k) _ acc held
+                  (one C k 4 4 loaded entry.regs.flags _ second
+                    (debit sb _ cpu _ _ entry.mem _ value (same entry.regs.gpr Gpr.rax value) next)))
+
+        bailout : toNat value ≡ zero → stop < 2 ^ 31 → field ≡ rel32 (List.length before + 10) stop →
+            ((final : X86MachineState) → Failed entry final → Good final) →
+            Runs C 3 (regs_at C 0 entry.regs.gpr entry.regs.flags)
+        unfolding Regs-mode ModelWp
+        bailout empty near link done =
+            let low : sb.code_base + stop < 2 ^ 47 = omega only (inside, fits, valid.code_canonical) in
+            let end_pos : List.length before + 14 ≡ List.length before + 10 + 4 = omega in
+            let taken : (toNat value <ᵇ 1) ≡ true = grind_qf only empty in
+            through_sub 1
+              (one C 0 8 6 lowered flags _ third
+                (jump_taken sb _ cpu _ _ entry.mem _ Cond.below (Bits.sext 64 field) (Bits.ofNat 64 (sb.code_base + stop))
+                  (exhausted value entry.regs.flags ∙ taken) user.long_mode
+                  (rw (link, end_pos) (reaches sb.code_base (List.length before + 10) stop
+                    (omega only (room, size field, near)) near low))
+                  (unfold BitVec.ofNat BitVec.toNat in omega only low)
+                  (refl, (tt, done _ (kept (Bits.ofNat 64 (sb.code_base + stop)) entry.mem user, refl, step_zero_fuel_traps)))))
+
+        -- Continue from the exact fall-through state without re-fetching the
+        -- fuel instructions. The continuation runs in the same linked image.
+        through_store : (k n : Nat) → toNat value ≡ suc n →
+            ((paid_state : X86MachineState) → Paid slot n entry paid_state →
+              paid_state.regs.rip ≡ Bits.ofNat 64 (sb.code_base + (List.length before + 18)) →
+              ModelWp k cpu sb image (Bits.ofNat 64 (sb.code_base + stop)) paid_state
+                (λ final acc. AllAccessesContained sb acc × Good final)) →
+            Runs C (suc (suc (suc (suc k)))) (regs_at C 0 entry.regs.gpr entry.regs.flags)
+        through_store k n positive next =
+            let still_rbx : get lowered Gpr.rbx ≡ get entry.regs.gpr Gpr.rbx = unfold get set in refl in
+            let here : toNat (add_bits (add_bits (get lowered Gpr.rbx) (0 # 64)) (24 # 64)) ≡ slot =
+              rw still_rbx (unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only (hi, valid.scratch_canonical)) in
+            let falls : (toNat value <ᵇ 1) ≡ false = grind_qf only positive in
+            let contained = store_contained sb slot (charged value) (omega only lo) (omega only hi) in
+            through_sub (suc (suc k))
+              (one C (suc k) 8 6 lowered flags _ third
+                (jump_not_taken sb _ cpu _ _ entry.mem _ Cond.below (Bits.sext 64 field)
+                  (exhausted value entry.regs.flags ∙ falls)
+                  (one C k 14 4 lowered flags _ fourth
+                    (save sb _ cpu _ _ entry.mem _ slot (charged value) valid
+                      (still_user entry.regs _ lowered flags same_df user) here
+                      (omega only aligned) (omega only lo) (omega only hi) (same loaded Gpr.rax (charged value))
+                      (settle sb valid cpu before (body field) after stop entry.regs user Good fits room inside
+                        entry.mem (written entry.mem slot (charged value)) k _ _ contained
+                        (next _ (paid _ n positive user) refl))))))
+
+        success : (n : Nat) → toNat value ≡ suc n → stop ≡ List.length before + 18 →
+            ((final : X86MachineState) → Paid slot n entry final → Good final) →
+            Runs C 4 (regs_at C 0 entry.regs.gpr entry.regs.flags)
+        unfolding ModelWp
+        success n positive link done =
+            through_store 0 n positive λ state charged_state ip.
+              (ip ∙ ap (λ o. Bits.ofNat 64 (sb.code_base + o)) (sym link), (tt, done state charged_state))
+
+  pub continue_paid : (stop : Nat) (Good : X86MachineState → Type 0)
+      (room : List.length before + List.length (body field) ≤ stop)
+      (inside : stop ≤ List.length image) →
+      ctx % 8 ≡ 0 → sb.scratch_base ≤ ctx → ctx + 80 ≤ sb.scratch_base + sb.scratch_cap →
+      (k n : Nat) → toNat value ≡ suc n →
+      ((cpu : CpuModel) → ValidSandbox sb → List.length image ≤ sb.code_len →
+        (paid_state : X86MachineState) → Paid slot n entry paid_state →
+        paid_state.regs.rip ≡ Bits.ofNat 64 (sb.code_base + (List.length before + 18)) →
+        ModelWp k cpu sb image (Bits.ofNat 64 (sb.code_base + stop)) paid_state
+          (λ final acc. AllAccessesContained sb acc × Good final)) →
+      Reaches sb image (List.length before) stop entry Good
+  continue_paid stop Good room inside aligned lo hi k n positive next =
+      run_to stop Good room inside (suc (suc (suc (suc k)))) λ cpu valid fits user.
+        through_store stop Good room inside cpu valid fits user aligned lo hi k n positive (next cpu valid fits)
+
+  pub both : (trap : Nat) → List.length before + 18 < trap → trap < List.length image → trap < 2 ^ 31 →
+      field ≡ rel32 (List.length before + 10) trap →
+      ctx % 8 ≡ 0 → sb.scratch_base ≤ ctx → ctx + 80 ≤ sb.scratch_base + sb.scratch_cap →
+      ((toNat value ≡ zero) → Reaches sb image (List.length before) trap entry (Failed entry))
+      × ((n : Nat) → toNat value ≡ suc n →
+          Reaches sb image (List.length before) (List.length before + 18) entry (Paid slot n entry))
+  both trap beyond inside near link aligned lo hi =
+      let room : List.length before + List.length (body field) ≤ trap = omega only (beyond, size field) in
+      let within : trap ≤ List.length image = omega only inside in
+      let next : List.length before + List.length (body field) ≤ List.length before + 18 = omega only (size field) in
+      let ok : List.length before + 18 ≤ List.length image = omega only (beyond, inside) in
+      ((λ empty. run_to trap (Failed entry) room within 3 λ cpu valid fits user.
+          bailout trap (Failed entry) room within cpu valid fits user aligned lo hi empty near link (λ _ x. x)),
+        λ n positive. run_to _ (Paid slot n entry) next ok 4 λ cpu valid fits user.
+          success _ (Paid slot n entry) next ok cpu valid fits user aligned lo hi n positive refl (λ _ x. x))

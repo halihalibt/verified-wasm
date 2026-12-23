@@ -1,0 +1,38 @@
+//! Integer constant instructions. The runtime keeps all operands in scratch
+//! at this boundary, so there is no change in st.sp (register-resident values).
+use crate::jit_divrem::JitFuncState;
+use crate::jit_fuel::emit_fuel_tick;
+use crate::vstack::append_scratch_push;
+
+ghost { from Rattle.verified_wasm_core.specs.LowerConst use SimulatesWasmChunkOnX86Model };
+ghost { from VerifiedWasmSpec.Syntax use Instr };
+ghost { from VerifiedWasmSpec.Semantics use WasmVal };
+ghost { from X86.Init use ◌#◌ };
+
+#[total]
+pub fn lower_i64_const(st: &mut JitFuncState, val: u64)
+    requires { st.old.sp ≡ 0 }
+    ensures {
+        SimulatesWasmChunkOnX86Model (Instr.i64_const (val # 64)) (WasmVal.v64 (val # 64))
+            (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    emit_fuel_tick(&mut st.code, &mut st.traps);
+    st.code.extend_from_bytes(&[0x48, 0xB8]);
+    st.code.extend_from_bytes(&val.to_le_bytes());
+    append_scratch_push(&mut st.code);
+}
+
+#[total]
+pub fn lower_i32_const(st: &mut JitFuncState, val: u32)
+    requires { st.old.sp ≡ 0 }
+    ensures {
+        SimulatesWasmChunkOnX86Model (Instr.i32_const (val # 32)) (WasmVal.v32 (val # 32))
+            (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    emit_fuel_tick(&mut st.code, &mut st.traps);
+    st.code.extend_from_bytes(&[0xB8]);
+    st.code.extend_from_bytes(&val.to_le_bytes());
+    append_scratch_push(&mut st.code);
+}

@@ -1,0 +1,19 @@
+//! Wrapping i64 arithmetic for the interpreter.
+//! The selector and wrapping implementation follow cruzlxyz's i32 sibling in PR #45.
+
+ghost { from Rattle.verified_wasm_core.specs.Arith64 use MatchesSpecI64AddSubMul };
+
+/// Select i64.add, i64.sub or i64.mul in opcode order.
+#[total]
+pub fn i64_add_sub_mul(op: u8, a: u64, b: u64) -> u64
+    requires { op < 3 }
+    ensures { MatchesSpecI64AddSubMul op a b result }
+{
+    if op == 0 {
+        return a.wrapping_add(b);
+    }
+    if op == 1 {
+        return a.wrapping_sub(b);
+    }
+    a.wrapping_mul(b)
+}

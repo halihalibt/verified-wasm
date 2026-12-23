@@ -1,0 +1,218 @@
+-- Rotate composition, inverse and period laws for `X86.Arith.Scalar.ShiftOp-apply`,
+-- the operation `VerifiedWasmSpec.Semantics.eval_i32_binop`/`eval_i64_binop` use
+-- for Wasm `rotl`/`rotr` (with the count already reduced modulo the width).
+-- Counts below are therefore stated for the reduced range `k < n`; the period
+-- law covers unreduced counts.  Every law is read off the value equation
+-- `toNat (rol x r) = (toNat x % 2 ^ (n - r)) * 2 ^ r + toNat x / 2 ^ (n - r)`.
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Arith.Scalar use ShiftOp-apply
+from X86.Syntax.General use ShiftOp
+use X86.Std.BitVec
+from X86.Init use
+    Nat, addNat, divNat, modNat, mulNat, subNat, zero,
+    ◌≡◌, ◌%◌, ◌*◌, ◌/◌, ◌-◌, ◌^◌, ◌+◌, ◌≤◌, ◌<◌
+from Prim.Native.Nat use bit_or
+from native.Bits use bit_or-lt-two-pow, bit_or-zero, bit_or_comm, mul-two-pow-bit_or
+from native.Nat use
+    mod-eq_of_lt, mod-lt, one-le-pow, zero-mod, pow-zero, sub-zero, mul-one, div-eq_of_lt,
+    mod-add-div, add-mul-mod_self_right, add-mul-mod_self_left, add-mul-div_left, pow-add,
+    zero-add, add-mod_right
+from std.Path use ap, sym, ◌∙◌
+
+-- The rotated value, split at the rotation boundary.
+abbrev rotVal : (n v r : Nat) → Nat
+rotVal n v r = (v % 2 ^ (n - r)) * 2 ^ r + v / 2 ^ (n - r)
+
+toNat_rol : {n : Nat} (x : Bits n) (k : Nat) →
+    Bits.toNat (ShiftOp-apply x k ShiftOp.rol) ≡
+    bit_or ((Bits.toNat x * 2 ^ (k % n)) % 2 ^ n) (Bits.toNat x / 2 ^ (n - k % n))
+unfolding ShiftOp-apply BitVec.◌<<<◌ BitVec.◌>>>◌ BitVec.◌|||◌ BitVec.ofNat BitVec.toNat
+toNat_rol {n} x k =
+    grind (BitVec.toNat_lt x, bit_or-lt-two-pow, mod-eq_of_lt, mod-lt, one-le-pow n 2 omega)
+
+toNat_ror : {n : Nat} (x : Bits n) (k : Nat) →
+    Bits.toNat (ShiftOp-apply x k ShiftOp.ror) ≡
+    bit_or (Bits.toNat x / 2 ^ (k % n)) ((Bits.toNat x * 2 ^ (n - k % n)) % 2 ^ n)
+unfolding ShiftOp-apply BitVec.◌<<<◌ BitVec.◌>>>◌ BitVec.◌|||◌ BitVec.ofNat BitVec.toNat
+toNat_ror {n} x k =
+    grind (BitVec.toNat_lt x, bit_or-lt-two-pow, mod-eq_of_lt, mod-lt, one-le-pow n 2 omega)
+
+-- Splitting `v` at `2 ^ (n - r)`: the low part moves up, the high part drops
+-- below it, and the two fields are disjoint, so `bit_or` is addition.
+rotVal_eq : (n v r : Nat) → v < 2 ^ n → r ≤ n →
+    bit_or ((v * 2 ^ r) % 2 ^ n) (v / 2 ^ (n - r)) ≡ rotVal n v r
+rotVal_eq n v r hv hr =
+    let hsplit : 2 ^ n ≡ 2 ^ (n - r) * 2 ^ r = grind (pow-add 2 (n - r) r) in
+    let ha : v / 2 ^ (n - r) < 2 ^ r =
+          grind (hv, hsplit, one-le-pow (n - r) 2 omega, one-le-pow r 2 omega) in
+    let hb : (v % 2 ^ (n - r)) * 2 ^ r < 2 ^ n =
+          grind (mod-lt v (one-le-pow (n - r) 2 omega), hsplit, one-le-pow r 2 omega) in
+    let hexp : (v % 2 ^ (n - r) + 2 ^ (n - r) * (v / 2 ^ (n - r))) * 2 ^ r
+            ≡ (v % 2 ^ (n - r)) * 2 ^ r + (v / 2 ^ (n - r)) * 2 ^ n =
+          grind (hsplit) in
+    let hmod : (v * 2 ^ r) % 2 ^ n ≡ (v % 2 ^ (n - r)) * 2 ^ r =
+          ap (λ z. (z * 2 ^ r) % 2 ^ n) (sym (mod-add-div v (2 ^ (n - r))))
+          ∙ ap (λ z. z % 2 ^ n) hexp
+          ∙ add-mul-mod_self_right _ _ _
+          ∙ mod-eq_of_lt hb in
+    rw hmod (mul-two-pow-bit_or r (v % 2 ^ (n - r)) (v / 2 ^ (n - r)) ha)
+
+-- The same split read from the other side: rotating right by `r` is the
+-- `rotVal` split at `n - r`.
+rorVal_eq : (n v r : Nat) → v < 2 ^ n → r ≤ n →
+    bit_or (v / 2 ^ r) ((v * 2 ^ (n - r)) % 2 ^ n) ≡ rotVal n v (n - r)
+rorVal_eq n v r hv hr =
+    let hsplit : 2 ^ n ≡ 2 ^ r * 2 ^ (n - r) = grind (pow-add 2 r (n - r)) in
+    let ha : v / 2 ^ r < 2 ^ (n - r) =
+          grind (hv, hsplit, one-le-pow r 2 omega, one-le-pow (n - r) 2 omega) in
+    let hb : (v % 2 ^ r) * 2 ^ (n - r) < 2 ^ n =
+          grind (mod-lt v (one-le-pow r 2 omega), hsplit, one-le-pow (n - r) 2 omega) in
+    let hexp : (v % 2 ^ r + 2 ^ r * (v / 2 ^ r)) * 2 ^ (n - r)
+            ≡ (v % 2 ^ r) * 2 ^ (n - r) + (v / 2 ^ r) * 2 ^ n =
+          grind (hsplit) in
+    let hmod : (v * 2 ^ (n - r)) % 2 ^ n ≡ (v % 2 ^ r) * 2 ^ (n - r) =
+          ap (λ z. (z * 2 ^ (n - r)) % 2 ^ n) (sym (mod-add-div v (2 ^ r)))
+          ∙ ap (λ z. z % 2 ^ n) hexp
+          ∙ add-mul-mod_self_right _ _ _
+          ∙ mod-eq_of_lt hb in
+    rw hmod (bit_or_comm _ _ ∙ mul-two-pow-bit_or (n - r) (v % 2 ^ r) (v / 2 ^ r) ha
+      ∙ grind)
+
+toNat_rol_rotVal : {n : Nat} (x : Bits n) (k : Nat) → k < n →
+    Bits.toNat (ShiftOp-apply x k ShiftOp.rol) ≡ rotVal n (Bits.toNat x) k
+toNat_rol_rotVal {n} x k hk =
+    toNat_rol x k ∙ grind (rotVal_eq n (Bits.toNat x) k (BitVec.toNat_lt x) (omega only hk))
+
+toNat_ror_rotVal : {n : Nat} (x : Bits n) (k : Nat) → k < n →
+    Bits.toNat (ShiftOp-apply x k ShiftOp.ror) ≡ rotVal n (Bits.toNat x) (n - k)
+toNat_ror_rotVal {n} x k hk =
+    toNat_ror x k ∙ grind (rorVal_eq n (Bits.toNat x) k (BitVec.toNat_lt x) (omega only hk))
+
+rotVal_lt : (n v r : Nat) → v < 2 ^ n → r ≤ n → rotVal n v r < 2 ^ n
+rotVal_lt n v r hv hr =
+    let hsplit : 2 ^ n ≡ 2 ^ (n - r) * 2 ^ r = grind (pow-add 2 (n - r) r) in
+    grind (mod-lt v (one-le-pow (n - r) 2 omega), hv, hsplit,
+      one-le-pow (n - r) 2 omega, one-le-pow r 2 omega)
+
+-- Two rotations whose counts stay inside the width compose by adding counts.
+-- Split `v` at both boundaries: with `a` the top `r` bits, `c` the next `s`
+-- bits and `d` the rest, both sides are `d * 2 ^ (r + s) + (c + 2 ^ s * a)`.
+rotVal_comp : (n v r s : Nat) → v < 2 ^ n → r + s < n →
+    rotVal n (rotVal n v r) s ≡ rotVal n v (r + s)
+rotVal_comp n v r s hv hrs =
+    let ha : v / 2 ^ (n - r) < 2 ^ r =
+          grind (hv, pow-add 2 (n - r) r, one-le-pow (n - r) 2 omega) in
+    let hd : (v % 2 ^ (n - r)) % 2 ^ (n - (r + s)) < 2 ^ (n - (r + s)) =
+          mod-lt _ (one-le-pow (n - (r + s)) 2 omega) in
+    let hsplit1 : 2 ^ (n - r) ≡ 2 ^ (n - (r + s)) * 2 ^ s =
+          grind (pow-add 2 (n - (r + s)) s) in
+    let hsplit2 : 2 ^ (n - s) ≡ 2 ^ (n - (r + s)) * 2 ^ r =
+          grind (pow-add 2 (n - (r + s)) r) in
+    let hv_eq : v ≡ (v % 2 ^ (n - r)) % 2 ^ (n - (r + s))
+            + 2 ^ (n - (r + s))
+              * ((v % 2 ^ (n - r)) / 2 ^ (n - (r + s)) + 2 ^ s * (v / 2 ^ (n - r))) =
+          grind (mod-add-div v (2 ^ (n - r)),
+            mod-add-div (v % 2 ^ (n - r)) (2 ^ (n - (r + s))), hsplit1) in
+    let hmod_v : v % 2 ^ (n - (r + s)) ≡ (v % 2 ^ (n - r)) % 2 ^ (n - (r + s)) =
+          ap (λ z. z % 2 ^ (n - (r + s))) hv_eq
+          ∙ add-mul-mod_self_left _ _ _
+          ∙ mod-eq_of_lt hd in
+    let hdiv_v : v / 2 ^ (n - (r + s))
+            ≡ (v % 2 ^ (n - r)) / 2 ^ (n - (r + s)) + 2 ^ s * (v / 2 ^ (n - r)) =
+          ap (λ z. z / 2 ^ (n - (r + s))) hv_eq
+          ∙ add-mul-div_left _ _ (one-le-pow (n - (r + s)) 2 omega)
+          ∙ grind (div-eq_of_lt hd) in
+    let hrot_eq : rotVal n v r
+            ≡ ((v % 2 ^ (n - r)) % 2 ^ (n - (r + s))) * 2 ^ r + v / 2 ^ (n - r)
+              + 2 ^ (n - s) * ((v % 2 ^ (n - r)) / 2 ^ (n - (r + s))) =
+          grind (mod-add-div (v % 2 ^ (n - r)) (2 ^ (n - (r + s))), hsplit2) in
+    let hbound : ((v % 2 ^ (n - r)) % 2 ^ (n - (r + s))) * 2 ^ r + v / 2 ^ (n - r)
+            < 2 ^ (n - s) =
+          grind (hd, ha, hsplit2, one-le-pow r 2 omega) in
+    let hmod_rot : rotVal n v r % 2 ^ (n - s)
+            ≡ ((v % 2 ^ (n - r)) % 2 ^ (n - (r + s))) * 2 ^ r + v / 2 ^ (n - r) =
+          ap (λ z. z % 2 ^ (n - s)) hrot_eq
+          ∙ add-mul-mod_self_left _ _ _
+          ∙ mod-eq_of_lt hbound in
+    let hdiv_rot : rotVal n v r / 2 ^ (n - s)
+            ≡ (v % 2 ^ (n - r)) / 2 ^ (n - (r + s)) =
+          ap (λ z. z / 2 ^ (n - s)) hrot_eq
+          ∙ add-mul-div_left _ _ (one-le-pow (n - s) 2 omega)
+          ∙ grind (div-eq_of_lt hbound) in
+    grind (hmod_v, hdiv_v, hmod_rot, hdiv_rot, pow-add 2 r s)
+
+-- Rotating by a full extra turn changes nothing, for any count: the
+-- reduced count `(k + n) % n` is `k % n`, so the value equation for the
+-- two rotations is the same equation read in the two directions.
+pub rol_period : {n : Nat} (x : Bits n) (k : Nat) →
+    ShiftOp-apply x (k + n) ShiftOp.rol ≡ ShiftOp-apply x k ShiftOp.rol
+rol_period {n} x k =
+    let hcount : (k + n) % n ≡ k % n = add-mod_right k n in
+    BitVec.ext _ _ (
+      toNat_rol x (k + n)
+      ∙ ap (λ r. bit_or ((Bits.toNat x * 2 ^ r) % 2 ^ n)
+            (Bits.toNat x / 2 ^ (n - r))) hcount
+      ∙ sym (toNat_rol x k))
+
+rol_zero : {n : Nat} (x : Bits n) → ShiftOp-apply x zero ShiftOp.rol ≡ x
+rol_zero {n} x = BitVec.ext _ _ (toNat_rol x zero ∙ simp (zero-mod, pow-zero, sub-zero, mul-one,
+    mod-eq_of_lt (BitVec.toNat_lt x), div-eq_of_lt (BitVec.toNat_lt x), bit_or-zero))
+
+-- A full turn is the identity: a full turn is a zero turn plus one
+-- period, the period law removes the extra turn, and what remains is
+-- the zero rotation.
+pub rol_full_turn : {n : Nat} (x : Bits n) → ShiftOp-apply x n ShiftOp.rol ≡ x
+rol_full_turn {n} x =
+    let hcount : zero + n ≡ n = zero-add n in
+    let hperiod : ShiftOp-apply x (zero + n) ShiftOp.rol
+            ≡ ShiftOp-apply x zero ShiftOp.rol =
+          rol_period x zero in
+    let hfull : ShiftOp-apply x n ShiftOp.rol
+            ≡ ShiftOp-apply x zero ShiftOp.rol =
+          ap (λ k. ShiftOp-apply x k ShiftOp.rol) (sym hcount) ∙ hperiod in
+    hfull ∙ rol_zero x
+
+-- Right rotation undoes left rotation by the same reduced count.
+pub ror_rol_cancel : {n : Nat} (x : Bits n) (k : Nat) → k < n →
+    ShiftOp-apply (ShiftOp-apply x k ShiftOp.rol) k ShiftOp.ror ≡ x
+ror_rol_cancel {n} x k hk =
+    let ha : Bits.toNat x / 2 ^ (n - k) < 2 ^ k =
+          grind (BitVec.toNat_lt x, pow-add 2 (n - k) k, one-le-pow (n - k) 2 omega) in
+    BitVec.ext _ _ (
+    toNat_ror_rotVal (ShiftOp-apply x k ShiftOp.rol) k hk
+    ∙ ap (λ z. rotVal n z (n - k)) (toNat_rol_rotVal x k hk)
+    ∙ grind (mod-add-div (Bits.toNat x) (2 ^ (n - k)), ha,
+        add-mul-mod_self_left, add-mul-div_left, mod-eq_of_lt, div-eq_of_lt,
+        one-le-pow k 2 omega, one-le-pow (n - k) 2 omega))
+
+-- Left rotation undoes right rotation by the same reduced count.
+pub rol_ror_cancel : {n : Nat} (x : Bits n) (k : Nat) → k < n →
+    ShiftOp-apply (ShiftOp-apply x k ShiftOp.ror) k ShiftOp.rol ≡ x
+rol_ror_cancel {n} x k hk =
+    let ha : Bits.toNat x / 2 ^ k < 2 ^ (n - k) =
+          grind (BitVec.toNat_lt x, pow-add 2 k (n - k), one-le-pow k 2 omega) in
+    BitVec.ext _ _ (
+    toNat_rol_rotVal (ShiftOp-apply x k ShiftOp.ror) k hk
+    ∙ ap (λ z. rotVal n z k) (toNat_ror_rotVal x k hk)
+    ∙ grind (mod-add-div (Bits.toNat x) (2 ^ k), ha,
+        add-mul-mod_self_left, add-mul-div_left, mod-eq_of_lt, div-eq_of_lt,
+        one-le-pow k 2 omega, one-le-pow (n - k) 2 omega))
+
+-- Composition: counts add, as long as the sum stays inside the width
+-- (the Wasm count reduction `k % n` then needs no further correction).
+pub rol_rol_add : {n : Nat} (x : Bits n) (r s : Nat) → r + s < n →
+    ShiftOp-apply (ShiftOp-apply x r ShiftOp.rol) s ShiftOp.rol
+      ≡ ShiftOp-apply x (r + s) ShiftOp.rol
+rol_rol_add {n} x r s hrs = BitVec.ext _ _ (
+    toNat_rol_rotVal (ShiftOp-apply x r ShiftOp.rol) s (omega only hrs)
+    ∙ ap (λ z. rotVal n z s) (toNat_rol_rotVal x r (omega only hrs))
+    ∙ rotVal_comp n (Bits.toNat x) r s (BitVec.toNat_lt x) hrs
+    ∙ sym (toNat_rol_rotVal x (r + s) hrs))
+
+-- Hence reduced rotations commute.
+pub rol_rol_comm : {n : Nat} (x : Bits n) (r s : Nat) → r + s < n →
+    ShiftOp-apply (ShiftOp-apply x r ShiftOp.rol) s ShiftOp.rol
+      ≡ ShiftOp-apply (ShiftOp-apply x s ShiftOp.rol) r ShiftOp.rol
+rol_rol_comm x r s hrs =
+    rol_rol_add x r s hrs ∙ grind (rol_rol_add x s r (omega only hrs))

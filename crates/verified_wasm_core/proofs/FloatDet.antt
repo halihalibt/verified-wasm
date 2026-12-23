@@ -1,0 +1,162 @@
+-- Exact interpreter contracts for s2-f32-mul-div-sqrt and s2-f64-mul-div-sqrt.
+from RattleGenerated.Prelude use ThisTarget
+mod FloatDet {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.FloatNanBridge use
+    IsCanonical, canonical-binary, canonical-unary, canonicalize_f32-is, canonicalize_f64-is,
+    div-canonicalize, div-nan-left, div-nan-right, moved, mul-canonicalize, mul-nan-left,
+    mul-nan-right, sqrt-canonicalize, sqrt-nan
+from Rattle.verified_wasm_core.crate.proofs.X86FloatOperations use toNat-FloatOp-apply, toNat-sqrt
+from Rattle.verified_wasm_core.specs.FloatDet use
+    CanonicalNanF32Div, CanonicalNanF32Mul, CanonicalNanF32Sqrt, CanonicalNanF64Div,
+    CanonicalNanF64Mul, CanonicalNanF64Sqrt
+from RattleIeee.Arithmetic use div, mul, sqrt
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use binary32, binary64, canonicalize
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmSpec.Semantics use eval_f32_binop, eval_f64_binop
+from VerifiedWasmSpec.Syntax use FloatBinOp
+from X86.Arith.FloatArith use squareRoot
+from X86.Init use ◌#◌
+use X86.State.Mxcsr
+from X86.Syntax.Simd use FloatOp
+from std.Path use ap, ap₂, sym, ◌∙◌, ◌≡◌
+
+-- ## The specification's value, from the exact value rounded once
+
+pub f32_mul_exact : (a b out : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → IsCanonical binary32 (mul binary32 (of_bits binary32 a) (of_bits binary32 b)) out
+    → CanonicalNanF32Mul a b out
+unfolding eval_f32_binop Mxcsr.initial
+f32_mul_exact a b out ha hb is =
+    canonicalize_f32-is _ out (
+      rw (toNat-FloatOp-apply binary32 Mxcsr.initial FloatOp.mul (0 # 32) (a # 32) (b # 32),
+          toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb)
+        (canonical-binary binary32 (mul binary32) a b out
+          (mul-nan-left binary32) (mul-nan-right binary32) is))
+
+pub f32_div_exact : (a b out : ℕ) → a < 2 ^ 32 → b < 2 ^ 32
+    → IsCanonical binary32 (div binary32 (of_bits binary32 a) (of_bits binary32 b)) out
+    → CanonicalNanF32Div a b out
+unfolding eval_f32_binop Mxcsr.initial
+f32_div_exact a b out ha hb is =
+    canonicalize_f32-is _ out (
+      rw (toNat-FloatOp-apply binary32 Mxcsr.initial FloatOp.div (0 # 32) (a # 32) (b # 32),
+          toNat-ofNat_of_lt 32 a ha, toNat-ofNat_of_lt 32 b hb)
+        (canonical-binary binary32 (div binary32) a b out
+          (div-nan-left binary32) (div-nan-right binary32) is))
+
+pub f32_sqrt_exact : (a out : ℕ) → a < 2 ^ 32
+    → IsCanonical binary32 (sqrt binary32 (of_bits binary32 a)) out
+    → CanonicalNanF32Sqrt a out
+unfolding squareRoot Mxcsr.initial
+f32_sqrt_exact a out ha is =
+    canonicalize_f32-is _ out (
+      rw (toNat-sqrt binary32 Mxcsr.initial (a # 32), toNat-ofNat_of_lt 32 a ha)
+        (canonical-unary binary32 (sqrt binary32) a out (sqrt-nan binary32) is))
+
+pub f64_mul_exact : (a b out : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → IsCanonical binary64 (mul binary64 (of_bits binary64 a) (of_bits binary64 b)) out
+    → CanonicalNanF64Mul a b out
+unfolding eval_f64_binop Mxcsr.initial
+f64_mul_exact a b out ha hb is =
+    canonicalize_f64-is _ out (
+      rw (toNat-FloatOp-apply binary64 Mxcsr.initial FloatOp.mul (0 # 64) (a # 64) (b # 64),
+          toNat-ofNat_of_lt 64 a ha, toNat-ofNat_of_lt 64 b hb)
+        (canonical-binary binary64 (mul binary64) a b out
+          (mul-nan-left binary64) (mul-nan-right binary64) is))
+
+pub f64_div_exact : (a b out : ℕ) → a < 2 ^ 64 → b < 2 ^ 64
+    → IsCanonical binary64 (div binary64 (of_bits binary64 a) (of_bits binary64 b)) out
+    → CanonicalNanF64Div a b out
+unfolding eval_f64_binop Mxcsr.initial
+f64_div_exact a b out ha hb is =
+    canonicalize_f64-is _ out (
+      rw (toNat-FloatOp-apply binary64 Mxcsr.initial FloatOp.div (0 # 64) (a # 64) (b # 64),
+          toNat-ofNat_of_lt 64 a ha, toNat-ofNat_of_lt 64 b hb)
+        (canonical-binary binary64 (div binary64) a b out
+          (div-nan-left binary64) (div-nan-right binary64) is))
+
+pub f64_sqrt_exact : (a out : ℕ) → a < 2 ^ 64
+    → IsCanonical binary64 (sqrt binary64 (of_bits binary64 a)) out
+    → CanonicalNanF64Sqrt a out
+unfolding squareRoot Mxcsr.initial
+f64_sqrt_exact a out ha is =
+    canonicalize_f64-is _ out (
+      rw (toNat-sqrt binary64 Mxcsr.initial (a # 64), toNat-ofNat_of_lt 64 a ha)
+        (canonical-unary binary64 (sqrt binary64) a out (sqrt-nan binary64) is))
+
+-- ## Answers to the goals of `float_det.rt`
+-- `MaybeNan::new` drops the bits of a NaN operand, which no operation looks at.
+
+pub float_det-f32_mul_det-returns : needs.float_det-f32_mul_det-returns-goal
+float_det-f32_mul_det-returns it =
+    let a = of_bits binary32 it.args.a in
+    let b = of_bits binary32 it.args.b in
+    let left = it.new-x.ensures.value ∙ ap canonicalize it.from_bits.ensures.value in
+    let right = it.new-y.ensures.value ∙ ap canonicalize it.from_bits-2.ensures.value in
+    f32_mul_exact _ _ _ it.ranges.a it.ranges.b
+      (moved (ap₂ (mul binary32) left right ∙ mul-canonicalize binary32 a b) (record {
+        fits = it.canonical_f32.range;
+        number = it.canonical_f32.ensures.number;
+        quiet = it.canonical_f32.ensures.quiet }))
+
+pub float_det-f32_div_det-returns : needs.float_det-f32_div_det-returns-goal
+float_det-f32_div_det-returns it =
+    let a = of_bits binary32 it.args.a in
+    let b = of_bits binary32 it.args.b in
+    let left = it.new-x.ensures.value ∙ ap canonicalize it.from_bits.ensures.value in
+    let right = it.new-y.ensures.value ∙ ap canonicalize it.from_bits-2.ensures.value in
+    f32_div_exact _ _ _ it.ranges.a it.ranges.b
+      (moved (ap₂ (div binary32) left right ∙ div-canonicalize binary32 a b) (record {
+        fits = it.canonical_f32.range;
+        number = it.canonical_f32.ensures.number;
+        quiet = it.canonical_f32.ensures.quiet }))
+
+pub float_det-f32_sqrt_det-returns : needs.float_det-f32_sqrt_det-returns-goal
+float_det-f32_sqrt_det-returns it =
+    let operand = it.new-x.ensures.value ∙ ap canonicalize it.from_bits.ensures.value in
+    f32_sqrt_exact _ _ it.ranges.a
+      (moved (it.sqrt.ensures.value ∙ ap (sqrt binary32) operand
+          ∙ sqrt-canonicalize binary32 (of_bits binary32 it.args.a))
+        (record {
+          fits = it.canonical_f32.range;
+          number = it.canonical_f32.ensures.number;
+          quiet = it.canonical_f32.ensures.quiet }))
+
+pub float_det-f64_mul_det-returns : needs.float_det-f64_mul_det-returns-goal
+float_det-f64_mul_det-returns it =
+    let a = of_bits binary64 it.args.a in
+    let b = of_bits binary64 it.args.b in
+    let left = it.new-x.ensures.value ∙ ap canonicalize it.from_bits.ensures.value in
+    let right = it.new-y.ensures.value ∙ ap canonicalize it.from_bits-2.ensures.value in
+    f64_mul_exact _ _ _ it.ranges.a it.ranges.b
+      (moved (ap₂ (mul binary64) left right ∙ mul-canonicalize binary64 a b) (record {
+        fits = it.canonical_f64.range;
+        number = it.canonical_f64.ensures.number;
+        quiet = it.canonical_f64.ensures.quiet }))
+
+pub float_det-f64_div_det-returns : needs.float_det-f64_div_det-returns-goal
+float_det-f64_div_det-returns it =
+    let a = of_bits binary64 it.args.a in
+    let b = of_bits binary64 it.args.b in
+    let left = it.new-x.ensures.value ∙ ap canonicalize it.from_bits.ensures.value in
+    let right = it.new-y.ensures.value ∙ ap canonicalize it.from_bits-2.ensures.value in
+    f64_div_exact _ _ _ it.ranges.a it.ranges.b
+      (moved (ap₂ (div binary64) left right ∙ div-canonicalize binary64 a b) (record {
+        fits = it.canonical_f64.range;
+        number = it.canonical_f64.ensures.number;
+        quiet = it.canonical_f64.ensures.quiet }))
+
+pub float_det-f64_sqrt_det-returns : needs.float_det-f64_sqrt_det-returns-goal
+float_det-f64_sqrt_det-returns it =
+    let operand = it.new-x.ensures.value ∙ ap canonicalize it.from_bits.ensures.value in
+    f64_sqrt_exact _ _ it.ranges.a
+      (moved (it.sqrt.ensures.value ∙ ap (sqrt binary64) operand
+          ∙ sqrt-canonicalize binary64 (of_bits binary64 it.args.a))
+        (record {
+          fits = it.canonical_f64.range;
+          number = it.canonical_f64.ensures.number;
+          quiet = it.canonical_f64.ensures.quiet }))

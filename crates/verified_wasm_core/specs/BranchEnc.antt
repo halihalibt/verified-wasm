@@ -1,0 +1,33 @@
+-- Decoding the complete emitted suffix and fetching it at its actual RIP.
+-- ExtendStream is the general prefix and continuation contract from #75.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌^◌
+from Rattle.verified_wasm_core.specs.ExtendCwd use ExtendStream
+from Rattle.verified_wasm_core.types use x86_enc-CondCode as Code
+from RattleIntegers.Integer use modulo, ℤ
+from VerifiedWasmJitProofs.X86EncoderProofs use x86_jcc_rel32
+use X86.Base.Bits
+from X86.Init use List, [], ◌#◌, ◌∷◌
+from X86.Syntax.Operand use Cond
+
+-- The model sign-extends the displacement. In particular a negative i32
+-- never becomes a forward jump by treating its four bytes as a u64.
+abbrev pub DecodesOnX86ModelJcc : List ℕ → List ℕ → Code → ℤ → Type 0
+DecodesOnX86ModelJcc before after cc delta =
+    ExtendStream before after
+      (let value = modulo delta (2 ^ 32) in
+        [ 0x0F, (elim cc [
+            | Code.Eq ↦ 0x84 | Code.Ne ↦ 0x85
+            | Code.Below ↦ 0x82 | Code.BelowEq ↦ 0x86
+            | Code.Above ↦ 0x87 | Code.AboveEq ↦ 0x83
+            | Code.Less ↦ 0x8C | Code.LessEq ↦ 0x8E
+            | Code.Greater ↦ 0x8F | Code.GreaterEq ↦ 0x8D ])
+        , value % 256, (value / 256) % 256
+        , ((value / 256) / 256) % 256, (((value / 256) / 256) / 256) % 256 ])
+      (x86_jcc_rel32
+        (elim cc [
+          | Code.Eq ↦ Cond.equal | Code.Ne ↦ Cond.notEqual
+          | Code.Below ↦ Cond.below | Code.BelowEq ↦ Cond.belowOrEqual
+          | Code.Above ↦ Cond.above | Code.AboveEq ↦ Cond.aboveOrEqual
+          | Code.Less ↦ Cond.less | Code.LessEq ↦ Cond.lessOrEqual
+          | Code.Greater ↦ Cond.greater | Code.GreaterEq ↦ Cond.greaterOrEqual ])
+        (Bits.sext 64 (modulo delta (2 ^ 32) # 32)))

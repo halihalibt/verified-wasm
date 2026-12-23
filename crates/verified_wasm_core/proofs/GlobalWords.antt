@@ -1,0 +1,202 @@
+-- Transport the two signed decoders and the checked little-endian loads
+-- into one representation. The cursor is absolute inside the section.
+from RattleGenerated.Prelude use ThisTarget
+mod GlobalWords {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use stream, signed, view
+from Rattle.verified_wasm_core.crate.proofs.DataBytes {𝓁} use slice_window
+from Rattle.verified_wasm_core.crate.proofs.TableEntry {𝓁} use position
+from Rattle.verified_wasm_core.crate.proofs.GlobalViews {𝓁} use encode
+from Rattle.verified_wasm_core.specs.GlobalSection use GlobalBits
+from Rattle.verified_wasm_core.specs.DataSection use OffsetWord
+from Rattle.verified_wasm_core.specs.Loads use MatchesSpecMemLoad32, MatchesSpecMemLoad64
+from Rattle.verified_wasm_core.specs.SignedWide use MatchesSleb64
+from Rattle.verified_wasm_core.types use types-ValType as LiveType, types-TrapCode as TrapCode
+from RattleGenerated.Prelude use None, Some, Option, Err, Ok
+from RattleIntegers.Integer use ℤ, modulo
+from RattleLemmas.Widths use to_ℤ, w64
+from VerifiedWasmLemmas.GlobalInitializers use Payload, immediate, wide_map, value32, value64, float32, float64
+from VerifiedWasmSpec.Semantics use Result, WasmVal, Trap, mem_load_bytes
+from VerifiedWasmSpec.Syntax use ValType
+from X86.Init use Bool, List, false, none, some, true, ◌#◌
+from native.Bool use leb
+from native.List use drop, length, take
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+no32 : (raw : List ℕ) (p : ℕ) → OffsetWord stream raw p None → GlobalBits immediate raw p LiveType.I32 None
+no32 raw p failed =
+    let reject : signed (view raw p) ≡ none = sym failed in
+    rw reject refl
+
+got32 : (raw : List ℕ) (p v next : ℕ) → OffsetWord stream raw p (Some (v, next)) → next ≤ length raw
+    → GlobalBits immediate raw p LiveType.I32 (Some (v, next))
+got32 raw p v next parsed bounded =
+    let got : signed (view raw p) ≡ some (v, view raw next) = sym parsed in
+    rw (got, position raw next bounded) refl
+
+pub global_section-signed_word32-returns-in-None :
+    needs.global_section-signed_word32-returns-in-None-goal
+global_section-signed_word32-returns-in-None it =
+    no32 it.args.bytes.now it.args.start (rw it.in-None.is at it.offset_word.ensures.exact)
+
+pub global_section-signed_word32-returns :
+    needs.global_section-signed_word32-returns-goal
+global_section-signed_word32-returns it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (Prefix.tuple_view item) in
+    let cursor = it.offset_word.ensures.cursor item.0 item.1 eq in
+    got32 it.args.bytes.now it.args.start item.0 item.1 (rw eq at it.offset_word.ensures.exact) cursor.1
+
+abbrev unsigned : Option (ℤ × ℕ) → Payload
+unsigned = elim [
+  | None ↦ none
+  | Some (v, next) ↦ some (modulo v (2 ^ 64) # 64, next)
+]
+
+bits64 : (raw : List ℕ) (p : ℕ) (out : Option (ℤ × ℕ))
+    → MatchesSleb64 raw p out → unsigned out ≡ immediate encode ValType.i64 raw p
+bits64 raw p out parsed =
+    ap unsigned parsed ∙ wide_map unsigned None (λ n i. Some (to_ℤ w64 n, i)) raw p
+
+signed_pair : (pair : ℤ × ℕ) → pair ≡ (pair.0, pair.1)
+signed_pair (v, p) = refl
+
+pub global_section-signed_word64-returns-in-None :
+    needs.global_section-signed_word64-returns-in-None-goal
+global_section-signed_word64-returns-in-None it =
+    bits64 it.args.bytes.now it.args.start None (rw it.in-None.is at it.decode_s64_leb.ensures.value)
+
+pub global_section-signed_word64-returns :
+    needs.global_section-signed_word64-returns-goal
+global_section-signed_word64-returns it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (signed_pair item) in
+    rw it.cast_unsigned.ensures.value (bits64 it.args.bytes.now it.args.start (Some (item.0, item.1))
+      (rw eq at it.decode_s64_leb.ensures.value))
+
+short32 : (raw : List ℕ) (p : ℕ) → length raw < p + 4 → none ≡ float32 raw p
+short32 raw p short =
+    let skip : leb (p + 4) (length raw) ≡ false = grind_qf only short in
+    rw skip refl
+
+read32 : (raw : List ℕ) (p v : ℕ) → p + 4 ≤ length raw
+    → MatchesSpecMemLoad32 (take 4 (drop p raw)) 0 0 (Ok v)
+    → some (v # 64, p + 4) ≡ float32 raw p
+read32 raw p v fits read =
+    let ok : leb (p + 4) (length raw) ≡ true = grind_qf only fits in
+    let bits : value32 (take 4 (drop p raw)) ≡ Result.ok v = read.0 in
+    rw (ok, bits) refl
+
+trap32 : (raw : List ℕ) (p : ℕ) (e : TrapCode) → p + 4 ≤ length raw
+    → MatchesSpecMemLoad32 (take 4 (drop p raw)) 0 0 (Err e)
+    → none ≡ float32 raw p
+trap32 raw p e fits read =
+    let ok : leb (p + 4) (length raw) ≡ true = grind_qf only fits in
+    let failed : mem_load_bytes (map (λ b. b # 8) (take 4 (drop p raw))) (0 # 32)
+        (record { align = 0; offset = 0 }) 4 ≡ Result.trap Trap.OutOfBoundsMemory =
+          λ i. (read.0 i).1 in
+    rw (ok, failed) refl
+
+pub global_section-float_word32-returns-then-left-lt4 :
+    needs.global_section-float_word32-returns-then-left-lt4-goal
+global_section-float_word32-returns-then-left-lt4 it =
+    short32 it.args.bytes.now it.args.start
+      (omega only (it.left.is, it.if-left-lt4.is, it.len.ensures.value))
+
+pub global_section-float_word32-returns-in-Ok :
+    needs.global_section-float_word32-returns-in-Ok-goal
+global_section-float_word32-returns-in-Ok it =
+    let fits : it.args.start + 4 ≤ length it.args.bytes.now =
+        omega only (it.left.is, it.if-left-lt4.is, it.len.ensures.value) in
+    let width : it.end.result - it.args.start ≡ 4 = omega only it.end.is in
+    rw it.end.is (read32 it.args.bytes.now it.args.start it.in-Ok.field-0 fits
+      (rw (it.in-Ok.is, it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.end.result,
+           width) at it.exec_i32_load.ensures.value))
+
+pub global_section-float_word32-returns-in-Err :
+    needs.global_section-float_word32-returns-in-Err-goal
+global_section-float_word32-returns-in-Err it =
+    let fits : it.args.start + 4 ≤ length it.args.bytes.now =
+        omega only (it.left.is, it.if-left-lt4.is, it.len.ensures.value) in
+    let width : it.end.result - it.args.start ≡ 4 = omega only it.end.is in
+    trap32 it.args.bytes.now it.args.start it.in-Err.field-0 fits
+      (rw (it.in-Err.is, it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.end.result,
+           width) at it.exec_i32_load.ensures.value)
+
+short64 : (raw : List ℕ) (p : ℕ) → length raw < p + 8 → none ≡ float64 raw p
+short64 raw p short =
+    let skip : leb (p + 8) (length raw) ≡ false = grind_qf only short in
+    rw skip refl
+
+read64 : (raw : List ℕ) (p v : ℕ) → p + 8 ≤ length raw
+    → MatchesSpecMemLoad64 (take 8 (drop p raw)) 0 0 (Ok v)
+    → some (v # 64, p + 8) ≡ float64 raw p
+read64 raw p v fits read =
+    let ok : leb (p + 8) (length raw) ≡ true = grind_qf only fits in
+    let bits : value64 (take 8 (drop p raw)) ≡ Result.ok (WasmVal.v64 (v # 64)) = read in
+    rw (ok, bits) refl
+
+trap64 : (raw : List ℕ) (p : ℕ) (e : TrapCode) → p + 8 ≤ length raw
+    → MatchesSpecMemLoad64 (take 8 (drop p raw)) 0 0 (Err e)
+    → none ≡ float64 raw p
+trap64 raw p e fits read =
+    let ok : leb (p + 8) (length raw) ≡ true = grind_qf only fits in
+    let failed : mem_load_bytes (map (λ b. b # 8) (take 8 (drop p raw))) (0 # 32)
+        (record { align = 0; offset = 0 }) 8 ≡ Result.trap Trap.OutOfBoundsMemory =
+          λ i. (read i).1 in
+    rw (ok, failed) refl
+
+pub global_section-float_word64-returns-then-left-lt8 :
+    needs.global_section-float_word64-returns-then-left-lt8-goal
+global_section-float_word64-returns-then-left-lt8 it =
+    short64 it.args.bytes.now it.args.start
+      (omega only (it.left.is, it.if-left-lt8.is, it.len.ensures.value))
+
+pub global_section-float_word64-returns-in-Ok :
+    needs.global_section-float_word64-returns-in-Ok-goal
+global_section-float_word64-returns-in-Ok it =
+    let fits : it.args.start + 8 ≤ length it.args.bytes.now =
+        omega only (it.left.is, it.if-left-lt8.is, it.len.ensures.value) in
+    let width : it.end.result - it.args.start ≡ 8 = omega only it.end.is in
+    rw it.end.is (read64 it.args.bytes.now it.args.start it.in-Ok.field-0 fits
+      (rw (it.in-Ok.is, it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.end.result,
+           width) at it.exec_i64_load.ensures.value))
+
+pub global_section-float_word64-returns-in-Err :
+    needs.global_section-float_word64-returns-in-Err-goal
+global_section-float_word64-returns-in-Err it =
+    let fits : it.args.start + 8 ≤ length it.args.bytes.now =
+        omega only (it.left.is, it.if-left-lt8.is, it.len.ensures.value) in
+    let width : it.end.result - it.args.start ≡ 8 = omega only it.end.is in
+    trap64 it.args.bytes.now it.args.start it.in-Err.field-0 fits
+      (rw (it.in-Err.is, it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.end.result,
+           width) at it.exec_i64_load.ensures.value)
+
+pub global_section-global_bits-returns-in-I32 :
+    needs.global_section-global_bits-returns-in-I32-goal
+global_section-global_bits-returns-in-I32 it =
+    rw it.in-I32.is it.signed_word32.ensures.value
+
+pub global_section-global_bits-returns-in-I64 :
+    needs.global_section-global_bits-returns-in-I64-goal
+global_section-global_bits-returns-in-I64 it =
+    rw it.in-I64.is it.signed_word64.ensures.value
+
+pub global_section-global_bits-returns-in-F32 :
+    needs.global_section-global_bits-returns-in-F32-goal
+global_section-global_bits-returns-in-F32 it =
+    rw it.in-F32.is it.float_word32.ensures.value
+
+pub global_section-global_bits-returns-in-F64 :
+    needs.global_section-global_bits-returns-in-F64-goal
+global_section-global_bits-returns-in-F64 it =
+    rw it.in-F64.is it.float_word64.ensures.value
+
+pub global_section-global_bits-returns-in-V128 :
+    needs.global_section-global_bits-returns-in-V128-goal
+global_section-global_bits-returns-in-V128 it =
+    rw it.in-V128.is refl

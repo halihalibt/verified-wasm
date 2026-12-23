@@ -1,0 +1,40 @@
+-- Exact unary results and replacement of the operand above an arbitrary stack suffix.
+from Prim.Native.Nat use ℕ
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, WasmVal, eval_i32_unop, eval_i64_unop, exec_instr
+from VerifiedWasmSpec.Syntax use I32UnOp, I64UnOp, Instr, InstrSeq, U32, U64, WasmModule
+from X86.Init use List, ◌#◌, ◌∷◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+abbrev pub I32UnopStackStep : I32UnOp → U32 → U32 → Type 0
+I32UnopStackStep kind a out =
+    let actual : (U32 × (WasmModule → Store → Frame → InstrSeq → List WasmVal → InstrOutcome)) =
+      (out,
+       λ (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (suffix : List WasmVal).
+         InstrOutcome.Next s (record fr { stack = WasmVal.v32 out ∷ suffix }) rest) in
+    actual ≡
+      (eval_i32_unop kind a,
+       λ (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (suffix : List WasmVal).
+         exec_instr m (Instr.i32_unop kind) rest s (record fr { stack = WasmVal.v32 a ∷ suffix }))
+
+abbrev pub I64UnopStackStep : I64UnOp → U64 → U64 → Type 0
+I64UnopStackStep kind a out =
+    let actual : (U64 × (WasmModule → Store → Frame → InstrSeq → List WasmVal → InstrOutcome)) =
+      (out,
+       λ (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (suffix : List WasmVal).
+         InstrOutcome.Next s (record fr { stack = WasmVal.v64 out ∷ suffix }) rest) in
+    actual ≡
+      (eval_i64_unop kind a,
+       λ (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (suffix : List WasmVal).
+         exec_instr m (Instr.i64_unop kind) rest s (record fr { stack = WasmVal.v64 a ∷ suffix }))
+
+abbrev pub MatchesSpecI32Unop : ℕ → ℕ → ℕ → Type 0
+MatchesSpecI32Unop op a out =
+    I32UnopStackStep (cond (eqb op 0) I32UnOp.clz (cond (eqb op 1) I32UnOp.ctz I32UnOp.popcnt))
+      (a # 32) (out # 32)
+
+abbrev pub MatchesSpecI64Unop : ℕ → ℕ → ℕ → Type 0
+MatchesSpecI64Unop op a out =
+    I64UnopStackStep (cond (eqb op 0) I64UnOp.clz (cond (eqb op 1) I64UnOp.ctz I64UnOp.popcnt))
+      (a # 64) (out # 64)

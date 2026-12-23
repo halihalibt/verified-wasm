@@ -156,3 +156,10 @@ jump_rel32 src dst hsrc hdst = record {
           (take_jump sb _ cpu st.regs r st.mem (Bits.sext 64 d) tgt _ usr.long_mode reached valid_ip
             (refl, (tt, refl))));
 }
+
+-- Public byte equality for the linker. The execution proof remains opaque.
+pub jump_image_bytes : (src dst : Nat) (lo : src + 5 < 2 ^ 31) (hi : dst < 2 ^ 31) →
+    (jump_rel32 src dst lo hi).emitted_bytes
+    ≡ (0xE9 # 8) ∷ Bits.toBytes (Bits.ofNat 32 (dst + 2 ^ 32 - (src + 5)))
+unfolding jump_rel32
+jump_image_bytes src dst lo hi = refl

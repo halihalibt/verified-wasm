@@ -1,0 +1,108 @@
+-- Label-arity algebra for the validation context's label stack
+-- (`ValCtx.labels : List (List ValType)`, innermost label first).
+-- The spec has no `br_table`; these are the selection, bounds, and
+-- zero-arity laws that `br` / `br_if` checking in
+-- `VerifiedWasmSpec.Validation.check_instr` actually consumes:
+-- an in-range index selects exactly one label type list, an
+-- out-of-range index rejects both branch forms unconditionally, and
+-- branching to a zero-arity label needs nothing on the operand stack.
+from VerifiedWasmSpec.Syntax use Instr, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, poly_stack, pop_list
+from X86.Init use
+    List, Nat, Option, [], addNat, none, refl, some, suc, zero, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+use X86.Std.List
+from std.Path use sym, ◌∙◌
+
+-- The arity (number of values a branch to label `l` must supply) of
+-- the label at depth `l`, or `none` when `l` is out of range.
+unfoldable pub label_arity : ValCtx → Nat → Option Nat
+label_arity ctx l = elim (List.get? ctx.labels l) [
+  | none ↦ none
+  | some ltys ↦ some (List.length ltys)
+]
+
+-- A label index that selects a type list is strictly inside the
+-- label stack: successful selection bounds the depth.
+pub label_index_bound : (labels : List (List ValType)) (l : Nat) (ltys : List ValType)
+    → List.get? labels l ≡ some ltys
+    → l < List.length labels
+label_index_bound [] _ _ h = grind h
+label_index_bound (_ ∷ labels) zero _ _ = omega
+label_index_bound (_ ∷ labels) (suc l) ltys h = omega (label_index_bound labels l ltys h)
+
+-- Conversely, every depth at or past the end of the label stack
+-- selects nothing.  Together with `label_index_bound` this pins
+-- selection to exactly the depths `l < length labels`.
+pub label_out_of_range_none :
+    (labels : List (List ValType)) (l : Nat) → List.length labels ≤ l → List.get? labels l ≡ none
+label_out_of_range_none [] _ _ = refl
+label_out_of_range_none (_ ∷ labels) zero h = grind h
+label_out_of_range_none (_ ∷ labels) (suc l) h = label_out_of_range_none labels l (omega h)
+
+-- An out-of-range `br` is rejected whatever the operand stack holds:
+-- the label lookup fails before any stack popping is attempted.
+pub br_label_out_of_range : (ctx : ValCtx) (l : Nat) (st : StackState)
+    → List.length ctx.labels ≤ l
+    → check_instr ctx (Instr.br l) st ≡ none
+unfolding check_instr
+br_label_out_of_range ctx l _ h = rw (label_out_of_range_none ctx.labels l h) refl
+
+-- An out-of-range `br_if` is likewise rejected for every operand
+-- stack, including stacks whose top is not an `i32` condition and
+-- polymorphic stacks: both the condition pop and the label lookup
+-- would have to succeed, and the lookup never does.  The same
+-- out-of-range index also rejects a plain `br` from that stack,
+-- and its label arity is `none`.
+pub br_if_label_out_of_range :
+    (ctx : ValCtx) (l : Nat) (st st2 : StackState)
+    → List.length ctx.labels ≤ l
+    → (check_instr ctx (Instr.br_if l) st ≡ none)
+    × (check_instr ctx (Instr.br_if l) st2 ≡ none)
+    × (check_instr ctx (Instr.br l) st ≡ none)
+    × (label_arity ctx l ≡ none)
+unfolding label_arity check_instr
+br_if_label_out_of_range ctx l st st2 h =
+    let hnone : List.get? ctx.labels l ≡ none =
+        label_out_of_range_none ctx.labels l h in
+    let harity : label_arity ctx l ≡ none = grind hnone in
+    let hbr : check_instr ctx (Instr.br l) st ≡ none =
+        br_label_out_of_range ctx l st h in
+    let hbr_if : check_instr ctx (Instr.br_if l) st ≡ none =
+        grind (hnone, hbr) in
+    let hbr_if2 : check_instr ctx (Instr.br_if l) st2 ≡ none =
+        grind (hnone, harity) in
+    (hbr_if, hbr_if2, hbr, harity)
+
+-- Branching to a zero-arity label always typechecks and leaves the
+-- stack polymorphic, with no requirement on the current operand
+-- stack (not even a nonempty or non-polymorphic one), because a
+-- branch to such a label supplies no values.  The verdict is the
+-- same from any two operand stacks, and a zero arity can only
+-- come from a label index strictly inside the label stack.
+pub br_zero_arity_poly :
+    (ctx : ValCtx) (l : Nat) (st st2 : StackState)
+    → label_arity ctx l ≡ some 0
+    → (check_instr ctx (Instr.br l) st ≡ some poly_stack)
+    × (check_instr ctx (Instr.br l) st2 ≡ some poly_stack)
+    × (check_instr ctx (Instr.br l) st ≡ check_instr ctx (Instr.br l) st2)
+    × (l < List.length ctx.labels)
+unfolding label_arity check_instr pop_list
+br_zero_arity_poly ctx l st st2 h =
+    let hst : check_instr ctx (Instr.br l) st ≡ some poly_stack =
+        grind h in
+    let hst2 : check_instr ctx (Instr.br l) st2 ≡ some poly_stack =
+        grind (h, hst) in
+    let heq : check_instr ctx (Instr.br l) st
+            ≡ check_instr ctx (Instr.br l) st2 =
+        hst ∙ sym hst2 in
+    let hbound : l < List.length ctx.labels =
+        grind (h, label_index_bound) in
+    (hst, hst2, heq, hbound)
+
+-- Selection past a whole inner label context: appending outer labels
+-- behind inner ones shifts their depths by exactly the inner count,
+-- which is how entering nested blocks re-indexes outer branches.
+pub label_append_right : (inner outer : List (List ValType)) (l : Nat)
+    → List.get? (inner ++ outer) (List.length inner + l) ≡ List.get? outer l
+label_append_right [] outer l = grind
+label_append_right (_ ∷ inner) outer l = grind (label_append_right inner outer l)

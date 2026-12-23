@@ -1,0 +1,29 @@
+from Prim.Native.Nat use ℕ, ◌-◌
+from RattleGenerated.Prelude use None, Option, Some
+from RattleIntegers.Integer use ℤ
+from RattleLemmas.Widths use to_ℤ, w32
+from VerifiedWasmSpec.Validation use decode_uleb_bounded
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, false, none, some, true, ◌#◌
+from native.List use drop, length, take
+from std.List use map
+from std.Path use ◌≡◌
+
+-- The two sign views preserve the original suffix. Only the seven
+-- payload bits are complemented in the negative view. The frozen
+-- unsigned decoder checks maximum length and all unused high bits.
+abbrev pub MatchesSleb32 :
+    (Bool → List Byte → List Byte) → List ℕ → ℕ → Option (ℤ × ℕ) → Type 0
+MatchesSleb32 signed_stream raw pos result =
+    let suffix = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let decoded : SpecOption (ℤ × List Byte) = elim result [
+      | None ↦ none
+      | Some (n, next) ↦ some (n, suffix next)
+    ] in
+    decoded ≡ elim (decode_uleb_bounded 5 31 (signed_stream false (suffix pos))) [
+      | some (n, rest) ↦ some (to_ℤ w32 n, rest)
+      | none ↦ elim (decode_uleb_bounded 5 31 (signed_stream true (suffix pos))) [
+          | none ↦ none
+          | some (k, rest) ↦ some (to_ℤ w32 (4294967295 - k), rest)
+        ]
+    ]

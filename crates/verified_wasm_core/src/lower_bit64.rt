@@ -1,0 +1,40 @@
+//! s3-lower-i64-bitwise-shifts. RAX is the left operand, RCX the right.
+//! The CL forms consume bits 0..5 of the count under REX.W.
+use crate::jit_divrem::JitFuncState;
+use crate::x86_enc::Reg;
+use crate::x86_ops::{AluOp, emit_alu64};
+use crate::x86_shift::{X86ShiftKind, emit_shift_cl};
+
+ghost { from Rattle.verified_wasm_core.specs.LowerBit64 use SimulatesI64BitShiftChunkOnX86Model };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum I64BitOp {
+    And,
+    Or,
+    Xor,
+    Shl,
+    ShrU,
+    ShrS,
+    Rotl,
+    Rotr,
+}
+
+#[total]
+pub fn lower_i64_bit_shift(st: &mut JitFuncState, op: I64BitOp)
+    requires { st.old.sp ≥ 2 }
+    ensures {
+        SimulatesI64BitShiftChunkOnX86Model op (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    st.sp -= 1;
+    match op {
+        I64BitOp::And => return emit_alu64(&mut st.code, AluOp::And, Reg::Rax, Reg::Rcx),
+        I64BitOp::Or => return emit_alu64(&mut st.code, AluOp::Or, Reg::Rax, Reg::Rcx),
+        I64BitOp::Xor => return emit_alu64(&mut st.code, AluOp::Xor, Reg::Rax, Reg::Rcx),
+        I64BitOp::Shl => return emit_shift_cl(&mut st.code, true, X86ShiftKind::Shl, Reg::Rax),
+        I64BitOp::ShrU => return emit_shift_cl(&mut st.code, true, X86ShiftKind::Shr, Reg::Rax),
+        I64BitOp::ShrS => return emit_shift_cl(&mut st.code, true, X86ShiftKind::Sar, Reg::Rax),
+        I64BitOp::Rotl => return emit_shift_cl(&mut st.code, true, X86ShiftKind::Rol, Reg::Rax),
+        I64BitOp::Rotr => return emit_shift_cl(&mut st.code, true, X86ShiftKind::Ror, Reg::Rax),
+    }
+}

@@ -1,0 +1,85 @@
+from RattleGenerated.Prelude use ThisTarget
+mod LocalSplit {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.specs.LocalGroups use ExactLocalPrefix
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from RattleGenerated.Prelude use Some
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from VerifiedWasmLemmas.LocalRuns use local_runs, local_runs_split
+from VerifiedWasmSpec.Syntax use ValType
+from X86.Init use Bool, List, [], some, ◌++◌
+from native.List use length
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+from VerifiedWasmSpec.Validation use type_allowed
+from X86.Base.Bits use Byte
+from X86.Init use Option as SpecOption, none
+use X86.Std.BitVec
+from std.Bool use cond
+from native.Bool use eqb
+
+abbrev pub local_view : LiveType → ValType
+local_view = elim [
+  | LiveType.I32 ↦ ValType.i32
+  | LiveType.I64 ↦ ValType.i64
+  | LiveType.F32 ↦ ValType.f32
+  | LiveType.F64 ↦ ValType.f64
+  | LiveType.V128 ↦ ValType.v128
+]
+
+abbrev pub local_encoding : ℕ → SpecOption ValType
+local_encoding b =
+    cond (eqb b 127) (some ValType.i32)
+      (cond (eqb b 126) (some ValType.i64)
+        (cond (eqb b 125) (some ValType.f32)
+          (cond (eqb b 124) (some ValType.f64)
+            (cond (eqb b 123) (some ValType.v128) none))))
+
+abbrev pub local_policy : Bool → Byte → SpecOption ValType
+local_policy floats b = elim (local_encoding (BitVec.toNat b)) [
+  | none ↦ none
+  | some ValType.v128 ↦ none
+  | some ty ↦ cond (type_allowed floats ty) (some ty) none
+]
+
+abbrev pub GroupExact : List ℕ → ℕ → ℕ → ℕ → Bool → List LiveType → List LiveType → ℕ → Type 0
+GroupExact raw start end count floats before after next =
+    (added : List ValType) × (map local_view after ≡ map local_view before ++ added)
+    × (local_runs (local_policy floats) count (4096 - length before) (Prefix.bytes_of raw start end)
+        ≡ some (added, 4096 - length after, Prefix.bytes_of raw next end))
+
+pub append_groups_zero : (raw : List ℕ) (start end : ℕ) (floats : Bool) (before : List LiveType)
+    → GroupExact raw start end 0 floats before before start
+unfolding local_runs
+append_groups_zero raw start end floats before =
+    ([], sym (append-nil (map local_view before)), refl)
+
+-- The first success fixes the bytes, remaining budget, and vector for the second call.
+pub append_groups_split : (raw : List ℕ) (start middle end next left right : ℕ) (floats : Bool)
+    (before between after : List LiveType)
+    → GroupExact raw start end left floats before between middle
+    → GroupExact raw middle end right floats between after next
+    → GroupExact raw start end (left + right) floats before after next
+append_groups_split raw start middle end next left right floats before between after first second =
+    let (earlier, pushed_earlier, parsed_earlier) = first in
+    let (later, pushed_later, parsed_later) = second in
+    let extended = pushed_later ∙ ap (λ values. values ++ later) pushed_earlier
+        ∙ append_assoc (map local_view before) earlier later in
+    let parsed = local_runs_split (local_policy floats) left right (4096 - length before)
+        (Prefix.bytes_of raw start end) in
+    (earlier ++ later, extended, rw (parsed, parsed_earlier, parsed_later) refl)
+
+-- The count prefix and successful expansion describe the public return tuple.
+pub decoded_locals_expanded : (raw : List ℕ) (pos end groups body_start next : ℕ) (floats : Bool) (locals : List LiveType)
+    → UlebPrefix 5 32 raw pos end (Some (groups, body_start))
+    → GroupExact raw body_start end groups floats [] locals next
+    → ExactLocalPrefix local_runs raw pos end floats (Some (locals, next))
+decoded_locals_expanded raw pos end groups body_start next floats locals prefix expanded actual_locals actual_next returned =
+    let same_locals : actual_locals ≡ locals = cc only returned in
+    let same_next : actual_next ≡ next = cc only returned in
+    let (added, extended, parsed) = expanded in
+    let observed : added ≡ map local_view locals = sym extended in
+    rw (same_locals, same_next, ← prefix) (sym (rw observed at parsed))

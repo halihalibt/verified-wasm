@@ -1,0 +1,174 @@
+-- Machine rules for the entry frame's six instructions. Push and pop are
+-- stack-segment accesses at the current stack pointer; the slot must lie
+-- in the scratch region, which is where the host stack lives. The return
+-- consumes the slot the caller left at the top of that stack.
+from Prim.Native.Nat use ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.FuelMachine use elsewhere, written
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use steps
+from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
+from RattleX86Words.Proofs.Bits use bitwise_rules, same_bits
+from RattleX86Words.Proofs.Words use slice_lowest, toNat-splice_low, zext_self
+from VerifiedWasmJitProofs.X86EncoderProofs use x86_mov64, x86_pop64, x86_push64, x86_ret
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, MemoryAccess, ProgWp, SandboxRegions, ValidSandbox,
+    bytes_to_accesses, flat_translate, loc_to_accesses, read_u64_mem, sandbox_allows_access
+from X86.Base.Address use Contents, Loc-place
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Base.Size use Size32Up
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use
+    List, Nat, [], addBits, inl, inr, min, refl, subBits, true, ◌#◌, ◌&&◌, ◌<<<◌, ◌==◌,
+    ◌>>>◌, ◌≡◌, ◌+◌ as add_bits, ◌-◌ as sub_bits, ◌|||◌
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Basics use or_true
+from X86.Proofs.Bytes use Contents-read_congr
+use X86.Insn.General.StackInstr as StackSem
+use X86.Sem.Access
+use X86.Sem.Physical
+use X86.Sem.Segmentation
+use X86.Sem.Stack
+from X86.State.Regs use Gpr, Regs
+from X86.State.Translation use Access-isShadow, Access-isUser, AccessKind, Privilege, Translation
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Instr use Instr
+from std.Bool use and-false
+from std.List use append-nil
+from std.Path use ap, ◌∙◌
+
+unfoldable pub frame_steps : Unit {0}
+unfolding StackSem.run StackSem.popInto Stack.pushValue Stack.stackSlot
+frame_steps = tt
+
+wrap_same : (x : U64) → Bits.zext 64 (Bits.zext 64 x) ≡ x
+wrap_same x = ap (Bits.zext 64) (zext_self x) ∙ zext_self x
+
+zero_add : (x : U64) → add_bits (0 # 64) x ≡ x
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+zero_add x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+add_zero : (x : U64) → add_bits x (0 # 64) ≡ x
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+add_zero x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+shift_none : (x : U64) → (x >>> 0) ≡ x
+unfolding BitVec.◌>>>◌ BitVec.ofNat BitVec.toNat
+shift_none x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+shift_left_none : (x : U64) → (x <<< 0) ≡ x
+unfolding BitVec.◌<<<◌ BitVec.ofNat BitVec.toNat
+shift_left_none x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+or_none : (x : U64) → (0 # 64) ||| x ≡ x
+or_none _ = same_bits _ _ λ _ _. simp bitwise_rules
+
+splice_all : (old new : U64) → Bits.splice old 0 (Bits.slice new 0 64) ≡ new
+unfolding BitVec.ofNat BitVec.toNat
+splice_all old new =
+    let sl : Bits.slice new 0 64 ≡ new = slice_lowest new 64 ∙ zext_self new in
+    rw sl (BitVec.ext _ _ (omega (toNat-splice_low old new omega, BitVec.toNat_lt old)))
+
+slice_all : (x : U64) → Bits.zext 64 (Bits.slice x 0 64) ≡ x
+slice_all x = ap (Bits.zext 64) (slice_lowest x 64) ∙ zext_self x
+
+pub read_contained : (sb : SandboxRegions) (addr : Nat) →
+    sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    AllAccessesContained sb (loc_to_accesses false (List.range' addr 8))
+unfolding loc_to_accesses
+read_contained _ _ lo hi =
+    (inr (lo, omega only hi),
+      (inr (omega only lo, omega only hi),
+        (inr (omega only lo, omega only hi),
+          (inr (omega only lo, omega only hi),
+            (inr (omega only lo, omega only hi),
+              (inr (omega only lo, omega only hi),
+                (inr (omega only lo, omega only hi),
+                  (inr (omega only lo, omega only hi), tt))))))))
+
+translation : (sb : SandboxRegions) (len : Nat) (kind : AccessKind) (la : U64) (addr : Nat) →
+    toNat la ≡ addr → sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    flat_translate sb len la
+      (record { kind = kind; privilege = Privilege.user; width = Size32Up.b64 })
+      ≡ Translation.ok addr
+unfolding flat_translate sandbox_allows_access Access-isUser Access-isShadow
+translation sb len kind la addr here lo hi =
+    let inside : ((sb.scratch_base ≤ᵇ addr) && (addr <ᵇ sb.scratch_base + sb.scratch_cap)) ≡ true =
+      grind_qf only (lo, hi) in
+    rw (here, inside, or_true ((sb.mem_base ≤ᵇ addr) && (addr <ᵇ sb.mem_base + sb.mem_cap)))
+
+-- The context pointer arrives in RDI and is kept in RBX for the body.
+pub mov_ctx : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r : Regs)
+    (m : Contents) (Post : Regs → Contents → List MemoryAccess → Type 0) →
+    Post (record r { gpr = set r.gpr Gpr.rbx (get r.gpr Gpr.rdi) }) m [] →
+    ProgWp sb code (dispatch (x86_mov64 Gpr.rbx Gpr.rdi) (record { cpu = cpu; start = start }) r)
+      m Post
+unfolding ProgWp steps
+mov_ctx _ _ _ _ r _ _ next =
+    rw (zext_self (get r.gpr Gpr.rdi), zext_self (get r.gpr Gpr.rdi)) next
+
+-- Stack a register below the current stack pointer.
+pub push_reg : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r : Regs)
+    (m : Contents) (Post : Regs → Contents → List MemoryAccess → Type 0)
+    (src : Gpr) (rsp0 : Nat) →
+    ValidSandbox sb → IsUserState64 r →
+    get r.gpr Gpr.rsp ≡ Bits.ofNat 64 rsp0 → rsp0 % 8 ≡ 0 →
+    sb.scratch_base ≤ rsp0 - 8 → rsp0 ≤ sb.scratch_base + sb.scratch_cap →
+    Post (record r { gpr = set r.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 8)) })
+      (written m (rsp0 - 8) (get r.gpr src))
+      (bytes_to_accesses (Loc-place (List.range' (rsp0 - 8) 8) (get r.gpr src))) →
+    ProgWp sb code (dispatch (x86_push64 src) (record { cpu = cpu; start = start }) r) m Post
+unfolding ProgWp steps frame_steps
+    Physical.locate Physical.locateLines Physical.locateInPage Physical.translate
+    Physical.store Physical.storePieces Physical.storePiece Physical.mayRepeat Physical.split
+    Physical.tears Physical.tearing Physical.within Physical.Atomicity-isMove
+push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi next = next
+
+-- A slot write leaves every disjoint slot reading as before.
+pub read_elsewhere : (m : Contents) (addr : Nat) (v : U64) (b : Nat) →
+    (b + 8 ≤ addr) ⊎ (addr + 8 ≤ b) →
+    read_u64_mem (written m addr v) b ≡ read_u64_mem m b
+unfolding read_u64_mem
+read_elsewhere m addr v b apart =
+    Contents-read_congr _ _ (List.range' b 8) 64
+      (λ a hit. elsewhere m addr v a
+        (elim apart [ | inl lo ↦ inl (grind_qf only (hit, lo))
+                     | inr hi ↦ inr (grind_qf only (hit, hi)) ]))
+
+-- Restore a register from the slot at the stack pointer.
+pub pop_reg : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r : Regs)
+    (m : Contents) (Post : Regs → Contents → List MemoryAccess → Type 0)
+    (dst : Gpr) (addr : Nat) (v : U64) →
+    ValidSandbox sb → IsUserState64 r →
+    get r.gpr Gpr.rsp ≡ Bits.ofNat 64 addr → addr % 8 ≡ 0 →
+    sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    read_u64_mem m addr ≡ v →
+    Post (record r { gpr = set (set r.gpr dst v) Gpr.rsp (Bits.ofNat 64 (addr + 8)) })
+      m (loc_to_accesses false (List.range' addr 8)) →
+    ProgWp sb code (dispatch (x86_pop64 dst) (record { cpu = cpu; start = start }) r) m Post
+unfolding ProgWp steps frame_steps read_u64_mem
+    Physical.locate Physical.locateLines Physical.locateInPage Physical.translate
+    Physical.load Physical.loadPieces Physical.loadPiece Physical.split Physical.tears
+    Physical.tearing Physical.within
+pop_reg sb code cpu start r m post dst addr v valid user at_rsp aligned lo hi slot next = next
+
+-- Consume the return slot and go back to the caller.
+pub ret_rule : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r : Regs)
+    (m : Contents) (Post : Regs → Contents → List MemoryAccess → Type 0)
+    (rsp0 : Nat) (ret_rip : U64) →
+    ValidSandbox sb → IsUserState64 r →
+    get r.gpr Gpr.rsp ≡ Bits.ofNat 64 rsp0 → rsp0 % 8 ≡ 0 →
+    sb.scratch_base ≤ rsp0 → rsp0 + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    read_u64_mem m rsp0 ≡ ret_rip → toNat ret_rip < 2 ^ 47 →
+    Post (record r { rip = ret_rip; gpr = set r.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 + 8)) })
+      m (loc_to_accesses false (List.range' rsp0 8)) →
+    ProgWp sb code (dispatch x86_ret (record { cpu = cpu; start = start }) r) m Post
+unfolding ProgWp steps read_u64_mem
+    Physical.locate Physical.locateLines Physical.locateInPage Physical.translate
+    Physical.load Physical.loadPieces Physical.loadPiece Physical.split Physical.tears
+    Physical.tearing Physical.within
+ret_rule sb code cpu start r m post rsp0 ret_rip valid user at_rsp aligned lo hi slot
+    ret_low next = next

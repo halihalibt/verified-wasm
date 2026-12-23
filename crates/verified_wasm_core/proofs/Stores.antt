@@ -1,0 +1,43 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Stores {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌/◌, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LeImm
+use Rattle.verified_wasm_core.crate.proofs.StoreBytes {𝓁} as Bytes
+use Rattle.verified_wasm_core.crate.proofs.StoreWindow {𝓁} as Window
+from native.List use length
+from std.Path use refl, ◌≡◌
+
+pub stores-exec_i32_store-returns-then-addr-len : needs.stores-exec_i32_store-returns-then-addr-len-goal
+stores-exec_i32_store-returns-then-addr-len it =
+    let outside : length it.args.mem.old < it.args.base + it.args.offset + 4 =
+      omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value) in
+    rw (← Bytes.i32_store_bytes_exact it.args.val, it.end-mem,
+        Window.store_out_of_bounds it.args.mem.old (LeImm.le32_bytes it.args.val)
+          it.args.base it.args.offset 0 it.ranges.base outside) refl
+
+pub stores-exec_i32_store-returns : needs.stores-exec_i32_store-returns-goal
+unfolding Window.set_bytes
+stores-exec_i32_store-returns it =
+    let start = it.args.base + it.args.offset in
+    let index : it.i.result ≡ start = omega only (it.i.is, it.addr.is) in
+    let fits : start + 4 ≤ length it.args.mem.old =
+      omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value) in
+    let payload = it.to_le_bytes-bytes.ensures.value in
+    let b0 = rw payload at it.element-bytes.is in
+    let b1 = rw payload at it.element-bytes-2.is in
+    let b2 = rw payload at it.element-bytes-3.is in
+    let b3 = rw payload at it.element-bytes-4.is in
+    let v = it.args.val in
+    let eq0 : it.element-bytes.value ≡ v % 256 = cc only b0 in
+    let eq1 : it.element-bytes-2.value ≡ (v / 256) % 256 = cc only b1 in
+    let eq2 : it.element-bytes-3.value ≡ ((v / 256) / 256) % 256 = cc only b2 in
+    let eq3 : it.element-bytes-4.value ≡ (((v / 256) / 256) / 256) % 256 = cc only b3 in
+    let i1 : start + 1 ≡ suc start = omega only in
+    let i2 : start + 2 ≡ suc (suc start) = omega only in
+    let i3 : start + 3 ≡ suc (suc (suc start)) = omega only in
+    rw (← Bytes.i32_store_bytes_exact v,
+        Window.store_in_bounds it.args.mem.old (LeImm.le32_bytes v)
+          it.args.base it.args.offset 0 it.ranges.base fits, it.end-mem, index,
+        i1, i2, i3, eq0, eq1, eq2, eq3) refl

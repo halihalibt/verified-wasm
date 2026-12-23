@@ -1,0 +1,50 @@
+//! Try one polarity of a signed LEB128 immediate. A negative candidate
+//! returns the magnitude of the bitwise complement, so -1 maps to zero.
+ghost { from VerifiedWasmLemmas.SignedImmediate use signed_stream };
+ghost { from Rattle.verified_wasm_core.specs.Magnitude use MagnitudePrefix };
+
+#[total]
+fn magnitude_digit(b: u8, negative: bool) -> u32
+    ensures digit { result ≡ cond negative (127 - (b % 128)) (b % 128) }
+    ensures small { result < 128 }
+{
+    let low = (b % 128) as u32;
+    if negative {
+        return 127 - low;
+    }
+    low
+}
+
+/// The high bit of the last seven-bit payload must agree with the
+/// requested polarity, including when there are more than seven bits left.
+pub fn magnitude(bytes: &[u8], start: usize, fuel: u32, rem: u32, negative: bool) -> Option<(u32, usize)>
+    requires { (start ≤ length bytes.now) × (rem ≤ 32) }
+    ensures exact { MagnitudePrefix signed_stream bytes.now start fuel rem negative result }
+    ensures cursor { (n next : ℕ) → result ≡ Some (n, next) → (start < next) × (next ≤ length bytes.now) }
+    ensures bounded { (n next : ℕ) → result ≡ Some (n, next) → n < 2 ^ rem }
+{
+    if fuel == 0 {
+        return None;
+    }
+    if start == bytes.len() {
+        return None;
+    }
+    let b = bytes[start];
+    let payload = magnitude_digit(b, negative);
+    if b < 128 {
+        if payload >= 64 {
+            return None;
+        }
+        if (payload as u64) >> rem != 0 {
+            return None;
+        }
+        return Some((payload, start + 1));
+    }
+    if rem <= 7 {
+        return None;
+    }
+    match magnitude(bytes, start + 1, fuel - 1, rem - 7, negative) {
+        Some(parsed) => Some((payload + 128 * parsed.0, parsed.1)),
+        None => None,
+    }
+}

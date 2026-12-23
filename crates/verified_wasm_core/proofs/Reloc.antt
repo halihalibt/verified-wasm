@@ -1,0 +1,128 @@
+-- Connect the concrete four indexed writes to the whole-image execution
+-- theorem. Neither the old displacement nor the trailing code is fixed.
+from RattleGenerated.Prelude use ThisTarget
+mod Reloc {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.DivRemLink use patch, patch_in
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.ExtendCwdProofs {𝓁} use length_as_bytes
+from Rattle.verified_wasm_core.crate.proofs.RelocBytes {𝓁} use patch_bytes, patch_length
+use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LeImm
+use Rattle.verified_wasm_core.crate.proofs.StoreWindow {𝓁} as Window
+from Rattle.verified_wasm_core.specs.Reloc use PatchedBranchExecutesToTargetOnX86Model
+from VerifiedWasmJitProofs.RelativeJump use jump_rel32, jump_image_bytes
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Syntax use U32
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, Nat, refl, false, true, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌
+use X86.Std.BitVec
+use X86.Std.List
+from native.Bool use ltb
+from X86.Proofs.Encode.Feed use bits
+from std.Bool use cond
+from std.List use append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+-- Identify the displacement used by the frozen-model JMP at this offset.
+jump_image : (p tail : List Byte) (a b c d : Byte) (target : Nat)
+    (lo : List.length p + 5 < 2 ^ 31) (hi : target < 2 ^ 31) →
+    patch (List.length p + 1) (rel32 (List.length p + 1) target)
+      (p ++ (0xE9 # 8 ∷ a ∷ b ∷ c ∷ d ∷ tail))
+    ≡ p ++ (jump_rel32 (List.length p) target lo hi).emitted_bytes ++ tail
+unfolding Bits.toBytes
+jump_image p tail a b c d target lo hi =
+    let dst = rel32 (List.length p + 1) target in
+    let dist : List.length p + 1 + 4 ≡ List.length p + 5 = omega only in
+    let step = patch_in p (0xE9 # 8 ∷ a ∷ b ∷ c ∷ d ∷ tail) 1 dst in
+    let out = 0xE9 # 8 ∷ Bits.toBytes dst in
+    let full = step ∙ (sym (append_assoc p out tail)) in
+    let disp : dst ≡ Bits.ofNat 32 (target + 2 ^ 32 - (List.length p + 5)) =
+      ap (λ n. Bits.ofNat 32 (target + 2 ^ 32 - n)) dist in
+    full ∙ ap (λ d. p ++ (0xE9 # 8 ∷ Bits.toBytes d) ++ tail) disp
+         ∙ ap (λ v. p ++ v ++ tail) (sym (jump_image_bytes (List.length p) target lo hi))
+
+pub success : (before after : List Nat) (field target : Nat)
+    → field + 4 < 2 ^ 31 → target < 2 ^ 31 → target ≤ List.length before
+    → List.length after ≡ List.length before
+    → as_bytes after ≡ patch field (rel32 field target) (as_bytes before)
+    → PatchedBranchExecutesToTargetOnX86Model before field target after true
+success before after field target lo hi end size bytes =
+    let near : ltb (field + 4) (2 ^ 31) ≡ true = grind_qf only lo in
+    let dest : ltb target (2 ^ 31) ≡ true = grind_qf only hi in
+    (rw (near, dest, size, bytes) refl, λ sb p tail a b c d ok old pos distinct.
+       let src = List.length p in
+       let low : src + 5 < 2 ^ 31 = omega only (pos, lo) in
+       let jump = jump_rel32 src target low hi in
+       let linked : as_bytes after ≡ p ++ jump.emitted_bytes ++ tail =
+         bytes ∙ (rw (old, pos) (jump_image p tail a b c d target low hi)) in
+       let within : target ≤ List.length (as_bytes after) =
+         rw (length_as_bytes after, size) end in
+       let fits = rw linked at within in
+       rw linked (jump.simulates_branch_on_x86_model sb p tail refl fits distinct))
+
+pub linked_word : (raw : List Nat) (field target word : Nat)
+    → field + 4 ≤ List.length raw → target ≤ List.length raw
+    → field + 4 < 2 ^ 31 → target < 2 ^ 31
+    → word ≡ (target + 2 ^ 32 - (field + 4)) % 2 ^ 32
+    → PatchedBranchExecutesToTargetOnX86Model raw field target
+        (Window.set_bytes raw field (LeImm.le32_bytes word)) true
+unfolding bits
+linked_word raw field target word fits end lo hi value =
+    let same : (word # 32) ≡ rel32 field target = BitVec.ext _ _ (omega only value) in
+    success raw _ field target lo hi end (patch_length raw field word fits)
+      (patch_bytes raw field word fits ∙ ap (λ d. patch field d (as_bytes raw)) same)
+
+rejection : (raw : List Nat) (field target : Nat) →
+    cond (ltb (field + 4) (2 ^ 31)) (ltb target (2 ^ 31)) false ≡ false →
+    PatchedBranchExecutesToTargetOnX86Model raw field target raw false
+rejection raw field target result =
+    (rw result refl, λ sb p tail a b c d ok old pos distinct. absurd (grind_qf only ok))
+
+pub reloc-patch_rel32-returns-then-patch_pos-gt2147483643 :
+    needs.reloc-patch_rel32-returns-then-patch_pos-gt2147483643-goal
+reloc-patch_rel32-returns-then-patch_pos-gt2147483643 it =
+    let miss : ltb (it.args.patch_pos + 4) (2 ^ 31) ≡ false =
+      grind_qf only it.if-patch_pos-gt2147483643.is in
+    rw it.end-code (rejection it.args.code.old it.args.patch_pos it.args.target_pos (rw miss refl))
+
+pub reloc-patch_rel32-returns-then-target_pos-gt2147483647 :
+    needs.reloc-patch_rel32-returns-then-target_pos-gt2147483647-goal
+reloc-patch_rel32-returns-then-target_pos-gt2147483647 it =
+    let near : ltb (it.args.patch_pos + 4) (2 ^ 31) ≡ true =
+      grind_qf only it.if-patch_pos-gt2147483643.is in
+    let miss : ltb it.args.target_pos (2 ^ 31) ≡ false =
+      grind_qf only it.if-target_pos-gt2147483647.is in
+    rw it.end-code (rejection it.args.code.old it.args.patch_pos it.args.target_pos (rw (near, miss) refl))
+
+pub reloc-patch_rel32-returns-then-after-len :
+    needs.reloc-patch_rel32-returns-then-after-len-goal
+reloc-patch_rel32-returns-then-after-len it =
+    absurd (omega only (it.requires.0, it.after.is, it.if-after-len.is, it.len.ensures.value))
+
+pub reloc-patch_rel32-returns : needs.reloc-patch_rel32-returns-goal
+unfolding Window.set_bytes
+reloc-patch_rel32-returns it =
+    let field = it.args.patch_pos in
+    let target = it.args.target_pos in
+    let lo : field + 4 < 2 ^ 31 = omega only it.if-patch_pos-gt2147483643.is in
+    let hi : target < 2 ^ 31 = omega only it.if-target_pos-gt2147483647.is in
+    let v = it.wrapping_sub-word.result in
+    let delta : v ≡ (target + 2 ^ 32 - (field + 4)) % 2 ^ 32 =
+      omega only (it.wrapping_sub-word.ensures.value, it.after.is, lo, hi) in
+    let payload = it.to_le_bytes-bytes.ensures.value in
+    let b0 = rw payload at it.element-bytes.is in
+    let b1 = rw payload at it.element-bytes-2.is in
+    let b2 = rw payload at it.element-bytes-3.is in
+    let b3 = rw payload at it.element-bytes-4.is in
+    let eq0 : it.element-bytes.value ≡ v % 256 = cc only b0 in
+    let eq1 : it.element-bytes-2.value ≡ (v / 256) % 256 = cc only b1 in
+    let eq2 : it.element-bytes-3.value ≡ ((v / 256) / 256) % 256 = cc only b2 in
+    let eq3 : it.element-bytes-4.value ≡ (((v / 256) / 256) / 256) % 256 = cc only b3 in
+    let i1 : field + 1 ≡ suc field = omega only in
+    let i2 : field + 2 ≡ suc (suc field) = omega only in
+    let i3 : field + 3 ≡ suc (suc (suc field)) = omega only in
+    rw (it.end-code, i1, i2, i3, eq0, eq1, eq2, eq3)
+      (linked_word it.args.code.old field target v it.requires.0 it.requires.1 lo hi delta)

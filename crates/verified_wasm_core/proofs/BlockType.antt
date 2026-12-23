@@ -1,0 +1,199 @@
+-- Exact byte classification with the absolute cursor, then resolution
+-- against an arbitrary type section. Resolution distinguishes a successful
+-- parse of an unbound index from a malformed block type.
+from RattleGenerated.Prelude use ThisTarget
+mod BlockType {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.crate.proofs.TypeViews {𝓁} use vector_view, entry_view
+from Rattle.verified_wasm_core.crate.proofs.ValueType {𝓁} use spec_valtype
+from Rattle.verified_wasm_core.specs.BlockType use ValidBlockTypeEncoding
+from Rattle.verified_wasm_core.specs.Magnitude use MagnitudePrefix
+from Rattle.verified_wasm_core.specs.ValueType use MatchesSpecValType
+from Rattle.verified_wasm_core.types use
+    block_type-WasmBlockType as LiveBlock, types-ValType as LiveType, types-FuncTypeDef as LiveSig
+from RattleGenerated.Prelude use None, Some
+from VerifiedWasmLemmas.SignedImmediate use signed_cut, signed_stream, magnitude
+from VerifiedWasmSpec.Syntax use BlockType as Token, FuncType, ValType
+from VerifiedWasmSpec.Validation use decode_uleb_bounded, resolve_block_type
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, [], false, none, some, true, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev suffix : List ℕ → ℕ → List Byte
+suffix raw pos = Prefix.bytes_of raw pos (length raw)
+
+-- ValueType and TypeViews give the same view at a successful literal.
+literal : (b : ℕ) (ty : LiveType) → MatchesSpecValType b (Some ty) →
+    spec_valtype b ≡ some (vector_view ty)
+literal b ty exact = sym exact
+
+pub block_type-decode_blocktype-returns-then-pos-len :
+    needs.block_type-decode_blocktype-returns-then-pos-len-goal
+block_type-decode_blocktype-returns-then-pos-len it =
+    let end = it.if-pos-len.is ∙ it.len.ensures.value in
+    rw (Start.past it.args.bytes.now it.args.pos (omega only end)) refl
+
+pub block_type-decode_blocktype-returns-then-b-eq64 :
+    needs.block_type-decode_blocktype-returns-then-b-eq64-goal
+block_type-decode_blocktype-returns-then-b-eq64 it =
+    rw (it.element-bytes.is, it.if-b-eq64.is) refl
+
+pub block_type-decode_blocktype-returns-in-Some :
+    needs.block_type-decode_blocktype-returns-in-Some-goal
+block_type-decode_blocktype-returns-in-Some it =
+    let b = it.element-bytes.value in
+    let not_empty : eqb b 64 ≡ false = grind_qf only it.if-b-eq64.is in
+    let selected = literal b it.in-Some.field-0 (rw it.in-Some.is at it.decode_valtype.ensures.value) in
+    rw (it.element-bytes.is, not_empty, selected) refl
+
+-- A failed positive-polarity attempt rejects malformed input and negative
+-- encodings alike. A valid index can consume the fifth byte's fourth bit.
+rejected : (raw : List ℕ) (pos b : ℕ) → get_elem? raw pos ≡ some b → eqb b 64 ≡ false →
+    MatchesSpecValType b None → MagnitudePrefix signed_stream raw pos 5 32 false None →
+    ValidBlockTypeEncoding signed_stream raw pos None
+rejected raw pos b found not_empty no_type bad =
+    let absent : spec_valtype b ≡ none = sym no_type in
+    rw (found, not_empty, absent, sym bad) refl
+
+indexed : (raw : List ℕ) (pos b i next : ℕ) → get_elem? raw pos ≡ some b → eqb b 64 ≡ false →
+    MatchesSpecValType b None → MagnitudePrefix signed_stream raw pos 5 32 false (Some (i, next)) →
+    ValidBlockTypeEncoding signed_stream raw pos (Some (LiveBlock.TypeIndex i, next))
+indexed raw pos b i next found not_empty no_type ok =
+    let absent : spec_valtype b ≡ none = sym no_type in
+    rw (found, not_empty, absent, sym ok) refl
+
+pub block_type-decode_blocktype-returns-in-None :
+    needs.block_type-decode_blocktype-returns-in-None-goal
+block_type-decode_blocktype-returns-in-None it =
+    rejected it.args.bytes.now it.args.pos it.element-bytes.value it.element-bytes.is
+      (grind_qf only it.if-b-eq64.is)
+      (rw it.in-None.is at it.decode_valtype.ensures.value)
+      (rw it.in-None-magnitude.is at it.magnitude.ensures.exact)
+
+pub block_type-decode_blocktype-returns :
+    needs.block_type-decode_blocktype-returns-goal
+block_type-decode_blocktype-returns it =
+    let pair = it.in-Some-magnitude.field-0 in
+    let full = it.in-Some-magnitude.is ∙ ap Some (Prefix.tuple_view pair) in
+    indexed it.args.bytes.now it.args.pos it.element-bytes.value pair.0 pair.1 it.element-bytes.is
+      (grind_qf only it.if-b-eq64.is)
+      (rw it.in-None.is at it.decode_valtype.ensures.value)
+      (rw full at it.magnitude.ensures.exact)
+
+-- Invert just the type-index alternative. This will give a replayable
+-- prefix that cannot change polarity when the following opcode changes.
+abbrev as_index : SpecOption (ℕ × List Byte) → SpecOption (Token × List Byte)
+as_index x = elim x [
+  | none ↦ none
+  | some (idx, tail) ↦ some (Token.type_idx idx, tail)
+]
+
+abbrev select_token : Bool → SpecOption ValType → List Byte → SpecOption (ℕ × List Byte) →
+    SpecOption (Token × List Byte)
+select_token empty tag next index =
+    cond empty (some (Token.empty, next)) (elim tag [
+      | some ty ↦ some (Token.val ty, next)
+      | none ↦ as_index index
+    ])
+
+abbrev read : SpecOption ℕ → List Byte → SpecOption (ℕ × List Byte) → SpecOption (Token × List Byte)
+read head next index = elim head [
+  | none ↦ none
+  | some b ↦ select_token (eqb b 64) (spec_valtype b) next index
+]
+
+abbrev pub prefix : List ℕ → ℕ → SpecOption (Token × List Byte)
+prefix raw pos = read (get_elem? raw pos) (suffix raw (pos + 1))
+    (decode_uleb_bounded 5 32 (signed_stream false (suffix raw pos)))
+
+invert_index : (index : SpecOption (ℕ × List Byte)) (i : ℕ) (tail : List Byte)
+    → some (Token.type_idx i, tail) ≡ as_index index → index ≡ some (i, tail)
+invert_index none _ _ hit = absurd (cc only hit)
+invert_index (some (n, remaining)) i tail hit =
+    let same : n ≡ i = cc only hit in
+    let rest : remaining ≡ tail = cc only hit in
+    λ j. some (same j, rest j)
+
+invert_token : (empty : Bool) (tag : SpecOption ValType) (next : List Byte)
+    (index : SpecOption (ℕ × List Byte)) (i : ℕ) (tail : List Byte)
+    → some (Token.type_idx i, tail) ≡ select_token empty tag next index → index ≡ some (i, tail)
+invert_token true _ _ _ _ _ hit = absurd (cc only hit)
+invert_token false (some _) _ _ _ _ hit = absurd (cc only hit)
+invert_token false none _ index i tail hit = invert_index index i tail hit
+
+read_index : (head : SpecOption ℕ) (next : List Byte)
+    (index : SpecOption (ℕ × List Byte)) (i : ℕ) (tail : List Byte)
+    → some (Token.type_idx i, tail) ≡ read head next index → index ≡ some (i, tail)
+read_index none _ _ _ _ hit = absurd (cc only hit)
+read_index (some b) next index i tail hit =
+    invert_token (eqb b 64) (spec_valtype b) next index i tail hit
+
+pub index_cut : (raw : List ℕ) (pos i next : ℕ)
+    → ValidBlockTypeEncoding signed_stream raw pos (Some (LiveBlock.TypeIndex i, next))
+    → (word : List Byte) × (suffix raw pos ≡ word ++ suffix raw next)
+      × (0 < length word) × (length word ≤ 5)
+      × ((tail : List Byte) → (magnitude false 5 32 (word ++ tail) ≡ some (i, tail))
+           × (magnitude true 5 32 (word ++ tail) ≡ none))
+index_cut raw pos i next exact =
+    signed_cut false 5 32 (suffix raw pos) i (suffix raw next)
+      (read_index (get_elem? raw pos) (suffix raw (pos + 1))
+        (magnitude false 5 32 (suffix raw pos)) i (suffix raw next) exact)
+
+abbrev resolve : List LiveSig → SpecOption (Token × List Byte) → SpecOption (SpecOption FuncType × List Byte)
+resolve types none = none
+resolve types (some (bt, tail)) = some (resolve_block_type (map entry_view types) bt, tail)
+
+-- This is the type-table lookup performed after decoding. Keep the inner
+-- option, so a syntax error cannot masquerade as an out-of-range index.
+pub resolved_empty : (raw : List ℕ) (pos next : ℕ) (types : List LiveSig) →
+    ValidBlockTypeEncoding signed_stream raw pos (Some (LiveBlock.Empty, next)) →
+    resolve types (prefix raw pos) ≡ some (some (record { params = []; results = [] }), suffix raw next)
+unfolding resolve_block_type
+resolved_empty raw pos next types exact = ap (resolve types) (sym exact)
+
+pub resolved_value : (raw : List ℕ) (pos next : ℕ) (types : List LiveSig) (ty : LiveType) →
+    ValidBlockTypeEncoding signed_stream raw pos (Some (LiveBlock.Value ty, next)) →
+    resolve types (prefix raw pos) ≡ some (some (record { params = []; results = [ vector_view ty ] }), suffix raw next)
+unfolding resolve_block_type
+resolved_value raw pos next types ty exact = ap (resolve types) (sym exact)
+
+table_entry : (types : List LiveSig) (i : ℕ) (sig : LiveSig) → get_elem? types i ≡ some sig →
+    List.get? (map entry_view types) i ≡ some (entry_view sig)
+unfolding List.get?
+table_entry [] i sig found = absurd (cc only found)
+table_entry (ty ∷ _) zero sig found = ap (λ o. elim o [ none ↦ none | some t ↦ some (entry_view t) ]) found
+table_entry (_ ∷ types) (suc i) sig found = table_entry types i sig found
+
+past_table : (types : List LiveSig) (i : ℕ) → length types ≤ i → List.get? (map entry_view types) i ≡ none
+unfolding List.get?
+past_table [] _ _ = refl
+past_table (_ ∷ _) zero past = absurd (omega only past)
+past_table (_ ∷ types) (suc i) past = past_table types i (omega only past)
+
+pub resolved_index : (raw : List ℕ) (pos next i : ℕ) (types : List LiveSig) (sig : LiveSig) →
+    ValidBlockTypeEncoding signed_stream raw pos (Some (LiveBlock.TypeIndex i, next)) →
+    get_elem? types i ≡ some sig →
+    resolve types (prefix raw pos) ≡ some (some (entry_view sig), suffix raw next)
+unfolding resolve_block_type
+resolved_index raw pos next i types sig exact found =
+    ap (resolve types) (sym exact) ∙ ap (λ r. some (r, suffix raw next)) (table_entry types i sig found)
+
+pub unknown_index : (raw : List ℕ) (pos next i : ℕ) (types : List LiveSig) →
+    ValidBlockTypeEncoding signed_stream raw pos (Some (LiveBlock.TypeIndex i, next)) →
+    length types ≤ i → resolve types (prefix raw pos) ≡ some (none, suffix raw next)
+unfolding resolve_block_type
+unknown_index raw pos next i types exact past =
+    ap (resolve types) (sym exact) ∙ ap (λ r. some (r, suffix raw next)) (past_table types i past)
+
+pub malformed : (raw : List ℕ) (pos : ℕ) (types : List LiveSig) →
+    ValidBlockTypeEncoding signed_stream raw pos None → resolve types (prefix raw pos) ≡ none
+malformed raw pos types exact = ap (resolve types) (sym exact)

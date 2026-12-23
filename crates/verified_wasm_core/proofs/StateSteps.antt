@@ -1,0 +1,254 @@
+-- One step of the interpreter against one of the frozen semantics, for each instruction that only moves the state. The
+-- hypotheses are what the functions of `state.rt` promise, so these lemmas use their contracts and not their code.
+from RattleGenerated.Prelude use ThisTarget
+mod StateSteps {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.StateChecks use
+    drop_is, global_get_is, local_get_is, local_set_is, local_tee_is, plain
+from Rattle.verified_wasm_core.crate.proofs.StateModel use
+    Typed, occupied, popped_from, pushed_to, slot, typed_at, typed_cons, typed_put, typed_uncons
+from Rattle.verified_wasm_core.crate.proofs.StateOps {𝓁} use from_of, holds_from, one, one_of
+from Rattle.verified_wasm_core.crate.proofs.StateForms use HoldsFrom, HoldsAt, KeepsCallers, SetsLocal
+from Rattle.verified_wasm_core.specs.InterpState use HasTypes, MatchesSpecGlobalGet, MatchesSpecLocalGet
+from Rattle.verified_wasm_core.types use interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, Frame, InstrOutcome, Store, Trap, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr
+from VerifiedWasmSpec.X86JitSpec use val_has_type
+use X86.Std.List
+from X86.Init use List, [], none, some, ◌++◌, ◌∷◌
+from native.List use drop, length, length-append, take, take-append_of_le
+from std.Bool use cond, false, true
+from std.List use foldr, map, reverse
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The operands below the innermost block's, up to the function's own frame.
+abbrev pub outer : List CtrlFrame → List WasmVal
+outer ctrls = foldr (λ cf below. elim cf.kind [ CtrlKind.func_k _ _ ↦ [] | _ ↦ cf.saved_stack ++ below ]) [] ctrls
+
+-- What a step without a trap has to give: the first case of `SimulatesStateOp`.
+abbrev pub Goes : (i : Instr) (m : WasmModule) (C : ValCtx) (rest : InstrSeq) (s : Store) (f : Frame) (after : StackState)
+    (fr : ActiveFrame) (inst inst' : VerifiedInstance) (vstack vstack' arena arena' : List ℕ) → Type 0
+Goes i m C rest s f after fr inst inst' vstack vstack' arena arena' =
+    (s' : Store) × (f' : Frame) × (exec_instr m i rest s f ≡ InstrOutcome.Next s' f' rest)
+      × HoldsAt fr inst' vstack' arena' s' f' × HasTypes C after.stack s' f' × (after.poly ≡ false)
+      × KeepsCallers fr vstack vstack' arena arena'
+
+abbrev pub Steps : (i : Instr) (fr : ActiveFrame) (inst inst' : VerifiedInstance) (vstack vstack' arena arena' : List ℕ) → Type 0
+Steps i fr inst inst' vstack vstack' arena arena' =
+    (m : WasmModule) (C : ValCtx) (rest : InstrSeq) (s : Store) (f : Frame) (types : List ValType) (after : StackState)
+    → HoldsAt fr inst vstack arena s f → HasTypes C types s f → check_instr C i (plain types) ≡ some after
+    → Goes i m C rest s f after fr inst inst' vstack vstack' arena arena'
+
+-- No state in the relation for which the instruction is accepted.
+abbrev pub Never : (i : Instr) (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) → Type 0
+Never i fr inst vstack arena =
+    (C : ValCtx) (s : Store) (f : Frame) (types : List ValType) (after : StackState)
+    → HoldsAt fr inst vstack arena s f → HasTypes C types s f → check_instr C i (plain types) ≡ some after → ⊥
+
+-- Two outcomes that are equal go on with the same store and frame.
+pub same_store : {s s' : Store} {f f' : Frame} {c : InstrSeq} → InstrOutcome.Next s f c ≡ InstrOutcome.Next s' f' c → s ≡ s'
+same_store h = cc only h
+
+pub same_frame : {s s' : Store} {f f' : Frame} {c : InstrSeq} → InstrOutcome.Next s f c ≡ InstrOutcome.Next s' f' c → f ≡ f'
+same_frame h = cc only h
+
+pub no_failure : {s s' : Store} {f : Frame} {c : InstrSeq} {t : Trap} → InstrOutcome.Next s f c ≡ InstrOutcome.Fail s' t → ⊥
+no_failure h = absurd (cc only h)
+
+-- The top operand of a typed state is the last slot. Without it, the slots left are those of the operands left.
+pub top_operand : (b : ℕ) (vstack : List ℕ) (stack low : List WasmVal) (t : ValType) (ts : List ValType)
+    → HoldsFrom b vstack (reverse (stack ++ low)) → Typed stack (t ∷ ts) → b < length vstack
+top_operand b vstack stack low t ts h typed =
+    let (w, tl, is, _, _) = typed_uncons stack t ts typed in
+    occupied b vstack w (tl ++ low) (rw is at (from_of b vstack _ h))
+
+pub without_top : (b : ℕ) (left : List ℕ) (v : ℕ) (stack low : List WasmVal) (t : ValType) (ts : List ValType)
+    → b < length (left ++ [ v ]) → HoldsFrom b (left ++ [ v ]) (reverse (stack ++ low)) → Typed stack (t ∷ ts)
+    → (w : WasmVal) × (tl : List WasmVal) × (stack ≡ w ∷ tl) × (val_has_type w t ≡ true) × Typed tl ts × (some v ≡ slot w)
+      × HoldsFrom b left (reverse (tl ++ low))
+without_top b left v stack low t ts inside h typed =
+    let (w, tl, is, has, rest) = typed_uncons stack t ts typed in
+    let (e, below) = popped_from b left v w (tl ++ low) inside (rw is at (from_of b (left ++ [ v ]) _ h)) in
+    (w, tl, is, has, rest, e, holds_from b left _ below)
+
+pub with_top : (b : ℕ) (left : List ℕ) (v : ℕ) (w : WasmVal) (stack : List WasmVal) → HoldsFrom b left (reverse stack)
+    → some v ≡ slot w → HoldsFrom b (left ++ [ v ]) (reverse (w ∷ stack))
+with_top b left v w stack h e = holds_from b _ _ (pushed_to b left v w stack (from_of b left _ h) e)
+
+-- A push or a pop above the base leaves what is below it.
+pub below_kept : (b : ℕ) (left : List ℕ) (v : ℕ) → b < length (left ++ [ v ]) → take b left ≡ take b (left ++ [ v ])
+below_kept b left v inside = sym (take-append_of_le b left [ v ] (omega only (inside, length-append left [ v ])))
+
+pub nothing_moved : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack vstack' arena : List ℕ)
+    → take fr.stack_base vstack' ≡ take fr.stack_base vstack → KeepsCallers fr vstack vstack' arena arena
+nothing_moved fr inst vstack vstack' arena kept = record { operands = kept; locals = refl }
+
+pub typed_after : (C : ValCtx) (ts : List ValType) (after : StackState) (s : Store) (f : Frame) → after ≡ plain ts → HasTypes C ts s f
+    → HasTypes C after.stack s f
+typed_after C ts after s f is typed = rw is typed
+
+-- `nop`, `drop`.
+pub nop_steps : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) → Steps Instr.nop fr inst inst vstack vstack arena arena
+unfolding exec_instr check_instr
+nop_steps fr inst vstack arena m C rest s f types after held typed ok =
+    let after_is : after ≡ plain types = cc only ok in
+    (s, f, refl, held, rw after_is typed, ap (λ a. a.poly) after_is, nothing_moved fr inst vstack vstack arena refl)
+
+pub drop_steps : (fr : ActiveFrame) (inst : VerifiedInstance) (left arena : List ℕ) (v : ℕ) → fr.stack_base < length (left ++ [ v ])
+    → Steps Instr.drop fr inst inst (left ++ [ v ]) left arena arena
+unfolding exec_instr
+drop_steps fr inst left arena v inside m C rest s f types after held typed ok =
+    let (t, ts, types_are, after_is) = drop_is C types after ok in
+    let (w, tl, top, _, tl_typed, _, below) =
+      without_top fr.stack_base left v f.stack (outer f.ctrls) t ts inside held.operands (rw types_are at typed.stack) in
+    (s, record f { stack = tl }, rw top refl,
+      record { operands = below; locals = held.locals; globals = held.globals; memory = held.memory; limit = held.limit },
+      rw after_is (record { stack = tl_typed; locals = typed.locals; globals = typed.globals }),
+      ap (λ a. a.poly) after_is, nothing_moved fr inst _ left arena (below_kept fr.stack_base left v inside))
+
+pub drop_never : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) → length vstack ≤ fr.stack_base
+    → Never Instr.drop fr inst vstack arena
+drop_never fr inst vstack arena out C s f types after held typed ok =
+    let (t, ts, types_are, _) = drop_is C types after ok in
+    let inside = top_operand fr.stack_base vstack f.stack (outer f.ctrls) t ts held.operands (rw types_are at typed.stack) in
+    absurd (omega only (inside, out))
+
+-- A value that the frozen step read goes on top.
+pub reads_local : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) (idx v : ℕ)
+    → MatchesSpecLocalGet (drop fr.locals_base arena) idx (some v)
+    → Steps (Instr.local_get idx) fr inst inst vstack (vstack ++ [ v ]) arena arena
+unfolding exec_instr HoldsFrom
+reads_local fr inst vstack arena idx v read m C rest s f types after held typed ok =
+    let (t, there, after_is) = local_get_is C idx types after ok in
+    let (u, found, has) = typed_at f.locals C.locals idx t typed.locals there in
+    let (w, bits, goes) = read m rest s f held.locals.1 in
+    let same : u ≡ w = cc only (same_frame (rw found at goes)) in
+    (s, record f { stack = w ∷ f.stack }, goes,
+      record {
+        operands = with_top fr.stack_base vstack v w (f.stack ++ outer f.ctrls) held.operands (one_of v w bits);
+        locals = held.locals; globals = held.globals; memory = held.memory; limit = held.limit;
+      },
+      rw after_is (record { stack = typed_cons w f.stack t types (rw same at has) typed.stack; locals = typed.locals; globals = typed.globals }),
+      ap (λ a. a.poly) after_is,
+      nothing_moved fr inst _ _ arena (take-append_of_le fr.stack_base vstack [ v ] held.operands.0))
+
+pub local_get_never : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) (idx : ℕ)
+    → MatchesSpecLocalGet (drop fr.locals_base arena) idx none → (m : WasmModule) → Never (Instr.local_get idx) fr inst vstack arena
+unfolding exec_instr HoldsFrom
+local_get_never fr inst vstack arena idx read m C s f types after held typed ok =
+    let (t, there, _) = local_get_is C idx types after ok in
+    let (u, found, _) = typed_at f.locals C.locals idx t typed.locals there in
+    no_failure (rw found at (read m InstrSeq.snil s f held.locals.1))
+
+pub reads_global : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) (idx v : ℕ)
+    → MatchesSpecGlobalGet inst.globals idx (some v)
+    → Steps (Instr.global_get idx) fr inst inst vstack (vstack ++ [ v ]) arena arena
+unfolding exec_instr HoldsFrom
+reads_global fr inst vstack arena idx v read m C rest s f types after held typed ok =
+    let (t, there, after_is) = global_get_is C idx types after ok in
+    let (u, found, has) = typed_at s.globals (map (λ g. g.val_type) C.globals) idx t typed.globals there in
+    let (w, bits, goes) = read m rest s f held.globals in
+    let same : u ≡ w = cc only (same_frame (rw found at goes)) in
+    (s, record f { stack = w ∷ f.stack }, goes,
+      record {
+        operands = with_top fr.stack_base vstack v w (f.stack ++ outer f.ctrls) held.operands (one_of v w bits);
+        locals = held.locals; globals = held.globals; memory = held.memory; limit = held.limit;
+      },
+      rw after_is (record { stack = typed_cons w f.stack t types (rw same at has) typed.stack; locals = typed.locals; globals = typed.globals }),
+      ap (λ a. a.poly) after_is,
+      nothing_moved fr inst _ _ arena (take-append_of_le fr.stack_base vstack [ v ] held.operands.0))
+
+pub global_get_never : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) (idx : ℕ)
+    → MatchesSpecGlobalGet inst.globals idx none → (m : WasmModule) → Never (Instr.global_get idx) fr inst vstack arena
+unfolding exec_instr
+global_get_never fr inst vstack arena idx read m C s f types after held typed ok =
+    let (t, there, _) = global_get_is C idx types after ok in
+    let (u, found, _) = typed_at s.globals (map (λ g. g.val_type) C.globals) idx t typed.globals there in
+    no_failure (rw found at (read m InstrSeq.snil s f held.globals))
+
+-- `local.set` and `local.tee`. A refused write would leave a local that the frozen `local.get` cannot read, but
+-- validation has that local.
+pub writes_local : (fr : ActiveFrame) (inst : VerifiedInstance) (left arena arena' : List ℕ) (idx v : ℕ)
+    → fr.stack_base < length (left ++ [ v ]) → SetsLocal fr.locals_base arena idx v arena' true
+    → Steps (Instr.local_set idx) fr inst inst (left ++ [ v ]) left arena arena'
+unfolding exec_instr
+writes_local fr inst left arena arena' idx v inside wrote m C rest s f types after held typed ok =
+    let (t, ts, there, types_are, after_is) = local_set_is C idx types after ok in
+    let (w, tl, top, has, tl_typed, e, below) =
+      without_top fr.stack_base left v f.stack (outer f.ctrls) t ts inside held.operands (rw types_are at typed.stack) in
+    let (f', holds', kept, goes, _) = wrote m rest s f w tl held.locals (one v w e) top in
+    let f'_is : record f { locals = List.set f.locals idx w; stack = tl } ≡ f' = same_frame (rw top at goes) in
+    (s, record f { locals = List.set f.locals idx w; stack = tl }, rw top refl,
+      record {
+        operands = below; locals = rw (ap (λ g. g.locals) (sym f'_is)) at holds';
+        globals = held.globals; memory = held.memory; limit = held.limit;
+      },
+      rw after_is (record { stack = tl_typed; locals = typed_put f.locals C.locals idx t w typed.locals there has; globals = typed.globals }),
+      ap (λ a. a.poly) after_is,
+      record { operands = below_kept fr.stack_base left v inside; locals = kept })
+
+pub tees_local : (fr : ActiveFrame) (inst : VerifiedInstance) (left arena arena' : List ℕ) (idx v : ℕ)
+    → fr.stack_base < length (left ++ [ v ]) → SetsLocal fr.locals_base arena idx v arena' true
+    → Steps (Instr.local_tee idx) fr inst inst (left ++ [ v ]) (left ++ [ v ]) arena arena'
+unfolding exec_instr
+tees_local fr inst left arena arena' idx v inside wrote m C rest s f types after held typed ok =
+    let (t, ts, there, types_are, after_is) = local_tee_is C idx types after ok in
+    let (w, tl, top, has, _, e, _) =
+      without_top fr.stack_base left v f.stack (outer f.ctrls) t ts inside held.operands (rw types_are at typed.stack) in
+    let (f', holds', kept, goes, _) = wrote m rest s f w tl held.locals (one v w e) top in
+    let f'_is : record f { locals = List.set f.locals idx w; stack = tl } ≡ f' = same_frame (rw top at goes) in
+    (s, record f { locals = List.set f.locals idx w }, rw top refl,
+      record {
+        operands = held.operands; locals = rw (ap (λ g. g.locals) (sym f'_is)) at holds';
+        globals = held.globals; memory = held.memory; limit = held.limit;
+      },
+      rw after_is (record {
+        stack = rw types_are at typed.stack; locals = typed_put f.locals C.locals idx t w typed.locals there has; globals = typed.globals }),
+      ap (λ a. a.poly) after_is,
+      record { operands = refl; locals = kept })
+
+-- What both have in common when the write is refused.
+pub no_refusal : (fr : ActiveFrame) (inst : VerifiedInstance) (left arena arena' : List ℕ) (idx v : ℕ) (C : ValCtx) (s : Store) (f : Frame)
+    (types : List ValType) (t : ValType) (ts : List ValType) → fr.stack_base < length (left ++ [ v ])
+    → SetsLocal fr.locals_base arena idx v arena' false → (m : WasmModule) → HoldsAt fr inst (left ++ [ v ]) arena s f
+    → HasTypes C types s f → List.get? C.locals idx ≡ some t → types ≡ t ∷ ts → ⊥
+unfolding exec_instr
+no_refusal fr inst left arena arena' idx v C s f types t ts inside wrote m held typed there types_are =
+    let (w, tl, top, has, _, e, _) =
+      without_top fr.stack_base left v f.stack (outer f.ctrls) t ts inside held.operands (rw types_are at typed.stack) in
+    let (f', _, _, goes, reads) = wrote m InstrSeq.snil s f w tl held.locals (one v w e) top in
+    let f'_is : record f { locals = List.set f.locals idx w; stack = tl } ≡ f' = same_frame (rw top at goes) in
+    let (u, found, _) = typed_at _ C.locals idx t (typed_put f.locals C.locals idx t w typed.locals there has) there in
+    let found' : List.get? f'.locals idx ≡ some u = ap (λ g. List.get? g.locals idx) (sym f'_is) ∙ found in
+    no_failure (rw found' at reads)
+
+pub local_set_never : (fr : ActiveFrame) (inst : VerifiedInstance) (left arena arena' : List ℕ) (idx v : ℕ)
+    → fr.stack_base < length (left ++ [ v ]) → SetsLocal fr.locals_base arena idx v arena' false → (m : WasmModule)
+    → Never (Instr.local_set idx) fr inst (left ++ [ v ]) arena
+local_set_never fr inst left arena arena' idx v inside wrote m C s f types after held typed ok =
+    let (t, ts, there, types_are, _) = local_set_is C idx types after ok in
+    no_refusal fr inst left arena arena' idx v C s f types t ts inside wrote m held typed there types_are
+
+pub local_tee_never : (fr : ActiveFrame) (inst : VerifiedInstance) (left arena arena' : List ℕ) (idx v : ℕ)
+    → fr.stack_base < length (left ++ [ v ]) → SetsLocal fr.locals_base arena idx v arena' false → (m : WasmModule)
+    → Never (Instr.local_tee idx) fr inst (left ++ [ v ]) arena
+local_tee_never fr inst left arena arena' idx v inside wrote m C s f types after held typed ok =
+    let (t, ts, there, types_are, _) = local_tee_is C idx types after ok in
+    no_refusal fr inst left arena arena' idx v C s f types t ts inside wrote m held typed there types_are
+
+pub local_set_empty : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) (idx : ℕ) → length vstack ≤ fr.stack_base
+    → Never (Instr.local_set idx) fr inst vstack arena
+local_set_empty fr inst vstack arena idx out C s f types after held typed ok =
+    let (t, ts, _, types_are, _) = local_set_is C idx types after ok in
+    let inside = top_operand fr.stack_base vstack f.stack (outer f.ctrls) t ts held.operands (rw types_are at typed.stack) in
+    absurd (omega only (inside, out))
+
+pub local_tee_empty : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) (idx : ℕ) → length vstack ≤ fr.stack_base
+    → Never (Instr.local_tee idx) fr inst vstack arena
+local_tee_empty fr inst vstack arena idx out C s f types after held typed ok =
+    let (t, ts, _, types_are, _) = local_tee_is C idx types after ok in
+    let inside = top_operand fr.stack_base vstack f.stack (outer f.ctrls) t ts held.operands (rw types_are at typed.stack) in
+    absurd (omega only (inside, out))
+

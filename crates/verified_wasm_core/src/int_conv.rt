@@ -1,0 +1,29 @@
+//! Register-resident integer conversions. The caller has popped one
+//! complete slot into RAX and will materialize the result from RAX.
+use crate::jit_divrem::JitFuncState;
+use crate::x86_enc::{Reg, emit_movsxd};
+
+ghost { from Rattle.verified_wasm_core.specs.IntConv use SimulatesIntConvChunkOnX86Model };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IntConvKind {
+    Wrap,
+    ExtendSigned,
+    ExtendUnsigned,
+}
+
+// All three operations read EAX. A 32-bit write clears the upper half
+// even when both operands designate the same physical register.
+#[total]
+pub fn lower_int_conv(st: &mut JitFuncState, kind: IntConvKind)
+    requires { st.old.sp ≥ 1 }
+    ensures {
+        SimulatesIntConvChunkOnX86Model kind (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    match kind {
+        IntConvKind::Wrap => return st.code.extend_from_bytes(&[0x89, 0xC0]),
+        IntConvKind::ExtendSigned => return emit_movsxd(&mut st.code, Reg::Rax, Reg::Rax),
+        IntConvKind::ExtendUnsigned => return st.code.extend_from_bytes(&[0x89, 0xC0]),
+    }
+}

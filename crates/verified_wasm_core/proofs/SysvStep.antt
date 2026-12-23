@@ -1,0 +1,125 @@
+-- Running the entry frame: three instructions that build it, three that
+-- reverse it. The saved slots are written below the return slot and read
+-- back in the opposite order, so the pair survives whatever the body did
+-- to RBX and RBP in between.
+from Prim.Native.Nat use suc, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here, Runs, one, regs_at
+from Rattle.verified_wasm_core.crate.proofs.FuelMachine use
+    elsewhere, readback, store_contained, written
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use other, same
+from Rattle.verified_wasm_core.crate.proofs.SysvMachine use
+    mov_ctx, pop_reg, push_reg, read_contained, read_elsewhere, ret_rule
+from Rattle.verified_wasm_core.specs.SysvFrame use
+    SimulatesSysVEpilogueOnX86Model, SimulatesSysVPrologueOnX86Model
+from VerifiedWasmJitProofs.LoweringProofs use accesses_contained_append
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, as_bytes, universal_decode, vendor_pair_decode, x86_mov64, x86_pop64,
+    x86_push64, x86_ret
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, MemoryAccess, ModelWp, ProgWp, RegTable, SandboxRegions,
+    ValidSandbox, X86MachineState, bytes_to_accesses, fetch_decode_at_rip, loc_to_accesses,
+    read_u64_mem, x86_64_user_dialect
+from X86.Base.Address use Contents, Loc-place
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Decode.Decoder use decode
+from X86.Decode.Parser use Parser
+from X86.Init use
+    List, Nat, [], addBits, eqBits, false, inl, inr, refl, some, ◌#◌, ◌++◌, ◌==◌, ◌≡◌,
+    ◌⊎◌, ◌∷◌, ◌+◌ as add_bits, ◌&&◌
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Encode.Feed use Parser-feed, bits, length_append, none_ne, some_inj
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Instr use Instr
+from std.List use append-nil
+from std.Logic use ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pro_bytes : List Nat
+pro_bytes = [ 0x53, 0x55, 0x48, 0x89, 0xFB ]
+
+abbrev epi_bytes : List Nat
+epi_bytes = [ 0x5D, 0x5B, 0xC3 ]
+
+push_rbx_decodes : DecodesBoth (as_bytes [ 0x53 ]) (x86_push64 Gpr.rbx)
+unfolding Unfold.all vendor_pair_decode Parser-feed bits
+push_rbx_decodes = refl
+
+push_rbp_decodes : DecodesBoth (as_bytes [ 0x55 ]) (x86_push64 Gpr.rbp)
+unfolding Unfold.all vendor_pair_decode Parser-feed bits
+push_rbp_decodes = refl
+
+mov_ctx_decodes : DecodesBoth (as_bytes [ 0x48, 0x89, 0xFB ]) (x86_mov64 Gpr.rbx Gpr.rdi)
+unfolding Unfold.all vendor_pair_decode Parser-feed bits
+mov_ctx_decodes = refl
+
+pop_rbp_decodes : DecodesBoth (as_bytes [ 0x5D ]) (x86_pop64 Gpr.rbp)
+unfolding Unfold.all vendor_pair_decode Parser-feed bits
+pop_rbp_decodes = refl
+
+pop_rbx_decodes : DecodesBoth (as_bytes [ 0x5B ]) (x86_pop64 Gpr.rbx)
+unfolding Unfold.all vendor_pair_decode Parser-feed bits
+pop_rbx_decodes = refl
+
+ret_decodes : DecodesBoth (as_bytes [ 0xC3 ]) x86_ret
+unfolding Unfold.all vendor_pair_decode Parser-feed bits
+ret_decodes = refl
+
+-- An exact parse never reads into the following instruction.
+feed_suffix : {A : Type 0} (p : Parser A) (chunk tail : List Byte) {ins : A} →
+    Parser-feed p chunk ≡ some (ins, []) → Parser-feed p (chunk ++ tail) ≡ some (ins, tail)
+unfolding Parser-feed
+feed_suffix (Parser.next k) (b ∷ bs) tail e = feed_suffix (k b) bs tail e
+feed_suffix (Parser.ret x) [] tail e = λ i. some ((some_inj e i).0, tail)
+feed_suffix (Parser.ret x) (b ∷ bs) tail e =
+    let bad : b ∷ bs ≡ [] = λ i. (some_inj e i).1 in absurd cc
+feed_suffix _ _ _ e = none_ne e
+
+-- One instruction of a run whose stopping point is a return address
+-- outside the image, rather than an offset inside it.
+step_to : (cpu : CpuModel) (sb : SandboxRegions) (code : List Byte) (r : Regs) (m : Contents)
+    (k here : Nat) (chunk rest : List Byte) (ins : Instr) (stop_rip : U64)
+    (Q : X86MachineState → List MemoryAccess → Type 0) →
+    sb.code_base + List.length code < 2 ^ 47 →
+    DecodesBoth chunk ins →
+    0 < List.length chunk →
+    List.drop here code ≡ chunk ++ rest →
+    here + List.length chunk ≤ List.length code →
+    r.rip ≡ Bits.ofNat 64 (sb.code_base + here) →
+    (r.rip == stop_rip) ≡ false →
+    ProgWp sb code
+      (dispatch ins (record { cpu = cpu; start = r })
+        (record r { rip = Bits.ofNat 64 (sb.code_base + (here + List.length chunk)) })) m
+      (λ r' m' a1. ModelWp k cpu sb code stop_rip
+        (record { regs = r'; mem = m' }) (λ final a2. Q final (a1 ++ a2))) →
+    ModelWp (suc k) cpu sb code stop_rip (record { regs = r; mem = m }) Q
+unfolding ModelWp fetch_decode_at_rip bits BitVec.add
+step_to cpu sb code r m k here chunk rest ins stop_rip Q low both filled at_here fits at_rip
+    running next =
+    let addr : Bits.toNat r.rip ≡ sb.code_base + here =
+      ap Bits.toNat at_rip ∙ omega only (low, fits) in
+    let in_range :
+        ((sb.code_base ≤ᵇ Bits.toNat r.rip) &&
+          (Bits.toNat r.rip <ᵇ sb.code_base + List.length code)) ≡ true =
+      rw addr (grind_qf only fits) in
+    let off : Bits.toNat r.rip - sb.code_base ≡ here = omega only addr in
+    let apx = r.cr4.osxsave && r.xcr0.apx in
+    let parsed =
+      feed_suffix (decode (x86_64_user_dialect cpu apx)) chunk rest
+        ((universal_decode chunk both cpu).out apx) in
+    let used : List.length (chunk ++ rest) - List.length rest ≡ List.length chunk =
+      omega only (length_append chunk rest) in
+    let ahead :
+        add_bits r.rip (Bits.ofNat 64 (List.length chunk)) ≡
+          Bits.ofNat 64 (sb.code_base + (here + List.length chunk)) =
+      rw at_rip (BitVec.ext _ _ (omega only (low, fits))) in
+    rw (running, in_range, off, at_here, parsed, used, ahead) next
+

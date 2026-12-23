@@ -1,0 +1,80 @@
+//! Operand and result types of the floating-point comparison, unary and binary instructions.
+
+use crate::types::{FloatBinKind, FloatRelKind, FloatUnKind, ValType, WasmOp};
+
+/// One float instruction: the operation, what it pops and what it pushes.
+#[derive(Clone, Copy)]
+pub struct FloatSig {
+    pub op: WasmOp,
+    pub input: ValType,
+    pub output: ValType,
+    pub binary: bool,
+}
+
+fn unary(kind: FloatUnKind, ty: ValType) -> FloatSig {
+    FloatSig { op: WasmOp::FloatUn(kind), input: ty, output: ty, binary: false }
+}
+
+fn binary(kind: FloatBinKind, input: ValType, output: ValType) -> FloatSig {
+    FloatSig { op: WasmOp::FloatBin(kind), input, output, binary: true }
+}
+
+/// The comparisons `0x5B..=0x66`, six for `f32` and then six for `f64`.
+fn comparison(op_byte: u8) -> FloatSig {
+    let rel = match op_byte.wrapping_sub(0x5B) % 6 {
+        0 => FloatRelKind::Eq,
+        1 => FloatRelKind::Ne,
+        2 => FloatRelKind::Lt,
+        3 => FloatRelKind::Gt,
+        4 => FloatRelKind::Le,
+        _ => FloatRelKind::Ge,
+    };
+    if op_byte < 0x61 {
+        binary(FloatBinKind::F32Rel(rel), ValType::F32, ValType::I32)
+    } else {
+        binary(FloatBinKind::F64Rel(rel), ValType::F64, ValType::I32)
+    }
+}
+
+/// The caller passes only float comparisons, unary and binary operators.
+pub fn float_sig(op_byte: u8) -> FloatSig {
+    let op = match op_byte {
+        0x8B => WasmOp::F32Abs,
+        0x8C => WasmOp::F32Neg,
+        0x98 => WasmOp::F32Copysign,
+        0x99 => WasmOp::F64Abs,
+        0x9A => WasmOp::F64Neg,
+        0xA6 => WasmOp::F64Copysign,
+        _ => return arithmetic_sig(op_byte),
+    };
+    let ty = if op_byte < 0x99 { ValType::F32 } else { ValType::F64 };
+    FloatSig { op, input: ty, output: ty, binary: op_byte == 0x98 || op_byte == 0xA6 }
+}
+
+fn arithmetic_sig(op_byte: u8) -> FloatSig {
+    match op_byte {
+        0x5B..=0x66 => comparison(op_byte),
+        0x8D => unary(FloatUnKind::F32Ceil, ValType::F32),
+        0x8E => unary(FloatUnKind::F32Floor, ValType::F32),
+        0x8F => unary(FloatUnKind::F32Trunc, ValType::F32),
+        0x90 => unary(FloatUnKind::F32Nearest, ValType::F32),
+        0x91 => unary(FloatUnKind::F32Sqrt, ValType::F32),
+        0x9B => unary(FloatUnKind::F64Ceil, ValType::F64),
+        0x9C => unary(FloatUnKind::F64Floor, ValType::F64),
+        0x9D => unary(FloatUnKind::F64Trunc, ValType::F64),
+        0x9E => unary(FloatUnKind::F64Nearest, ValType::F64),
+        0x9F => unary(FloatUnKind::F64Sqrt, ValType::F64),
+        0x92 => binary(FloatBinKind::F32Add, ValType::F32, ValType::F32),
+        0x93 => binary(FloatBinKind::F32Sub, ValType::F32, ValType::F32),
+        0x94 => binary(FloatBinKind::F32Mul, ValType::F32, ValType::F32),
+        0x95 => binary(FloatBinKind::F32Div, ValType::F32, ValType::F32),
+        0x96 => binary(FloatBinKind::F32Min, ValType::F32, ValType::F32),
+        0x97 => binary(FloatBinKind::F32Max, ValType::F32, ValType::F32),
+        0xA0 => binary(FloatBinKind::F64Add, ValType::F64, ValType::F64),
+        0xA1 => binary(FloatBinKind::F64Sub, ValType::F64, ValType::F64),
+        0xA2 => binary(FloatBinKind::F64Mul, ValType::F64, ValType::F64),
+        0xA3 => binary(FloatBinKind::F64Div, ValType::F64, ValType::F64),
+        0xA4 => binary(FloatBinKind::F64Min, ValType::F64, ValType::F64),
+        _ => binary(FloatBinKind::F64Max, ValType::F64, ValType::F64),
+    }
+}

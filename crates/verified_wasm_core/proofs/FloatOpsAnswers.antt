@@ -1,0 +1,305 @@
+-- Answers to the goals of `float_ops.rt`.
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod FloatOpsAnswers {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.FloatNanBridge use moved
+from Rattle.verified_wasm_core.crate.proofs.FloatOps use
+    f32_add_exact, f32_max_nan, f32_max_pick, f32_max_zeros, f32_min_nan, f32_min_pick,
+    f32_min_zeros, f32_relop_exact, f32_round_exact, f32_sub_exact, f64_add_exact, f64_max_nan,
+    f64_max_pick, f64_max_zeros, f64_min_nan, f64_min_pick, f64_min_zeros, f64_relop_exact,
+    f64_round_exact, f64_sub_exact
+from Rattle.verified_wasm_core.crate.proofs.FloatOrder use
+    add-canonicalize, relation, relation-eq, relation-ge, relation-gt, relation-le, relation-lt,
+    relation-ne, sub-canonicalize
+from Rattle.verified_wasm_core.crate.proofs.X86FloatResults use satisfies
+from RattleIeee.Arithmetic use
+    add, sub, ties_even, to_whole, toward_negative, toward_positive, toward_zero
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use eq, le, lt, ne
+from RattleIeee.Float use binary32, binary64, canonicalize, is_nan
+from X86.State.Mxcsr use RoundMode
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Path use ap, ap₂, sym, ◌∙◌, ◌≡◌
+
+pub float_ops-f32_add_det-returns : needs.float_ops-f32_add_det-returns-goal
+float_ops-f32_add_det-returns it =
+    let a = of_bits binary32 it.args.a in
+    let b = of_bits binary32 it.args.b in
+    let left = it.new-x.ensures.value ∙ ap canonicalize it.from_bits.ensures.value in
+    let right = it.new-y.ensures.value ∙ ap canonicalize it.from_bits-2.ensures.value in
+    f32_add_exact _ _ _ it.ranges.a it.ranges.b
+      (moved (ap₂ (add binary32) left right ∙ add-canonicalize binary32 a b) (record {
+        fits = it.canonical_f32.range;
+        number = it.canonical_f32.ensures.number;
+        quiet = it.canonical_f32.ensures.quiet }))
+
+pub float_ops-f32_sub_det-returns : needs.float_ops-f32_sub_det-returns-goal
+float_ops-f32_sub_det-returns it =
+    let a = of_bits binary32 it.args.a in
+    let b = of_bits binary32 it.args.b in
+    let left = it.new-x.ensures.value ∙ ap canonicalize it.from_bits.ensures.value in
+    let right = it.new-y.ensures.value ∙ ap canonicalize it.from_bits-2.ensures.value in
+    f32_sub_exact _ _ _ it.ranges.a it.ranges.b
+      (moved (ap₂ (sub binary32) left right ∙ sub-canonicalize binary32 a b) (record {
+        fits = it.canonical_f32.range;
+        number = it.canonical_f32.ensures.number;
+        quiet = it.canonical_f32.ensures.quiet }))
+
+pub float_ops-f32_ceil_det-returns : needs.float_ops-f32_ceil_det-returns-goal
+float_ops-f32_ceil_det-returns it =
+    f32_round_exact RoundMode.up _ _ it.ranges.a
+      (moved (it.new.ensures.value ∙ it.ceil.ensures.value
+        ∙ ap (to_whole toward_positive binary32) it.from_bits.ensures.value) (record {
+        fits = it.canonical_f32.range;
+        number = it.canonical_f32.ensures.number;
+        quiet = it.canonical_f32.ensures.quiet }))
+
+pub float_ops-f32_floor_det-returns : needs.float_ops-f32_floor_det-returns-goal
+float_ops-f32_floor_det-returns it =
+    f32_round_exact RoundMode.down _ _ it.ranges.a
+      (moved (it.new.ensures.value ∙ it.floor.ensures.value
+        ∙ ap (to_whole toward_negative binary32) it.from_bits.ensures.value) (record {
+        fits = it.canonical_f32.range;
+        number = it.canonical_f32.ensures.number;
+        quiet = it.canonical_f32.ensures.quiet }))
+
+pub float_ops-f32_trunc_det-returns : needs.float_ops-f32_trunc_det-returns-goal
+float_ops-f32_trunc_det-returns it =
+    f32_round_exact RoundMode.towardZero _ _ it.ranges.a
+      (moved (it.new.ensures.value ∙ it.trunc.ensures.value
+        ∙ ap (to_whole toward_zero binary32) it.from_bits.ensures.value) (record {
+        fits = it.canonical_f32.range;
+        number = it.canonical_f32.ensures.number;
+        quiet = it.canonical_f32.ensures.quiet }))
+
+pub float_ops-f32_nearest_det-returns : needs.float_ops-f32_nearest_det-returns-goal
+float_ops-f32_nearest_det-returns it =
+    f32_round_exact RoundMode.nearest _ _ it.ranges.a
+      (moved (it.new.ensures.value ∙ it.round_ties_even.ensures.value
+        ∙ ap (to_whole ties_even binary32) it.from_bits.ensures.value) (record {
+        fits = it.canonical_f32.range;
+        number = it.canonical_f32.ensures.number;
+        quiet = it.canonical_f32.ensures.quiet }))
+
+pub float_ops-f32_min_det-returns-then-is_nan-is_nan :
+    needs.float_ops-f32_min_det-returns-then-is_nan-is_nan-goal
+float_ops-f32_min_det-returns-then-is_nan-is_nan it =
+    let left = it.is_nan.ensures.value ∙ ap is_nan it.from_bits-x.ensures.value in
+    let right = it.is_nan-2.ensures.value ∙ ap is_nan it.from_bits-y.ensures.value in
+    let number = sym (ap₂ (λ p q. p || q) left right) ∙ it.if-is_nan-is_nan.is in
+    f32_min_nan _ _ it.ranges.a it.ranges.b number
+
+pub float_ops-f32_min_det-returns-then-a-a : needs.float_ops-f32_min_det-returns-then-a-a-goal
+float_ops-f32_min_det-returns-then-a-a it =
+    let left = it.is_nan.ensures.value ∙ ap is_nan it.from_bits-x.ensures.value in
+    let right = it.is_nan-2.ensures.value ∙ ap is_nan it.from_bits-y.ensures.value in
+    let number = sym (ap₂ (λ p q. p || q) left right) ∙ it.if-is_nan-is_nan.is in
+    f32_min_zeros _ _ it.ranges.a it.ranges.b number it.if-a-a.is
+
+pub float_ops-f32_min_det-returns : needs.float_ops-f32_min_det-returns-goal
+float_ops-f32_min_det-returns it =
+    let left = it.is_nan.ensures.value ∙ ap is_nan it.from_bits-x.ensures.value in
+    let right = it.is_nan-2.ensures.value ∙ ap is_nan it.from_bits-y.ensures.value in
+    let number = sym (ap₂ (λ p q. p || q) left right) ∙ it.if-is_nan-is_nan.is in
+    let order = sym (ap₂ lt it.from_bits-x.ensures.value it.from_bits-y.ensures.value) in
+    let pick = λ (first : Bool). f32_min_pick it.args.a it.args.b it.if-x-y.value first
+      it.ranges.a it.ranges.b number it.if-a-a.is in
+    elim it.if-x-y.branch [
+      | inl way ↦ pick true (order ∙ way.if-x-y.is) way.value-is
+      | inr way ↦ pick false (order ∙ way.if-x-y.is) way.value-is ]
+
+pub float_ops-f32_max_det-returns-then-is_nan-is_nan :
+    needs.float_ops-f32_max_det-returns-then-is_nan-is_nan-goal
+float_ops-f32_max_det-returns-then-is_nan-is_nan it =
+    let left = it.is_nan.ensures.value ∙ ap is_nan it.from_bits-x.ensures.value in
+    let right = it.is_nan-2.ensures.value ∙ ap is_nan it.from_bits-y.ensures.value in
+    let number = sym (ap₂ (λ p q. p || q) left right) ∙ it.if-is_nan-is_nan.is in
+    f32_max_nan _ _ it.ranges.a it.ranges.b number
+
+pub float_ops-f32_max_det-returns-then-a-a : needs.float_ops-f32_max_det-returns-then-a-a-goal
+float_ops-f32_max_det-returns-then-a-a it =
+    let left = it.is_nan.ensures.value ∙ ap is_nan it.from_bits-x.ensures.value in
+    let right = it.is_nan-2.ensures.value ∙ ap is_nan it.from_bits-y.ensures.value in
+    let number = sym (ap₂ (λ p q. p || q) left right) ∙ it.if-is_nan-is_nan.is in
+    f32_max_zeros _ _ it.ranges.a it.ranges.b number it.if-a-a.is
+
+pub float_ops-f32_max_det-returns : needs.float_ops-f32_max_det-returns-goal
+float_ops-f32_max_det-returns it =
+    let left = it.is_nan.ensures.value ∙ ap is_nan it.from_bits-x.ensures.value in
+    let right = it.is_nan-2.ensures.value ∙ ap is_nan it.from_bits-y.ensures.value in
+    let number = sym (ap₂ (λ p q. p || q) left right) ∙ it.if-is_nan-is_nan.is in
+    let order = sym (ap₂ lt it.from_bits-y.ensures.value it.from_bits-x.ensures.value) in
+    let pick = λ (first : Bool). f32_max_pick it.args.a it.args.b it.if-y-x.value first
+      it.ranges.a it.ranges.b number it.if-a-a.is in
+    elim it.if-y-x.branch [
+      | inl way ↦ pick true (order ∙ way.if-y-x.is) way.value-is
+      | inr way ↦ pick false (order ∙ way.if-y-x.is) way.value-is ]
+
+pub float_ops-f32_relop_det-returns : needs.float_ops-f32_relop_det-returns-goal
+float_ops-f32_relop_det-returns it =
+    let a = of_bits binary32 it.args.a in
+    let b = of_bits binary32 it.args.b in
+    let x = sym it.from_bits-x.ensures.value in
+    let y = sym it.from_bits-y.ensures.value in
+    let holds : satisfies (relation it.args.op) a b ≡ it.match-op.holds =
+      elim it.match-op.branch [
+        | inl way ↦ rw way.in_0.is
+            (relation-eq a b ∙ ap₂ eq x y ∙ sym (way.holds-is ∙ way.holds.is))
+        | inr (inl way) ↦ rw way.in_1.is
+            (relation-ne a b ∙ ap₂ ne x y ∙ sym (way.holds-is ∙ way.holds.is))
+        | inr (inr (inl way)) ↦ rw way.in_2.is
+            (relation-lt a b ∙ ap₂ lt x y ∙ sym (way.holds-is ∙ way.holds.is))
+        | inr (inr (inr (inl way))) ↦ rw way.in_3.is
+            (relation-gt a b ∙ ap₂ lt y x ∙ sym (way.holds-is ∙ way.holds.is))
+        | inr (inr (inr (inr (inl way)))) ↦ rw way.in_4.is
+            (relation-le a b ∙ ap₂ le x y ∙ sym (way.holds-is ∙ way.holds.is))
+        | inr (inr (inr (inr (inr way)))) ↦
+            let last : it.args.op ≡ 5 = omega (it.requires, way.in_default.is) in
+            rw last (relation-ge a b ∙ ap₂ le y x ∙ sym (way.holds-is ∙ way.holds.is)) ] in
+    let value : it.if-holds.value ≡ cond it.match-op.holds 1 0 =
+      elim it.if-holds.branch [
+        | inl way ↦ rw way.if-holds.is way.value-is
+        | inr way ↦ rw way.if-holds.is way.value-is ] in
+    rw value (f32_relop_exact _ _ _ _ it.ranges.a it.ranges.b holds)
+
+pub float_ops-f64_add_det-returns : needs.float_ops-f64_add_det-returns-goal
+float_ops-f64_add_det-returns it =
+    let a = of_bits binary64 it.args.a in
+    let b = of_bits binary64 it.args.b in
+    let left = it.new-x.ensures.value ∙ ap canonicalize it.from_bits.ensures.value in
+    let right = it.new-y.ensures.value ∙ ap canonicalize it.from_bits-2.ensures.value in
+    f64_add_exact _ _ _ it.ranges.a it.ranges.b
+      (moved (ap₂ (add binary64) left right ∙ add-canonicalize binary64 a b) (record {
+        fits = it.canonical_f64.range;
+        number = it.canonical_f64.ensures.number;
+        quiet = it.canonical_f64.ensures.quiet }))
+
+pub float_ops-f64_sub_det-returns : needs.float_ops-f64_sub_det-returns-goal
+float_ops-f64_sub_det-returns it =
+    let a = of_bits binary64 it.args.a in
+    let b = of_bits binary64 it.args.b in
+    let left = it.new-x.ensures.value ∙ ap canonicalize it.from_bits.ensures.value in
+    let right = it.new-y.ensures.value ∙ ap canonicalize it.from_bits-2.ensures.value in
+    f64_sub_exact _ _ _ it.ranges.a it.ranges.b
+      (moved (ap₂ (sub binary64) left right ∙ sub-canonicalize binary64 a b) (record {
+        fits = it.canonical_f64.range;
+        number = it.canonical_f64.ensures.number;
+        quiet = it.canonical_f64.ensures.quiet }))
+
+pub float_ops-f64_ceil_det-returns : needs.float_ops-f64_ceil_det-returns-goal
+float_ops-f64_ceil_det-returns it =
+    f64_round_exact RoundMode.up _ _ it.ranges.a
+      (moved (it.new.ensures.value ∙ it.ceil.ensures.value
+        ∙ ap (to_whole toward_positive binary64) it.from_bits.ensures.value) (record {
+        fits = it.canonical_f64.range;
+        number = it.canonical_f64.ensures.number;
+        quiet = it.canonical_f64.ensures.quiet }))
+
+pub float_ops-f64_floor_det-returns : needs.float_ops-f64_floor_det-returns-goal
+float_ops-f64_floor_det-returns it =
+    f64_round_exact RoundMode.down _ _ it.ranges.a
+      (moved (it.new.ensures.value ∙ it.floor.ensures.value
+        ∙ ap (to_whole toward_negative binary64) it.from_bits.ensures.value) (record {
+        fits = it.canonical_f64.range;
+        number = it.canonical_f64.ensures.number;
+        quiet = it.canonical_f64.ensures.quiet }))
+
+pub float_ops-f64_trunc_det-returns : needs.float_ops-f64_trunc_det-returns-goal
+float_ops-f64_trunc_det-returns it =
+    f64_round_exact RoundMode.towardZero _ _ it.ranges.a
+      (moved (it.new.ensures.value ∙ it.trunc.ensures.value
+        ∙ ap (to_whole toward_zero binary64) it.from_bits.ensures.value) (record {
+        fits = it.canonical_f64.range;
+        number = it.canonical_f64.ensures.number;
+        quiet = it.canonical_f64.ensures.quiet }))
+
+pub float_ops-f64_nearest_det-returns : needs.float_ops-f64_nearest_det-returns-goal
+float_ops-f64_nearest_det-returns it =
+    f64_round_exact RoundMode.nearest _ _ it.ranges.a
+      (moved (it.new.ensures.value ∙ it.round_ties_even.ensures.value
+        ∙ ap (to_whole ties_even binary64) it.from_bits.ensures.value) (record {
+        fits = it.canonical_f64.range;
+        number = it.canonical_f64.ensures.number;
+        quiet = it.canonical_f64.ensures.quiet }))
+
+pub float_ops-f64_min_det-returns-then-is_nan-is_nan :
+    needs.float_ops-f64_min_det-returns-then-is_nan-is_nan-goal
+float_ops-f64_min_det-returns-then-is_nan-is_nan it =
+    let left = it.is_nan.ensures.value ∙ ap is_nan it.from_bits-x.ensures.value in
+    let right = it.is_nan-2.ensures.value ∙ ap is_nan it.from_bits-y.ensures.value in
+    let number = sym (ap₂ (λ p q. p || q) left right) ∙ it.if-is_nan-is_nan.is in
+    f64_min_nan _ _ it.ranges.a it.ranges.b number
+
+pub float_ops-f64_min_det-returns-then-a-a : needs.float_ops-f64_min_det-returns-then-a-a-goal
+float_ops-f64_min_det-returns-then-a-a it =
+    let left = it.is_nan.ensures.value ∙ ap is_nan it.from_bits-x.ensures.value in
+    let right = it.is_nan-2.ensures.value ∙ ap is_nan it.from_bits-y.ensures.value in
+    let number = sym (ap₂ (λ p q. p || q) left right) ∙ it.if-is_nan-is_nan.is in
+    f64_min_zeros _ _ it.ranges.a it.ranges.b number it.if-a-a.is
+
+pub float_ops-f64_min_det-returns : needs.float_ops-f64_min_det-returns-goal
+float_ops-f64_min_det-returns it =
+    let left = it.is_nan.ensures.value ∙ ap is_nan it.from_bits-x.ensures.value in
+    let right = it.is_nan-2.ensures.value ∙ ap is_nan it.from_bits-y.ensures.value in
+    let number = sym (ap₂ (λ p q. p || q) left right) ∙ it.if-is_nan-is_nan.is in
+    let order = sym (ap₂ lt it.from_bits-x.ensures.value it.from_bits-y.ensures.value) in
+    let pick = λ (first : Bool). f64_min_pick it.args.a it.args.b it.if-x-y.value first
+      it.ranges.a it.ranges.b number it.if-a-a.is in
+    elim it.if-x-y.branch [
+      | inl way ↦ pick true (order ∙ way.if-x-y.is) way.value-is
+      | inr way ↦ pick false (order ∙ way.if-x-y.is) way.value-is ]
+
+pub float_ops-f64_max_det-returns-then-is_nan-is_nan :
+    needs.float_ops-f64_max_det-returns-then-is_nan-is_nan-goal
+float_ops-f64_max_det-returns-then-is_nan-is_nan it =
+    let left = it.is_nan.ensures.value ∙ ap is_nan it.from_bits-x.ensures.value in
+    let right = it.is_nan-2.ensures.value ∙ ap is_nan it.from_bits-y.ensures.value in
+    let number = sym (ap₂ (λ p q. p || q) left right) ∙ it.if-is_nan-is_nan.is in
+    f64_max_nan _ _ it.ranges.a it.ranges.b number
+
+pub float_ops-f64_max_det-returns-then-a-a : needs.float_ops-f64_max_det-returns-then-a-a-goal
+float_ops-f64_max_det-returns-then-a-a it =
+    let left = it.is_nan.ensures.value ∙ ap is_nan it.from_bits-x.ensures.value in
+    let right = it.is_nan-2.ensures.value ∙ ap is_nan it.from_bits-y.ensures.value in
+    let number = sym (ap₂ (λ p q. p || q) left right) ∙ it.if-is_nan-is_nan.is in
+    f64_max_zeros _ _ it.ranges.a it.ranges.b number it.if-a-a.is
+
+pub float_ops-f64_max_det-returns : needs.float_ops-f64_max_det-returns-goal
+float_ops-f64_max_det-returns it =
+    let left = it.is_nan.ensures.value ∙ ap is_nan it.from_bits-x.ensures.value in
+    let right = it.is_nan-2.ensures.value ∙ ap is_nan it.from_bits-y.ensures.value in
+    let number = sym (ap₂ (λ p q. p || q) left right) ∙ it.if-is_nan-is_nan.is in
+    let order = sym (ap₂ lt it.from_bits-y.ensures.value it.from_bits-x.ensures.value) in
+    let pick = λ (first : Bool). f64_max_pick it.args.a it.args.b it.if-y-x.value first
+      it.ranges.a it.ranges.b number it.if-a-a.is in
+    elim it.if-y-x.branch [
+      | inl way ↦ pick true (order ∙ way.if-y-x.is) way.value-is
+      | inr way ↦ pick false (order ∙ way.if-y-x.is) way.value-is ]
+
+pub float_ops-f64_relop_det-returns : needs.float_ops-f64_relop_det-returns-goal
+float_ops-f64_relop_det-returns it =
+    let a = of_bits binary64 it.args.a in
+    let b = of_bits binary64 it.args.b in
+    let x = sym it.from_bits-x.ensures.value in
+    let y = sym it.from_bits-y.ensures.value in
+    let holds : satisfies (relation it.args.op) a b ≡ it.match-op.holds =
+      elim it.match-op.branch [
+        | inl way ↦ rw way.in_0.is
+            (relation-eq a b ∙ ap₂ eq x y ∙ sym (way.holds-is ∙ way.holds.is))
+        | inr (inl way) ↦ rw way.in_1.is
+            (relation-ne a b ∙ ap₂ ne x y ∙ sym (way.holds-is ∙ way.holds.is))
+        | inr (inr (inl way)) ↦ rw way.in_2.is
+            (relation-lt a b ∙ ap₂ lt x y ∙ sym (way.holds-is ∙ way.holds.is))
+        | inr (inr (inr (inl way))) ↦ rw way.in_3.is
+            (relation-gt a b ∙ ap₂ lt y x ∙ sym (way.holds-is ∙ way.holds.is))
+        | inr (inr (inr (inr (inl way)))) ↦ rw way.in_4.is
+            (relation-le a b ∙ ap₂ le x y ∙ sym (way.holds-is ∙ way.holds.is))
+        | inr (inr (inr (inr (inr way)))) ↦
+            let last : it.args.op ≡ 5 = omega (it.requires, way.in_default.is) in
+            rw last (relation-ge a b ∙ ap₂ le y x ∙ sym (way.holds-is ∙ way.holds.is)) ] in
+    let value : it.if-holds.value ≡ cond it.match-op.holds 1 0 =
+      elim it.if-holds.branch [
+        | inl way ↦ rw way.if-holds.is way.value-is
+        | inr way ↦ rw way.if-holds.is way.value-is ] in
+    rw value (f64_relop_exact _ _ _ _ it.ranges.a it.ranges.b holds)

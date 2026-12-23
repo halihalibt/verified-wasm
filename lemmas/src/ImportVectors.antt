@@ -1,0 +1,262 @@
+-- Section 2 in the frozen value-type profile. WasmModule does not contain
+-- imports. Retain the wire names, function type index, table reference
+-- byte, memory limits and global types before any host linking is attempted.
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌
+from VerifiedWasmLemmas.Utf8Scan use utf8_run
+from VerifiedWasmSpec.Syntax use GlobalType, Limits, MemType, TableType, ValType
+from VerifiedWasmSpec.Validation use decode_uleb32, limits_valid
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option, [], false, inl, inr, none, some, true, ◌#◌, ◌++◌, ◌∷◌, ◌⊎◌
+use X86.Std.List
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, take
+from std.Bool use cond
+from std.List use append_assoc, map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Descriptor : Type 0
+Descriptor = ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType))
+
+abbrev pub Declaration : Type 0
+Declaration = List ℕ × List ℕ × Descriptor
+
+abbrev pub suffix : List ℕ → ℕ → List Byte
+suffix raw p = map (λ b. b # 8) (take (length raw - p) (drop p raw))
+
+-- The two names are independent. In particular a failed field name
+-- cannot be swallowed by a successful module name.
+abbrev name_out : {A : Type 0} → A → (List ℕ × ℕ → A) → List ℕ → Option (ℕ × List Byte) → A
+name_out absent found raw = elim [
+  | none ↦ absent
+  | some (n, rest) ↦
+      let start = length raw - List.length rest in
+      let octets = take n (drop start raw) in
+      cond (leb n (List.length rest))
+        (cond (eqb (utf8_run octets 0) 0) (found (octets, start + n)) absent) absent
+]
+
+abbrev pub scan_name : {A : Type 0} → A → (List ℕ × ℕ → A) → List ℕ → ℕ → A
+scan_name absent found raw p = name_out absent found raw (decode_uleb32 (suffix raw p))
+
+map_checks : {A B : Type 0} (f : A → B) (fit valid : Bool) (x y : A)
+    → f (cond fit (cond valid x y) y) ≡ cond fit (cond valid (f x) (f y)) (f y)
+map_checks f false valid x y = refl
+map_checks f true false x y = refl
+map_checks f true true x y = refl
+
+map_out : {A B : Type 0} (f : A → B) (absent : A) (found : List ℕ × ℕ → A)
+    (raw : List ℕ) (decoded : Option (ℕ × List Byte))
+    → f (name_out absent found raw decoded)
+      ≡ name_out (f absent) (λ pair. f (found pair)) raw decoded
+map_out f absent found raw none = refl
+map_out f absent found raw (some (n, rest)) =
+    let start = length raw - List.length rest in
+    let octets = take n (drop start raw) in
+    map_checks f (leb n (List.length rest)) (eqb (utf8_run octets 0) 0) (found (octets, start + n)) absent
+
+pub name_map : {A B : Type 0} (f : A → B) (absent : A) (found : List ℕ × ℕ → A)
+    (raw : List ℕ) (p : ℕ)
+    → f (scan_name absent found raw p)
+      ≡ scan_name (f absent) (λ pair. f (found pair)) raw p
+name_map f absent found raw p = map_out f absent found raw (decode_uleb32 (suffix raw p))
+
+-- The flag is one literal byte. Bounds in the descriptor are u32 LEBs.
+-- Use the full table limit and the Core 2.0 memory limit respectively.
+abbrev pub bounds : ℕ → List ℕ → ℕ → Option (Limits × List Byte)
+bounds bound raw pos = elim (get_elem? raw pos) [
+  | none ↦ none
+  | some flag ↦ cond (leb flag 1)
+      (elim (decode_uleb32 (suffix raw (pos + 1))) [
+        | none ↦ none
+        | some (lo, tail) ↦
+            let keep : Option ℕ → List Byte → Option (Limits × List Byte) =
+              λ (high : Option ℕ) (rest : List Byte).
+                let lim : Limits = record { min = lo; max = high } in
+                cond (limits_valid bound lim) (some (lim, rest)) none in
+            cond (eqb flag 0) (keep none tail)
+              (elim (decode_uleb32 tail) [
+                | none ↦ none
+                | some (hi, rest) ↦ keep (some hi) rest
+              ])
+      ]) none
+]
+
+abbrev pub function_desc : List ℕ → ℕ → Option (Descriptor × ℕ)
+function_desc raw p = elim (decode_uleb32 (suffix raw p)) [
+  | none ↦ none
+  | some (index, rest) ↦ some (inl index, length raw - length rest)
+]
+
+abbrev pub table : List ℕ → ℕ → Option ((ℕ × TableType) × ℕ)
+table raw p = elim (get_elem? raw p) [
+  | none ↦ none
+  | some tag ↦ cond (cond (eqb tag 112) true (eqb tag 111))
+      (elim (bounds 4294967295 raw (p + 1)) [
+        | none ↦ none
+        | some (lim, rest) ↦ some ((tag, record { limits = lim }), length raw - length rest)
+      ]) none
+]
+
+abbrev pub table_desc : List ℕ → ℕ → Option (Descriptor × ℕ)
+table_desc raw p = elim (table raw p) [
+  | none ↦ none
+  | some (tab, next) ↦ some (inr (inl tab), next)
+]
+
+abbrev pub memory_desc : List ℕ → ℕ → Option (Descriptor × ℕ)
+memory_desc raw p = elim (bounds 65536 raw p) [
+  | none ↦ none
+  | some (lim, rest) ↦ some (inr (inr (inl (record { limits = lim }))), length raw - length rest)
+]
+
+abbrev pub value_type : ℕ → Option ValType
+value_type b = cond (eqb b 127) (some ValType.i32)
+      (cond (eqb b 126) (some ValType.i64)
+        (cond (eqb b 125) (some ValType.f32)
+          (cond (eqb b 124) (some ValType.f64)
+            (cond (eqb b 123) (some ValType.v128) none))))
+
+abbrev pub global_desc : List ℕ → ℕ → Option (Descriptor × ℕ)
+global_desc raw p = elim (get_elem? raw p) [
+  | none ↦ none
+  | some b ↦ elim (value_type b) [
+      | none ↦ none
+      | some ty ↦ elim (get_elem? raw (p + 1)) [
+          | none ↦ none
+          | some flag ↦ cond (leb flag 1)
+              (some (inr (inr (inr (record { val_type = ty; mutable = eqb flag 1 }))), p + 2)) none
+        ]
+    ]
+]
+
+abbrev pub payload : ℕ → List ℕ → ℕ → Option (Descriptor × ℕ)
+payload tag raw p = cond (eqb tag 0) (function_desc raw p)
+    (cond (eqb tag 1) (table_desc raw p)
+      (cond (eqb tag 2) (memory_desc raw p)
+        (cond (eqb tag 3) (global_desc raw p) none)))
+
+abbrev pub descriptor : List ℕ → ℕ → Option (Descriptor × ℕ)
+descriptor raw p = elim (get_elem? raw p) [
+  | none ↦ none
+  | some tag ↦ payload tag raw (p + 1)
+]
+
+pub descriptor_after_tag : (raw : List ℕ) (p tag next : ℕ)
+    → get_elem? raw p ≡ some tag → next ≡ p + 1 → descriptor raw p ≡ payload tag raw next
+descriptor_after_tag raw p tag next read step = rw (read, step) refl
+
+abbrev pub import_entry : List ℕ → ℕ → Option (Declaration × ℕ)
+import_entry raw p = elim (scan_name none some raw p) [
+  | none ↦ none
+  | some (owner, field) ↦ elim (scan_name none some raw field) [
+      | none ↦ none
+      | some (name, kind) ↦ elim (descriptor raw kind) [
+          | none ↦ none
+          | some (desc, next) ↦ some ((owner, name, desc), next)
+        ]
+    ]
+]
+
+abbrev pub Prefix : Type 0
+Prefix = Option (List Declaration × ℕ)
+
+abbrev pub extend : List Declaration → Prefix → Prefix
+extend before = elim [ none ↦ none | some (later, rest) ↦ some (before ++ later, rest) ]
+
+-- Count declarations, never distinct names. The same pair can be
+-- imported repeatedly with unrelated descriptors.
+unfoldable pub imports : List ℕ → ℕ → ℕ → Prefix
+imports raw zero start = some ([], start)
+imports raw (suc count) start = elim (import_entry raw start) [
+  | none ↦ none
+  | some (d, mid) ↦ elim (imports raw count mid) [
+      | none ↦ none
+      | some (ds, end) ↦ some (d ∷ ds, end)
+    ]
+]
+
+abbrev pub follow : List ℕ → ℕ → Prefix → Prefix
+follow raw count = elim [
+  | none ↦ none
+  | some (gs, mid) ↦ extend gs (imports raw count mid)
+]
+
+pub extend_empty : (out : Prefix) → extend [] out ≡ out
+extend_empty none = refl
+extend_empty (some (gs, next)) = refl
+
+extend_twice : (before first : List Declaration) (out : Prefix)
+    → extend (before ++ first) out ≡ extend before (extend first out)
+extend_twice before first none = refl
+extend_twice before first (some (later, rest)) = ap (λ vs. some (vs, rest)) (append_assoc before first later)
+
+pub follow_extend : (raw : List ℕ) (before : List Declaration)
+    (right : ℕ) (first : Prefix)
+    → follow raw right (extend before first) ≡ extend before (follow raw right first)
+follow_extend raw before right none = refl
+follow_extend raw before right (some (gs, mid)) =
+    extend_twice before gs (imports raw right mid)
+
+-- Prepending one declaration commutes with the continuation, including
+-- either rejection. This proves splitting without altering the cursor.
+abbrev one : List ℕ → ℕ → Option (Declaration × ℕ) → Prefix
+one raw n = elim [
+  | none ↦ none
+  | some (g, mid) ↦ extend [ g ] (imports raw n mid)
+]
+
+through : (raw : List ℕ) (left right : ℕ) (head : Option (Declaration × ℕ))
+    → ((mid : ℕ) → imports raw (left + right) mid
+        ≡ follow raw right (imports raw left mid))
+    → one raw (left + right) head ≡ follow raw right (one raw left head)
+through raw left right none induction = refl
+through raw left right (some (g, mid)) induction =
+    ap (extend [ g ]) (induction mid) ∙ sym (follow_extend raw [ g ] right (imports raw left mid))
+
+pub imports_split : (raw : List ℕ) (left right start : ℕ)
+    → imports raw (left + right) start ≡ follow raw right (imports raw left start)
+unfolding imports
+imports_split raw zero right start =
+    let sum : zero + right ≡ right = omega in
+    ap (λ count. imports raw count start) sum ∙ sym (extend_empty (imports raw right start))
+imports_split raw (suc left) right start =
+    let sum : suc left + right ≡ suc (left + right) = omega in
+    ap (λ count. imports raw count start) sum ∙
+      through raw left right (import_entry raw start) (imports_split raw left right)
+
+pub imports_join : (raw : List ℕ) (left right start mid next : ℕ) (first later : List Declaration)
+    → imports raw left start ≡ some (first, mid)
+    → imports raw right mid ≡ some (later, next)
+    → imports raw (left + right) start ≡ some (first ++ later, next)
+imports_join raw left right start mid next first later front back =
+    imports_split raw left right start ∙ ap (follow raw right) front ∙ ap (extend first) back
+
+-- Successful parsing exposes exactly the declared number of imports.
+cons_count : (g : Declaration) (count : ℕ) (out : Prefix) (gs : List Declaration) (next : ℕ)
+    → extend [ g ] out ≡ some (gs, next)
+    → ((rest : List Declaration) (end : ℕ) → out ≡ some (rest, end) → length rest ≡ count)
+    → length gs ≡ suc count
+cons_count g count none gs next parsed shorter = absurd (cc only parsed)
+cons_count g count (some (rest, end)) gs next parsed shorter =
+    let same : gs ≡ g ∷ rest = cc only parsed in
+    rw same (omega only (shorter rest end refl))
+
+entry_count : (raw : List ℕ) (count : ℕ)
+    (head : Option (Declaration × ℕ)) (gs : List Declaration) (next : ℕ)
+    → one raw count head ≡ some (gs, next)
+    → ((mid : ℕ) (rest : List Declaration) (end : ℕ)
+        → imports raw count mid ≡ some (rest, end) → length rest ≡ count)
+    → length gs ≡ suc count
+entry_count raw count none gs next parsed shorter = absurd (cc only parsed)
+entry_count raw count (some (g, mid)) gs next parsed shorter =
+    cons_count g count (imports raw count mid) gs next parsed (shorter mid)
+
+pub imports_count : (raw : List ℕ) (count start : ℕ)
+    (gs : List Declaration) (next : ℕ)
+    → imports raw count start ≡ some (gs, next) → length gs ≡ count
+unfolding imports
+imports_count raw zero start gs next parsed =
+    let empty : gs ≡ [] = cc only parsed in rw empty refl
+imports_count raw (suc count) start gs next parsed =
+    entry_count raw count (import_entry raw start) gs next parsed
+      (imports_count raw count)

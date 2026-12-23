@@ -1,0 +1,74 @@
+-- The signed and unsigned shifts use different ModR/M extensions.
+-- Relate the exact appended bytes to the guest operation and to runs
+-- in surrounding code, including the actual prefix in the JIT buffer.
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.types use
+    lower_bit64-I64BitOp as Op, jit_divrem-JitFuncState as JitFuncState
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Result, Store, WasmVal, eval_i64_binop, exec_instr
+from VerifiedWasmSpec.Syntax use I64BinOp, Instr, InstrSeq, U64, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    IsUserState64, ModelWp, SandboxRegions, SimulatesChunkOnModel, ValidSandbox, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, [], ◌++◌, ◌∷◌, ◌≡◌
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.List
+
+abbrev pub SimulatesI64BitShiftChunkOnX86Model : Op → List Nat → JitFuncState → JitFuncState → Type 0
+SimulatesI64BitShiftChunkOnX86Model op chunk old new =
+    (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal) (a b : U64) →
+    (out : U64)
+    × (let kind : I64BinOp = elim op [
+         | Op.And ↦ I64BinOp.and
+         | Op.Or ↦ I64BinOp.or
+         | Op.Xor ↦ I64BinOp.xor
+         | Op.Shl ↦ I64BinOp.shl
+         | Op.ShrU ↦ I64BinOp.shr_u
+         | Op.ShrS ↦ I64BinOp.shr_s
+         | Op.Rotl ↦ I64BinOp.rotl
+         | Op.Rotr ↦ I64BinOp.rotr ] in
+       eval_i64_binop kind a b ≡ Result.ok out)
+    × (let kind : I64BinOp = elim op [
+         | Op.And ↦ I64BinOp.and
+         | Op.Or ↦ I64BinOp.or
+         | Op.Xor ↦ I64BinOp.xor
+         | Op.Shl ↦ I64BinOp.shl
+         | Op.ShrU ↦ I64BinOp.shr_u
+         | Op.ShrS ↦ I64BinOp.shr_s
+         | Op.Rotl ↦ I64BinOp.rotl
+         | Op.Rotr ↦ I64BinOp.rotr ] in
+       let body : List Nat = elim op [
+         | Op.And ↦ [ 0x48, 0x21, 0xC8 ]
+         | Op.Or ↦ [ 0x48, 0x09, 0xC8 ]
+         | Op.Xor ↦ [ 0x48, 0x31, 0xC8 ]
+         | Op.Shl ↦ [ 0x48, 0xD3, 0xE0 ]
+         | Op.ShrU ↦ [ 0x48, 0xD3, 0xE8 ]
+         | Op.ShrS ↦ [ 0x48, 0xD3, 0xF8 ]
+         | Op.Rotl ↦ [ 0x48, 0xD3, 0xC0 ]
+         | Op.Rotr ↦ [ 0x48, 0xD3, 0xC8 ] ] in
+       let observed : (InstrOutcome × List Nat × JitFuncState) =
+         (exec_instr m (Instr.i64_binop kind) rest s
+           (record fr { stack = WasmVal.v64 b ∷ WasmVal.v64 a ∷ tl }), chunk, new) in
+       observed ≡ (InstrOutcome.Next s (record fr { stack = WasmVal.v64 out ∷ tl }) rest,
+         body, record { code = old.code ++ chunk; traps = old.traps; sp = old.sp - 1 }))
+    × ((sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState) →
+        SimulatesChunkOnModel sb (before ++ (as_bytes chunk ++ after))
+          (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before))
+              × (get st.regs.gpr Gpr.rax ≡ a) × (get st.regs.gpr Gpr.rcx ≡ b))
+          (Bits.ofNat 64 (sb.code_base + (List.length before + List.length (as_bytes chunk))))
+          (λ final. (get final.regs.gpr Gpr.rax ≡ out)
+              × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax out)
+              × (final.mem ≡ entry.mem) × IsUserState64 final.regs))
+    × ((cpu : CpuModel) (sb : SandboxRegions) (tail : List Byte) (entry : X86MachineState) →
+        let image = as_bytes new.code ++ tail in
+        let stop = Bits.ofNat 64 (sb.code_base + List.length (as_bytes new.code)) in
+        ValidSandbox sb → List.length image ≤ sb.code_len →
+        entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length (as_bytes old.code)) →
+        get entry.regs.gpr Gpr.rax ≡ a → get entry.regs.gpr Gpr.rcx ≡ b →
+        ModelWp 1 cpu sb image stop entry (λ final acc.
+          (final.regs.rip ≡ stop) × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax out)
+          × (final.regs.flags.df ≡ entry.regs.flags.df)
+          × (final.mem ≡ entry.mem) × (acc ≡ [])))

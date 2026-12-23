@@ -1,0 +1,211 @@
+-- Modes, literal delimiters and the offset word are distinct grammars.
+-- Each result is characterized with its unmodified suffix, including
+-- failures with no successful parse.
+from RattleGenerated.Prelude use ThisTarget
+mod DataFields {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+use Rattle.verified_wasm_core.crate.proofs.FunctionSection {𝓁} as Section
+from Rattle.verified_wasm_core.specs.DataSection use ActiveMode, OffsetWord
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.specs.Magnitude use MagnitudePrefix
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmSpec.Validation use decode_uleb32
+from VerifiedWasmLemmas.SignedImmediate use signed_stream, parse_s32, magnitude_word
+from X86.Base.Bits use Byte, toNat
+from X86.Init use Bool, List, Option as SpecOption, [], false, none, some, true, ◌#◌, ◌∷◌
+from native.Bool use eqb
+from native.List use length, get_elem?
+from std.Bool use cond
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub stream : Bool → List Byte → List Byte
+stream neg input = signed_stream neg input
+
+abbrev pub signed : List Byte → SpecOption (ℕ × List Byte)
+signed input = parse_s32 input
+
+abbrev pub view : List ℕ → ℕ → List Byte
+view raw start = Prefix.bytes_of raw start (length raw)
+
+abbrev pub marker : ℕ → List Byte → SpecOption (List Byte)
+marker tag = elim [
+  | [] ↦ none
+  | b ∷ tail ↦ cond (eqb (toNat b) tag) (some tail) none
+]
+
+abbrev pub Mark : List ℕ → ℕ → ℕ → Option ℕ → Type 0
+Mark raw start tag result =
+    let actual : SpecOption (List Byte) = elim result [ None ↦ none | Some next ↦ some (view raw next) ] in
+    actual ≡ marker tag (view raw start)
+
+marker_read : (raw : List ℕ) (start b tag : ℕ)
+    → start < length raw → get_elem? raw start ≡ some b → b < 256
+    → marker tag (view raw start) ≡ cond (eqb b tag) (some (view raw (start + 1))) none
+marker_read raw start b tag before read small =
+    ap (marker tag) (Start.bytes_next raw start (length raw) b before read) ∙
+      ap (λ k. cond (eqb k tag) (some (view raw (start + 1))) none) (Start.byte_value b small)
+
+marker_none : (raw : List ℕ) (start b tag : ℕ)
+    → start < length raw → get_elem? raw start ≡ some b → b < 256 → eqb b tag ≡ false
+    → Mark raw start tag None
+marker_none raw start b tag before found small wrong =
+    sym (rw wrong at (marker_read raw start b tag before found small))
+
+marker_some : (raw : List ℕ) (start b tag : ℕ)
+    → start < length raw → get_elem? raw start ≡ some b → b < 256 → eqb b tag ≡ true
+    → Mark raw start tag (Some (start + 1))
+marker_some raw start b tag before found small same =
+    sym (rw same at (marker_read raw start b tag before found small))
+
+pub data_section-marker-returns-then-start-len-clause-exact :
+    needs.data_section-marker-returns-then-start-len-clause-exact-goal
+data_section-marker-returns-then-start-len-clause-exact it =
+    rw (it.if-start-len.is, it.len.ensures.value)
+      (sym (ap (marker it.args.tag) (Section.suffix_at_end it.args.bytes.now (length it.args.bytes.now))))
+
+pub data_section-marker-returns-then-form-tag-clause-exact :
+    needs.data_section-marker-returns-then-form-tag-clause-exact-goal
+data_section-marker-returns-then-form-tag-clause-exact it =
+    marker_none it.args.bytes.now it.args.start it.element-bytes.value it.args.tag
+      (omega only (it.requires, it.if-start-len.is, it.len.ensures.value))
+      it.element-bytes.is it.ranges-form.form (grind_qf only it.if-form-tag.is)
+
+pub data_section-marker-returns-clause-exact :
+    needs.data_section-marker-returns-clause-exact-goal
+data_section-marker-returns-clause-exact it =
+    marker_some it.args.bytes.now it.args.start it.element-bytes.value it.args.tag
+      (omega only (it.requires, it.if-start-len.is, it.len.ensures.value))
+      it.element-bytes.is it.ranges-form.form (grind_qf only it.if-form-tag.is)
+
+-- The signed grammar already handles padding and unused high bits. Recover
+-- the raw result via the sign-specific correctness lemma for the magnitude.
+positive : (raw : List ℕ) (start n next : ℕ)
+    → MagnitudePrefix signed_stream raw start 5 31 false (Some (n, next))
+    → OffsetWord signed_stream raw start (Some (n, next))
+positive raw start n next ok = sym (magnitude_word false (view raw start) n (view raw next) (sym ok))
+
+negative : (raw : List ℕ) (start k next : ℕ)
+    → MagnitudePrefix signed_stream raw start 5 31 true (Some (k, next))
+    → OffsetWord signed_stream raw start (Some (4294967295 - k, next))
+negative raw start k next ok = sym (magnitude_word true (view raw start) k (view raw next) (sym ok))
+
+neither : (raw : List ℕ) (start : ℕ)
+    → MagnitudePrefix signed_stream raw start 5 31 false None
+    → MagnitudePrefix signed_stream raw start 5 31 true None
+    → OffsetWord signed_stream raw start None
+neither raw start absent bad = rw (sym absent, sym bad) refl
+
+pub data_section-offset_word-returns-in-Some-clause-exact :
+    needs.data_section-offset_word-returns-in-Some-clause-exact-goal
+data_section-offset_word-returns-in-Some-clause-exact it =
+    let parsed = it.in-Some.field-0 in
+    let pair = it.in-Some.is ∙ ap Some (Prefix.tuple_view parsed) in
+    rw (Prefix.tuple_view parsed)
+      (positive it.args.bytes.now it.args.start parsed.0 parsed.1 (rw pair at it.magnitude.ensures.exact))
+
+pub data_section-offset_word-returns-in-None-clause-exact :
+    needs.data_section-offset_word-returns-in-None-clause-exact-goal
+data_section-offset_word-returns-in-None-clause-exact it =
+    neither it.args.bytes.now it.args.start
+      (rw it.in-None.is at it.magnitude.ensures.exact)
+      (rw it.in-None-magnitude.is at it.magnitude-2.ensures.exact)
+
+pub data_section-offset_word-returns-clause-exact :
+    needs.data_section-offset_word-returns-clause-exact-goal
+data_section-offset_word-returns-clause-exact it =
+    let parsed = it.in-Some-magnitude.field-0 in
+    let pair = it.in-Some-magnitude.is ∙ ap Some (Prefix.tuple_view parsed) in
+    negative it.args.bytes.now it.args.start parsed.0 parsed.1 (rw pair at it.magnitude-2.ensures.exact)
+
+-- Rejecting a nonzero memory index is part of this single-memory grammar,
+-- independently of the validator checking if memory zero exists.
+no_mode : (raw : List ℕ) (start : ℕ)
+    → UlebPrefix 5 32 raw start (length raw) None → ActiveMode raw start None
+no_mode raw start bad =
+    let absent : decode_uleb32 (view raw start) ≡ none = sym bad in
+    rw absent refl
+
+implicit : (raw : List ℕ) (start next : ℕ)
+    → UlebPrefix 5 32 raw start (length raw) (Some (0, next)) → ActiveMode raw start (Some next)
+implicit raw start next head = rw (sym head) refl
+
+unsupported : (raw : List ℕ) (start mode next : ℕ)
+    → UlebPrefix 5 32 raw start (length raw) (Some (mode, next))
+    → eqb mode 0 ≡ false → eqb mode 2 ≡ false → ActiveMode raw start None
+unsupported raw start mode next head nonzero other = rw (sym head, nonzero, other) refl
+
+missing_index : (raw : List ℕ) (start mid : ℕ)
+    → UlebPrefix 5 32 raw start (length raw) (Some (2, mid))
+    → UlebPrefix 5 32 raw mid (length raw) None → ActiveMode raw start None
+missing_index raw start mid head missing = rw (sym head, sym missing) refl
+
+other_index : (raw : List ℕ) (start mid index next : ℕ)
+    → UlebPrefix 5 32 raw start (length raw) (Some (2, mid))
+    → UlebPrefix 5 32 raw mid (length raw) (Some (index, next))
+    → eqb index 0 ≡ false → ActiveMode raw start None
+other_index raw start mid index next head got wrong = rw (sym head, sym got, wrong) refl
+
+explicit_zero : (raw : List ℕ) (start mid next : ℕ)
+    → UlebPrefix 5 32 raw start (length raw) (Some (2, mid))
+    → UlebPrefix 5 32 raw mid (length raw) (Some (0, next))
+    → ActiveMode raw start (Some next)
+explicit_zero raw start mid next head got = rw (sym head, sym got) refl
+
+pub data_section-active_mode-returns-in-None-clause-exact :
+    needs.data_section-active_mode-returns-in-None-clause-exact-goal
+data_section-active_mode-returns-in-None-clause-exact it =
+    no_mode it.args.bytes.now it.args.start
+      (rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+
+pub data_section-active_mode-returns-then-mode-eq0-clause-exact :
+    needs.data_section-active_mode-returns-then-mode-eq0-clause-exact-goal
+data_section-active_mode-returns-then-mode-eq0-clause-exact it =
+    let mode = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view mode) in
+    implicit it.args.bytes.now it.args.start mode.1
+      (rw (got, it.len.ensures.value, it.if-mode-eq0.is) at it.uleb_prefix.ensures.exact)
+
+pub data_section-active_mode-returns-then-mode-ne2-clause-exact :
+    needs.data_section-active_mode-returns-then-mode-ne2-clause-exact-goal
+data_section-active_mode-returns-then-mode-ne2-clause-exact it =
+    let mode = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view mode) in
+    unsupported it.args.bytes.now it.args.start mode.0 mode.1
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (grind_qf only it.if-mode-eq0.is) (grind_qf only it.if-mode-ne2.is)
+
+pub data_section-active_mode-returns-in-None-2-clause-exact :
+    needs.data_section-active_mode-returns-in-None-2-clause-exact-goal
+data_section-active_mode-returns-in-None-2-clause-exact it =
+    let mode = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view mode) in
+    missing_index it.args.bytes.now it.args.start mode.1
+      (rw (got, it.len.ensures.value, it.if-mode-ne2.is) at it.uleb_prefix.ensures.exact)
+      (rw (it.in-None-uleb_prefix.is, it.len-2.ensures.value) at it.uleb_prefix-2.ensures.exact)
+
+pub data_section-active_mode-returns-then-mem-ne0-clause-exact :
+    needs.data_section-active_mode-returns-then-mem-ne0-clause-exact-goal
+data_section-active_mode-returns-then-mem-ne0-clause-exact it =
+    let mode = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view mode) in
+    let mem = it.in-Some-uleb_prefix.field-0 in
+    let idx = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view mem) in
+    other_index it.args.bytes.now it.args.start mode.1 mem.0 mem.1
+      (rw (got, it.len.ensures.value, it.if-mode-ne2.is) at it.uleb_prefix.ensures.exact)
+      (rw (idx, it.len-2.ensures.value) at it.uleb_prefix-2.ensures.exact)
+      (grind_qf only it.if-mem-ne0.is)
+
+pub data_section-active_mode-returns-clause-exact :
+    needs.data_section-active_mode-returns-clause-exact-goal
+data_section-active_mode-returns-clause-exact it =
+    let mode = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view mode) in
+    let mem = it.in-Some-uleb_prefix.field-0 in
+    let idx = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view mem) in
+    explicit_zero it.args.bytes.now it.args.start mode.1 mem.1
+      (rw (got, it.len.ensures.value, it.if-mode-ne2.is) at it.uleb_prefix.ensures.exact)
+      (rw (idx, it.len-2.ensures.value, it.if-mem-ne0.is) at it.uleb_prefix-2.ensures.exact)

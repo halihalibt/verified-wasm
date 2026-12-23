@@ -1,0 +1,38 @@
+-- s2-mem-bulk-copy-fill. The frozen specification has no bulk instructions, so both are stated with its memory
+-- primitives, as W3C Core 2.0 4.4.7 defines them: a copy is `mem_load_bytes` of the source then `mem_store_bytes`
+-- at the destination, and a fill is `mem_store_bytes` of `len` copies of the low byte. Out of bounds traps with
+-- OutOfBoundsMemory and leaves memory unchanged.
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from VerifiedWasmSpec.Semantics use Result, Trap, mem_load_bytes, mem_store_bytes
+from VerifiedWasmSpec.Syntax use MemArg
+from X86.Base.Bits use Byte
+from X86.Init use List, ◌#◌
+use X86.Std.List
+from native.List use replicate
+from std.Path use ◌≡◌
+
+abbrev pub MatchesSpecMemoryCopy : List ℕ → ℕ → ℕ → ℕ → List ℕ → Actual Unit TrapCode → Type 0
+MatchesSpecMemoryCopy old dst src len new (Ok _) =
+    elim (mem_load_bytes (List.map (λ b. b # 8) old) (src # 32) (record { align = 0; offset = 0 }) len) [
+      | Result.ok bytes ↦ mem_store_bytes (List.map (λ b. b # 8) old) (dst # 32) (record { align = 0; offset = 0 }) bytes
+      | Result.trap t ↦ Result.trap t
+    ]
+      ≡ Result.ok (List.map (λ b. b # 8) new)
+MatchesSpecMemoryCopy old dst src len new (Err e) =
+    (let pair : TrapCode × Result (List Byte) × List Byte =
+        (e, elim (mem_load_bytes (List.map (λ b. b # 8) old) (src # 32) (record { align = 0; offset = 0 }) len) [
+      | Result.ok bytes ↦ mem_store_bytes (List.map (λ b. b # 8) old) (dst # 32) (record { align = 0; offset = 0 }) bytes
+      | Result.trap t ↦ Result.trap t
+    ], List.map (λ b. b # 8) new) in
+      pair) ≡ (TrapCode.OutOfBoundsMemory, Result.trap Trap.OutOfBoundsMemory, List.map (λ b. b # 8) old)
+
+abbrev pub MatchesSpecMemoryFill : List ℕ → ℕ → ℕ → ℕ → List ℕ → Actual Unit TrapCode → Type 0
+MatchesSpecMemoryFill old dst val len new (Ok _) =
+    mem_store_bytes (List.map (λ b. b # 8) old) (dst # 32) (record { align = 0; offset = 0 }) (replicate len (val # 8))
+      ≡ Result.ok (List.map (λ b. b # 8) new)
+MatchesSpecMemoryFill old dst val len new (Err e) =
+    (let pair : TrapCode × Result (List Byte) × List Byte =
+        (e, mem_store_bytes (List.map (λ b. b # 8) old) (dst # 32) (record { align = 0; offset = 0 }) (replicate len (val # 8)), List.map (λ b. b # 8) new) in
+      pair) ≡ (TrapCode.OutOfBoundsMemory, Result.trap Trap.OutOfBoundsMemory, List.map (λ b. b # 8) old)

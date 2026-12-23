@@ -1,0 +1,140 @@
+//! Baseline JIT lowering of the deterministic float instructions to scalar SSE2.
+//! No theorem covers these bytes: `s3-x86-enc-sse-avx2-scalar` and `s3-lower-fp-canon-ops` are open.
+//! The operands arrive in `rax` and `rcx` and the result leaves in `rax`, as for integers.
+
+use crate::types::{FloatBinKind, FloatRelKind, FloatUnKind};
+use crate::x86_enc::{emit_mov_imm32, emit_mov_imm64, emit_movzx_eax_al, Reg};
+
+/// `op xmm0, xmm1` or, with `rm` 0, `op xmm0, xmm0`, on scalars of either width.
+fn emit_scalar(code: &mut Vec<u8>, double: bool, op: u8, rm: u8) {
+    code.push(if double { 0xF2 } else { 0xF3 });
+    code.extend_from_slice(&[0x0F, op, 0xC0 | rm]);
+}
+
+fn emit_to_xmm0(code: &mut Vec<u8>, double: bool) {
+    if double {
+        code.extend_from_slice(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+    } else {
+        code.extend_from_slice(&[0x66, 0x0F, 0x6E, 0xC0]); // movd xmm0, eax
+    }
+}
+
+fn emit_to_xmm1(code: &mut Vec<u8>, double: bool) {
+    if double {
+        code.extend_from_slice(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+    } else {
+        code.extend_from_slice(&[0x66, 0x0F, 0x6E, 0xC9]); // movd xmm1, ecx
+    }
+}
+
+/// `ucomis`, with PF set if an operand is a NaN: 0xC0 is `xmm0, xmm0`, 0xC1 is `xmm0, xmm1` and
+/// 0xC8 is `xmm1, xmm0`.
+fn emit_compare(code: &mut Vec<u8>, double: bool, modrm: u8) {
+    if double {
+        code.push(0x66);
+    }
+    code.extend_from_slice(&[0x0F, 0x2E, modrm]);
+}
+
+/// Moves `xmm0` to `rax`, or the canonical quiet NaN if PF is set. No instruction before `cmovp`
+/// writes the flags.
+fn emit_from_xmm0(code: &mut Vec<u8>, double: bool) {
+    if double {
+        code.extend_from_slice(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+        emit_mov_imm64(code, Reg::Rcx, 0x7FF8_0000_0000_0000);
+        code.extend_from_slice(&[0x48, 0x0F, 0x4A, 0xC1]); // cmovp rax, rcx
+    } else {
+        code.extend_from_slice(&[0x66, 0x0F, 0x7E, 0xC0]); // movd eax, xmm0
+        emit_mov_imm32(code, Reg::Rcx, 0x7FC0_0000);
+        code.extend_from_slice(&[0x0F, 0x4A, 0xC1]); // cmovp eax, ecx
+    }
+}
+
+/// SSE4.1 `roundss` / `roundsd xmm0, xmm0, mode`, which does not report an inexact result.
+fn emit_round(code: &mut Vec<u8>, double: bool, mode: u8) {
+    let op: u8 = if double { 0x0B } else { 0x0A };
+    code.extend_from_slice(&[0x66, 0x0F, 0x3A, op, 0xC0, mode | 8]);
+}
+
+/// `minss` gives its second operand if the two are equal, so both orders are taken. For a zero of
+/// each sign their `or` is -0, and for `maxss` their `and` is +0.
+fn emit_extremum(code: &mut Vec<u8>, double: bool, op: u8, merge: u8) {
+    emit_compare(code, double, 0xC1);
+    code.extend_from_slice(&[0x0F, 0x28, 0xD0]); // movaps xmm2, xmm0
+    emit_scalar(code, double, op, 1); // op xmm0, xmm1
+    emit_scalar(code, double, op, 0x0A); // op xmm1, xmm2
+    code.extend_from_slice(&[0x0F, merge, 0xC1]); // orps / andps xmm0, xmm1
+    emit_from_xmm0(code, double);
+}
+
+/// Sets `eax` to 0 or 1. `seta` and `setae` are false for a NaN, but `sete` needs PF as well.
+fn emit_relation(code: &mut Vec<u8>, double: bool, rel: FloatRelKind) {
+    let modrm = match rel {
+        FloatRelKind::Lt | FloatRelKind::Le => 0xC8,
+        _ => 0xC1,
+    };
+    emit_compare(code, double, modrm);
+    match rel {
+        // sete al; setnp cl; and al, cl
+        FloatRelKind::Eq => {
+            code.extend_from_slice(&[0x0F, 0x94, 0xC0, 0x0F, 0x9B, 0xC1, 0x20, 0xC8]);
+        }
+        // setne al; setp cl; or al, cl
+        FloatRelKind::Ne => {
+            code.extend_from_slice(&[0x0F, 0x95, 0xC0, 0x0F, 0x9A, 0xC1, 0x08, 0xC8]);
+        }
+        FloatRelKind::Lt | FloatRelKind::Gt => code.extend_from_slice(&[0x0F, 0x97, 0xC0]), // seta al
+        FloatRelKind::Le | FloatRelKind::Ge => code.extend_from_slice(&[0x0F, 0x93, 0xC0]), // setae al
+    }
+    emit_movzx_eax_al(code);
+}
+
+fn emit_unary(code: &mut Vec<u8>, double: bool, round_mode: Option<u8>) {
+    emit_to_xmm0(code, double);
+    match round_mode {
+        Some(mode) => emit_round(code, double, mode),
+        None => emit_scalar(code, double, 0x51, 0), // sqrtss / sqrtsd xmm0, xmm0
+    }
+    emit_compare(code, double, 0xC0);
+    emit_from_xmm0(code, double);
+}
+
+fn emit_binary(code: &mut Vec<u8>, double: bool, op: u8) {
+    emit_scalar(code, double, op, 1);
+    emit_compare(code, double, 0xC0);
+    emit_from_xmm0(code, double);
+}
+
+pub fn emit_float_un(code: &mut Vec<u8>, kind: FloatUnKind) {
+    match kind {
+        FloatUnKind::F32Ceil => emit_unary(code, false, Some(2)),
+        FloatUnKind::F32Floor => emit_unary(code, false, Some(1)),
+        FloatUnKind::F32Trunc => emit_unary(code, false, Some(3)),
+        FloatUnKind::F32Nearest => emit_unary(code, false, Some(0)),
+        FloatUnKind::F32Sqrt => emit_unary(code, false, None),
+        FloatUnKind::F64Ceil => emit_unary(code, true, Some(2)),
+        FloatUnKind::F64Floor => emit_unary(code, true, Some(1)),
+        FloatUnKind::F64Trunc => emit_unary(code, true, Some(3)),
+        FloatUnKind::F64Nearest => emit_unary(code, true, Some(0)),
+        FloatUnKind::F64Sqrt => emit_unary(code, true, None),
+    }
+}
+
+pub fn emit_float_bin(code: &mut Vec<u8>, kind: FloatBinKind) {
+    let double = match kind {
+        FloatBinKind::F32Add | FloatBinKind::F32Sub | FloatBinKind::F32Mul | FloatBinKind::F32Div
+        | FloatBinKind::F32Min | FloatBinKind::F32Max | FloatBinKind::F32Rel(_) => false,
+        _ => true,
+    };
+    emit_to_xmm0(code, double);
+    emit_to_xmm1(code, double);
+    match kind {
+        FloatBinKind::F32Add | FloatBinKind::F64Add => emit_binary(code, double, 0x58),
+        FloatBinKind::F32Sub | FloatBinKind::F64Sub => emit_binary(code, double, 0x5C),
+        FloatBinKind::F32Mul | FloatBinKind::F64Mul => emit_binary(code, double, 0x59),
+        FloatBinKind::F32Div | FloatBinKind::F64Div => emit_binary(code, double, 0x5E),
+        FloatBinKind::F32Min | FloatBinKind::F64Min => emit_extremum(code, double, 0x5D, 0x56),
+        FloatBinKind::F32Max | FloatBinKind::F64Max => emit_extremum(code, double, 0x5F, 0x54),
+        FloatBinKind::F32Rel(rel) | FloatBinKind::F64Rel(rel) => emit_relation(code, double, rel),
+    }
+}

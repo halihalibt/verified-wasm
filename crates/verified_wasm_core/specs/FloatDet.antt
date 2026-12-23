@@ -1,0 +1,36 @@
+-- s2-f32-mul-div-sqrt + s2-f64-mul-div-sqrt.
+-- Every postcondition pins all bits of the result, NaN or not. Multiplication and division are the
+-- frozen `eval_f32_binop` / `eval_f64_binop`. The frozen syntax has no unary float instruction, so
+-- the square root is stated the way those two functions state the others: the x86-model's correctly
+-- rounded operation under the initial MXCSR, then the frozen NaN canonicalization.
+from Prim.Native.Nat use ℕ
+from VerifiedWasmSpec.Semantics use
+    canonicalize_f32, canonicalize_f64, eval_f32_binop, eval_f64_binop
+from VerifiedWasmSpec.Syntax use FloatBinOp
+from X86.Arith.FloatArith use squareRoot
+from X86.Init use ◌#◌
+use X86.State.Mxcsr
+from X86.Syntax.Simd use Precision
+from std.Path use ◌≡◌
+
+abbrev pub CanonicalNanF32Mul : ℕ → ℕ → ℕ → Type 0
+CanonicalNanF32Mul a b out = eval_f32_binop FloatBinOp.mul (a # 32) (b # 32) ≡ (out # 32)
+
+abbrev pub CanonicalNanF32Div : ℕ → ℕ → ℕ → Type 0
+CanonicalNanF32Div a b out = eval_f32_binop FloatBinOp.div (a # 32) (b # 32) ≡ (out # 32)
+
+abbrev pub CanonicalNanF32Sqrt : ℕ → ℕ → Type 0
+CanonicalNanF32Sqrt a out =
+    canonicalize_f32 (squareRoot Precision.single Mxcsr.initial (0 # 32) (0 # 32) (a # 32)).value
+    ≡ (out # 32)
+
+abbrev pub CanonicalNanF64Mul : ℕ → ℕ → ℕ → Type 0
+CanonicalNanF64Mul a b out = eval_f64_binop FloatBinOp.mul (a # 64) (b # 64) ≡ (out # 64)
+
+abbrev pub CanonicalNanF64Div : ℕ → ℕ → ℕ → Type 0
+CanonicalNanF64Div a b out = eval_f64_binop FloatBinOp.div (a # 64) (b # 64) ≡ (out # 64)
+
+abbrev pub CanonicalNanF64Sqrt : ℕ → ℕ → Type 0
+CanonicalNanF64Sqrt a out =
+    canonicalize_f64 (squareRoot Precision.double Mxcsr.initial (0 # 64) (0 # 64) (a # 64)).value
+    ≡ (out # 64)

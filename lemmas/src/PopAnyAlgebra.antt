@@ -1,0 +1,84 @@
+-- PopAnyAlgebra: exact fiber of the frozen pop_any stack operation and of
+-- the drop instruction built on it. StackPolyAlgebra covers pop_one /
+-- pop_list / push_list; the typed-select family covers check_select. What
+-- was missing is pop_any itself: when it fails, what it returns on a
+-- concrete head, that it preserves the polymorphic flag, and that drop
+-- after a push is the identity. Downstream consumers: the parametric-ops
+-- socket (drop/select/nop/unreachable), the poly-operand-stack socket and
+-- any validator proof that consumes an operand of unknown type.
+from VerifiedWasmSpec.Syntax use Instr, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, pop_any, push_list
+from X86.Init use Bool, List, Option, [], false, none, refl, some, true, ◌∷◌, ◌≡◌
+
+-- Concrete head: pop_any returns the head type and the tail stack, with
+-- the polymorphic flag untouched, whatever it was.
+pub pop_any_cons : (p : Bool) (t : ValType) (rest : List ValType)
+    → pop_any (record { poly = p; stack = t ∷ rest })
+      ≡ some (some t, record { poly = p; stack = rest })
+unfolding pop_any
+pop_any_cons p t rest =
+    let step : pop_any (record { poly = p; stack = t ∷ rest })
+        ≡ some (some t, record { poly = p; stack = rest }) =
+      refl in
+    step
+
+-- Failure fiber: pop_any fails exactly on the empty non-polymorphic
+-- stack. Both components are forced; there is no other failure mode.
+pub pop_any_none_exact : (p : Bool) (xs : List ValType)
+    → pop_any (record { poly = p; stack = xs }) ≡ none
+    → (p ≡ false) × (xs ≡ [])
+unfolding pop_any
+pop_any_none_exact false [] h = (refl, refl)
+pop_any_none_exact true [] h = absurd (cc only h)
+pop_any_none_exact p (t ∷ rest) h = absurd (cc only h)
+
+-- Polymorphic absorption: on the empty polymorphic stack pop_any
+-- succeeds with an unknown type and leaves the state unchanged. This is
+-- the stack-polymorphism engine behind unreachable; drop.
+pub pop_any_poly_empty :
+    (st : StackState) → st.stack ≡ [] → st.poly ≡ true → pop_any st ≡ some (none, st)
+unfolding pop_any
+pop_any_poly_empty st hstack hpoly = rw (hstack, hpoly) refl
+
+-- The polymorphic flag is preserved by every successful pop_any,
+-- whether the popped type is known or absorbed.
+pop_any_flag : (p : Bool) (xs : List ValType) (t_opt : Option ValType) (out : StackState)
+    → pop_any (record { poly = p; stack = xs }) ≡ some (t_opt, out)
+    → out.poly ≡ p
+unfolding pop_any
+pop_any_flag p [] t_opt out h = grind_qf
+pop_any_flag p (t ∷ rest) t_opt out h = grind_qf
+
+pub pop_any_preserves_poly : (st out : StackState) (t_opt : Option ValType)
+    → pop_any st ≡ some (t_opt, out)
+    → out.poly ≡ st.poly
+pop_any_preserves_poly st out t_opt h = pop_any_flag st.poly st.stack t_opt out h
+
+-- Push/pop inverse at the pop_any level: pushing one known type and
+-- popping anything returns exactly that type and the original state,
+-- even above a polymorphic base.
+pub pop_any_push :
+    (t : ValType) (st : StackState) → pop_any (push_list [ t ] st) ≡ some (some t, st)
+unfolding push_list pop_any
+pop_any_push t st = let step : pop_any (push_list [ t ] st) ≡ some (some t, st) = refl in step
+
+-- drop typing, failure direction: drop fails exactly when pop_any
+-- fails; the context plays no role.
+pub check_drop_none :
+    (ctx : ValCtx) (st : StackState) → pop_any st ≡ none → check_instr ctx Instr.drop st ≡ none
+unfolding check_instr
+check_drop_none ctx st h = rw h refl
+
+-- drop typing, success direction: drop lands on exactly the state
+-- pop_any leaves behind, discarding the popped type.
+pub check_drop_some : (ctx : ValCtx) (st out : StackState) (t_opt : Option ValType)
+    → pop_any st ≡ some (t_opt, out)
+    → check_instr ctx Instr.drop st ≡ some out
+unfolding check_instr
+check_drop_some ctx st out t_opt h = rw h refl
+
+-- drop after push is the identity on validator states: the parametric
+-- roundtrip every drop socket proof needs, polymorphic base included.
+pub check_drop_push : (ctx : ValCtx) (t : ValType) (st : StackState)
+    → check_instr ctx Instr.drop (push_list [ t ] st) ≡ some st
+check_drop_push ctx t st = check_drop_some ctx (push_list [ t ] st) st (some t) (pop_any_push t st)

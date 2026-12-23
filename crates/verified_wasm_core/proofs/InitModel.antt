@@ -1,0 +1,159 @@
+-- Connect the balanced physical copies and segment traversal to an
+-- order-sensitive sequential model. All lengths are measured in bytes.
+from RattleGenerated.Prelude use ThisTarget
+mod InitModel {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.StateModel use at_most, mem_length, more_than, zeroed_bytes
+from Rattle.verified_wasm_core.crate.proofs.StoreWindow {𝓁} use memory_bytes_set
+from Rattle.verified_wasm_core.specs.InitialMemory use
+    CopiesInto, InstallsData, ValidInitialMemory
+from Rattle.verified_wasm_core.crate.proofs.InitViews use image_bytes, initial_image, initial_pages, place_live
+from Rattle.verified_wasm_core.types use
+    types-DataSegmentDef as Segment, types-TrapCode as TrapCode, types-VerifiedModule as VerifiedModule
+from RattleGenerated.Prelude use Err, Ok
+from VerifiedWasmSpec.Semantics use Result, Trap, write_bytes_at, zero_bytes
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Init use Bool, List, [], false, if◌then◌else◌, some, true, ◌#◌, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.List use drop, get_elem?, length, replicate, set, take, take-append-drop
+from std.Bool use cond
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub empty : {A : Type 0} (xs : List A) → length xs ≡ 0 → xs ≡ []
+empty [] eq = refl
+empty (_ ∷ _) eq = absurd (omega only eq)
+
+pub singleton : {A : Type 0} (xs : List A) (a : A)
+    → length xs ≡ 1 → get_elem? xs zero ≡ some a → xs ≡ [ a ]
+singleton [] a size found = absurd (omega only size)
+singleton (x ∷ xs) a size found =
+    let same : x ≡ a = cc only found in
+    rw (same, empty xs (omega only size)) refl
+
+pub copy_empty : (mem bytes after : List ℕ) (start : ℕ)
+    → length bytes ≡ 0 → after ≡ mem → CopiesInto mem start bytes after
+unfolding write_bytes_at
+copy_empty mem bytes after start size end = rw (end, empty bytes size) refl
+
+pub copy_byte : (mem bytes after : List ℕ) (start b : ℕ)
+    → start + length bytes ≤ length mem → length bytes ≡ 1
+    → get_elem? bytes zero ≡ some b → after ≡ set mem start b
+    → CopiesInto mem start bytes after
+unfolding write_bytes_at
+copy_byte mem bytes after start b fits size found end =
+    rw (end, singleton bytes b size found) (memory_bytes_set mem start b (omega only (fits, size)))
+
+-- Split at the actual native slice index. The address for the right
+-- slice advances by the cut, even if the two payload halves are uneven.
+cut_window : (mem : List Byte) (payload : List ℕ) (start cut : ℕ) → cut ≤ length payload
+    → write_bytes_at mem start (image_bytes payload)
+      ≡ write_bytes_at (write_bytes_at mem start (image_bytes (take cut payload)))
+          (start + cut) (image_bytes (drop cut payload))
+unfolding write_bytes_at
+cut_window mem payload start zero bound =
+    let stay : start + zero ≡ start = omega only in
+    rw stay refl
+cut_window mem [] start (suc cut) bound = absurd (omega only bound)
+cut_window mem (b ∷ bytes) start (suc cut) bound =
+    let addr : start + suc cut ≡ suc start + cut = omega only in
+    rw addr (cut_window (List.set mem start (b # 8)) bytes (suc start) cut (omega only bound))
+
+pub copy_join : (mem mid after payload : List ℕ) (start cut : ℕ)
+    → cut ≤ length payload
+    → CopiesInto mem start (take cut payload) mid
+    → CopiesInto mid (start + cut) (drop cut payload) after
+    → CopiesInto mem start payload after
+copy_join mem mid after payload start cut bound first second =
+    second ∙ ap (λ bytes. write_bytes_at bytes (start + cut) (image_bytes (drop cut payload))) first ∙
+      sym (cut_window (image_bytes mem) payload start cut bound)
+
+pub one_segment : (mem after : List ℕ) (d : Segment)
+    → d.offset + length d.bytes ≤ length mem
+    → CopiesInto mem d.offset d.bytes after
+    → InstallsData mem [ d ] after true
+one_segment mem after d fits copied =
+    rw (mem_length mem, at_most (d.offset + length d.bytes) (length mem) fits) (ap Result.ok copied)
+
+pub segment_outside : (mem after : List ℕ) (d : Segment)
+    → length mem < d.offset + length d.bytes
+    → InstallsData mem [ d ] after false
+segment_outside mem after d over =
+    rw (mem_length mem, more_than (d.offset + length d.bytes) (length mem) over) refl
+
+abbrev continue_data : List Segment → Result (List Byte) → Result (List Byte)
+continue_data right = elim [
+  | Result.ok mem ↦ place_live mem right
+  | Result.trap t ↦ Result.trap t
+]
+
+advance_guard : (right : List Segment) (flag : Bool) (out : Result (List Byte))
+    → (if flag then continue_data right out else Result.trap Trap.OutOfBoundsMemory)
+      ≡ continue_data right (if flag then out else Result.trap Trap.OutOfBoundsMemory)
+advance_guard right true out = refl
+advance_guard right false out = refl
+
+-- A fault in the left half short-circuits the rest. The previous bytes
+-- are needed only on success, never returned as part of a failed image.
+pub place_append : (mem : List Byte) (left right : List Segment)
+    → place_live mem (left ++ right) ≡ continue_data right (place_live mem left)
+place_append mem [] right = refl
+place_append mem (d ∷ ds) right =
+    let next = write_bytes_at mem d.offset (image_bytes d.bytes) in
+    rw (place_append next ds right)
+      (advance_guard right ((d.offset + length d.bytes) ≤ᵇ List.length mem) (place_live next ds))
+
+pub install_empty : (mem after : List ℕ) (ds : List Segment)
+    → length ds ≡ 0 → after ≡ mem → InstallsData mem ds after true
+install_empty mem after ds size same = rw (empty ds size, same) refl
+
+pub install_singleton : (mem after : List ℕ) (ds : List Segment) (d : Segment) (ok : Bool)
+    → length ds ≡ 1 → get_elem? ds zero ≡ some d
+    → InstallsData mem [ d ] after ok → InstallsData mem ds after ok
+install_singleton mem after ds d ok size found step = rw (singleton ds d size found) step
+
+install_cut : (mem : List ℕ) (ds : List Segment) (cut : ℕ)
+    → continue_data (drop cut ds) (place_live (image_bytes mem) (take cut ds))
+      ≡ place_live (image_bytes mem) ds
+install_cut mem ds cut =
+    sym (place_append (image_bytes mem) (take cut ds) (drop cut ds)) ∙
+      ap (place_live (image_bytes mem)) (take-append-drop cut ds)
+
+pub install_failed : (mem mid after : List ℕ) (ds : List Segment) (cut : ℕ)
+    → InstallsData mem (take cut ds) mid false
+    → InstallsData mem ds after false
+install_failed mem mid after ds cut failed =
+    ap (continue_data (drop cut ds)) failed ∙ install_cut mem ds cut
+
+pub install_join : (mem mid after : List ℕ) (ds : List Segment) (cut : ℕ) (ok : Bool)
+    → InstallsData mem (take cut ds) mid true
+    → InstallsData mid (drop cut ds) after ok
+    → InstallsData mem ds after ok
+install_join mem mid after ds cut ok first second =
+    second ∙ ap (continue_data (drop cut ds)) first ∙ install_cut mem ds cut
+
+pub initial_limit : (m : VerifiedModule) (cap : ℕ) → cap < initial_pages m
+    → ValidInitialMemory m cap (Err TrapCode.OutOfBoundsMemory)
+initial_limit m cap over = rw (more_than (initial_pages m) cap over) refl
+
+-- resize_with_copies on a fresh vector implements zero_bytes exactly.
+pub zero_image : (pages : ℕ) (raw : List ℕ)
+    → raw ≡ replicate (pages * 65536) 0 → zero_bytes (pages * 65536) ≡ image_bytes raw
+zero_image pages raw resized = rw resized (zeroed_bytes (pages * 65536))
+
+pub initial_ok : (m : VerifiedModule) (cap : ℕ) (raw out : List ℕ)
+    → initial_pages m ≤ cap
+    → raw ≡ replicate (initial_pages m * 65536) 0
+    → InstallsData raw m.datas out true
+    → ValidInitialMemory m cap (Ok out)
+initial_ok m cap raw out fits init ran =
+    rw (at_most (initial_pages m) cap fits, zero_image (initial_pages m) raw init) (sym ran)
+
+pub initial_oob : (m : VerifiedModule) (cap : ℕ) (raw out : List ℕ)
+    → initial_pages m ≤ cap
+    → raw ≡ replicate (initial_pages m * 65536) 0
+    → InstallsData raw m.datas out false
+    → ValidInitialMemory m cap (Err TrapCode.OutOfBoundsMemory)
+initial_oob m cap raw out fits init ran =
+    rw (at_most (initial_pages m) cap fits, zero_image (initial_pages m) raw init, ← ran) refl

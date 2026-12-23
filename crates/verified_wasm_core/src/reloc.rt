@@ -1,0 +1,27 @@
+//! Write a 32-bit displacement relative to the end of its instruction.
+//! The caller may reserve a nonzero field and patch it repeatedly.
+ghost { from Rattle.verified_wasm_core.specs.Reloc use PatchedBranchExecutesToTargetOnX86Model };
+
+#[total]
+pub fn patch_rel32(code: &mut [u8], patch_pos: usize, target_pos: usize) -> bool
+    requires { (patch_pos + 4 ≤ length code.old) × (target_pos ≤ length code.old) }
+    ensures { PatchedBranchExecutesToTargetOnX86Model code.old patch_pos target_pos code.new result }
+{
+    if patch_pos > 2147483643 {
+        return false;
+    }
+    if target_pos > 2147483647 {
+        return false;
+    }
+    let after = patch_pos + 4;
+    if after > code.len() {
+        return false;
+    }
+    let word = (target_pos as u32).wrapping_sub(after as u32);
+    let bytes = word.to_le_bytes();
+    code[patch_pos] = bytes[0];
+    code[patch_pos + 1] = bytes[1];
+    code[patch_pos + 2] = bytes[2];
+    code[patch_pos + 3] = bytes[3];
+    true
+}

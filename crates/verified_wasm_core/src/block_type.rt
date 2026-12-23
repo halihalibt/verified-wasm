@@ -1,0 +1,55 @@
+//! A block type is a single literal tag or a nonnegative s33 type index.
+//! In particular an overlong negative spelling cannot stand for a tag.
+use crate::magnitude::magnitude;
+use crate::types::{DecodeErr, ValType};
+use crate::value_type::decode_valtype;
+
+ghost { from VerifiedWasmLemmas.SignedImmediate use signed_stream };
+ghost { from Rattle.verified_wasm_core.specs.BlockType use ValidBlockTypeEncoding };
+ghost { from Rattle.verified_wasm_core.types use block_type-WasmBlockType as LiveBlock };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WasmBlockType {
+    Empty,
+    Value(ValType),
+    TypeIndex(u32),
+}
+
+pub fn decode_blocktype(bytes: &[u8], pos: usize) -> Option<(WasmBlockType, usize)>
+    requires { pos ≤ length bytes.now }
+    ensures { ValidBlockTypeEncoding signed_stream bytes.now pos result }
+    ensures cursor { (bt : LiveBlock) (next : ℕ) → result ≡ Some (bt, next) → (pos < next) × (next ≤ length bytes.now) }
+{
+    if pos == bytes.len() {
+        return None;
+    }
+    let b = bytes[pos];
+    if b == 64 {
+        return Some((WasmBlockType::Empty, pos + 1));
+    }
+    match decode_valtype(b) {
+        Some(ty) => return Some((WasmBlockType::Value(ty), pos + 1)),
+        None => (),
+    }
+    let index = match magnitude(bytes, pos, 5, 32, false) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((WasmBlockType::TypeIndex(index.0), index.1))
+}
+
+// Called only on rejection. A valid negative s33 was not a literal tag.
+// Every shorter terminal has a sign, so failure of both polarities with
+// fewer than five bytes left means a truncated field.
+pub fn block_type_error(bytes: &[u8], pos: usize) -> DecodeErr {
+    if pos >= bytes.len() {
+        return DecodeErr::UnexpectedEof;
+    }
+    if let Some(_) = magnitude(bytes, pos, 5, 32, true) {
+        return DecodeErr::InvalidTypeByte;
+    }
+    if bytes.len() - pos < 5 {
+        return DecodeErr::UnexpectedEof;
+    }
+    DecodeErr::OverlongLeb128
+}

@@ -1,0 +1,191 @@
+-- Running the entry frame: three instructions that build it, three that
+-- reverse it. The saved slots are written below the return slot and read
+-- back in the opposite order, so the pair survives whatever the body did
+-- to RBX and RBP in between.
+from Prim.Native.Nat use suc, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here, Runs, one, regs_at
+from Rattle.verified_wasm_core.crate.proofs.FuelMachine use
+    elsewhere, readback, store_contained, written
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use other, same
+from Rattle.verified_wasm_core.crate.proofs.SysvMachine use
+    mov_ctx, pop_reg, push_reg, read_contained, read_elsewhere, ret_rule
+from Rattle.verified_wasm_core.crate.proofs.SysvStep use
+    epi_bytes, mov_ctx_decodes, pop_rbp_decodes, pop_rbx_decodes, pro_bytes,
+    push_rbp_decodes, push_rbx_decodes, ret_decodes, step_to
+from Rattle.verified_wasm_core.specs.SysvFrame use
+    SimulatesSysVEpilogueOnX86Model, SimulatesSysVPrologueOnX86Model
+from VerifiedWasmJitProofs.LoweringProofs use accesses_contained_append
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, as_bytes, universal_decode, vendor_pair_decode, x86_mov64, x86_pop64,
+    x86_push64, x86_ret
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, MemoryAccess, ModelWp, ProgWp, RegTable, SandboxRegions,
+    ValidSandbox, X86MachineState, bytes_to_accesses, fetch_decode_at_rip, loc_to_accesses,
+    read_u64_mem, x86_64_user_dialect
+from X86.Base.Address use Contents, Loc-place
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Decode.Decoder use decode
+from X86.Decode.Parser use Parser
+from X86.Init use
+    List, Nat, [], addBits, eqBits, false, inl, inr, refl, some, ◌#◌, ◌++◌, ◌==◌, ◌≡◌,
+    ◌⊎◌, ◌∷◌, ◌+◌ as add_bits, ◌&&◌
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Encode.Feed use Parser-feed, bits, length_append, none_ne, some_inj
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Instr use Instr
+from std.List use append-nil
+from std.Logic use ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
+    (entry : X86MachineState) (rsp0 : Nat) (valid : ValidSandbox sb)
+    (fits : List.length (before ++ (as_bytes pro_bytes ++ after)) ≤ sb.code_len)
+    (user : IsUserState64 entry.regs) where
+  abbrev image : List Byte
+  image = before ++ (as_bytes pro_bytes ++ after)
+
+  abbrev saved_bx : U64
+  saved_bx = get entry.regs.gpr Gpr.rbx
+
+  abbrev saved_bp : U64
+  saved_bp = get entry.regs.gpr Gpr.rbp
+
+  abbrev m1 : Contents
+  m1 = written entry.mem (rsp0 - 8) saved_bx
+
+  abbrev m2 : Contents
+  m2 = written m1 (rsp0 - 16) saved_bp
+
+  abbrev acc1 : List MemoryAccess
+  acc1 = bytes_to_accesses (Loc-place (List.range' (rsp0 - 8) 8) saved_bx)
+
+  abbrev acc2 : List MemoryAccess
+  acc2 = bytes_to_accesses (Loc-place (List.range' (rsp0 - 16) 8) saved_bp)
+
+  abbrev Q0 : X86MachineState → List MemoryAccess → Type 0
+  Q0 final acc =
+      AllAccessesContained sb acc
+      × IsUserState64 final.regs
+      × (read_u64_mem final.mem (rsp0 - 8) ≡ saved_bx)
+      × (read_u64_mem final.mem (rsp0 - 16) ≡ saved_bp)
+      × (read_u64_mem final.mem rsp0 ≡ read_u64_mem entry.mem rsp0)
+      × (get final.regs.gpr Gpr.rsp ≡ Bits.ofNat 64 (rsp0 - 16))
+      × (get final.regs.gpr Gpr.rbx ≡ get entry.regs.gpr Gpr.rdi)
+      × ((x : Gpr) → x ≢ Gpr.rsp → x ≢ Gpr.rbx →
+          get final.regs.gpr x ≡ get entry.regs.gpr x)
+      × ((a : Nat) → (a < rsp0 - 16) ⊎ (rsp0 ≤ a) →
+          get final.mem a ≡ get entry.mem a)
+
+  abbrev C : Frame
+  C = record {
+    cpu = cpu; sb = sb; code = image; body = as_bytes pro_bytes; after = after;
+    r = entry.regs; m = entry.mem; start = List.length before; size = 5;
+    stop = List.length before + 5; Q = Q0;
+    near = omega only (valid.code_canonical, fits);
+    held = drop_in before (as_bytes pro_bytes ++ after);
+    room = omega; inside = omega only (length_append before (as_bytes pro_bytes ++ after),
+      length_append (as_bytes pro_bytes) after);
+    mode = user.long_mode;
+  }
+
+  abbrev D1 : Frame
+  D1 = record C { m = m1; Q = λ final more. Q0 final (acc1 ++ more) }
+
+  abbrev D2 : Frame
+  D2 = record C { m = m2; Q = λ final more. Q0 final (acc1 ++ (acc2 ++ more)) }
+
+  abbrev g1 : RegTable
+  g1 = set entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 8))
+
+  abbrev g2 : RegTable
+  g2 = set g1 Gpr.rsp (Bits.ofNat 64 (rsp0 - 16))
+
+  abbrev g3 : RegTable
+  g3 = set g2 Gpr.rbx (get entry.regs.gpr Gpr.rdi)
+
+  first : Here C 0 1 (x86_push64 Gpr.rbx)
+  first = record { bytes = as_bytes [ 0x53 ]; rest = as_bytes [ 0x55, 0x48, 0x89, 0xFB ] ++ after;
+    sized = refl; filled = omega; fits = omega; found = refl; both = push_rbx_decodes }
+
+  second : Here D1 1 1 (x86_push64 Gpr.rbp)
+  second = record { bytes = as_bytes [ 0x55 ]; rest = as_bytes [ 0x48, 0x89, 0xFB ] ++ after;
+    sized = refl; filled = omega; fits = omega; found = refl; both = push_rbp_decodes }
+
+  third : Here D2 2 3 (x86_mov64 Gpr.rbx Gpr.rdi)
+  third = record { bytes = as_bytes [ 0x48, 0x89, 0xFB ]; rest = after;
+    sized = refl; filled = omega; fits = omega; found = refl; both = mov_ctx_decodes }
+
+  done : (ip : U64) → sb.scratch_base + 16 ≤ rsp0 →
+      rsp0 + 8 ≤ sb.scratch_base + sb.scratch_cap → Q0
+        (record { regs = record entry.regs { rip = ip; gpr = g3; flags = entry.regs.flags };
+          mem = m2 })
+        (acc1 ++ (acc2 ++ []))
+  done ip lo hi =
+      (accesses_contained_append sb acc1 (acc2 ++ [])
+          (store_contained sb (rsp0 - 8) saved_bx (omega only lo)
+            (omega only hi))
+          (accesses_contained_append sb acc2 []
+            (store_contained sb (rsp0 - 16) saved_bp (omega only lo)
+              (omega only (lo, hi))) tt),
+        still_user entry.regs ip g3 entry.regs.flags refl user,
+        read_elsewhere m1 (rsp0 - 16) saved_bp (rsp0 - 8) (inr (omega only lo))
+          ∙ readback entry.mem (rsp0 - 8) saved_bx,
+        readback m1 (rsp0 - 16) saved_bp,
+        read_elsewhere m1 (rsp0 - 16) saved_bp rsp0 (inr (omega only lo))
+          ∙ read_elsewhere entry.mem (rsp0 - 8) saved_bx rsp0 (inr (omega only lo)),
+        other g2 Gpr.rbx Gpr.rsp (get entry.regs.gpr Gpr.rdi)
+            (λ e. absurd cc) ∙ same g1 Gpr.rsp (Bits.ofNat 64 (rsp0 - 16)),
+        same g2 Gpr.rbx (get entry.regs.gpr Gpr.rdi),
+        λ x not_sp not_bx.
+          other g2 Gpr.rbx x (get entry.regs.gpr Gpr.rdi) not_bx
+          ∙ other g1 Gpr.rsp x (Bits.ofNat 64 (rsp0 - 16)) not_sp
+          ∙ other entry.regs.gpr Gpr.rsp x (Bits.ofNat 64 (rsp0 - 8)) not_sp,
+        λ a apart.
+          elsewhere m1 (rsp0 - 16) saved_bp a
+            (elim apart [ | inl h ↦ inl h | inr h ↦ inr (omega only (h, lo)) ])
+          ∙ elsewhere entry.mem (rsp0 - 8) saved_bx a
+            (elim apart [ | inl h ↦ inl (omega only h) | inr h ↦ inr (omega only (h, lo)) ]))
+
+  run : rsp0 % 8 ≡ 0 → sb.scratch_base + 16 ≤ rsp0 →
+      rsp0 + 8 ≤ sb.scratch_base + sb.scratch_cap →
+      get entry.regs.gpr Gpr.rsp ≡ Bits.ofNat 64 rsp0 →
+      Runs C 3 (regs_at C 0 entry.regs.gpr entry.regs.flags)
+  run aligned lo hi at_rsp =
+      one C 2 0 1 entry.regs.gpr entry.regs.flags _ first
+        (push_reg sb image cpu _ _ entry.mem _ Gpr.rbx rsp0 valid user at_rsp aligned
+          (omega only lo) (omega only (lo, hi))
+          (one D1 1 1 1 g1 entry.regs.flags _ second
+            (push_reg sb image cpu _ _ m1 _ Gpr.rbp (rsp0 - 8) valid
+              (still_user entry.regs _ g1 entry.regs.flags refl user)
+              (same entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 8)))
+              (omega only aligned) (omega only lo) (omega only (lo, hi))
+              (one D2 0 2 3 g2 entry.regs.flags _ third
+                (mov_ctx sb image cpu _ _ m2 _ (done _ lo hi))))))
+
+  pub execute : entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+      rsp0 % 8 ≡ 0 → sb.scratch_base + 16 ≤ rsp0 →
+      rsp0 + 8 ≤ sb.scratch_base + sb.scratch_cap →
+      get entry.regs.gpr Gpr.rsp ≡ Bits.ofNat 64 rsp0 →
+      ModelWp 3 cpu sb image
+        (Bits.ofNat 64 (sb.code_base + (List.length before + 5))) entry Q0
+  execute rip aligned lo hi at_rsp =
+      let here : Bits.ofNat 64 (sb.code_base + (List.length before + 0)) ≡ entry.regs.rip =
+        ap (λ n. Bits.ofNat 64 (sb.code_base + n)) omega ∙ sym rip in
+      subst (λ p. ModelWp 3 cpu sb image
+          (Bits.ofNat 64 (sb.code_base + (List.length before + 5)))
+          (record { regs = record entry.regs { rip = p }; mem = entry.mem }) Q0)
+        here (run aligned lo hi at_rsp)
+
+pub prologue : SimulatesSysVPrologueOnX86Model pro_bytes
+prologue sb before after cpu entry rsp0 valid fits user rip aligned lo hi at_rsp =
+    execute sb before after cpu entry rsp0 valid fits user rip aligned lo hi at_rsp
+

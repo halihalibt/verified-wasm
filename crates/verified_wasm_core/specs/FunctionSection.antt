@@ -1,0 +1,23 @@
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List, None, Option, Some, [], drop, take, ◌-◌, ◌∷◌, ◌≡◌
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use Option as SpecOption, none, some, ◌#◌
+from std.List use map
+
+-- The runtime contract supplies IndexVector.decode_indices, which iterates
+-- decode_uleb32 exactly count times, returning indices in declaration order.
+abbrev pub ExactFuncSection : (ℕ → List Byte → SpecOption (List ℕ × List Byte))
+    → List ℕ → ℕ → ℕ → Option (List ℕ) → Type 0
+ExactFuncSection parse raw start end result =
+    let bytes = map (λ b. b # 8) (take (end - start) (drop start raw)) in
+    result ≡ elim (decode_uleb32 bytes) [
+      | none ↦ None
+      | some (count, rest) ↦ elim (parse count rest) [
+          | none ↦ None
+          | some (indices, suffix) ↦ elim suffix [
+              | [] ↦ Some indices
+              | b ∷ bs ↦ None
+            ]
+        ]
+    ]

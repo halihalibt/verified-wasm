@@ -1,0 +1,97 @@
+from RattleGenerated.Prelude use ThisTarget
+mod StoreWindow {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.proofs.LoadWindow {𝓁} as LoadWindow
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmSpec.Semantics use
+    Result, Trap, effective_addr, mem_store_bytes, mem_store_oob_traps, write_bytes_at
+from X86.Base.Bits use Byte
+from X86.Init use List, [], ◌#◌, ◌∷◌
+use X86.Std.List
+use X86.Std.Nat
+from native.List use length, set
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub memory_bytes_length : (raw : List ℕ) → List.length (LoadWindow.memory_bytes raw) ≡ length raw
+memory_bytes_length [] = refl
+memory_bytes_length (_ ∷ raw) = ap suc (memory_bytes_length raw)
+
+-- Rattle proves a single mutable element assignment by a native list update.
+pub memory_bytes_set : (raw : List ℕ) (index byte : ℕ) → index < length raw
+    → LoadWindow.memory_bytes (set raw index byte) ≡ List.set (LoadWindow.memory_bytes raw) index (byte # 8)
+memory_bytes_set [] index byte inside = absurd (omega only inside)
+memory_bytes_set (_ ∷ raw) zero byte inside = refl
+memory_bytes_set (head ∷ raw) (suc index) byte inside =
+    ap (λ rest. head # 8 ∷ rest) (memory_bytes_set raw index byte (omega only inside))
+
+pub set_length : (raw : List ℕ) (index byte : ℕ) → index < length raw
+    → length (set raw index byte) ≡ length raw
+set_length [] index byte inside = absurd (omega only inside)
+set_length (_ ∷ raw) zero byte inside = refl
+set_length (_ ∷ raw) (suc index) byte inside = ap suc (set_length raw index byte (omega only inside))
+
+unfoldable pub set_bytes : List ℕ → ℕ → List ℕ → List ℕ
+set_bytes raw start [] = raw
+set_bytes raw start (byte ∷ tail) = set_bytes (set raw start byte) (suc start) tail
+
+pub set_bytes_length : (raw payload : List ℕ) (start : ℕ) → start + length payload ≤ length raw
+    → length (set_bytes raw start payload) ≡ length raw
+unfolding set_bytes
+set_bytes_length raw [] start fits = refl
+set_bytes_length raw (byte ∷ tail) start fits =
+    let updated = set raw start byte in
+    let size = set_length raw start byte (omega only fits) in
+    let tail_fits : suc start + length tail ≤ length updated = omega only (fits, size) in
+    set_bytes_length updated tail (suc start) tail_fits ∙ size
+
+pub write_bytes_at_map : (raw payload : List ℕ) (start : ℕ) → start + length payload ≤ length raw
+    → write_bytes_at (LoadWindow.memory_bytes raw) start (LoadWindow.memory_bytes payload)
+      ≡ LoadWindow.memory_bytes (set_bytes raw start payload)
+unfolding write_bytes_at set_bytes
+write_bytes_at_map raw [] start fits = refl
+write_bytes_at_map raw (byte ∷ tail) start fits =
+    let updated = set raw start byte in
+    let inside : start < length raw = omega only fits in
+    let size = set_length raw start byte inside in
+    let tail_fits : suc start + length tail ≤ length updated = omega only (fits, size) in
+    rw (← memory_bytes_set raw start byte inside) (write_bytes_at_map updated tail (suc start) tail_fits)
+
+pub store_model_in_bounds : (raw : List ℕ) (payload : List Byte) (base offset align : ℕ)
+    → base < 2 ^ 32 → base + offset + List.length payload ≤ length raw
+    → mem_store_bytes (LoadWindow.memory_bytes raw) (base # 32) (record { align = align; offset = offset }) payload
+      ≡ Result.ok (write_bytes_at (LoadWindow.memory_bytes raw) (base + offset) payload)
+unfolding effective_addr mem_store_bytes
+store_model_in_bounds raw payload base offset align base_fits fits =
+    rw (toNat-ofNat_of_lt 32 base base_fits, memory_bytes_length raw,
+        Nat.ble_of_le (base + offset + List.length payload) (length raw) fits) refl
+
+pub store_model_out_of_bounds : (raw : List ℕ) (payload : List Byte) (base offset align : ℕ)
+    → base < 2 ^ 32 → length raw < base + offset + List.length payload
+    → mem_store_bytes (LoadWindow.memory_bytes raw) (base # 32) (record { align = align; offset = offset }) payload
+      ≡ Result.trap Trap.OutOfBoundsMemory
+unfolding effective_addr
+store_model_out_of_bounds raw payload base offset align base_fits outside =
+    mem_store_oob_traps (LoadWindow.memory_bytes raw) (base # 32) (record { align = align; offset = offset }) payload
+      (rw (toNat-ofNat_of_lt 32 base base_fits, memory_bytes_length raw)
+        (Start.not_ble (base + offset + List.length payload) (length raw) outside))
+
+pub store_in_bounds : (raw payload : List ℕ) (base offset align : ℕ)
+    → base < 2 ^ 32 → base + offset + length payload ≤ length raw
+    → mem_store_bytes (LoadWindow.memory_bytes raw) (base # 32) (record { align = align; offset = offset })
+        (LoadWindow.memory_bytes payload)
+      ≡ Result.ok (LoadWindow.memory_bytes (set_bytes raw (base + offset) payload))
+store_in_bounds raw payload base offset align base_fits fits =
+    store_model_in_bounds raw (LoadWindow.memory_bytes payload) base offset align base_fits
+      (rw (memory_bytes_length payload) fits)
+      ∙ ap Result.ok (write_bytes_at_map raw payload (base + offset) fits)
+
+pub store_out_of_bounds : (raw payload : List ℕ) (base offset align : ℕ)
+    → base < 2 ^ 32 → length raw < base + offset + length payload
+    → mem_store_bytes (LoadWindow.memory_bytes raw) (base # 32) (record { align = align; offset = offset })
+        (LoadWindow.memory_bytes payload)
+      ≡ Result.trap Trap.OutOfBoundsMemory
+store_out_of_bounds raw payload base offset align base_fits outside =
+    store_model_out_of_bounds raw (LoadWindow.memory_bytes payload) base offset align base_fits
+      (rw (memory_bytes_length payload) outside)

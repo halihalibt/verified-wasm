@@ -1,0 +1,28 @@
+-- Contract of the numeric bricks: a Rattle `Result` says exactly what the frozen specification's `Result` says.
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use Err, Ok, Result as Outcome, ◌≡◌
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from VerifiedWasmSpec.Semantics use Result, Trap
+from X86.Base.Bits use Bits
+from X86.Init use ◌#◌
+use X86.Std.BitVec
+
+-- The code gives the error `code` if and only if the specification traps with `trap`.
+abbrev pub TrapAgrees : {n : ℕ} (spec : Result (Bits n)) (result : Outcome ℕ TrapCode) (trap : Trap) (code : TrapCode)
+    → Type 0
+TrapAgrees spec result trap code =
+    (result ≡ Err code → spec ≡ Result.trap trap) × (spec ≡ Result.trap trap → result ≡ Err code)
+
+-- The manifest names this predicate. Values agree both ways, and so does each of the eight traps.
+abbrev pub MatchesSpecResult : {n : ℕ} (spec : Result (Bits n)) (result : Outcome ℕ TrapCode) → Type 0
+MatchesSpecResult {n} spec result =
+    ((value : ℕ) → result ≡ Ok value → spec ≡ Result.ok (value # n))
+    × ((value : Bits n) → spec ≡ Result.ok value → result ≡ Ok (BitVec.toNat value))
+    × TrapAgrees spec result Trap.OutOfFuel TrapCode.OutOfFuel
+    × TrapAgrees spec result Trap.Unreachable TrapCode.Unreachable
+    × TrapAgrees spec result Trap.DivByZero TrapCode.DivByZero
+    × TrapAgrees spec result Trap.IntegerOverflow TrapCode.IntegerOverflow
+    × TrapAgrees spec result Trap.OutOfBoundsMemory TrapCode.OutOfBoundsMemory
+    × TrapAgrees spec result Trap.IndirectCallMismatch TrapCode.IndirectCallFault
+    × TrapAgrees spec result Trap.CallStackExhausted TrapCode.CallStackExhausted
+    × TrapAgrees spec result Trap.InvalidModule TrapCode.InvalidModule

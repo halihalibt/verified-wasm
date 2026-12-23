@@ -1,0 +1,148 @@
+-- The copied payload and the following suffix partition precisely the
+-- bytes left by the size decoder. In particular a zero-length payload
+-- consumes its length prefix but none of the next declaration.
+from RattleGenerated.Prelude use ThisTarget
+mod DataBytes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.core.specs.Sequences.Slice use between as range_slice
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.FramingSpec use length_map_byte
+from Rattle.verified_wasm_core.crate.proofs.InitViews use image_bytes
+from Rattle.verified_wasm_core.crate.proofs.InitModel {𝓁} use empty, singleton
+from Rattle.verified_wasm_core.specs.DataSection use DataBytes as ExactPayload
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from RattleGenerated.Prelude use None, Some
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use List, [], false, none, some, true, ◌#◌, ◌++◌, ◌∷◌
+from native.Bool use leb
+from native.List use drop, drop-drop, length, length-drop, take, take-append-drop, take_of_length-le
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Rattle indexes by dropping the lower bound from a bounded prefix.
+-- The decoder describes the same window by its length and starting suffix.
+-- The identity also covers a reversed interval, whose length saturates to zero.
+drop_take : (raw : List ℕ) (start end : ℕ)
+    → drop start (take end raw) ≡ take (end - start) (drop start raw)
+drop_take raw zero end =
+    let size : end ≡ end - zero = omega only in
+    ap (λ n. take n raw) size
+drop_take raw (suc i) zero =
+    let size : zero ≡ zero - suc i = omega only in
+    ap (λ n. take n (drop (suc i) raw)) size
+drop_take [] (suc i) (suc j) = sym (take_of_length-le [] (omega only))
+drop_take (x ∷ xs) (suc i) (suc j) =
+    let size : j - i ≡ suc j - suc i = omega only in
+    drop_take xs i j ∙ ap (λ n. take n (drop i xs)) size
+
+pub slice_window : (raw : List ℕ) (start end : ℕ)
+    → range_slice raw start end ≡ take (end - start) (drop start raw)
+slice_window raw start end = drop_take raw start end
+
+join : (before between after xs : List ℕ) (cut : ℕ)
+    → between ≡ before ++ take cut xs
+    → after ≡ between ++ drop cut xs
+    → after ≡ before ++ xs
+join before between after xs cut first second =
+    second ∙ ap (λ bs. bs ++ drop cut xs) first ∙ append_assoc before (take cut xs) (drop cut xs) ∙
+      ap (λ bs. before ++ bs) (take-append-drop cut xs)
+
+pub data_section-copy_bytes-returns-then-n-eq0-clause-exact :
+    needs.data_section-copy_bytes-returns-then-n-eq0-clause-exact-goal
+data_section-copy_bytes-returns-then-n-eq0-clause-exact it =
+    let size = sym it.len-n.ensures.value ∙ it.if-n-eq0.is in
+    rw (it.end-out, empty it.args.payload.now size) (sym (append-nil it.args.out.old))
+
+pub data_section-copy_bytes-returns-then-n-eq1-clause-exact :
+    needs.data_section-copy_bytes-returns-then-n-eq1-clause-exact-goal
+data_section-copy_bytes-returns-then-n-eq1-clause-exact it =
+    let size = sym it.len-n.ensures.value ∙ it.if-n-eq1.is in
+    rw (singleton it.args.payload.now it.element-payload.value size it.element-payload.is) it.push.ensures.value
+
+pub data_section-copy_bytes-returns-clause-exact :
+    needs.data_section-copy_bytes-returns-clause-exact-goal
+data_section-copy_bytes-returns-clause-exact it =
+    join it.args.out.old it.borrow-copy_bytes.new it.args.out.new it.args.payload.now it.cut.result
+      (rw it.index.ensures.value at it.copy_bytes.ensures.exact)
+      (rw it.index-2.ensures.value at it.copy_bytes-2.ensures.exact)
+
+pub raw_suffix : (raw : List ℕ) (i : ℕ) → view raw i ≡ image_bytes (drop i raw)
+raw_suffix raw i = ap image_bytes (take_of_length-le (drop i raw) (omega only (length-drop i raw)))
+
+view_length : (raw : List ℕ) (i : ℕ) → length (view raw i) ≡ length raw - i
+view_length raw i = ap length (raw_suffix raw i) ∙ length_map_byte (drop i raw) ∙ length-drop i raw
+
+take_bytes : (n : ℕ) (xs : List ℕ) → take n (image_bytes xs) ≡ image_bytes (take n xs)
+take_bytes zero xs = refl
+take_bytes (suc n) [] = refl
+take_bytes (suc n) (x ∷ xs) = ap (λ bs. x # 8 ∷ bs) (take_bytes n xs)
+
+drop_bytes : (n : ℕ) (xs : List ℕ) → drop n (image_bytes xs) ≡ image_bytes (drop n xs)
+drop_bytes zero xs = refl
+drop_bytes (suc n) [] = refl
+drop_bytes (suc n) (x ∷ xs) = drop_bytes n xs
+
+view_take : (raw : List ℕ) (i n : ℕ)
+    → take n (view raw i) ≡ image_bytes (take n (drop i raw))
+view_take raw i n = ap (take n) (raw_suffix raw i) ∙ take_bytes n (drop i raw)
+
+view_drop : (raw : List ℕ) (i n : ℕ)
+    → drop n (view raw i) ≡ view raw (i + n)
+view_drop raw i n =
+    let step : drop n (drop i raw) ≡ drop (i + n) raw =
+          drop-drop n i raw ∙ ap (λ k. drop k raw) (omega only) in
+    ap (drop n) (raw_suffix raw i) ∙ drop_bytes n (drop i raw) ∙ ap image_bytes step ∙ sym (raw_suffix raw (i + n))
+
+no_size : (raw : List ℕ) (start : ℕ)
+    → UlebPrefix 5 32 raw start (length raw) None → ExactPayload raw start None
+no_size raw start missing =
+    let absent : decode_uleb32 (view raw start) ≡ none = sym missing in
+    rw absent refl
+
+too_long : (raw : List ℕ) (start n body : ℕ)
+    → UlebPrefix 5 32 raw start (length raw) (Some (n, body))
+    → length raw - body < n → ExactPayload raw start None
+too_long raw start n body head over =
+    let test : leb n (length raw - body) ≡ false = grind_qf only over in
+    rw (sym head, view_length raw body, test) refl
+
+copied : (raw : List ℕ) (start n body : ℕ) (bs : List ℕ) (next : ℕ)
+    → UlebPrefix 5 32 raw start (length raw) (Some (n, body))
+    → n ≤ length raw - body → next ≡ body + n
+    → bs ≡ take (next - body) (drop body raw)
+    → ExactPayload raw start (Some (bs, next))
+copied raw start n body bs next head fits cursor exact =
+    let test : leb n (length raw - body) ≡ true = grind_qf only fits in
+    let size : next - body ≡ n = omega only cursor in
+    rw (sym head, view_length raw body, test, view_take raw body n, view_drop raw body n,
+      exact, size, cursor) refl
+
+pub data_section-data_bytes-returns-in-None-clause-exact :
+    needs.data_section-data_bytes-returns-in-None-clause-exact-goal
+data_section-data_bytes-returns-in-None-clause-exact it =
+    no_size it.args.bytes.now it.args.start
+      (rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+
+pub data_section-data_bytes-returns-then-n-len-clause-exact :
+    needs.data_section-data_bytes-returns-then-n-len-clause-exact-goal
+data_section-data_bytes-returns-then-n-len-clause-exact it =
+    let size = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view size) in
+    too_long it.args.bytes.now it.args.start size.0 size.1
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (omega only (it.n.is, it.if-n-len.is, it.len-2.ensures.value))
+
+pub data_section-data_bytes-returns-clause-exact :
+    needs.data_section-data_bytes-returns-clause-exact-goal
+data_section-data_bytes-returns-clause-exact it =
+    let size = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view size) in
+    copied it.args.bytes.now it.args.start size.0 size.1 it.borrow-copy_bytes.new it.next.result
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (omega only (it.n.is, it.if-n-len.is, it.len-2.ensures.value))
+      (omega only (it.n.is, it.next.is))
+      (rw (it.index.ensures.value ∙ slice_window it.args.bytes.now size.1 it.next.result,
+        it.new-payload.ensures.value) at it.copy_bytes.ensures.exact)

@@ -1,0 +1,67 @@
+-- Uses count_ones from the Rattle core specification.
+-- Rattle SDK copyright 2026 Anthropic PBC, Apache-2.0.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Population {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use count_ones
+from RattleX86Words.Proofs.Bits use bit_as_number
+from VerifiedWasmSpec.Semantics use popcount_bits
+from X86.Base.Bits use Bits, bit, toNat
+from X86.Init use List, [], ◌++◌, ◌∷◌
+use X86.Std.List
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Preserve the Rattle specification's recurrence by using it directly.
+abbrev pub counted : (width a : ℕ) → ℕ
+counted = count_ones
+
+range_snoc : (start width : ℕ) → List.range' start (suc width) ≡ List.range' start width ++ [ start + width ]
+range_snoc start zero =
+    let last : start ≡ start + zero = omega only in
+    ap (λ i. [ i ]) last
+range_snoc start (suc width) =
+    let last : suc start + width ≡ start + suc width = omega only in
+    ap (λ tail. start ∷ tail)
+      (range_snoc (suc start) width ∙ ap (λ i. List.range' (suc start) width ++ [ i ]) last)
+
+range_last : (width : ℕ) → List.range (suc width) ≡ List.range width ++ [ width ]
+range_last width =
+    let last : 0 + width ≡ width = omega only in
+    range_snoc 0 width ∙ ap (λ i. List.range width ++ [ i ]) last
+
+filtered_snoc : (keep : ℕ → Bool) (xs : List ℕ) (last : ℕ)
+    → List.length (List.filter keep (xs ++ [ last ]))
+      ≡ cond (keep last) 1 0 + List.length (List.filter keep xs)
+filtered_snoc keep [] last =
+    elim (keep last) as (λ selected.
+      List.length (elim selected [ true ↦ [ last ] | false ↦ [] ]) ≡ cond selected 1 0 + 0) [
+        | true ↦ refl
+        | false ↦ refl
+      ]
+filtered_snoc keep (x ∷ xs) last =
+    let longer = List.filter keep (xs ++ [ last ]) in
+    let shorter = List.filter keep xs in
+    let counted_tail = filtered_snoc keep xs last in
+    elim (keep x) as (λ selected.
+      List.length (elim selected [ true ↦ x ∷ longer | false ↦ longer ])
+        ≡ cond (keep last) 1 0 + List.length (elim selected [ true ↦ x ∷ shorter | false ↦ shorter ])) [
+        | true ↦ omega only counted_tail
+        | false ↦ counted_tail
+      ]
+
+count_range : {n : ℕ} (x : Bits n) (width : ℕ)
+    → List.length (List.filter (bit x) (List.range width)) ≡ counted width (toNat x)
+count_range x zero = refl
+count_range x (suc width) =
+    let last = bit_as_number x width in
+    let earlier = count_range x width in
+    ap (λ indices. List.length (List.filter (bit x) indices)) (range_last width)
+      ∙ filtered_snoc (bit x) (List.range width) width
+      ∙ (λ i. last i + earlier i)
+
+pub population_exact : {n : ℕ} (x : Bits n) → popcount_bits x ≡ counted n (toNat x)
+unfolding popcount_bits
+population_exact {n} x = count_range x n

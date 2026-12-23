@@ -1,0 +1,235 @@
+-- Strengthen the frozen CountCL dispatch calculation to RegBinary.Writes:
+-- identify the entire register file, preserve DF and expose an empty access
+-- trace. Counts zero, one and greater than one induce different flag choices.
+from Prim.Native.Nat use ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemMachine use move
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use step
+from Rattle.verified_wasm_core.crate.proofs.RegBinary use Writes, correct
+from VerifiedWasmJitProofs.LogicalOps use flag_cases, lift32
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, as_bytes, decode_mov32, decode_sar32_cl, x86_mov32, x86_shift32_cl
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    IsUserState64, MemoryAccess, ModelWp, ProgWp, RegTable, SandboxRegions, ValidSandbox, X86MachineState
+from X86.Arith.Scalar use ShiftOp-apply
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+use X86.Base.Table
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, [], eqNat, false, modNat, refl, ◌!=◌, ◌%◌, ◌++◌, ◌==◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Basics use by_cases
+from X86.Proofs.Encode.Feed use bits, length_append
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use ShiftOp
+from X86.Syntax.Instr use Instr as MachineOp
+from std.Path use ap, ◌∙◌
+
+abbrev pub shifted : ShiftOp → U32 → U32 → U32
+shifted op a b = ShiftOp-apply a (Bits.toNat b % 32) op
+
+mask : (y : U64) → Bits.field (Bits.zext 8 y) 0 5 ≡ Bits.toNat (Bits.zext 32 y) % 32
+unfolding bits
+mask y = omega
+
+short : (y : U64) → (32 ≤ᵇ Bits.field (Bits.zext 8 y) 0 5) ≡ false
+unfolding bits
+short y = grind_qf only (mask y)
+
+-- Use the same equation for all five operations. No condition on the
+-- upper 32 bits of either incoming register is needed.
+masked : (op : ShiftOp) (x y : U64) →
+    Bits.zext 64 (ShiftOp-apply (Bits.zext 32 x) (Bits.field (Bits.zext 8 y) 0 5) op)
+      ≡ lift32 (shifted op) x y
+masked op x y = ap (λ k. Bits.zext 64 (ShiftOp-apply (Bits.zext 32 x) k op)) (mask y)
+
+abbrev pub Transfer : ShiftOp → Type 1
+Transfer op = Writes (x86_shift32_cl op Gpr.rax) (lift32 (shifted op))
+
+pub rol : Transfer ShiftOp.rol
+unfolding ProgWp Unfold.all
+rol _ r next _ _ m Post done =
+    let y = get r.gpr Gpr.rcx in
+    let k = Bits.field (Bits.zext 8 y) 0 5 in
+    let finish = correct r next m Post (masked ShiftOp.rol (get r.gpr Gpr.rax) y) done in
+    by_cases (k != 0)
+      (λ nz. by_cases (k == 1)
+        (λ one. rw (nz, one) (finish _ refl))
+        (λ many. rw (nz, many) (flag_cases (finish _ refl) (λ _ _. finish _ refl))))
+      (λ zero. rw zero (finish _ refl))
+
+pub ror : Transfer ShiftOp.ror
+unfolding ProgWp Unfold.all
+ror _ r next _ _ m Post done =
+    let y = get r.gpr Gpr.rcx in
+    let k = Bits.field (Bits.zext 8 y) 0 5 in
+    let finish = correct r next m Post (masked ShiftOp.ror (get r.gpr Gpr.rax) y) done in
+    by_cases (k != 0)
+      (λ nz. by_cases (k == 1)
+        (λ one. rw (nz, one) (finish _ refl))
+        (λ many. rw (nz, many) (flag_cases (finish _ refl) (λ _ _. finish _ refl))))
+      (λ zero. rw zero (finish _ refl))
+
+pub shl : Transfer ShiftOp.shl
+unfolding ProgWp Unfold.all
+shl _ r next _ _ m Post done =
+    let y = get r.gpr Gpr.rcx in
+    let k = Bits.field (Bits.zext 8 y) 0 5 in
+    let finish = correct r next m Post (masked ShiftOp.shl (get r.gpr Gpr.rax) y) done in
+    by_cases (k != 0)
+      (λ nz. by_cases (k != 1)
+        (λ many. rw (nz, short y, many) (flag_cases (finish _ refl) (λ _ _ _ _. finish _ refl)))
+        (λ one. rw (nz, short y, one) (flag_cases (finish _ refl) (λ _ _. finish _ refl))))
+      (λ zero. rw zero (finish _ refl))
+
+pub shr : Transfer ShiftOp.shr
+unfolding ProgWp Unfold.all
+shr _ r next _ _ m Post done =
+    let y = get r.gpr Gpr.rcx in
+    let k = Bits.field (Bits.zext 8 y) 0 5 in
+    let finish = correct r next m Post (masked ShiftOp.shr (get r.gpr Gpr.rax) y) done in
+    by_cases (k != 0)
+      (λ nz. by_cases (k != 1)
+        (λ many. rw (nz, short y, many) (flag_cases (finish _ refl) (λ _ _ _ _. finish _ refl)))
+        (λ one. rw (nz, short y, one) (flag_cases (finish _ refl) (λ _ _. finish _ refl))))
+      (λ zero. rw zero (finish _ refl))
+
+-- SAR admits both model choices for overflow on a multi-bit shift.
+sar : Transfer ShiftOp.sar
+unfolding ProgWp Unfold.all
+sar _ r next _ _ m Post done =
+    let y = get r.gpr Gpr.rcx in
+    let k = Bits.field (Bits.zext 8 y) 0 5 in
+    let finish = correct r next m Post (masked ShiftOp.sar (get r.gpr Gpr.rax) y) done in
+    by_cases (k != 0)
+      (λ nz. rw nz (flag_cases
+        (flag_cases (finish _ refl) (λ _ _. finish _ refl))
+        (by_cases (k != 1)
+          (λ many. rw many (flag_cases (finish _ refl) (λ _ _ _ _. finish _ refl)))
+          (λ one. rw one (flag_cases (finish _ refl) (λ _ _. finish _ refl))))))
+      (λ zero. rw zero (finish _ refl))
+
+abbrev pub Done : X86MachineState → U64 → U64 → X86MachineState → List MemoryAccess → Type 0
+Done entry ip value final acc =
+    (final.regs.rip ≡ ip) × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax value)
+    × (final.mem ≡ entry.mem) × (acc ≡ []) × IsUserState64 final.regs
+
+abbrev pub Executes : List Byte → Nat → (U32 → U32 → U32) → Type 0
+Executes body count f =
+    (cpu : CpuModel) (sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState) (out : U32) →
+    let image = before ++ (body ++ after) in
+    let stop = Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)) in
+    ValidSandbox sb → List.length image ≤ sb.code_len → IsUserState64 entry.regs →
+    entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+    f (Bits.zext 32 (get entry.regs.gpr Gpr.rax)) (Bits.zext 32 (get entry.regs.gpr Gpr.rcx)) ≡ out →
+    ModelWp count cpu sb image stop entry (Done entry stop (Bits.zext 64 out))
+
+cut : (xs ys : List Byte) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+cut [] ys = refl
+cut (_ ∷ xs) ys = cut xs ys
+
+pub single : (body : List Byte) (ins : MachineOp) (f : U32 → U32 → U32) →
+    0 < List.length body → DecodesBoth body ins → Writes ins (lift32 f) → Executes body 1 f
+unfolding ModelWp
+single body ins f filled dec writes cpu sb before after entry out valid fits user rip result =
+    let image = before ++ (body ++ after) in
+    let stop = List.length before + List.length body in
+    let ip = Bits.ofNat 64 (sb.code_base + stop) in
+    let inside : stop ≤ List.length image =
+      omega only (length_append before (body ++ after), length_append body after) in
+    let value = lift32 f (get entry.regs.gpr Gpr.rax) (get entry.regs.gpr Gpr.rcx) in
+    let g = set entry.regs.gpr Gpr.rax value in
+    let exact = ap (λ v. set entry.regs.gpr Gpr.rax (Bits.zext 64 v)) result in
+    let post = Done entry ip (Bits.zext 64 out) in
+    step cpu sb image entry.regs entry.mem 0 (List.length before) stop body after ins post
+      (omega only (valid.code_canonical, fits)) dec filled (cut before (body ++ after))
+      (omega only filled) inside inside rip
+      (writes cpu entry.regs ip sb image entry.mem
+        (λ r m trace. ModelWp 0 cpu sb image ip (record { regs = r; mem = m })
+          (λ final more. post final (trace ++ more)))
+        λ flags df.
+          (refl, (refl, exact, refl, refl, still_user entry.regs ip g flags df user)))
+
+-- A second 32-bit write reads the just-produced result and leaves
+-- every general register unchanged.
+low32 : (x : U32) → Bits.zext 32 (Bits.zext 64 x) ≡ x
+unfolding bits
+low32 x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+write_again : (g : RegTable) (out : U32) →
+    let word = Bits.zext 64 out in
+    let current = set g Gpr.rax word in
+    set current Gpr.rax (Bits.zext 64 (Bits.zext 32 (get current Gpr.rax))) ≡ current
+write_again g out =
+    let word = Bits.zext 64 out in
+    let current = set g Gpr.rax word in
+    let reread : get current Gpr.rax ≡ word = unfold get set in refl in
+    rw (reread, low32 out) (Table.ext _ _ λ _. unfold get set in grind_qf)
+
+abbrev pub pair : List Byte
+pair = as_bytes [ 0xD3, 0xF8, 0x89, 0xC0 ]
+
+-- Fetch the trailing MOV from the same image, precisely two bytes
+-- past the beginning of the shift. Preserve the flags produced by SAR.
+finish_move : (cpu : CpuModel) (sb : SandboxRegions) (before after : List Byte)
+    (entry : X86MachineState) (out : U32) (r : Regs) →
+    let image = before ++ (pair ++ after) in
+    let ip = Bits.ofNat 64 (sb.code_base + (List.length before + 4)) in
+    sb.code_base + List.length image < 2 ^ 47 → IsUserState64 r →
+    r.rip ≡ Bits.ofNat 64 (sb.code_base + (List.length before + 2)) →
+    r.gpr ≡ set entry.regs.gpr Gpr.rax (Bits.zext 64 out) →
+    ModelWp 1 cpu sb image ip (record { regs = r; mem = entry.mem }) (Done entry ip (Bits.zext 64 out))
+unfolding ModelWp
+finish_move cpu sb before after entry out r low user rip regs =
+    let image = before ++ (pair ++ after) in
+    let mid = List.length before + 2 in
+    let stop = List.length before + 4 in
+    let ip = Bits.ofNat 64 (sb.code_base + stop) in
+    let mov = as_bytes [ 0x89, 0xC0 ] in
+    let inside : stop ≤ List.length image =
+      omega only (length_append before (pair ++ after), length_append pair after) in
+    let next = Bits.ofNat 64 (sb.code_base + (mid + 2)) in
+    let advance : mid + 2 ≡ stop = omega in
+    let arrived : next ≡ ip = ap (λ n. Bits.ofNat 64 (sb.code_base + n)) advance in
+    let g = set r.gpr Gpr.rax (Bits.zext 64 (Bits.zext 32 (get r.gpr Gpr.rax))) in
+    let exact : g ≡ set entry.regs.gpr Gpr.rax (Bits.zext 64 out) =
+      rw regs (write_again entry.regs.gpr out) in
+    let post = Done entry ip (Bits.zext 64 out) in
+    step cpu sb image r entry.mem 0 mid stop mov after (x86_mov32 Gpr.rax Gpr.rax) post
+      low (decode_mov32 LowGpr.rax LowGpr.rax) omega (drop_in before (pair ++ after) 2)
+      omega inside (omega only inside) rip
+      (move sb image cpu r (record r { rip = next }) entry.mem
+        (λ r' m trace. ModelWp 0 cpu sb image ip (record { regs = r'; mem = m })
+          (λ final more. post final (trace ++ more))) false Gpr.rax Gpr.rax
+        (arrived, (arrived, exact, refl, refl, still_user r next g r.flags refl user)))
+
+pub signed_pair : Executes pair 2 (shifted ShiftOp.sar)
+signed_pair cpu sb before after entry out valid fits user rip result =
+    let image = before ++ (pair ++ after) in
+    let first = as_bytes [ 0xD3, 0xF8 ] in
+    let last = as_bytes [ 0x89, 0xC0 ] in
+    let stop = List.length before + 4 in
+    let ip = Bits.ofNat 64 (sb.code_base + stop) in
+    let mid = Bits.ofNat 64 (sb.code_base + (List.length before + 2)) in
+    let low : sb.code_base + List.length image < 2 ^ 47 = omega only (valid.code_canonical, fits) in
+    let inside : stop ≤ List.length image =
+      omega only (length_append before (pair ++ after), length_append pair after) in
+    let word = lift32 (shifted ShiftOp.sar) (get entry.regs.gpr Gpr.rax) (get entry.regs.gpr Gpr.rcx) in
+    let g = set entry.regs.gpr Gpr.rax word in
+    let exact = ap (λ v. set entry.regs.gpr Gpr.rax (Bits.zext 64 v)) result in
+    let post = Done entry ip (Bits.zext 64 out) in
+    step cpu sb image entry.regs entry.mem 1 (List.length before) stop first (last ++ after)
+      (x86_shift32_cl ShiftOp.sar Gpr.rax) post low (decode_sar32_cl LowGpr.rax) omega
+      (cut before (pair ++ after)) omega inside (omega only inside) rip
+      (sar cpu entry.regs mid sb image entry.mem
+        (λ r m trace. ModelWp 1 cpu sb image ip (record { regs = r; mem = m })
+          (λ final more. post final (trace ++ more)))
+        λ flags df.
+          finish_move cpu sb before after entry out
+            (record entry.regs { rip = mid; flags = flags; gpr = g }) low
+            (still_user entry.regs mid g flags df user) refl exact)

@@ -1,0 +1,42 @@
+from RattleGenerated.Prelude use ThisTarget
+mod MemArg {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from RattleGenerated.Prelude use Some
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use List, some
+use X86.Std.Nat
+from native.List use length
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+prefix_value : (raw : List ℕ) (start n next : ℕ)
+    → UlebPrefix 5 32 raw start (length raw) (Some (n, next))
+    → decode_uleb32 (Prefix.bytes_of raw start (length raw)) ≡ some (n, Prefix.bytes_of raw next (length raw))
+prefix_value raw start n next exact = sym exact
+
+pub memarg-decode_memarg-returns-then-align-max_align : needs.memarg-decode_memarg-returns-then-align-max_align-goal
+memarg-decode_memarg-returns-then-align-max_align it =
+    let raw = it.args.bytes.now in
+    let alignment = it.in-Some.field-0 in
+    let first = it.in-Some.is ∙ ap Some (Prefix.tuple_view alignment) in
+    let decoded = prefix_value raw it.args.pos alignment.0 alignment.1
+      (rw (first, it.len.ensures.value) at it.uleb_prefix.ensures.exact) in
+    rw (decoded, Start.not_ble alignment.0 it.args.max_align it.if-align-max_align.is) refl
+
+pub memarg-decode_memarg-returns : needs.memarg-decode_memarg-returns-goal
+memarg-decode_memarg-returns it =
+    let raw = it.args.bytes.now in
+    let alignment = it.in-Some.field-0 in
+    let displacement = it.in-Some-uleb_prefix.field-0 in
+    let first = it.in-Some.is ∙ ap Some (Prefix.tuple_view alignment) in
+    let second = it.in-Some-uleb_prefix.is ∙ ap Some (Prefix.tuple_view displacement) in
+    let decoded_alignment = prefix_value raw it.args.pos alignment.0 alignment.1
+      (rw (first, it.len.ensures.value) at it.uleb_prefix.ensures.exact) in
+    let decoded_displacement = prefix_value raw alignment.1 displacement.0 displacement.1
+      (rw (second, it.len-2.ensures.value) at it.uleb_prefix-2.ensures.exact) in
+    rw (decoded_alignment, Nat.ble_of_le alignment.0 it.args.max_align it.if-align-max_align.is,
+        decoded_displacement) refl

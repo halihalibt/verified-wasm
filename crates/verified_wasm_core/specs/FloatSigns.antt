@@ -1,0 +1,23 @@
+-- The raw copysign word and the corresponding typed stack transition.
+from Prim.Native.Nat use ℕ
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, WasmVal, eval_f32_binop, eval_f64_binop, exec_instr
+from VerifiedWasmSpec.Syntax use FloatBinOp, Instr, InstrSeq, WasmModule
+from X86.Base.Bits use toNat
+from X86.Init use ◌#◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub MatchesIeee754F32Copysign : ℕ → ℕ → ℕ → Type 0
+MatchesIeee754F32Copysign a b out =
+    (out ≡ toNat (eval_f32_binop FloatBinOp.copysign (a # 32) (b # 32)))
+    × ((m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq)
+        → exec_instr m (Instr.f32_binop FloatBinOp.copysign) rest s
+            (record f { stack = WasmVal.vf32 (b # 32) ∷ WasmVal.vf32 (a # 32) ∷ f.stack })
+          ≡ InstrOutcome.Next s (record f { stack = WasmVal.vf32 (out # 32) ∷ f.stack }) rest)
+
+abbrev pub MatchesIeee754F64Copysign : ℕ → ℕ → ℕ → Type 0
+MatchesIeee754F64Copysign a b out =
+    (out ≡ toNat (eval_f64_binop FloatBinOp.copysign (a # 64) (b # 64)))
+    × ((m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq)
+        → exec_instr m (Instr.f64_binop FloatBinOp.copysign) rest s
+            (record f { stack = WasmVal.vf64 (b # 64) ∷ WasmVal.vf64 (a # 64) ∷ f.stack })
+          ≡ InstrOutcome.Next s (record f { stack = WasmVal.vf64 (out # 64) ∷ f.stack }) rest)

@@ -1,0 +1,80 @@
+-- The System V entry frame on the x86 model. The host stack lives in the
+-- scratch region, with the return slot at rsp0. The prologue saves the two
+-- callee-saved registers the trampoline repurposes, in an order the
+-- epilogue must reverse; the context pointer reaches RBX only after the
+-- caller's RBX is already in its slot. ModelWp quantifies over every
+-- allowed outcome of all six instructions, including memory events.
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, ModelWp, SandboxRegions,
+    ValidSandbox, X86MachineState, read_u64_mem
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, ◌%◌, ◌++◌, ◌≡◌, ◌⊎◌
+from X86.State.Regs use Gpr
+from std.Logic use ◌≢◌
+
+abbrev pub SimulatesSysVPrologueOnX86Model : List Nat → Type 0
+SimulatesSysVPrologueOnX86Model chunk =
+    (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
+    (entry : X86MachineState) (rsp0 : Nat) →
+    ValidSandbox sb →
+    List.length (before ++ (as_bytes chunk ++ after)) ≤ sb.code_len →
+    IsUserState64 entry.regs →
+    entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+    rsp0 % 8 ≡ 0 → sb.scratch_base + 16 ≤ rsp0 →
+    rsp0 + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    get entry.regs.gpr Gpr.rsp ≡ Bits.ofNat 64 rsp0 →
+    ModelWp 3 cpu sb (before ++ (as_bytes chunk ++ after))
+      (Bits.ofNat 64 (sb.code_base + (List.length before + List.length chunk)))
+      entry (λ final acc.
+        AllAccessesContained sb acc
+        × IsUserState64 final.regs
+        × (read_u64_mem final.mem (rsp0 - 8) ≡ get entry.regs.gpr Gpr.rbx)
+        × (read_u64_mem final.mem (rsp0 - 16) ≡ get entry.regs.gpr Gpr.rbp)
+        × (read_u64_mem final.mem rsp0 ≡ read_u64_mem entry.mem rsp0)
+        × (get final.regs.gpr Gpr.rsp ≡ Bits.ofNat 64 (rsp0 - 16))
+        × (get final.regs.gpr Gpr.rbx ≡ get entry.regs.gpr Gpr.rdi)
+        × ((x : Gpr) → x ≢ Gpr.rsp → x ≢ Gpr.rbx →
+            get final.regs.gpr x ≡ get entry.regs.gpr x)
+        × ((a : Nat) → (a < rsp0 - 16) ⊎ (rsp0 ≤ a) →
+            get final.mem a ≡ get entry.mem a))
+
+-- After the epilogue: the saved pair is back in place, the return slot
+-- has been consumed exactly once, and control reaches the caller's
+-- return address with the System V return convention intact. The two
+-- saved values are named separately from the entry registers, because by
+-- now RBX holds the context pointer and RBP the scratch frame base.
+abbrev pub SimulatesSysVEpilogueOnX86Model : List Nat → Type 0
+SimulatesSysVEpilogueOnX86Model chunk =
+    (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
+    (entry : X86MachineState) (rsp0 : Nat)
+    (saved_rbx saved_rbp ret_rip : VerifiedWasmSpec.Syntax.U64) →
+    ValidSandbox sb →
+    List.length (before ++ (as_bytes chunk ++ after)) ≤ sb.code_len →
+    IsUserState64 entry.regs →
+    entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+    rsp0 % 8 ≡ 0 → sb.scratch_base + 16 ≤ rsp0 →
+    rsp0 + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    get entry.regs.gpr Gpr.rsp ≡ Bits.ofNat 64 (rsp0 - 16) →
+    read_u64_mem entry.mem (rsp0 - 16) ≡ saved_rbp →
+    read_u64_mem entry.mem (rsp0 - 8) ≡ saved_rbx →
+    read_u64_mem entry.mem rsp0 ≡ ret_rip →
+    toNat ret_rip < 2 ^ 47 →
+    (toNat ret_rip < sb.code_base) ⊎
+      (sb.code_base + sb.code_len ≤ toNat ret_rip) →
+    ModelWp 3 cpu sb (before ++ (as_bytes chunk ++ after)) ret_rip entry
+      (λ final acc.
+        AllAccessesContained sb acc
+        × IsUserState64 final.regs
+        × (final.mem ≡ entry.mem)
+        × (final.regs.rip ≡ ret_rip)
+        × (get final.regs.gpr Gpr.rbx ≡ saved_rbx)
+        × (get final.regs.gpr Gpr.rbp ≡ saved_rbp)
+        × (get final.regs.gpr Gpr.rsp ≡ Bits.ofNat 64 (rsp0 + 8))
+        × ((x : Gpr) → x ≢ Gpr.rsp → x ≢ Gpr.rbx → x ≢ Gpr.rbp →
+            get final.regs.gpr x ≡ get entry.regs.gpr x))
+

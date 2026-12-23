@@ -1,0 +1,43 @@
+//! Decode an unsigned Wasm integer without reading beyond its final byte.
+//! Keep the absolute byte cursor so callers can retain the following field.
+ghost { from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix };
+ghost { from Rattle.verified_wasm_core.specs.WideLeb use MatchesUleb64 };
+
+fn word_prefix(bytes: &[u8], start: usize, end: usize, fuel: u32, rem: u32) -> Option<(u64, usize)>
+    requires { (start ≤ end) × (end ≤ length bytes.now) × (rem ≤ 64) }
+    ensures exact { UlebPrefix fuel rem bytes.now start end result }
+    ensures cursor { (n next : ℕ) → result ≡ Some (n, next) → (start < next) × (next ≤ end) }
+    ensures bounded { (n next : ℕ) → result ≡ Some (n, next) → n < 2 ^ rem }
+{
+    if fuel == 0 || start == end {
+        return None;
+    }
+    let b = bytes[start];
+    let payload = (b % 128) as u64;
+    if b < 128 {
+        // The entire word is available on entry. Never shift a u64 by 64.
+        if rem == 64 {
+            return Some((payload, start + 1));
+        }
+        if payload >> rem != 0 {
+            return None;
+        }
+        return Some((payload, start + 1));
+    }
+    if rem <= 7 {
+        return None;
+    }
+    match word_prefix(bytes, start + 1, end, fuel - 1, rem - 7) {
+        Some(parsed) => Some((payload + 128 * parsed.0, parsed.1)),
+        None => None,
+    }
+}
+
+/// The tenth group has only one bit left. Either terminal 0 or 1 is valid.
+pub fn decode_u64_leb(bytes: &[u8], pos: usize) -> Option<(u64, usize)>
+    requires { pos ≤ length bytes.now }
+    ensures { MatchesUleb64 bytes.now pos result }
+    ensures cursor { (n next : ℕ) → result ≡ Some (n, next) → (pos < next) × (next ≤ length bytes.now) }
+{
+    word_prefix(bytes, pos, bytes.len(), 10, 64)
+}

@@ -1,0 +1,82 @@
+-- The modular arithmetic and socket proof structure follow cruzlxyz's credited
+-- s2-i32-add-sub-mul in PR #45. Each branch also proves the full Wasm stack step.
+from RattleGenerated.Prelude use ThisTarget
+mod Arith64 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.specs.Arith64 use I64BinopStackStep
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleX86Words.Proofs.Words use
+    eq-ofNat, ofNat-toNat, toNat-add, toNat-mul, toNat-ofNat_of_lt, toNat-sub
+from VerifiedWasmSockets.Sockets use Stage2Alu64Socket
+from VerifiedWasmSpec.Semantics use Result, eval_i64_binop, exec_instr
+from VerifiedWasmSpec.Syntax use I64BinOp, U64
+from X86.Init use ◌#◌, refl
+use X86.Std.BitVec
+from std.Path use ap, ap₂, sym, ◌∙◌, ◌≡◌
+
+pub add_exact : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    eval_i64_binop I64BinOp.add (a # 64) (b # 64) ≡ Result.ok (((a + b) % 2 ^ 64) # 64)
+unfolding eval_i64_binop
+add_exact a b ha hb =
+    ap Result.ok (eq-ofNat _ _ (rw (toNat-add, toNat-ofNat_of_lt 64 a ha,
+        toNat-ofNat_of_lt 64 b hb)))
+
+pub sub_exact : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    eval_i64_binop I64BinOp.sub (a # 64) (b # 64)
+      ≡ Result.ok (((a + 2 ^ 64 - b) % 2 ^ 64) # 64)
+unfolding eval_i64_binop
+sub_exact a b ha hb =
+    ap Result.ok (eq-ofNat _ _ (rw (toNat-sub, toNat-ofNat_of_lt 64 a ha,
+        toNat-ofNat_of_lt 64 b hb)))
+
+pub mul_exact : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    eval_i64_binop I64BinOp.mul (a # 64) (b # 64) ≡ Result.ok ((a * b % 2 ^ 64) # 64)
+unfolding eval_i64_binop
+mul_exact a b ha hb =
+    ap Result.ok (eq-ofNat _ _ (rw (toNat-mul, toNat-ofNat_of_lt 64 a ha,
+        toNat-ofNat_of_lt 64 b hb)))
+
+pub i64_binop_stack_step : (kind : I64BinOp) (a b out : U64) →
+    eval_i64_binop kind a b ≡ Result.ok out → I64BinopStackStep kind a b out
+unfolding exec_instr
+i64_binop_stack_step kind a b out exact = rw exact refl
+
+alu_socket64 : (op : I64BinOp) (f : ℕ → ℕ → ℕ) →
+    ((a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+      eval_i64_binop op (a # 64) (b # 64) ≡ Result.ok (f a b # 64)) →
+    Stage2Alu64Socket op
+alu_socket64 op f exact = record {
+  eval = λ a b. Result.ok (f (BitVec.toNat a) (BitVec.toNat b) # 64);
+  exact_w3c = λ a b. sym (exact _ _ (BitVec.toNat_lt a) (BitVec.toNat_lt b))
+    ∙ ap₂ (eval_i64_binop op) (ofNat-toNat a) (ofNat-toNat b)
+}
+
+pub proved_socket_s2_i64_add : Stage2Alu64Socket I64BinOp.add
+proved_socket_s2_i64_add = alu_socket64 I64BinOp.add (λ a b. (a + b) % 2 ^ 64) add_exact
+
+pub proved_socket_s2_i64_sub : Stage2Alu64Socket I64BinOp.sub
+proved_socket_s2_i64_sub =
+    alu_socket64 I64BinOp.sub (λ a b. (a + 2 ^ 64 - b) % 2 ^ 64) sub_exact
+
+pub proved_socket_s2_i64_mul : Stage2Alu64Socket I64BinOp.mul
+proved_socket_s2_i64_mul = alu_socket64 I64BinOp.mul (λ a b. a * b % 2 ^ 64) mul_exact
+
+pub arith64-i64_add_sub_mul-returns-then-op-eq0 :
+    needs.arith64-i64_add_sub_mul-returns-then-op-eq0-goal
+arith64-i64_add_sub_mul-returns-then-op-eq0 it =
+    rw (it.if-op-eq0.is, it.wrapping_add.ensures.value)
+       (i64_binop_stack_step I64BinOp.add _ _ _ (add_exact _ _ it.ranges.a it.ranges.b))
+
+pub arith64-i64_add_sub_mul-returns-then-op-eq1 :
+    needs.arith64-i64_add_sub_mul-returns-then-op-eq1-goal
+arith64-i64_add_sub_mul-returns-then-op-eq1 it =
+    rw (it.if-op-eq1.is, it.wrapping_sub.ensures.value)
+       (i64_binop_stack_step I64BinOp.sub _ _ _ (sub_exact _ _ it.ranges.a it.ranges.b))
+
+pub arith64-i64_add_sub_mul-returns : needs.arith64-i64_add_sub_mul-returns-goal
+arith64-i64_add_sub_mul-returns it =
+    let op2 : it.args.op ≡ 2 =
+        omega only (it.requires, it.if-op-eq0.is, it.if-op-eq1.is) in
+    rw (op2, it.wrapping_mul.ensures.value)
+       (i64_binop_stack_step I64BinOp.mul _ _ _ (mul_exact _ _ it.ranges.a it.ranges.b))

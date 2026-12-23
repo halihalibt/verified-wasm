@@ -1,0 +1,135 @@
+-- Shift composition, saturation and masking algebra for `X86.Base.Bits`.
+-- The Wasm semantics shifts by a count masked to the operand width
+-- (`Bits.toNat b % 32` / `% 64`) through `ShiftOp-apply`, whose left
+-- shift caps the count at the width and whose rotates reduce it modulo
+-- the width.  The laws below are stated at an arbitrary width `n` and
+-- arbitrary counts, so they cover the i32 and i64 shift/rotate sites
+-- (and any other width) without a per-width unfolding.  They are about
+-- shifting, not extension: no `sext`/`zext` law is restated here.
+use X86.Base.Bits
+from X86.Arith.Scalar use ShiftOp-apply
+from X86.Base.Bits use Bits
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Init use
+    Nat, addNat, divNat, min, modNat, mulNat, refl, subNat, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌,
+    ◌<<<◌, ◌>>>◌, ◌^◌, ◌<◌, ◌≡◌, ◌≤◌
+use X86.Std.BitVec
+from X86.Syntax.General use ShiftOp
+from X86.Proofs.Basics use by_cases
+from native.Nat use
+    add-mod_right, add-mul-mod_self_left, div-add-mod, div-div-eq-div-mul,
+    min-eq_left, min-eq_right, mod-le, mod-lt, mod-mul-mod, mul-div_cancel,
+    mul-lt-mul_of_pos_right, one-le-pow,
+    mul-mod_right, mul_assoc, pow-add, pow-le-pow_right
+from std.Path use ap, ◌∙◌
+
+-- Value of a left shift: multiply by the capped power of two, reduced
+-- at the width.  Every composition law below is read off this equation
+-- and its right-shift counterpart.
+toNat_shl : {n : Nat} (x : Bits n) (k : Nat)
+    → Bits.toNat (x <<< k) ≡ (Bits.toNat x * 2 ^ min k n) % 2 ^ n
+unfolding BitVec.◌<<<◌ BitVec.ofNat BitVec.toNat
+toNat_shl x k = refl
+
+toNat_shr : {n : Nat} (x : Bits n) (k : Nat)
+    → Bits.toNat (x >>> k) ≡ Bits.toNat x / 2 ^ min k n
+unfolding BitVec.◌>>>◌ BitVec.ofNat BitVec.toNat
+toNat_shr {n} x k = grind (BitVec.toNat_lt x, one-le-pow n 2 omega,
+    pow-le-pow_right {n = 2} omega {i = min k n} {j = n} omega)
+
+-- Splitting a wider power of two at a narrower exponent.
+pow_split_of_le : {n s : Nat} → n ≤ s → 2 ^ s ≡ 2 ^ n * 2 ^ (s - n)
+pow_split_of_le {n} {s} h =
+    let split : s ≡ n + (s - n) = omega in ap (λ e. 2 ^ e) split ∙ pow-add 2 n (s - n)
+
+-- A multiple of a wider power of two vanishes modulo a narrower one.
+mul_pow_mod_eq_zero : {n s : Nat} (a : Nat) → n ≤ s → (a * 2 ^ s) % 2 ^ n ≡ 0
+mul_pow_mod_eq_zero {n} {s} a h = grind (pow_split_of_le h,
+    mul-mod_right (2 ^ n) (a * 2 ^ (s - n)), one-le-pow n 2 omega)
+
+-- Left shifts compose by adding counts, with no side condition: the
+-- width cap in each shift and the final reduction conspire so that
+-- shifting by `k` then by `l` is shifting by `k + l`, even when the
+-- counts overshoot the width (both sides are then zero).
+pub shl_shl_compose : {n : Nat} (x : Bits n) (k l : Nat)
+    → (x <<< k) <<< l ≡ x <<< (k + l)
+shl_shl_compose {n} x k l = BitVec.ext _ _ (by_cases (k + l ≤ᵇ n)
+    (λ h. grind (toNat_shl x k, toNat_shl (x <<< k) l, toNat_shl x (k + l),
+      mod-mul-mod (Bits.toNat x * 2 ^ min k n) (2 ^ min l n) (2 ^ n),
+      pow-add 2 (min k n) (min l n), one-le-pow n 2 omega))
+    (λ h. let hkl : n ≤ k + l = grind in
+      grind (toNat_shl x k, toNat_shl (x <<< k) l, toNat_shl x (k + l),
+        mod-mul-mod (Bits.toNat x * 2 ^ min k n) (2 ^ min l n) (2 ^ n),
+        pow-add 2 (min k n) (min l n), one-le-pow n 2 omega,
+        mul_pow_mod_eq_zero {n = n} {s = min k n + min l n} (Bits.toNat x) grind,
+        mul_pow_mod_eq_zero {n = n} {s = n} (Bits.toNat x) omega,
+        mul_assoc (Bits.toNat x) (2 ^ min k n) (2 ^ min l n),
+        min-eq_right hkl)))
+
+-- Right shifts compose by adding counts, again unconditionally: the
+-- capped divisions multiply, and once the total count reaches the
+-- width both sides have shifted every bit out.
+pub shr_shr_compose : {n : Nat} (x : Bits n) (k l : Nat)
+    → (x >>> k) >>> l ≡ x >>> (k + l)
+shr_shr_compose {n} x k l = BitVec.ext _ _ (by_cases (k + l ≤ᵇ n)
+    (λ h. grind (toNat_shr x k, toNat_shr (x >>> k) l, toNat_shr x (k + l),
+      div-div-eq-div-mul (Bits.toNat x) (2 ^ min k n) (2 ^ min l n),
+      pow-add 2 (min k n) (min l n), BitVec.toNat_lt x, one-le-pow n 2 omega))
+    (λ h. grind (toNat_shr x k, toNat_shr (x >>> k) l, toNat_shr x (k + l),
+      div-div-eq-div-mul (Bits.toNat x) (2 ^ min k n) (2 ^ min l n),
+      pow-add 2 (min k n) (min l n), BitVec.toNat_lt x, one-le-pow n 2 omega,
+      pow-le-pow_right {n = 2} omega {i = n} {j = min k n + min l n} grind)))
+
+-- Saturation: a left shift by at least the width annihilates the word.
+-- This is the endpoint the composition law reaches, stated directly
+-- for the masked-count sites where the count can equal the width.
+pub shl_saturate : {n : Nat} (x : Bits n) (k : Nat)
+    → n ≤ k → x <<< k ≡ Bits.ofNat n 0
+shl_saturate {n} x k hk = BitVec.ext _ _ (
+    grind (toNat_shl x k, min-eq_right hk, BitVec.toNat_ofNat n 0, one-le-pow n 2 omega))
+
+-- Saturation on the right: shifting right by at least the width
+-- leaves zero, for every input word.
+pub shr_saturate : {n : Nat} (x : Bits n) (k : Nat)
+    → n ≤ k → x >>> k ≡ Bits.ofNat n 0
+shr_saturate {n} x k hk = BitVec.ext _ _ (
+    grind (toNat_shr x k, min-eq_right hk, BitVec.toNat_lt x,
+      BitVec.toNat_ofNat n 0, one-le-pow n 2 omega))
+
+-- Masking law: shifting left by `k` and back right by `k` (within the
+-- width) keeps exactly the low `n - k` bits of the original word.
+-- This is the value-level content of the usual shift-pair mask idiom.
+pub shr_shl_mask : {n : Nat} (x : Bits n) (k : Nat)
+    → k ≤ n
+    → Bits.toNat ((x <<< k) >>> k) ≡ Bits.toNat x % 2 ^ (n - k)
+shr_shl_mask {n} x k hk =
+    grind (toNat_shl x k, toNat_shr (x <<< k) k, min-eq_left hk,
+      BitVec.toNat_lt x, one-le-pow n 2 omega, one-le-pow (n - k) 2 omega,
+      one-le-pow k 2 omega, pow-add 2 (n - k) k, pow-add 2 k (n - k),
+      div-add-mod (Bits.toNat x) (2 ^ (n - k)),
+      mod-lt (Bits.toNat x) (one-le-pow (n - k) 2 omega),
+      mul-lt-mul_of_pos_right (mod-lt (Bits.toNat x) (one-le-pow (n - k) 2 omega))
+        (one-le-pow k 2 omega),
+      add-mul-mod_self_left (Bits.toNat x % 2 ^ (n - k) * 2 ^ k) (2 ^ n)
+        (Bits.toNat x / 2 ^ (n - k)),
+      mul-div_cancel (Bits.toNat x % 2 ^ (n - k)) (one-le-pow k 2 omega))
+
+-- Rotate counts are periodic with the width: adding a full turn to
+-- the count of a left rotate changes nothing.  This is why the Wasm
+-- semantics may mask the count modulo the width before rotating.  The
+-- proof first reduces the enlarged count modulo the width -- the
+-- reduced count is the same one, still below the width and no larger
+-- than the original count -- and only then unfolds the rotate, whose
+-- two shift counts are both read off that reduced count.
+pub rol_count_periodic : {n : Nat} (x : Bits n) (k : Nat)
+    → 1 ≤ n
+    → ShiftOp-apply x (k + n) ShiftOp.rol ≡ ShiftOp-apply x k ShiftOp.rol
+unfolding ShiftOp-apply
+rol_count_periodic {n} x k hn =
+    let hmod : (k + n) % n ≡ k % n = add-mod_right k n in
+    let hlt : k % n < n = mod-lt k (omega (hn, hmod)) in
+    let hle : k % n ≤ k = mod-le k n in
+    let hcomp : n - (k + n) % n ≡ n - k % n =
+          omega (hmod, hlt, hn) in
+    grind (hmod, hcomp,
+      hlt, hle, hn)

@@ -1,0 +1,199 @@
+//! Active data segments in the single-memory, constant-offset profile.
+//! Keep cursors relative to the bounded section. The offset is a bit pattern,
+//! so a negative i32 is never interpreted as an index into the input.
+use crate::magnitude::magnitude;
+use crate::prefix::uleb_prefix;
+use crate::types::DataSegmentDef;
+
+ghost { from VerifiedWasmLemmas.SignedImmediate use signed_stream, parse_s32 };
+ghost { from Rattle.verified_wasm_core.specs.DataSection use ActiveMode, OffsetWord, DataBytes, DataEntry, AppendsData, ExactDataSection };
+ghost { from Rattle.verified_wasm_core.types use types-DataSegmentDef as Segment };
+ghost { from X86.Base.Bits use Byte, toNat };
+ghost { from X86.Init use Option as SpecOption, none, some, ◌#◌ };
+ghost { from std.List use map };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+
+pub type WasmDataSeg = DataSegmentDef;
+
+// Both flags and the optional memory index are ULEB32, including padding.
+// Mode 1 would require a passive segment and is outside DataSegmentDef.
+fn active_mode(bytes: &[u8], start: usize) -> Option<usize>
+    requires { start ≤ length bytes.now }
+    ensures exact { ActiveMode bytes.now start result }
+    ensures cursor { (next : ℕ) → result ≡ Some next → (start < next) × (next ≤ length bytes.now) }
+{
+    let mode = match uleb_prefix(bytes, start, bytes.len(), 5, 32) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    if mode.0 == 0 {
+        return Some(mode.1);
+    }
+    if mode.0 != 2 {
+        return None;
+    }
+    let mem = match uleb_prefix(bytes, mode.1, bytes.len(), 5, 32) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    if mem.0 != 0 {
+        return None;
+    }
+    Some(mem.1)
+}
+
+// Opcodes and the end delimiter, unlike modes, are single bytes.
+pub fn marker(bytes: &[u8], start: usize, tag: u8) -> Option<usize>
+    requires { start ≤ length bytes.now }
+    ensures exact {
+        let view = λ (i : ℕ). map (λ b. b # 8) (take (length bytes.now - i) (drop i bytes.now)) in
+        let actual : SpecOption (List Byte) = elim result [ None ↦ none | Some next ↦ some (view next) ] in
+        actual ≡ elim (view start) [
+          | [] ↦ none
+          | b ∷ tail ↦ cond (eqb (toNat b) tag) (some tail) none
+        ]
+    }
+    ensures cursor { (next : ℕ) → result ≡ Some next → (start < next) × (next ≤ length bytes.now) }
+{
+    if start == bytes.len() {
+        return None;
+    }
+    let form = bytes[start];
+    if form != tag {
+        return None;
+    }
+    Some(start + 1)
+}
+
+pub fn offset_word(bytes: &[u8], start: usize) -> Option<(u32, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact { OffsetWord signed_stream bytes.now start result }
+    ensures cursor { (n next : ℕ) → result ≡ Some (n, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    match magnitude(bytes, start, 5, 31, false) {
+        Some(positive) => return Some(positive),
+        None => (),
+    }
+    let negative = match magnitude(bytes, start, 5, 31, true) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((4294967295u32 - negative.0, negative.1))
+}
+
+fn copy_bytes(payload: &[u8], out: &mut Vec<u8>)
+    ensures exact { out.new ≡ out.old ++ payload.now }
+{
+    let n = payload.len();
+    if n == 0 {
+        return;
+    }
+    if n == 1 {
+        out.push(payload[0]);
+        return;
+    }
+    let cut = n / 2;
+    copy_bytes(&payload[0..cut], out);
+    copy_bytes(&payload[cut..], out);
+}
+
+// No allocation or pointer arithmetic based on the payload length until
+// the complete declared range has been checked.
+fn data_bytes(bytes: &[u8], start: usize) -> Option<(Vec<u8>, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact { DataBytes bytes.now start result }
+    ensures cursor { (bs : List ℕ) (next : ℕ) → result ≡ Some (bs, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let size = match uleb_prefix(bytes, start, bytes.len(), 5, 32) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let n = size.0 as usize;
+    if n > bytes.len() - size.1 {
+        return None;
+    }
+    let next = size.1 + n;
+    let mut payload = Vec::new();
+    copy_bytes(&bytes[size.1..next], &mut payload);
+    Some((payload, next))
+}
+
+fn data_entry(bytes: &[u8], start: usize) -> Option<(DataSegmentDef, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact { DataEntry parse_s32 bytes.now start result }
+    ensures cursor { (d : Segment) (next : ℕ) → result ≡ Some (d, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let expr = match active_mode(bytes, start) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    let immediate = match marker(bytes, expr, 0x41) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    let word = match offset_word(bytes, immediate) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let body = match marker(bytes, word.1, 0x0B) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    let data = match data_bytes(bytes, body) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((DataSegmentDef { offset: word.0, bytes: data.0 }, data.1))
+}
+
+// As in the type section, splitting bounds the recursion depth even for a
+// maximal count followed by no entries. Only complete segments are pushed.
+fn append_data(bytes: &[u8], start: usize, count: u32, out: &mut Vec<WasmDataSeg>) -> Option<usize>
+    requires { start ≤ length bytes.now }
+    ensures exact { AppendsData parse_s32 bytes.now start count out.old out.new result }
+    ensures cursor { (next : ℕ) → result ≡ Some next → (start ≤ next) × (next ≤ length bytes.now) }
+{
+    if count == 0 {
+        return Some(start);
+    }
+    if count == 1 {
+        let item = match data_entry(bytes, start) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        out.push(item.0);
+        return Some(item.1);
+    }
+    let left = count / 2;
+    let mid = match append_data(bytes, start, left, out) {
+        Some(next) => next,
+        None => return None,
+    };
+    append_data(bytes, mid, count - left, out)
+}
+
+fn data_body(bytes: &[u8]) -> Option<Vec<WasmDataSeg>>
+    ensures { ExactDataSection parse_s32 bytes.now 0 (length bytes.now) result }
+{
+    let count = match uleb_prefix(bytes, 0, bytes.len(), 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let mut data = Vec::new();
+    let next = match append_data(bytes, count.1, count.0, &mut data) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    if next != bytes.len() {
+        return None;
+    }
+    Some(data)
+}
+
+pub fn decode_data_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<WasmDataSeg>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactDataSection parse_s32 bytes.now start end result }
+{
+    data_body(&bytes[start..end])
+}

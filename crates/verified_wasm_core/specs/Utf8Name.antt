@@ -1,0 +1,39 @@
+-- The Core grammar for a name is a byte vector encoding a sequence of
+-- Unicode scalar values. The name comparison uses the original bytes.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Semantics use Result, Trap, mem_load_bytes
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use List, none, some, ◌#◌, ◌∷◌, []
+use X86.Std.List
+from native.Bool use eqb, leb
+from native.List use drop, length, take
+from std.Bool use cond
+from std.List use map
+from std.Path use ◌≡◌
+
+-- Reconstruct the physical cursor from the unconsumed suffix returned
+-- by the frozen decoder. The length counts bytes, including embedded NUL.
+abbrev pub ValidUtf8NameSlice : (List ℕ → ℕ → ℕ) → List ℕ → ℕ → Option (List ℕ × ℕ) → Type 0
+ValidUtf8NameSlice utf8_run raw pos result =
+    let input = map (λ b. b # 8) (take (length raw - pos) (drop pos raw)) in
+    result ≡ elim (decode_uleb32 input) [
+      | none ↦ None
+      | some (n, rest) ↦
+          let start = length raw - List.length rest in
+          let octets = take n (drop start raw) in
+          cond (leb n (List.length rest))
+            (cond (eqb (utf8_run octets 0) 0) (Some (octets, start + n)) None) None
+    ]
+
+-- In width one the frozen byte window reads exactly at the given cursor,
+-- with a zero base. A failed bound returns no next cursor.
+abbrev pub ByteRead : List ℕ → ℕ → Option (ℕ × ℕ) → Type 0
+ByteRead raw pos None =
+    mem_load_bytes (map (λ b. b # 8) raw) (0 # 32) (record { align = 0; offset = pos }) 1
+      ≡ Result.trap Trap.OutOfBoundsMemory
+ByteRead raw pos (Some (b, next)) =
+    let actual : (Result (List Byte) × ℕ) =
+        (mem_load_bytes (map (λ x. x # 8) raw) (0 # 32) (record { align = 0; offset = pos }) 1, pos + 1) in
+    actual ≡ (Result.ok [ b # 8 ], next)

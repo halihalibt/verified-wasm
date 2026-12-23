@@ -1,0 +1,27 @@
+from RattleGenerated.Prelude use ThisTarget, ◌≡◌
+mod LocalRepetitions {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.LocalOne {𝓁} as One
+
+pub local_groups-append_repetitions-returns-then-count-eq0-clause-exact :
+    needs.local_groups-append_repetitions-returns-then-count-eq0-clause-exact-goal
+local_groups-append_repetitions-returns-then-count-eq0-clause-exact it =
+    rw (it.if-count-eq0.is, it.end-out) (One.repetitions_zero it.args.ty it.args.out.old)
+
+pub local_groups-append_repetitions-returns-then-count-eq1-clause-exact :
+    needs.local_groups-append_repetitions-returns-then-count-eq1-clause-exact-goal
+local_groups-append_repetitions-returns-then-count-eq1-clause-exact it =
+    rw it.if-count-eq1.is
+      (One.repetitions_push it.args.ty it.args.out.old _ it.push.ensures.value)
+
+pub local_groups-append_repetitions-returns-clause-exact :
+    needs.local_groups-append_repetitions-returns-clause-exact-goal
+local_groups-append_repetitions-returns-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split
+      (One.repetitions_join it.args.ty left right it.args.out.old _ _
+        it.append_repetitions.ensures.exact it.append_repetitions-2.ensures.exact)

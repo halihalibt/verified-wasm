@@ -1,0 +1,107 @@
+-- Signed i32 remainder in the interpreter. Reuse the integer conversions
+-- and bidirectional contract of the i32 division proof (#20), its shared
+-- SignedRemainder library, and the all-ones rule of the JIT proof (#80).
+from RattleGenerated.Prelude use ThisTarget
+mod RemI32S {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, suc, ◌%◌, ◌<◌, ◌^◌
+use Rattle.core.specs.Numbers.Int as int
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.I32DivS {𝓁} use
+    matches_ok, matches_trap, negative_is, signed_is, to_int, unsigned_is, word_value
+from Rattle.verified_wasm_core.crate.proofs.DivRemChunks use remainder_by_ones
+from Rattle.verified_wasm_core.specs.SpecResult use MatchesSpecResult
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, Ok
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ, ◌%ℤ◌
+from VerifiedWasmLemmas.SignedDivision use nat_zero, toInt_injective, trunc_div
+from VerifiedWasmLemmas.SignedRemainder use
+    Remainder, by_zero, div_rem, remainder, trunc_rem_neg, trunc_rem_pos, value
+from VerifiedWasmSpec.Semantics use Result, Trap, eval_i32_binop, wasm_srem
+from VerifiedWasmSpec.Syntax use I32BinOp, U32
+use X86.Base.Bits
+from X86.Init use false, ◌#◌, ◌*◌, ◌-◌
+use X86.Std.BitVec
+use X86.Std.Int
+from X86.Std.Int use Int, mulInt, negSucc, ofNat, subInt
+from std.Logic use ◌≢◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- The integer identity does not require the quotient to fit in i32.
+-- In particular, a negative exact multiple has remainder zero.
+abbrev residual : Int → Int → Int
+residual x y = x - y * trunc_div x y
+
+pub signed_percent : (x y : ℤ) → residual (to_int x) (to_int y) ≡ to_int (x %ℤ y)
+signed_percent (pos a) (pos b) = trunc_rem_pos a (ofNat b)
+signed_percent (pos a) (negsuc b) = trunc_rem_pos a (negSucc b)
+signed_percent (negsuc a) (pos b) = trunc_rem_neg a (ofNat b) ∙ negative_is (suc a % b)
+signed_percent (negsuc a) (negsuc b) = trunc_rem_neg a (negSucc b) ∙ negative_is (suc a % suc b)
+
+-- The unsigned guard rules out the signed zero branch of the theorem.
+checked_nonzero : (b : ℕ) → b < 2 ^ 32 → b ≢ 0 → Bits.toInt (b # 32) ≢ ofNat 0
+checked_nonzero b fits nz equal =
+    let same : Bits.toInt (b # 32) ≡ Bits.toInt (0 # 32) = equal ∙ signed_is 0 omega in
+    nz (sym (word_value b fits) ∙ ap BitVec.toNat (toInt_injective 31 _ _ same) ∙ nat_zero 31)
+
+-- After casting to signed operands and back to a word, all successes
+-- and every possible trap agree in both directions with the frozen model.
+pub nonzero_result : (a b : U32) (x y : ℤ) →
+    Bits.toInt a ≡ to_int x → Bits.toInt b ≡ to_int y → Bits.toInt b ≢ ofNat 0 →
+    MatchesSpecResult (eval_i32_binop I32BinOp.rem_s a b) (Ok (modulo (x %ℤ y) (2 ^ 32)))
+unfolding eval_i32_binop
+nonzero_result a b x y left right nz = go (remainder 31 a b)
+  where
+    go : Remainder 31 a b → MatchesSpecResult (wasm_srem a b) (Ok (modulo (x %ℤ y) (2 ^ 32)))
+    go (by_zero equal _) = absurd (nz equal)
+    go (value r _ equation gives) =
+        let word : Bits.toInt r ≡ to_int (x %ℤ y) =
+            equation ∙ ap₂ residual left right ∙ signed_percent x y in
+        matches_ok (wasm_srem a b) (Ok (modulo (x %ℤ y) (2 ^ 32))) r gives
+          (ap Ok (unsigned_is (x %ℤ y) r word))
+
+zero_traps : (a : U32) → eval_i32_binop I32BinOp.rem_s a (0 # 32) ≡ Result.trap Trap.DivByZero
+unfolding eval_i32_binop wasm_srem BitVec.toNat BitVec.ofNat
+zero_traps a = refl
+
+-- Matching the JIT shortcut also covers MIN % -1 without computing
+-- the quotient, which would overflow in the signed 32-bit instruction.
+pub minus_one_zero : (a : U32) →
+    eval_i32_binop I32BinOp.rem_s a (0xffffffff # 32) ≡ Result.ok (0 # 32)
+unfolding eval_i32_binop wasm_srem BitVec.toNat BitVec.ofNat
+minus_one_zero a = ap Result.ok (remainder_by_ones false a)
+
+-- Both public numeric contracts determine the usual quotient-remainder
+-- identity on their common success domain. No quotient is assumed on MIN/-1.
+pub paired_results : (a b : U32) (q r : ℕ) →
+    MatchesSpecResult (eval_i32_binop I32BinOp.div_s a b) (Ok q) →
+    MatchesSpecResult (eval_i32_binop I32BinOp.rem_s a b) (Ok r) →
+    Bits.toInt (r # 32) ≡ Bits.toInt a - Bits.toInt b * Bits.toInt (q # 32)
+unfolding eval_i32_binop
+paired_results a b q r divides leaves =
+    div_rem 31 a b (q # 32) (r # 32) (divides.0 q refl) (leaves.0 r refl)
+
+pub signed_rem-exec_i32_rem_s-returns-then-b-eq0 :
+    needs.signed_rem-exec_i32_rem_s-returns-then-b-eq0-goal
+signed_rem-exec_i32_rem_s-returns-then-b-eq0 it =
+    let a = it.args.a # 32 in
+    rw it.if-b-eq0.is
+      (matches_trap (eval_i32_binop I32BinOp.rem_s a (0 # 32)) (Err TrapCode.DivByZero)
+        Trap.DivByZero (zero_traps a) refl)
+
+pub signed_rem-exec_i32_rem_s-returns-then-b-eq4294967295 :
+    needs.signed_rem-exec_i32_rem_s-returns-then-b-eq4294967295-goal
+signed_rem-exec_i32_rem_s-returns-then-b-eq4294967295 it =
+    let a = it.args.a # 32 in
+    rw it.if-b-eq4294967295.is
+      (matches_ok (eval_i32_binop I32BinOp.rem_s a (0xffffffff # 32)) (Ok 0) (0 # 32)
+        (minus_one_zero a) (ap Ok (sym (nat_zero 31))))
+
+pub signed_rem-exec_i32_rem_s-returns : needs.signed_rem-exec_i32_rem_s-returns-goal
+signed_rem-exec_i32_rem_s-returns it =
+    let a = it.args.a in
+    let b = it.args.b in
+    rw (it.cast_unsigned.ensures.value, it.cast_signed.ensures.value, it.cast_signed-2.ensures.value)
+      (nonzero_result (a # 32) (b # 32) (int.signed 32 a) (int.signed 32 b)
+        (sym (signed_is a it.ranges.a)) (sym (signed_is b it.ranges.b))
+        (checked_nonzero b it.ranges.b it.if-b-eq0.is))

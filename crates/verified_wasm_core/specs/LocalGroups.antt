@@ -1,0 +1,61 @@
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.Validation use type_allowed
+from X86.Base.Bits use Byte
+from X86.Init use Option as SpecOption
+use X86.Std.BitVec
+from std.Bool use Bool, cond
+from native.Bool use eqb
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.verified_wasm_core.types use types-ValType as LocalValType
+from RattleGenerated.Prelude use List, None, Option, Some, drop, take, ◌-◌, ◌≡◌
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use none, some, true, false, ◌#◌, ◌&&◌
+from native.Bool use leb
+from native.List use length
+from std.List use map
+
+-- The cap counts expanded declarations, excluding the function parameters.
+-- On success the frozen decoder must recognize the count on this exact slice.
+-- Even a zero-length declaration consumes at least a repetition byte and a type.
+abbrev pub BoundedLocalsVec : List ℕ → ℕ → ℕ → Option (List LocalValType × ℕ) → Type 0
+BoundedLocalsVec raw pos end result =
+    let input = map (λ b. b # 8) (take (end - pos) (drop pos raw)) in
+    true ≡ elim result [
+      | None ↦ true
+      | Some (locals, next) ↦ elim (decode_uleb32 input) [
+          | none ↦ false
+          | some (groups, rest) ↦
+              leb (length locals) 4096 && leb (pos + 1 + 2 * groups) next && leb next end
+        ]
+    ]
+
+-- A successful body prefix gives all local types, their remaining
+-- expansion budget, and the complete unparsed suffix at the new cursor.
+abbrev pub ExactLocalPrefix :
+    ((Byte → SpecOption ValType) → ℕ → ℕ → List Byte → SpecOption (List ValType × ℕ × List Byte))
+    → List ℕ → ℕ → ℕ → Bool → Option (List LocalValType × ℕ) → Type 0
+ExactLocalPrefix parse raw start end floats result =
+    (locals : List LocalValType) (next : ℕ) → result ≡ Some (locals, next) →
+      let input = λ (i : ℕ). map (λ b. b # 8) (take (end - i) (drop i raw)) in
+      let view : (LocalValType → ValType) = elim [
+          | LocalValType.I32 ↦ ValType.i32 | LocalValType.I64 ↦ ValType.i64
+          | LocalValType.F32 ↦ ValType.f32 | LocalValType.F64 ↦ ValType.f64
+          | LocalValType.V128 ↦ ValType.v128
+        ] in
+      let policy : (Byte → SpecOption ValType) = λ byte.
+          let b = BitVec.toNat byte in
+          let ty : SpecOption ValType = cond (eqb b 127) (some ValType.i32)
+            (cond (eqb b 126) (some ValType.i64)
+              (cond (eqb b 125) (some ValType.f32)
+                (cond (eqb b 124) (some ValType.f64)
+                  (cond (eqb b 123) (some ValType.v128) none)))) in
+          elim ty [
+            | none ↦ none
+            | some ValType.v128 ↦ none
+            | some t ↦ cond (type_allowed floats t) (some t) none
+          ] in
+      some (map view locals, 4096 - length locals, input next)
+        ≡ elim (decode_uleb32 (input start)) [
+          | none ↦ none
+          | some (groups, body) ↦ parse policy groups 4096 body
+        ]

@@ -1,0 +1,304 @@
+-- Lists of slots against lists of the frozen semantics' values, for the proofs of the interpreter's state contracts.
+-- `Slots` says entry by entry what `HoldsSlots` of `specs/InterpState.antt` says with one equation.
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleX86Words.Proofs.Words use ofNat-toNat, toNat-ofNat_of_lt, toNat-zext_wider
+from VerifiedWasmSpec.Semantics use WasmVal, default_val, zero_bytes
+from VerifiedWasmSpec.Syntax use ValType, eqValType
+from VerifiedWasmSpec.X86JitSpec use encode_wasm_val64, val_has_type, vals_match_types
+from X86.Base.Bits use Bits, toNat
+use X86.Base.Bits
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Proofs.Basics use by_cases
+use X86.Std.BitVec
+from X86.Std.BitVec use toNat_lt
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, eqBits, !◌, ◌!=◌, ◌#◌, ◌&&◌, ◌++◌, ◌==◌, ◌∷◌
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-set-add, get_elem?, length, length-append, length-drop, length-reverse,
+    length-set, length-take_of_le, replicate, set, take, take-append-drop
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use append_assoc, map, reverse, reverse-append
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub slot : WasmVal → Option ℕ
+slot (WasmVal.v32 v) = some (toNat (encode_wasm_val64 (WasmVal.v32 v)))
+slot (WasmVal.v64 v) = some (toNat (encode_wasm_val64 (WasmVal.v64 v)))
+slot (WasmVal.vf32 v) = some (toNat (encode_wasm_val64 (WasmVal.vf32 v)))
+slot (WasmVal.vf64 v) = some (toNat (encode_wasm_val64 (WasmVal.vf64 v)))
+slot (WasmVal.vv128 _) = none
+
+abbrev pub Slots : List ℕ → List WasmVal → Type 0
+Slots [] [] = Unit {0}
+Slots (x ∷ xs) (v ∷ vs) = (some x ≡ slot v) × Slots xs vs
+Slots _ _ = ⊥
+
+pub same_length : (xs : List ℕ) (vs : List WasmVal) → Slots xs vs → length xs ≡ length vs
+same_length [] [] _ = refl
+same_length (x ∷ xs) (v ∷ vs) (_, h) = ap suc (same_length xs vs h)
+same_length [] (_ ∷ _) h = absurd h
+same_length (_ ∷ _) [] h = absurd h
+
+pub append : (xs ys : List ℕ) (vs ws : List WasmVal) → Slots xs vs → Slots ys ws → Slots (xs ++ ys) (vs ++ ws)
+append [] ys [] ws _ h = h
+append (x ∷ xs) ys (v ∷ vs) ws (e, a) h = (e, append xs ys vs ws a h)
+append [] ys (_ ∷ _) ws a _ = absurd a
+append (_ ∷ _) ys [] ws a _ = absurd a
+
+-- A prefix of the slots holds the same prefix of the values, and what follows holds the rest.
+pub split : (xs ys : List ℕ) (vs ws : List WasmVal) → length xs ≡ length vs → Slots (xs ++ ys) (vs ++ ws)
+    → Slots xs vs × Slots ys ws
+split [] ys [] ws _ h = (tt, h)
+split (x ∷ xs) ys (v ∷ vs) ws len (e, h) = let (a, b) = split xs ys vs ws (omega only len) h in ((e, a), b)
+split [] ys (_ ∷ _) ws len _ = absurd (omega only len)
+split (_ ∷ _) ys [] ws len _ = absurd (omega only len)
+
+pub at : (xs : List ℕ) (vs : List WasmVal) (i x : ℕ) → Slots xs vs → get_elem? xs i ≡ some x
+    → (v : WasmVal) × (List.get? vs i ≡ some v) × (some x ≡ slot v)
+at (y ∷ xs) (v ∷ vs) zero x (e, _) found = (v, refl, sym found ∙ e)
+at (y ∷ xs) (v ∷ vs) (suc i) x (_, h) found = at xs vs i x h found
+at [] [] i x _ found = absurd (cc only found)
+at [] (_ ∷ _) i x h _ = absurd h
+at (_ ∷ _) [] i x h _ = absurd h
+
+pub beyond : (vs : List WasmVal) (i : ℕ) → length vs ≤ i → List.get? vs i ≡ none
+beyond [] i _ = refl
+beyond (v ∷ vs) zero h = absurd (omega only h)
+beyond (v ∷ vs) (suc i) h = beyond vs i (omega only h)
+
+pub put : (xs : List ℕ) (vs : List WasmVal) (i x : ℕ) (v : WasmVal) → Slots xs vs → some x ≡ slot v
+    → Slots (set xs i x) (List.set vs i v)
+put [] [] i x v h _ = tt
+put (y ∷ xs) (w ∷ vs) zero x v (_, h) e = (e, h)
+put (y ∷ xs) (w ∷ vs) (suc i) x v (d, h) e = (d, put xs vs i x v h e)
+put [] (_ ∷ _) i x v h _ = absurd h
+put (_ ∷ _) [] i x v h _ = absurd h
+
+pub put_beyond : (vs : List WasmVal) (i : ℕ) (v : WasmVal) → length vs ≤ i → List.set vs i v ≡ vs
+put_beyond [] i v _ = refl
+put_beyond (w ∷ vs) zero v h = absurd (omega only h)
+put_beyond (w ∷ vs) (suc i) v h = ap (λ l. w ∷ l) (put_beyond vs i v (omega only h))
+
+pub get_put : (vs : List WasmVal) (i : ℕ) (v : WasmVal) → i < length vs → List.get? (List.set vs i v) i ≡ some v
+get_put [] i v h = absurd (omega only h)
+get_put (w ∷ vs) zero v _ = refl
+get_put (w ∷ vs) (suc i) v h = get_put vs i v (omega only h)
+
+-- Types.
+abbrev pub Typed : List WasmVal → List ValType → Type 0
+Typed vs ts = vals_match_types vs ts ≡ true
+
+pub both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl, refl)
+both true false h = absurd (cc only h)
+both false _ h = absurd (cc only h)
+
+pub typed_cons : (v : WasmVal) (vs : List WasmVal) (t : ValType) (ts : List ValType) → val_has_type v t ≡ true → Typed vs ts
+    → Typed (v ∷ vs) (t ∷ ts)
+unfolding vals_match_types
+typed_cons v vs t ts h r = rw (h, r) refl
+
+pub typed_split : (v : WasmVal) (vs : List WasmVal) (t : ValType) (ts : List ValType) → Typed (v ∷ vs) (t ∷ ts)
+    → (val_has_type v t ≡ true) × Typed vs ts
+unfolding vals_match_types
+typed_split v vs t ts h = both (val_has_type v t) (vals_match_types vs ts) h
+
+pub typed_uncons : (vs : List WasmVal) (t : ValType) (ts : List ValType) → Typed vs (t ∷ ts)
+    → (w : WasmVal) × (rest : List WasmVal) × (vs ≡ w ∷ rest) × (val_has_type w t ≡ true) × Typed rest ts
+unfolding vals_match_types
+typed_uncons [] t ts h = absurd (cc only h)
+typed_uncons (v ∷ vs) t ts h = let (a, b) = typed_split v vs t ts h in (v, vs, refl, a, b)
+
+pub typed_at : (vs : List WasmVal) (ts : List ValType) (i : ℕ) (t : ValType) → Typed vs ts → List.get? ts i ≡ some t
+    → (v : WasmVal) × (List.get? vs i ≡ some v) × (val_has_type v t ≡ true)
+unfolding vals_match_types
+typed_at (v ∷ vs) (u ∷ ts) zero t h found =
+    (v, refl, ap (val_has_type v) (some_is (sym found)) ∙ (typed_split v vs u ts h).0)
+  where
+    some_is : {a b : ValType} → some a ≡ some b → a ≡ b
+    some_is e = cc only e
+typed_at (v ∷ vs) (u ∷ ts) (suc i) t h found = typed_at vs ts i t (typed_split v vs u ts h).1 found
+typed_at [] [] i t _ found = absurd (cc only found)
+typed_at (_ ∷ _) [] i t h _ = absurd (cc only h)
+typed_at [] (_ ∷ _) i t h _ = absurd (cc only h)
+
+pub typed_put : (vs : List WasmVal) (ts : List ValType) (i : ℕ) (t : ValType) (v : WasmVal) → Typed vs ts
+    → List.get? ts i ≡ some t → val_has_type v t ≡ true → Typed (List.set vs i v) ts
+unfolding vals_match_types
+typed_put (w ∷ vs) (u ∷ ts) zero t v h found e =
+    typed_cons v vs u ts (ap (val_has_type v) (cc only found) ∙ e) (typed_split w vs u ts h).1
+typed_put (w ∷ vs) (u ∷ ts) (suc i) t v h found e =
+    typed_cons w (List.set vs i v) u ts (typed_split w vs u ts h).0 (typed_put vs ts i t v (typed_split w vs u ts h).1 found e)
+typed_put [] [] i t v _ found _ = absurd (cc only found)
+typed_put (_ ∷ _) [] i t v h _ _ = absurd (cc only h)
+typed_put [] (_ ∷ _) i t v h _ _ = absurd (cc only h)
+
+-- `HoldsSlots` as the specification writes it.
+pub of_equation : (xs : List ℕ) (vs : List WasmVal)
+    → map some xs ≡ map (λ v. elim v [ WasmVal.vv128 _ ↦ none | x ↦ some (toNat (encode_wasm_val64 x)) ]) vs → Slots xs vs
+of_equation [] [] _ = tt
+of_equation [] (_ ∷ _) h = absurd (cc only h)
+of_equation (_ ∷ _) [] h = absurd (cc only h)
+of_equation (x ∷ xs) (WasmVal.v32 v ∷ vs) h = (cc only h, of_equation xs vs (cc only h))
+of_equation (x ∷ xs) (WasmVal.v64 v ∷ vs) h = (cc only h, of_equation xs vs (cc only h))
+of_equation (x ∷ xs) (WasmVal.vf32 v ∷ vs) h = (cc only h, of_equation xs vs (cc only h))
+of_equation (x ∷ xs) (WasmVal.vf64 v ∷ vs) h = (cc only h, of_equation xs vs (cc only h))
+of_equation (x ∷ xs) (WasmVal.vv128 v ∷ vs) h = (cc only h, of_equation xs vs (cc only h))
+
+pub to_equation : (xs : List ℕ) (vs : List WasmVal) → Slots xs vs
+    → map some xs ≡ map (λ v. elim v [ WasmVal.vv128 _ ↦ none | x ↦ some (toNat (encode_wasm_val64 x)) ]) vs
+to_equation [] [] _ = refl
+to_equation [] (_ ∷ _) h = absurd h
+to_equation (_ ∷ _) [] h = absurd h
+to_equation (x ∷ xs) (WasmVal.v32 v ∷ vs) (e, h) = cc only (e, to_equation xs vs h)
+to_equation (x ∷ xs) (WasmVal.v64 v ∷ vs) (e, h) = cc only (e, to_equation xs vs h)
+to_equation (x ∷ xs) (WasmVal.vf32 v ∷ vs) (e, h) = cc only (e, to_equation xs vs h)
+to_equation (x ∷ xs) (WasmVal.vf64 v ∷ vs) (e, h) = cc only (e, to_equation xs vs h)
+to_equation (x ∷ xs) (WasmVal.vv128 v ∷ vs) (e, h) = absurd (cc only e)
+
+-- The part of an arena from `b` on.
+abbrev pub From : ℕ → List ℕ → List WasmVal → Type 0
+From b xs vs = (b ≤ length xs) × Slots (drop b xs) vs
+
+pub occupied : (b : ℕ) (xs : List ℕ) (w : WasmVal) (ws : List WasmVal) → From b xs (reverse (w ∷ ws)) → b < length xs
+occupied b xs w ws (_, h) =
+    let counted = sym (length-drop b xs) ∙ same_length (drop b xs) (reverse (w ∷ ws)) h ∙ length-reverse (w ∷ ws) in
+    omega only counted
+
+pub popped_from : (b : ℕ) (ys : List ℕ) (v : ℕ) (w : WasmVal) (ws : List WasmVal) → b < length (ys ++ [ v ])
+    → From b (ys ++ [ v ]) (reverse (w ∷ ws)) → (some v ≡ slot w) × From b ys (reverse ws)
+popped_from b ys v w ws inside (_, h) =
+    let longer = length-append ys [ v ] in
+    let low : b ≤ length ys = omega only (inside, longer) in
+    let shape : Slots (drop b ys ++ [ v ]) (reverse ws ++ [ w ]) =
+      rw (sym (drop-append_of_le b ys [ v ] low), sym (reverse-append [ w ] ws)) h in
+    let counted = sym (length-append (drop b ys) [ v ]) ∙ same_length _ _ shape ∙ length-append (reverse ws) [ w ] in
+    let (rest, (top, _)) = split (drop b ys) [ v ] (reverse ws) [ w ] (omega only counted) shape in
+    (top, (low, rest))
+
+pub pushed_to : (b : ℕ) (xs : List ℕ) (v : ℕ) (w : WasmVal) (ws : List WasmVal) → From b xs (reverse ws) → some v ≡ slot w
+    → From b (xs ++ [ v ]) (reverse (w ∷ ws))
+pushed_to b xs v w ws (low, h) e =
+    let longer = length-append xs [ v ] in
+    (omega only (low, longer),
+      rw (drop-append_of_le b xs [ v ] low, reverse-append [ w ] ws) (append (drop b xs) [ v ] (reverse ws) [ w ] h (e, tt)))
+
+pub put_from : (b : ℕ) (xs : List ℕ) (vs : List WasmVal) (i x : ℕ) (v : WasmVal) → From b xs vs → some x ≡ slot v
+    → From b (set xs (b + i) x) (List.set vs i v)
+put_from b xs vs i x v (low, h) e =
+    (rw (length-set xs (b + i) x) low, rw (drop-set-add b xs i x) (put (drop b xs) vs i x v h e))
+
+-- Values that validation admits as locals start as zero slots.
+pub zero_slots : (ts : List ValType) → List.all ts (λ t. ! (t == ValType.v128)) ≡ true
+    → Slots (replicate (length ts) 0) (map default_val ts)
+unfolding replicate default_val encode_wasm_val64 Bits.zext BitVec.setWidth BitVec.toNat BitVec.ofNat
+zero_slots [] _ = tt
+zero_slots (ValType.i32 ∷ ts) h = (refl, zero_slots ts h)
+zero_slots (ValType.i64 ∷ ts) h = (refl, zero_slots ts h)
+zero_slots (ValType.f32 ∷ ts) h = (refl, zero_slots ts h)
+zero_slots (ValType.f64 ∷ ts) h = (refl, zero_slots ts h)
+zero_slots (ValType.v128 ∷ ts) h = absurd (cc only h)
+
+pub extended_from : (b : ℕ) (xs ys : List ℕ) (vs ws : List WasmVal) → From b xs vs → Slots ys ws → From b (xs ++ ys) (vs ++ ws)
+extended_from b xs ys vs ws (low, h) k =
+    let longer = length-append xs ys in
+    (omega only (low, longer), rw (drop-append_of_le b xs ys low) (append (drop b xs) ys vs ws h k))
+
+pub zeroed_bytes : (n : ℕ) → zero_bytes n ≡ map (λ b. b # 8) (replicate n 0)
+unfolding zero_bytes replicate
+zeroed_bytes zero = refl
+zeroed_bytes (suc n) = ap (λ l. (0 # 8) ∷ l) (zeroed_bytes n)
+
+-- Words.
+pub narrow : (b : Bits 32) → toNat (Bits.zext 64 b) ≡ toNat b
+narrow b = toNat-zext_wider 64 b omega
+
+pub slot_32 : (x : ℕ) → x < 2 ^ 32 → some x ≡ slot (WasmVal.v32 (x # 32))
+unfolding encode_wasm_val64
+slot_32 x small = ap some (sym (narrow (x # 32) ∙ toNat-ofNat_of_lt 32 x small))
+
+pub slot_64 : (x : ℕ) → x < 2 ^ 64 → some x ≡ slot (WasmVal.v64 (x # 64))
+unfolding encode_wasm_val64
+slot_64 x small = ap some (sym (toNat-ofNat_of_lt 64 x small))
+
+pub injected_slot : {a b : ℕ} → some a ≡ some b → a ≡ b
+injected_slot h = cc only h
+
+pub is_32 : (x : ℕ) (b : Bits 32) → some x ≡ slot (WasmVal.v32 b) → (b ≡ x # 32) × (x < 2 ^ 32)
+unfolding encode_wasm_val64
+is_32 x b e =
+    let same : x ≡ toNat b = cc only e ∙ narrow b in
+    (rw same (sym (ofNat-toNat b)), rw same (toNat_lt b))
+
+pub typed_32 : (w : WasmVal) → val_has_type w ValType.i32 ≡ true → (b : Bits 32) × (w ≡ WasmVal.v32 b)
+unfolding val_has_type
+typed_32 (WasmVal.v32 b) _ = (b, refl)
+typed_32 (WasmVal.v64 _) h = absurd (cc only h)
+typed_32 (WasmVal.vf32 _) h = absurd (cc only h)
+typed_32 (WasmVal.vf64 _) h = absurd (cc only h)
+typed_32 (WasmVal.vv128 _) h = absurd (cc only h)
+
+pub is_nonzero : (x : ℕ) → x < 2 ^ 32 → ¬ (x ≡ 0) → ((x # 32) != (0 # 32)) ≡ true
+is_nonzero x small h = grind_qf only (toNat-ofNat_of_lt 32 x small, toNat-ofNat_of_lt 32 0 omega, h)
+
+pub is_zero : (x : ℕ) → x ≡ 0 → ((x # 32) != (0 # 32)) ≡ false
+unfolding BitVec.toNat BitVec.ofNat
+is_zero x h = rw h refl
+
+pub low_word : (x : ℕ) → bit_and x 4294967295 ≡ x % 2 ^ 32
+low_word x = bit_and-two-pow-sub-one 32 x
+
+-- The frozen `memory.grow` on `len` bytes, by the numbers.
+pub mem_length : (xs : List ℕ) → List.length (map (λ b. b # 8) xs) ≡ length xs
+mem_length [] = refl
+mem_length (x ∷ xs) = ap suc (mem_length xs)
+
+pub map-append : (xs ys : List ℕ) → map (λ b. b # 8) (xs ++ ys) ≡ map (λ b. b # 8) xs ++ map (λ b. b # 8) ys
+map-append [] ys = refl
+map-append (x ∷ xs) ys = ap (λ l. (x # 8) ∷ l) (map-append xs ys)
+
+pub at_most : (a b : ℕ) → a ≤ b → (a ≤ᵇ b) ≡ true
+at_most a b h = grind_qf only h
+
+pub more_than : (a b : ℕ) → b < a → (a ≤ᵇ b) ≡ false
+more_than a b h = grind_qf only h
+
+-- The smaller of the instance's limit and 65536 pages, as the code picks it.
+pub limit_is : (max limit : ℕ) → ((max < 65536) × (limit ≡ max)) ⊎ ((65536 ≤ max) × (limit ≡ 65536))
+    → cond (max ≤ᵇ 65536) max 65536 ≡ limit
+limit_is max limit (inl (below, is)) = rw (at_most max 65536 (omega only below), is) refl
+limit_is max limit (inr (above, is)) =
+    by_cases (max ≤ᵇ 65536) (λ h. rw h (omega only (above, is, within h))) (λ h. rw h (sym is))
+  where
+    within : (max ≤ᵇ 65536) ≡ true → max ≤ 65536
+    within h = grind_qf only h
+
+-- The model's list functions are the library's.
+pub length_is : {A : Type 0} (xs : List A) → List.length xs ≡ length xs
+length_is [] = refl
+length_is (x ∷ xs) = ap suc (length_is xs)
+
+pub take_is : {A : Type 0} (n : ℕ) (xs : List A) → List.take n xs ≡ take n xs
+take_is zero _ = refl
+take_is (suc n) [] = refl
+take_is (suc n) (x ∷ xs) = ap (λ l. x ∷ l) (take_is n xs)
+
+-- The `n` top operands are the last `n` slots, in the order in which a call passes them.
+pub arguments : (b : ℕ) (xs : List ℕ) (stack low : List WasmVal) (n : ℕ) → n ≤ length stack → From b xs (reverse (stack ++ low))
+    → (b + n ≤ length xs) × Slots (drop (length xs - n) xs) (reverse (take n stack))
+arguments b xs stack low n enough (inside, h) =
+    let counted = sym (length-drop b xs) ∙ same_length _ _ h ∙ length-reverse (stack ++ low) ∙ length-append stack low in
+    let room : b + n ≤ length xs = omega only (counted, inside, enough) in
+    let cut = length xs - n - b in
+    let above : stack ++ low ≡ take n stack ++ (drop n stack ++ low) =
+      ap (λ l. l ++ low) (sym (take-append-drop n stack)) ∙ append_assoc (take n stack) (drop n stack) low in
+    let slots_are : take cut (drop b xs) ++ drop (length xs - n) xs ≡ drop b xs =
+      ap (λ l. take cut (drop b xs) ++ l) (ap (λ k. drop k xs) (omega only room) ∙ sym (drop-drop cut b xs)) ∙ take-append-drop cut (drop b xs) in
+    let shape : Slots (take cut (drop b xs) ++ drop (length xs - n) xs) (reverse (drop n stack ++ low) ++ reverse (take n stack)) =
+      rw (slots_are, sym (reverse-append (take n stack) (drop n stack ++ low)), sym above) h in
+    let tops : length (drop (length xs - n) xs) ≡ length (reverse (take n stack)) =
+      length-drop (length xs - n) xs ∙ omega only (room) ∙ sym (length-reverse (take n stack) ∙ length-take_of_le n stack enough) in
+    let all = sym (length-append (take cut (drop b xs)) (drop (length xs - n) xs)) ∙ same_length _ _ shape
+      ∙ length-append (reverse (drop n stack ++ low)) (reverse (take n stack)) in
+    (room, (split _ _ _ _ (omega only (all, tops)) shape).1)

@@ -1,0 +1,105 @@
+//! s2-f32-mul-div-sqrt + s2-f64-mul-div-sqrt.
+//! WebAssembly float arithmetic on bit patterns: one rounding to nearest, ties to even, and the one
+//! canonical quiet NaN for every NaN result. Rattle leaves a NaN's bits open, so each function
+//! replaces them before they can be observed.
+
+use core::num::MaybeNan;
+
+ghost { from Rattle.core.specs.Numbers.F64 use forget_nan_bits, is_nan };
+ghost { from Rattle.core.specs.Numbers.F64 use from_bits as float_of_u64 };
+ghost { from Rattle.core.specs.Numbers.Bits use to_f32 as float_of_u32 };
+ghost {
+  from Rattle.verified_wasm_core.specs.FloatDet use
+      CanonicalNanF32Div, CanonicalNanF32Mul, CanonicalNanF32Sqrt, CanonicalNanF64Div,
+      CanonicalNanF64Mul, CanonicalNanF64Sqrt
+};
+
+/// The bits of `r`, with 0x7FC00000 for a NaN.
+#[total]
+#[inline]
+pub fn canonical_f32(r: MaybeNan<f32>) -> u32
+    ensures number { is_nan r ≡ false → forget_nan_bits (float_of_u32 result) ≡ r }
+    ensures quiet { is_nan r ≡ true → result ≡ 0x7FC00000 }
+{
+    if r.is_nan() {
+        return 0x7FC0_0000;
+    }
+    r.to_bits()
+}
+
+/// The bits of `r`, with 0x7FF8000000000000 for a NaN.
+#[total]
+#[inline]
+pub fn canonical_f64(r: MaybeNan<f64>) -> u64
+    ensures number { is_nan r ≡ false → forget_nan_bits (float_of_u64 result) ≡ r }
+    ensures quiet { is_nan r ≡ true → result ≡ 0x7FF8000000000000 }
+{
+    if r.is_nan() {
+        return 0x7FF8_0000_0000_0000;
+    }
+    r.to_bits()
+}
+
+/// WebAssembly bytecode 0x94.
+#[total]
+#[inline]
+pub fn f32_mul_det(a: u32, b: u32) -> u32
+    ensures { CanonicalNanF32Mul a b result }
+{
+    let x = MaybeNan::<f32>::new(f32::from_bits(a));
+    let y = MaybeNan::<f32>::new(f32::from_bits(b));
+    canonical_f32(x * y)
+}
+
+/// WebAssembly bytecode 0x95.
+#[total]
+#[inline]
+pub fn f32_div_det(a: u32, b: u32) -> u32
+    ensures { CanonicalNanF32Div a b result }
+{
+    let x = MaybeNan::<f32>::new(f32::from_bits(a));
+    let y = MaybeNan::<f32>::new(f32::from_bits(b));
+    canonical_f32(x / y)
+}
+
+/// WebAssembly bytecode 0x91.
+#[total]
+#[inline]
+pub fn f32_sqrt_det(a: u32) -> u32
+    ensures { CanonicalNanF32Sqrt a result }
+{
+    let x = MaybeNan::<f32>::new(f32::from_bits(a));
+    canonical_f32(x.sqrt())
+}
+
+/// WebAssembly bytecode 0xA2.
+#[total]
+#[inline]
+pub fn f64_mul_det(a: u64, b: u64) -> u64
+    ensures { CanonicalNanF64Mul a b result }
+{
+    let x = MaybeNan::<f64>::new(f64::from_bits(a));
+    let y = MaybeNan::<f64>::new(f64::from_bits(b));
+    canonical_f64(x * y)
+}
+
+/// WebAssembly bytecode 0xA3.
+#[total]
+#[inline]
+pub fn f64_div_det(a: u64, b: u64) -> u64
+    ensures { CanonicalNanF64Div a b result }
+{
+    let x = MaybeNan::<f64>::new(f64::from_bits(a));
+    let y = MaybeNan::<f64>::new(f64::from_bits(b));
+    canonical_f64(x / y)
+}
+
+/// WebAssembly bytecode 0x9F.
+#[total]
+#[inline]
+pub fn f64_sqrt_det(a: u64) -> u64
+    ensures { CanonicalNanF64Sqrt a result }
+{
+    let x = MaybeNan::<f64>::new(f64::from_bits(a));
+    canonical_f64(x.sqrt())
+}

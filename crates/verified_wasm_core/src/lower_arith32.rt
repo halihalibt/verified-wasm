@@ -1,0 +1,36 @@
+//! Register-resident i32 arithmetic. The caller has popped the right
+//! operand into ECX and the left operand into EAX, above any live values.
+use crate::jit_divrem::JitFuncState;
+use crate::x86_enc::Reg;
+use crate::x86_ops::{AluOp, emit_alu32};
+
+ghost { from Rattle.verified_wasm_core.specs.LowerArith32 use SimulatesI32ArithChunkOnX86Model };
+ghost { from Rattle.verified_wasm_core.types use x86_ops-AluOp as Sel };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+
+#[total]
+fn add_or_sub(op: u8) -> AluOp
+    ensures { result ≡ cond (eqb op 0) Sel.Add Sel.Sub }
+{
+    if op == 0 {
+        return AluOp::Add;
+    }
+    AluOp::Sub
+}
+
+#[total]
+pub fn lower_i32_arith(st: &mut JitFuncState, op: u8)
+    requires { st.old.sp ≥ 2 × op < 3 }
+    ensures {
+        SimulatesI32ArithChunkOnX86Model op (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    st.sp -= 1;
+    if op == 2 {
+        // IMUL uses the opposite ModRM direction from the two ALU forms.
+        return st.code.extend_from_bytes(&[0x0F, 0xAF, 0xC1]);
+    }
+    let alu = add_or_sub(op);
+    emit_alu32(&mut st.code, alu, Reg::Rax, Reg::Rcx);
+}

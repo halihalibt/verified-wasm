@@ -1,0 +1,47 @@
+-- What it means that a chunk of machine code computes a two-operand Wasm operator, trap exits included.
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌^◌
+from VerifiedWasmSpec.Semantics use Result, Trap
+from VerifiedWasmSpec.Syntax use U32
+from VerifiedWasmSpec.X86JitSpec use IsUserState64, SandboxRegions, SimulatesChunkOnModel, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Base.Table use get
+from X86.Init use List, Nat, ◌≡◌
+from X86.State.Regs use Gpr
+from std.Logic use ◌≢◌
+
+-- The 32-bit displacement of a near jump whose displacement field is at `field`.
+abbrev pub rel32 : (field target : Nat) → U32
+rel32 field target = Bits.ofNat 32 (target + 2 ^ 32 - (field + 4))
+
+-- What a chunk may not disturb: memory, the processor state, and every register but RAX and RDX.
+abbrev pub Kept : (entry final : X86MachineState) → Type 0
+Kept entry final =
+    (final.mem ≡ entry.mem) × IsUserState64 final.regs
+    × ((x : Gpr) → x ≢ Gpr.rax → x ≢ Gpr.rdx → get final.regs.gpr x ≡ get entry.regs.gpr x)
+
+-- From `start`, with the operands in RAX and RCX, every run of the image gets to `stop` with `Good`.
+abbrev pub Arrives : {n : Nat} (sb : SandboxRegions) (image : List Byte) (start stop : Nat)
+    (entry : X86MachineState) (a b : Bits n) (Good : X86MachineState → Type 0) → Type 0
+Arrives sb image start stop entry a b Good =
+    SimulatesChunkOnModel sb image
+      (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + start))
+        × (get st.regs.gpr Gpr.rax ≡ Bits.zext 64 a) × (get st.regs.gpr Gpr.rcx ≡ Bits.zext 64 b))
+      (Bits.ofNat 64 (sb.code_base + stop)) Good
+
+-- At a trap exit RAX is as it was too.
+abbrev pub Trapped : {n : Nat} (entry : X86MachineState) (a : Bits n) (final : X86MachineState) → Type 0
+Trapped entry a final = (get final.regs.gpr Gpr.rax ≡ Bits.zext 64 a) × Kept entry final
+
+-- The specified result decides where the run ends: after the chunk with the value in RAX, or at the
+-- exit for the trap. No other trap can come out.
+abbrev pub Computes : {n : Nat} (result : Result (Bits n)) (sb : SandboxRegions) (image : List Byte)
+    (start stop zero_exit overflow_exit : Nat) (entry : X86MachineState) (a b : Bits n) → Type 0
+Computes result sb image start stop zero_exit overflow_exit entry a b =
+    elim result [
+      | Result.ok v ↦ Arrives sb image start stop entry a b λ final.
+          (get final.regs.gpr Gpr.rax ≡ Bits.zext 64 v) × Kept entry final
+      | Result.trap Trap.DivByZero ↦ Arrives sb image start zero_exit entry a b (Trapped entry a)
+      | Result.trap Trap.IntegerOverflow ↦ Arrives sb image start overflow_exit entry a b (Trapped entry a)
+      | Result.trap _ ↦ ⊥
+    ]

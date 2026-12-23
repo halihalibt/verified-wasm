@@ -1,0 +1,81 @@
+-- What the four guarded division lowerings promise, for the runs of their bytes on `x86-model`.
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as JitFuncState, jit_divrem-TrapPadKind as TrapPadKind
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, Trap, WasmVal, eqTrap, exec_instr
+from VerifiedWasmSpec.Syntax use I32BinOp, I64BinOp, Instr, InstrSeq, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    IsUserState64, SandboxRegions, SimulatesChunkOnModel, X86MachineState, encode_wasm_val64
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Base.Table use get
+from X86.Init use
+    Bool, List, Nat, addNat, false, subNat, if◌then◌else◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌==◌, ◌^◌, ◌≡◌, ◌≤◌, ◌∷◌
+from X86.State.Regs use Gpr
+use X86.Std.List
+from std.Logic use ◌≢◌
+
+-- With `x` in RAX and `y` in RCX, the run from offset `start` of the image cannot fault and gets to offset
+-- `stop`. There RAX is as `Rax` says, and memory, the processor state and every register but RAX and RDX
+-- are as they were on entry. (The model's runs also stay inside the sandbox.)
+abbrev pub ReachesOnX86Model : (sb : SandboxRegions) (image : List Byte) (start stop : Nat)
+    (x y : WasmVal) (entry : X86MachineState) (Rax : Bits 64 → Type 0) → Type 0
+ReachesOnX86Model sb image start stop x y entry Rax =
+    SimulatesChunkOnModel sb image
+      (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + start))
+        × (get st.regs.gpr Gpr.rax ≡ encode_wasm_val64 x) × (get st.regs.gpr Gpr.rcx ≡ encode_wasm_val64 y))
+      (Bits.ofNat 64 (sb.code_base + stop))
+      (λ final. Rax (get final.regs.gpr Gpr.rax) × ((final.mem ≡ entry.mem) × IsUserState64 final.regs
+        × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rdx → get final.regs.gpr r ≡ get entry.regs.gpr r)))
+
+-- What one step of the frozen interpreter asks of the run: a value in RAX at the end of the chunk, or
+-- the exit for its trap, with RAX as it was. Operands of another type than the operator's give
+-- `InvalidModule`. Validation excludes them, and nothing is said of that one outcome.
+abbrev pub FollowsWasmOutcome : (outcome : InstrOutcome) (sb : SandboxRegions) (image : List Byte)
+    (start stop : Nat) (exits : TrapPadKind → Nat) (x y : WasmVal) (entry : X86MachineState) → Type 0
+FollowsWasmOutcome outcome sb image start stop exits x y entry =
+    ((s : Store) (fr : Frame) (rest : InstrSeq) (v : WasmVal) (tl : List WasmVal)
+      → outcome ≡ InstrOutcome.Next s fr rest → fr.stack ≡ v ∷ tl
+      → ReachesOnX86Model sb image start stop x y entry (λ rax. rax ≡ encode_wasm_val64 v))
+    × ((s : Store) (t : Trap)
+      → outcome ≡ InstrOutcome.Fail s t → (t == Trap.InvalidModule) ≡ false
+      → ReachesOnX86Model sb image start (exits (elim t [
+            | Trap.DivByZero ↦ TrapPadKind.DivByZero | Trap.IntegerOverflow ↦ TrapPadKind.IntOverflow
+            | Trap.OutOfFuel ↦ TrapPadKind.OutOfFuel | Trap.OutOfBoundsMemory ↦ TrapPadKind.OutOfBounds
+            | Trap.CallStackExhausted ↦ TrapPadKind.CallDepth | _ ↦ TrapPadKind.Unreachable
+          ])) x y entry (λ rax. rax ≡ encode_wasm_val64 x))
+
+-- The lowering appends `chunk` and some trap jumps, and its count of operands changes as the Wasm operand
+-- stack does. Then take any code of the same length before the chunk, any code after it, any place for the
+-- exits past the chunk and within 2 GiB, and link the new trap jumps to them. The run of the chunk in that
+-- image follows the step of the frozen interpreter on every pair of operands.
+abbrev pub SimulatesWasmChunkOnX86Model : (ins : Instr) (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesWasmChunkOnX86Model ins chunk old new =
+    ((m : WasmModule) (s s' : Store) (fr fr' : Frame) (rest rest' : InstrSeq) (x y : WasmVal) (tl : List WasmVal)
+      → exec_instr m ins rest s (record fr { stack = y ∷ x ∷ tl }) ≡ InstrOutcome.Next s' fr' rest'
+      → new ≡ record {
+          code = old.code ++ chunk;
+          traps = old.traps ++ List.drop (List.length old.traps) new.traps;
+          sp = old.sp + List.length fr'.stack - List.length (y ∷ x ∷ tl);
+        })
+    × ((m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (x y : WasmVal) (tl : List WasmVal)
+        (sb : SandboxRegions) (before after : List Byte) (exits : TrapPadKind → Nat) (entry : X86MachineState)
+      → List.length before ≡ List.length old.code
+      → ((k : TrapPadKind) → (List.length before + List.length chunk ≤ exits k)
+          × (exits k ≤ List.length (before ++ (as_bytes chunk ++ after))) × (exits k < 2 ^ 31))
+      → FollowsWasmOutcome (exec_instr m ins rest s (record fr { stack = y ∷ x ∷ tl })) sb
+          (List.foldl (λ code t. List.take t.patch_pos code
+              ++ (Bits.toBytes (Bits.ofNat 32 (exits t.kind + 2 ^ 32 - (t.patch_pos + 4)))
+              ++ List.drop (t.patch_pos + 4) code))
+            (before ++ (as_bytes chunk ++ after)) (List.drop (List.length old.traps) new.traps))
+          (List.length before) (List.length before + List.length chunk) exits x y entry)
+
+abbrev pub SimulatesI32UdivUremChunkOnX86Model : (is_rem : Bool) (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesI32UdivUremChunkOnX86Model is_rem chunk old new =
+    SimulatesWasmChunkOnX86Model (Instr.i32_binop (if is_rem then I32BinOp.rem_u else I32BinOp.div_u)) chunk old new
+
+abbrev pub SimulatesI64DivRemChunkOnX86Model : (signed is_rem : Bool) (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesI64DivRemChunkOnX86Model signed is_rem chunk old new =
+    SimulatesWasmChunkOnX86Model (Instr.i64_binop (if signed
+      then (if is_rem then I64BinOp.rem_s else I64BinOp.div_s)
+      else (if is_rem then I64BinOp.rem_u else I64BinOp.div_u))) chunk old new
