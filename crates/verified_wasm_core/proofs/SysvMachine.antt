@@ -200,7 +200,11 @@ push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi nex
             (BitVec.add (if is64Bit long64 then Segmentation.longModeBase r ss
               else (segment r ss).base) la)))
           (bits (Size16Up-size Size16Up.b64) / 8) ≡ false =
-      subst (λ x. Segmentation.lassViolation r _ x _ ≡ false)
+      subst (λ x. Segmentation.lassViolation r
+          (record { kind = AccessKind.write;
+            privilege = if true then Privilege.user else supervisor r.systemFlags.ac;
+            width = if is64Bit long64 then Size32Up.b64 else Size32Up.b32 })
+          x (bits (Size16Up-size Size16Up.b64) / 8) ≡ false)
         (sym (ap (Bits.zext 64) (ap (Bits.zext 64) (zero_add la)) ∙ wrap_same la))
         no_lass in
     rw (user.long_mode, user.no_ignores_tags, sp_down, can1, can2,
