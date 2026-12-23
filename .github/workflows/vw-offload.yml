@@ -214,6 +214,8 @@ jobs:
           df -h / | tail -1; df -i / | tail -1
           ( while true; do echo "$(date -u +%H:%M:%S) $(df -m / | tail -1) | $(df -i / | tail -1)"; sleep 60; done > "${RUNNER_TEMP}/disk-monitor.log" 2>&1 ) &
           MON_PID=$!
+          ( while true; do ls -dt /tmp/vwasm-antt-verify-*/cache_antirefl_* 2>/dev/null | tail -n +3 | while read -r d; do rm -rf "$d"; done; sleep 20; done ) &
+          JAN_PID=$!
           START=$(date +%s)
           python3 -u verifier/verify_submission.py \
             --mode full \
@@ -224,7 +226,7 @@ jobs:
             --json-out "${RUNNER_TEMP}/report.json" \
             > "${RUNNER_TEMP}/verifier.log" 2>&1
           RC=$?
-          kill $MON_PID 2>/dev/null || true
+          kill $MON_PID $JAN_PID 2>/dev/null || true
           echo "disk monitor (tail):"; tail -30 "${RUNNER_TEMP}/disk-monitor.log" || true
           df -h / | tail -1; df -i / | tail -1
           echo "VW_VERIFIER_SECONDS=$(( $(date +%s) - START ))" >> "$GITHUB_ENV"
