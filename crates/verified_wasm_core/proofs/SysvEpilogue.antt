@@ -92,7 +92,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
 
   abbrev r2 : Regs
   r2 = record entry.regs {
-    rip = Bits.ofNat 64 (sb.code_base + (List.length before + 2)); gpr = g2 }
+    rip = Bits.ofNat 64 (sb.code_base + (List.length before + 1 + 1)); gpr = g2 }
 
   low : sb.code_base + List.length image < 2 ^ 47
   low = omega only (valid.code_canonical, fits)
@@ -203,7 +203,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
                 low ret_decodes omega
                 (held 2)
                 (omega only (length_append before (as_bytes epi_bytes ++ after), fits))
-                refl (apart 2 omega)
+                (ap (λ n. Bits.ofNat 64 (sb.code_base + n)) omega) (apart 2 omega)
                 (ret_rule sb image cpu r2
                   (record r2 {
                     rip = Bits.ofNat 64 (sb.code_base + (List.length before + 2 + 1)) })
