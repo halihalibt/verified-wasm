@@ -16,7 +16,7 @@ from VerifiedWasmJitProofs.X86EncoderProofs use
     decode_store64_rbx_disp32, universal_decode, x86_jcc_rel32
 from VerifiedWasmSpec.X86JitSpec use EncodesX86Seq
 use X86.Base.Bits
-from X86.Init use List, ◌#◌, ◌++◌, ◌≡◌, refl
+from X86.Init use List, [], ◌#◌, ◌++◌, ◌≡◌, ◌∷◌, refl
 from X86.Syntax.Operand use Cond
 use X86.Std.List
 from std.List use append_assoc

@@ -3,7 +3,7 @@ from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
 from VerifiedWasmSpec.X86JitSpec use
     SandboxRegions, fetch_decode_at_rip
 from X86.Config.Config use CpuModel
-from X86.Init use List, Nat, Option, ◌++◌, ◌≡◌, ◌×◌
+from X86.Init use List, Nat, Option, [], ◌++◌, ◌≡◌, ◌∷◌
 from X86.State.Regs use Regs
 from X86.Syntax.Instr use Instr
 
