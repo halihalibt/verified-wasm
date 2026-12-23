@@ -1,18 +1,25 @@
 //! Call-depth guard lowering: bound check before increment, trap
 //! branch placeholder, then scratch frame advance.
 
+use crate::jit_divrem::{TrapPadKind, TrapReloc};
+
 ghost {
     from Rattle.verified_wasm_core.specs.CallDepth
         use SimulatesCallDepthGuardOnX86Model
 };
 
+pub type TrapPatch = TrapReloc;
+
 #[total]
-pub fn emit_call_depth_enter(buf: &mut Vec<u8>, frame_bytes: u32)
-    requires { frame_bytes ≤ 4096 }
+pub fn emit_call_depth_enter(buf: &mut Vec<u8>, frame_bytes: u32, patches: &mut Vec<TrapPatch>)
     ensures {
         SimulatesCallDepthGuardOnX86Model frame_bytes buf.old buf.new
     }
 {
+    patches.push(TrapReloc {
+        patch_pos: buf.len() + 16,
+        kind: TrapPadKind::CallDepth,
+    });
     buf.extend_from_bytes(&[
         0x48, 0x8B, 0x83, 0x20, 0x00, 0x00, 0x00,
         0x48, 0x81, 0xF8, 0x40, 0x00, 0x00, 0x00,

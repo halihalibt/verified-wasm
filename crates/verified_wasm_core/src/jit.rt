@@ -24,6 +24,7 @@ use crate::types::{
     VerifiedModule, WasmOp,
 };
 use crate::branch_enc::emit_jcc_rel32;
+use crate::call_depth::emit_call_depth_enter;
 use crate::lower_arith64::{I64ArithOp, lower_i64_arith};
 use crate::lower_bit64::{I64BitOp, lower_i64_bit_shift};
 use crate::vmctx::{VmCtxField, vmctx_offset};
@@ -800,22 +801,14 @@ fn compile_internal_func(
 
                 emit_fuel_tick(code, &mut trap_relocs);
 
-                // Call depth bound (`ctx.call_depth < 64`)
-                emit_ctx_load_rax(code, VmCtxField::CallDepth);
-                emit_cmp64_imm32(code, Reg::Rax, 64);
-                let p_depth = reserve_jcc(code, CondCode::AboveEq);
-                trap_relocs.push(TrapReloc {
-                    patch_pos: p_depth,
-                    kind: TrapPadKind::CallDepth,
-                });
-                emit_add64_imm32(code, Reg::Rax, 1);
-                emit_store64_disp32(code, Reg::Rbx, CTX_OFF_CALL_DEPTH, Reg::Rax);
-
-                // Pop callee args on virtual stack (`RSI -= 8 * callee_params`);
-                // those exact slots become callee's `locals[0..callee_params]` (`RBP = RSI`)!
-                if callee_params > 0 {
-                    emit_sub64_imm32(code, Reg::Rsi, slot_disp32(callee_params));
-                }
+                // Call depth bound (`ctx.call_depth < 64`), increment, and
+                // scratch frame advance (`RSI -= 8 * callee_params`); those
+                // slots become callee's `locals[0..callee_params]`.
+                emit_call_depth_enter(
+                    code,
+                    slot_disp32(callee_params) as u32,
+                    &mut trap_relocs,
+                );
                 emit_push(code, Reg::Rbp);
                 emit_push(code, Reg::Rsi);
                 emit_mov64(code, Reg::Rbp, Reg::Rsi);
