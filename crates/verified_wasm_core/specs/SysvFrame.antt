@@ -4,7 +4,7 @@
 -- epilogue must reverse; the context pointer reaches RBX only after the
 -- caller's RBX is already in its slot. ModelWp quantifies over every
 -- allowed outcome of all six instructions, including memory events.
-from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
 from VerifiedWasmSpec.X86JitSpec use
     AllAccessesContained, IsUserState64, ModelWp, SandboxRegions,
@@ -13,7 +13,7 @@ use X86.Base.Bits
 from X86.Base.Bits use Byte, toNat
 from X86.Base.Table use get
 from X86.Config.Config use CpuModel
-from X86.Init use List, Nat, ◌%◌, ◌++◌, ◌≡◌, ◌⊎◌
+from X86.Init use List, Nat, ◌++◌, ◌≡◌, ◌⊎◌
 from X86.State.Regs use Gpr
 use X86.Std.List
 from std.Logic use ◌≢◌
