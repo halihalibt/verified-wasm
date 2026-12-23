@@ -49,6 +49,7 @@ from X86.State.Mode use Regs-addressWidth, Regs-in64BitMode, is64Bit, Regs-shado
 from X86.State.Translation use Access-isFetch, Access-isShadow, Access-isUser, AccessKind
 use X86.State.Mode as ModeDefs
 use X86.State.Translation as TransDefs
+from X86.State.Control use Cr4-linearBits
 from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
 from X86.Proofs.Encode.Address use zext_self
 from Rattle.verified_wasm_core.crate.proofs.SfiPlaces use user_access
@@ -216,6 +217,12 @@ mapped_size_native [] = refl
 mapped_size_native (x ∷ xs) = ap suc (mapped_size_native xs)
 
 
+pub pe_of_long : (r : Regs) → Regs-mode r ≡ Mode.long64 → r.cr0.pe ≡ true
+unfolding ModeDefs.Regs-mode ModeDefs.Regs-inRealMode ModeDefs.Regs-in8086Mode
+    ModeDefs.Regs-inV86Mode ModeDefs.Regs-in64BitMode ModeDefs.is64Bit
+pe_of_long r mode = grind only mode
+
+
 pub take_call : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (st : X86MachineState)
     (p dst slot : ℕ)
     → ValidSandbox sb → IsUserState64 st.regs
@@ -268,6 +275,7 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter
     ModeDefs.Regs-in8086Mode ModeDefs.Regs-inRealMode ModeDefs.Regs-inV86Mode
     ModeDefs.Regs-tracking ModeDefs.Regs-ignoresTags
     TransDefs.Access-isUser TransDefs.Access-isShadow TransDefs.Access-isFetch
+    get Bits.msb BitVec.toNat Cr4-linearBits
 take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
     ppos fits dstin codefits lower upper =
     let pc_bound : sb.code_base + (p + 4) < 2 ^ 47 =
@@ -309,8 +317,12 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
     let mode_is : Regs-mode
         (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }) ≡ Mode.long64 =
         user_next.long_mode in
-    rw (next, reached, z, z, shadow_is)
-      (grind (valid.code_canonical, valid.scratch_canonical, valid.mem_canonical,
+    let pe_is : st.regs.cr0.pe ≡ true = pe_of_long st.regs user.long_mode in
+    let pe_next : (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }).cr0.pe
+        ≡ true = pe_of_long _ user_next.long_mode in
+    rw (next, reached, z, z, shadow_is, mode_is, pe_is)
+      (grind only (valid.mem_bounded,
+        valid.code_canonical, valid.scratch_canonical, valid.mem_canonical,
         valid.code_mem_disjoint, valid.code_scratch_disjoint, valid.mem_scratch_disjoint,
         user.long_mode, user.user_mode, user.df_clear, user.no_tf, user.no_ac,
         user.no_breakpoints, user.no_trap_pending, user.no_shadow, user.no_tracking,
@@ -324,7 +336,7 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
         rip, rsp, aligned, starts, ends, ppos, fits, dstin, codefits, lower, upper,
         pc_bound, dst_bound, slot_bound, next, reached, target_low, slot_low,
         slot_start_low, slot_last_low, no_lass, unaligned, z, zz, stack_down,
-        shadow_is, mode_is,
+        shadow_is, mode_is, pe_is, pe_next,
         canonical_of_low (Bits.ofNat 64 (sb.code_base + dst)) target_low st.regs,
         canonical_of_low (Bits.ofNat 64 slot) slot_start_low st.regs,
         canonical_of_low (Segmentation.lastByte (Bits.ofNat 64 slot) 8) slot_last_low st.regs,
