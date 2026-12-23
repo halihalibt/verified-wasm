@@ -250,7 +250,56 @@ fn int_unary_lane(kind: u16, bits: u32, x: u64) -> u64 {
     }
 }
 
+/// The float/integer lane conversions: 94 demotes the two f64 lanes to the
+/// low f32 lanes, 95 promotes the low f32 lanes to f64, 249 to 251 convert
+/// all four 32-bit lanes, and 252 to 255 convert the low two lanes and zero
+/// or widen the rest. Each lane goes through the scalar conversion, so NaN
+/// becomes zero under `trunc_sat` and overflow clamps, lane by lane. The
+/// signed f32 truncation (248) runs through `interp::simd_proved` instead.
+use crate::word_convert::{convert, FloatCast};
+
+fn trunc_sat(from64: bool, signed: bool, x: u64) -> u64 {
+    convert(FloatCast::Truncate { from64, to64: false, signed, sat: true }, x).unwrap_or(0)
+}
+fn from_int(to64: bool, signed: bool, x: u64) -> u64 {
+    convert(FloatCast::FromInt { from64: false, to64, signed }, x).unwrap_or(0)
+}
+fn resize(to64: bool, x: u64) -> u64 { convert(FloatCast::Resize(to64), x).unwrap_or(0) }
+
+fn convert_vec(op: u16, a: Vec128) -> Vec128 {
+    match op {
+        94 => {
+            let lo = resize(false, a.lo);
+            let hi = resize(false, a.hi);
+            Vec128 { lo: lo | hi.wrapping_shl(32), hi: 0 }
+        }
+        95 => Vec128 { lo: resize(true, low32(a.lo) as u64),
+            hi: resize(true, a.lo.wrapping_shr(32)) },
+        249..=251 => {
+            let mut out = Vec128 { lo: 0, hi: 0 };
+            let mut i: u32 = 0;
+            while i < 4 {
+                let x = lane(a, 32, i);
+                let y = if op == 249 { trunc_sat(false, false, x) } else { from_int(false, op == 250, x) };
+                out = place(out, 32, i, y);
+                i += 1;
+            }
+            out
+        }
+        252 | 253 => {
+            let lo = trunc_sat(true, op == 252, a.lo);
+            let hi = trunc_sat(true, op == 252, a.hi);
+            Vec128 { lo: lo | hi.wrapping_shl(32), hi: 0 }
+        }
+        _ => Vec128 { lo: from_int(true, op == 254, low32(a.lo) as u64),
+            hi: from_int(true, op == 254, a.lo.wrapping_shr(32)) },
+    }
+}
+
 pub fn unary(op: u16, a: Vec128) -> Vec128 {
+    if op == 94 || op == 95 || (op >= 249 && op <= 255) {
+        return convert_vec(op, a);
+    }
     let kind = op % 32;
     if op >= 124 && op <= 127 {
         let bits: u32 = if op < 126 { 16 } else { 32 };

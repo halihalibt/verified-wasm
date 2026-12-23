@@ -3,7 +3,7 @@
 use crate::jit_divrem::TrapReloc;
 use crate::jit_sfi::emit_sfi_check;
 use crate::jit_simd_lanes::{constant_splat, emit_binary, extend, extend_form, splat_rax, sse, sse38};
-use crate::jit_simd_lanes::{canonicalize, constant, copy, equal, high_half, invert, packed, shift_by};
+use crate::jit_simd_lanes::{canonicalize, constant, copy, emit_convert, equal, high_half, invert, packed, shift_by};
 use crate::simd_ops::scalar_bits;
 use crate::simd_vec::SimdOp;
 use crate::vstack::append_scratch_push;
@@ -292,6 +292,7 @@ fn emit_unary(code: &mut Vec<u8>, op: u16) {
             constant_splat(code, 1, if op == 237 { 0x8000_0000_0000_0000 } else { 0x8000_0000_8000_0000 });
             sse(code, 0xEF, 0, 1);
         }
+        94 | 95 | 249..=255 => emit_convert(code, op),
         248 => {
             // `i32x4.trunc_sat_f32x4_s`: `cvttps2dq` yields the indefinite
             // 0x80000000 for NaN and overflow; negative overflow wants that
@@ -361,7 +362,7 @@ fn lower_plain(code: &mut Vec<u8>, op: u16, index: u8) {
             emit_shift(code, op / 32 - 3, op % 32 - 11);
         }
         77 | 96..=98 | 103..=106 | 116 | 117 | 122 | 124..=129 | 135..=138 | 148 | 160 | 161 | 167..=170
-        | 192 | 193 | 199..=202 | 224..=227 | 236..=239 | 248 => {
+        | 192 | 193 | 199..=202 | 224..=227 | 236..=239 | 94 | 95 | 248..=255 => {
             load_vec(code, 0, 1);
             emit_unary(code, op);
         }

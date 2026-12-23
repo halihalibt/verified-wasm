@@ -317,3 +317,72 @@ pub fn emit_binary(code: &mut Vec<u8>, op: u16) {
         }
     }
 }
+
+/// The float/integer lane conversions other than 248, which `jit_simd`
+/// lowers itself. The input is in `xmm0`; the result leaves in `xmm0`.
+/// Saturating truncation first zeroes NaN lanes and clamps in the float
+/// domain, so the hardware truncation never sees an out-of-range lane.
+pub fn emit_convert(code: &mut Vec<u8>, op: u16) {
+    match op {
+        94 => packed(code, true, 0x5A, 0, 0), // cvtpd2ps: demote, high lanes zero
+        95 => packed(code, false, 0x5A, 0, 0), // cvtps2pd: promote low lanes
+        249 => trunc_sat_u_ps(code),
+        250 => code.extend_from_slice(&[0xF3, 0x0F, 0x5B, 0xC0]), // cvtdq2ps
+        251 => convert_u_ps(code),
+        252 => trunc_sat_pd(code, true),
+        253 => trunc_sat_pd(code, false),
+        254 => code.extend_from_slice(&[0xF3, 0x0F, 0xE6, 0xC0]), // cvtdq2pd
+        _ => convert_low_u_pd(code),
+    }
+}
+
+fn convert_u_ps(code: &mut Vec<u8>) {
+    // (x >> 1) doubled, plus the low bit: exact rounding for unsigned lanes.
+    copy(code, 1, 0); shift_by(code, 0x72, 2, 1, 1); // psrld xmm1, 1
+    copy(code, 2, 0); constant_splat(code, 3, 0x0000_0001_0000_0001); sse(code, 0xDB, 2, 3);
+    code.extend_from_slice(&[0xF3, 0x0F, 0x5B, 0xC9]); // cvtdq2ps xmm1, xmm1
+    code.extend_from_slice(&[0xF3, 0x0F, 0x5B, 0xD2]); // cvtdq2ps xmm2, xmm2
+    packed(code, false, 0x58, 1, 1); packed(code, false, 0x58, 1, 2); copy(code, 0, 1);
+}
+
+fn convert_low_u_pd(code: &mut Vec<u8>) {
+    // Split each low lane into 16-bit halves, both exact in f64.
+    copy(code, 1, 0); shift_by(code, 0x72, 2, 1, 16); // psrld xmm1, 16
+    copy(code, 2, 0); constant_splat(code, 3, 0x0000_FFFF_0000_FFFF); sse(code, 0xDB, 2, 3);
+    code.extend_from_slice(&[0xF3, 0x0F, 0xE6, 0xC9]); // cvtdq2pd xmm1, xmm1
+    code.extend_from_slice(&[0xF3, 0x0F, 0xE6, 0xD2]); // cvtdq2pd xmm2, xmm2
+    constant_splat(code, 3, 0x40F0_0000_0000_0000); // 65536.0 in both f64 lanes
+    packed(code, true, 0x59, 1, 3); packed(code, true, 0x58, 1, 2); copy(code, 0, 1);
+}
+
+fn trunc_sat_u_ps(code: &mut Vec<u8>) {
+    copy(code, 1, 0); // input
+    constant_splat(code, 3, 0x4F00_0000_4F00_0000); packed_compare(code, false, 3, 1, 2);
+    copy(code, 4, 3); constant_splat(code, 5, 0x4F00_0000_4F00_0000); sse(code, 0xDB, 4, 5);
+    copy(code, 0, 1); packed(code, false, 0x5C, 0, 4); packed(code, false, 0x5B, 0, 0);
+    constant_splat(code, 5, 0x8000_0000_8000_0000); sse(code, 0xDB, 3, 5); sse(code, 0xEB, 0, 3);
+    copy(code, 2, 1); packed_compare(code, false, 2, 2, 3); // NaN lanes
+    copy(code, 3, 1); sse(code, 0xEF, 4, 4); packed_compare(code, false, 3, 4, 1); // negative lanes
+    sse(code, 0xEB, 2, 3); sse(code, 0xDF, 2, 0); copy(code, 0, 2);
+    constant_splat(code, 3, 0x4F80_0000_4F80_0000); packed_compare(code, false, 3, 1, 2);
+    copy(code, 4, 3); constant_splat(code, 5, 0xFFFF_FFFF_FFFF_FFFF); sse(code, 0xDB, 3, 5);
+    sse(code, 0xDF, 4, 0); sse(code, 0xEB, 3, 4); copy(code, 0, 3);
+}
+
+fn trunc_sat_pd(code: &mut Vec<u8>, signed: bool) {
+    copy(code, 1, 0); packed_compare(code, true, 1, 1, 3); sse(code, 0xDF, 1, 0); copy(code, 0, 1);
+    if signed {
+        constant_splat(code, 2, 0xC1E0_0000_0000_0000); packed(code, true, 0x5F, 0, 2); // maxpd -2^31
+        constant_splat(code, 2, 0x41DF_FFFF_FFC0_0000); packed(code, true, 0x5D, 0, 2); // minpd 2^31-1
+        packed(code, true, 0xE6, 0, 0); // cvttpd2dq
+        return;
+    }
+    sse(code, 0xEF, 2, 2); packed(code, true, 0x5F, 0, 2); // maxpd 0
+    constant_splat(code, 2, 0x41EF_FFFF_FFE0_0000); packed(code, true, 0x5D, 0, 2); // minpd 2^32-1
+    copy(code, 1, 0); constant_splat(code, 3, 0x41E0_0000_0000_0000); packed_compare(code, true, 3, 1, 2);
+    copy(code, 4, 3); constant_splat(code, 5, 0x41E0_0000_0000_0000); sse(code, 0xDB, 4, 5);
+    packed(code, true, 0x5C, 0, 4); packed(code, true, 0xE6, 0, 0); // subpd, cvttpd2dq
+    sse(code, 0x70, 3, 3); code.push(0x88); // pshufd: lane masks into dword lanes
+    constant_splat(code, 5, 0x8000_0000_8000_0000); sse(code, 0xDB, 3, 5); sse(code, 0xEB, 0, 3);
+    constant(code, 4, 0xFFFF_FFFF_FFFF_FFFF, 0); sse(code, 0xDB, 0, 4); // zero high lanes
+}

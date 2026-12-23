@@ -42,13 +42,12 @@ fn plain_instr(sub: u32) -> Result<SimdInstr, DecodeErr> {
         83 | 99 | 100 | 131 | 132 | 163 | 164 | 195 | 196 => Ok(plain(sub, [V, None, None], I)),
         107..=109 | 139..=141 | 171..=173 | 203..=205 => Ok(plain(sub, [I, V, None], V)),
         77 | 96..=98 | 103..=106 | 116 | 117 | 122 | 124..=129 | 135..=138 | 148 | 160 | 161 | 167..=170
-        | 192 | 193 | 199..=202 | 224 | 225 | 227 | 236 | 237 | 239 | 248 => Ok(plain(sub, [V, None, None], V)),
+        | 192 | 193 | 199..=202 | 224 | 225 | 227 | 236 | 237 | 239 | 94 | 95 | 248..=255 => Ok(plain(sub, [V, None, None], V)),
         14 | 35..=76 | 78..=81 | 101 | 102 | 110..=115 | 118..=121 | 123 | 130 | 133 | 134 | 142..=147
         | 149..=153 | 155..=159 | 174 | 177 | 181..=186 | 188..=191 | 206 | 209 | 213..=223 | 228..=235
         | 240..=247 => Ok(plain(sub, [V, V, None], V)),
-        // The remaining conversions and the relaxed operations stay unsupported;
-        // 248, `i32x4.trunc_sat_f32x4_s`, is the unary case above.
-        94 | 95 | 249..=255 => Err(DecodeErr::UnverifiedStubSocket(401)),
+        // The relaxed operations stay unsupported. The float/integer lane
+        // conversions (94, 95, 248 to 255) are the unary case above.
         _ => if sub >= 256 { Err(DecodeErr::UnverifiedStubSocket(401)) } else { Err(DecodeErr::InvalidTypeByte) },
     }
 }
