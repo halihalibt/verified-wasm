@@ -15,6 +15,7 @@ from X86.Base.Table use get
 from X86.Config.Config use CpuModel
 from X86.Init use List, Nat, ◌%◌, ◌++◌, ◌≡◌, ◌⊎◌
 from X86.State.Regs use Gpr
+use X86.Std.List
 from std.Logic use ◌≢◌
 
 abbrev pub SimulatesSysVPrologueOnX86Model : List Nat → Type 0

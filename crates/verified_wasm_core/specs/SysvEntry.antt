@@ -3,7 +3,7 @@
 -- it built, restoring the saved pair before consuming the return slot.
 from Rattle.verified_wasm_core.specs.SysvFrame use
     SimulatesSysVEpilogueOnX86Model, SimulatesSysVPrologueOnX86Model
-from X86.Init use List, Nat, ◌×◌, ◌≡◌
+from X86.Init use List, Nat, [], ◌≡◌, ◌∷◌
 
 abbrev pub SimulatesSysVPrologueEpilogueOnX86Model : List Nat → Type 0
 SimulatesSysVPrologueEpilogueOnX86Model chunk =
