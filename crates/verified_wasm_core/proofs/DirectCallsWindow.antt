@@ -228,6 +228,28 @@ unfolding ModeDefs.Regs-mode ModeDefs.Regs-inRealMode ModeDefs.Regs-in8086Mode M
 lma_of_long r mode = grind only mode
 
 
+unfoldable call_steps : Unit {0}
+unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter BranchSem.run BranchSem.taken
+    BranchSem.jumpIf BranchSem.jumpTo BranchSem.callTo BranchSem.relativeTarget BranchSem.shadowBits
+    BranchSem.popReturn BranchSem.pushReturn BranchSem.popAtFault FlagChange.FlagEffect-write FlagChange.write
+    Access.locate Access.linearAligned Access.linearAddress Access.checkLass Access.checkAlignment
+    Access.checksAlignment Access.programAccess Access.load Access.loadAs Access.store Access.storeAs
+    Access.fence Access.baseCheck Segmentation.linear Segmentation.flat Segmentation.checked
+    Segmentation.canonicalRange Segmentation.start Segmentation.longModeBase Segmentation.fault
+    Segmentation.canonicalBase Segmentation.wrapsUp Segmentation.canonical Segmentation.lassViolation
+    Segmentation.lastByte loc_to_accesses bytes_to_accesses read_code_loc
+    flat_translate sandbox_allows_access Stack.popValue Stack.pushValue Stack.stackOffset
+    Stack.stackBits Stack.moveStack Stack.setStack Stack.jump Stack.checkTarget Stack.stackSlot
+    Registers.gpr Registers.setGpr Registers.setFlags Physical.locate Physical.locateLines
+    Physical.locateInPage Physical.translate Physical.store Physical.storePieces Physical.storePiece
+    Physical.cut Physical.groups Physical.join Physical.retried Sem.pure Sem.◌>>=◌ Sem.regs Sem.cpu
+    Sem.modifyRegs Sem.lift Sem.detach Sem.when Sem.void Sem.attempt Sem.raiseIf Sem.raise Sem.ask
+    Sem.usuallyIf Sem.whenShown Sem.unlessShown Sem.shows Sem.showsIf Sem.beforeFault Sem.onFault
+    Prog.bind Prog.request Prog.attempt Prog.mapM Prog.forM Prog.shows ModeDefs.Regs-in64BitMode
+    ModeDefs.is64Bit ModeDefs.Regs-addressWidth Size-bytes Size32Up-wrap TransDefs.Access-isUser
+    TransDefs.Access-isShadow TransDefs.Access-isFetch get Bits.msb BitVec.toNat Cr4-linearBits
+call_steps = tt
+
 pub take_call_r : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (s r : Regs)
     (mem : Contents) (p dst slot : ℕ)
     → ValidSandbox sb → IsUserState64 s → IsUserState64 r → r.gpr ≡ s.gpr
@@ -246,25 +268,6 @@ pub take_call_r : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (s 
           × (read_u64_mem mem' slot ≡ Bits.ofNat 64 (sb.code_base + p + 4))
           × SysVReturnPreserved regs.gpr s.gpr
           × AllAccessesContained sb accesses)
-unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter BranchSem.run BranchSem.taken
-    BranchSem.jumpIf BranchSem.jumpTo BranchSem.callTo BranchSem.relativeTarget BranchSem.shadowBits
-    BranchSem.popReturn BranchSem.pushReturn BranchSem.popAtFault FlagChange.FlagEffect-write FlagChange.write
-    Access.locate Access.linearAligned Access.linearAddress Access.checkLass Access.checkAlignment
-    Access.checksAlignment Access.programAccess Access.load Access.loadAs Access.store Access.storeAs
-    Access.fence Access.baseCheck Segmentation.linear Segmentation.flat Segmentation.checked
-    Segmentation.canonicalRange Segmentation.start Segmentation.longModeBase Segmentation.fault
-    Segmentation.canonicalBase Segmentation.wrapsUp Segmentation.canonical Segmentation.lassViolation
-    Segmentation.lastByte Segmentation.segmented loc_to_accesses bytes_to_accesses read_code_loc
-    flat_translate sandbox_allows_access Stack.popValue Stack.pushValue Stack.stackOffset
-    Stack.stackBits Stack.moveStack Stack.setStack Stack.jump Stack.checkTarget Stack.stackSlot
-    Registers.gpr Registers.setGpr Registers.setFlags Physical.locate Physical.locateLines
-    Physical.locateInPage Physical.translate Physical.store Physical.storePieces Physical.storePiece
-    Physical.cut Physical.groups Physical.join Physical.retried Sem.pure Sem.◌>>=◌ Sem.regs Sem.cpu
-    Sem.modifyRegs Sem.lift Sem.detach Sem.when Sem.void Sem.attempt Sem.raiseIf Sem.raise Sem.ask
-    Sem.usuallyIf Sem.whenShown Sem.unlessShown Sem.shows Sem.showsIf Sem.beforeFault Sem.onFault
-    Prog.bind Prog.request Prog.attempt Prog.mapM Prog.forM Prog.shows ModeDefs.Regs-in64BitMode
-    ModeDefs.is64Bit ModeDefs.Regs-addressWidth Size-bytes Size32Up-wrap TransDefs.Access-isUser
-    TransDefs.Access-isShadow TransDefs.Access-isFetch get Bits.msb BitVec.toNat Cr4-linearBits
 take_call_r sb image cpu s r mem p dst slot valid user_s user_r gpr_same rip_r rsp aligned starts ends
     ppos fits dstin codefits lower upper =
     let pc_bound : sb.code_base + (p + 4) < 2 ^ 47 =
@@ -296,8 +299,8 @@ take_call_r sb image cpu s r mem p dst slot valid user_s user_r gpr_same rip_r r
           BitVec.ext _ _ (omega only slot_bound) in
     let pe_is : r.cr0.pe ≡ true = pe_of_long r user_r.long_mode in
     let lma_is : r.efer.lma ≡ true = lma_of_long r user_r.long_mode in
-    rw (reached, z, z, user_r.long_mode)
-      (grind only (valid.scratch_canonical,
+    unfold call_steps in rw (reached, z, z, user_r.long_mode, user_r.no_shadow,
+        user_r.user_mode, user_r.no_ignores_tags) (grind only (valid.scratch_canonical,
         user_r.long_mode, user_r.user_mode, user_r.df_clear, user_r.no_tf,
         user_r.no_ac, user_r.no_breakpoints, user_r.no_trap_pending,
         user_r.no_shadow, user_r.no_tracking, user_r.no_uaie,
