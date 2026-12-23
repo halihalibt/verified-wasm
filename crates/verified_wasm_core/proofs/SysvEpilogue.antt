@@ -78,10 +78,10 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
   acc3 = loc_to_accesses false (List.range' rsp0 8)
 
   abbrev g1 : RegTable
-  g1 = set (set entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 8))) Gpr.rbp saved_rbp
+  g1 = set (set entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 16 + 8))) Gpr.rbp saved_rbp
 
   abbrev g2 : RegTable
-  g2 = set (set g1 Gpr.rsp (Bits.ofNat 64 rsp0)) Gpr.rbx saved_rbx
+  g2 = set (set g1 Gpr.rsp (Bits.ofNat 64 (rsp0 - 8 + 8))) Gpr.rbx saved_rbx
 
   abbrev g3 : RegTable
   g3 = set g2 Gpr.rsp (Bits.ofNat 64 (rsp0 + 8))
@@ -123,20 +123,20 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
         still_user entry.regs ret_rip g3 entry.regs.flags refl user,
         refl, refl,
         other g2 Gpr.rsp Gpr.rbx (Bits.ofNat 64 (rsp0 + 8)) (λ e. absurd cc)
-          ∙ same (set g1 Gpr.rsp (Bits.ofNat 64 rsp0)) Gpr.rbx saved_rbx,
+          ∙ same (set g1 Gpr.rsp (Bits.ofNat 64 (rsp0 - 8 + 8))) Gpr.rbx saved_rbx,
         other g2 Gpr.rsp Gpr.rbp (Bits.ofNat 64 (rsp0 + 8)) (λ e. absurd cc)
-          ∙ other (set g1 Gpr.rsp (Bits.ofNat 64 rsp0)) Gpr.rbx Gpr.rbp saved_rbx
+          ∙ other (set g1 Gpr.rsp (Bits.ofNat 64 (rsp0 - 8 + 8))) Gpr.rbx Gpr.rbp saved_rbx
               (λ e. absurd cc)
-          ∙ other g1 Gpr.rsp Gpr.rbp (Bits.ofNat 64 rsp0) (λ e. absurd cc)
-          ∙ same (set entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 8))) Gpr.rbp saved_rbp,
+          ∙ other g1 Gpr.rsp Gpr.rbp (Bits.ofNat 64 (rsp0 - 8 + 8)) (λ e. absurd cc)
+          ∙ same (set entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 16 + 8))) Gpr.rbp saved_rbp,
         same g2 Gpr.rsp (Bits.ofNat 64 (rsp0 + 8)),
         λ x not_sp not_bx not_bp.
           other g2 Gpr.rsp x (Bits.ofNat 64 (rsp0 + 8)) not_sp
-          ∙ other (set g1 Gpr.rsp (Bits.ofNat 64 rsp0)) Gpr.rbx x saved_rbx not_bx
-          ∙ other g1 Gpr.rsp x (Bits.ofNat 64 rsp0) not_sp
-          ∙ other (set entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 8))) Gpr.rbp x
+          ∙ other (set g1 Gpr.rsp (Bits.ofNat 64 (rsp0 - 8 + 8))) Gpr.rbx x saved_rbx not_bx
+          ∙ other g1 Gpr.rsp x (Bits.ofNat 64 (rsp0 - 8 + 8)) not_sp
+          ∙ other (set entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 16 + 8))) Gpr.rbp x
               saved_rbp not_bp
-          ∙ other entry.regs.gpr Gpr.rsp x (Bits.ofNat 64 (rsp0 - 8)) not_sp)
+          ∙ other entry.regs.gpr Gpr.rsp x (Bits.ofNat 64 (rsp0 - 16 + 8)) not_sp)
 
   pub execute : entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
       rsp0 % 8 ≡ 0 → sb.scratch_base + 16 ≤ rsp0 →
@@ -173,7 +173,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
         rip (rw rip (subst
           (λ n. (Bits.ofNat 64 (sb.code_base + n) == ret_rip) ≡ false)
           omega (apart 0 omega)))
-        (rw (← e1) (pop_reg sb image cpu entry.regs
+        (pop_reg sb image cpu entry.regs
           (record entry.regs {
             rip = Bits.ofNat 64 (sb.code_base + (List.length before + 1)) })
           entry.mem _ Gpr.rbp (rsp0 - 16) saved_rbp valid user at_rsp
@@ -184,14 +184,15 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
             low pop_rbx_decodes omega
             (held 1) (omega only (length_append before (as_bytes epi_bytes ++ after), fits))
             refl (apart 1 omega)
-            (rw (← e2) (pop_reg sb image cpu r1
+            (pop_reg sb image cpu r1
               (record r1 {
                 rip = Bits.ofNat 64 (sb.code_base + (List.length before + 1 + 1)) })
               entry.mem _ Gpr.rbx (rsp0 - 8) saved_rbx valid
               (still_user entry.regs _ g1 entry.regs.flags refl user)
-              (other (set entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 8))) Gpr.rbp Gpr.rsp
-                saved_rbp (λ e. absurd cc)
-              ∙ same entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 8)))
+              (other (set entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 16 + 8))) Gpr.rbp
+                  Gpr.rsp saved_rbp (λ e. absurd cc)
+              ∙ same entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 16 + 8))
+              ∙ ap (Bits.ofNat 64) e1)
               (omega only aligned) (omega only lo) (omega only hi) slot_bx
               (step_to cpu sb image r2 entry.mem 0 (List.length before + 2)
                 (as_bytes [ 0xC3 ]) after x86_ret ret_rip
@@ -205,9 +206,10 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
                     rip = Bits.ofNat 64 (sb.code_base + (List.length before + 2 + 1)) })
                   entry.mem _ rsp0 ret_rip valid
                   (still_user entry.regs _ g2 entry.regs.flags refl user)
-                  (other (set g1 Gpr.rsp (Bits.ofNat 64 rsp0)) Gpr.rbx Gpr.rsp saved_rbx
-                    (λ e. absurd cc)
-                  ∙ same g1 Gpr.rsp (Bits.ofNat 64 rsp0))
+                  (other (set g1 Gpr.rsp (Bits.ofNat 64 (rsp0 - 8 + 8))) Gpr.rbx Gpr.rsp
+                      saved_rbx (λ e. absurd cc)
+                  ∙ same g1 Gpr.rsp (Bits.ofNat 64 (rsp0 - 8 + 8))
+                  ∙ ap (Bits.ofNat 64) e2)
                   aligned (omega only lo) hi slot_ret ret_low
                   (refl, done lo hi))))))))
 
