@@ -330,7 +330,7 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
     let lma_next : (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }).efer.lma
         ≡ true = lma_of_long (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) })
           user_next.long_mode in
-    rw (next, reached, z, z, shadow_is, pe_is, mode_is)
+    rw (next, reached, z, z, shadow_is, pe_is)
       (grind only (valid.scratch_canonical,
         user_next.long_mode, user_next.user_mode, user_next.df_clear, user_next.no_tf,
         user_next.no_ac, user_next.no_breakpoints, user_next.no_trap_pending,
