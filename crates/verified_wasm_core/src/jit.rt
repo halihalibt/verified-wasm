@@ -809,7 +809,7 @@ fn compile_internal_func(
                 // slots become callee's `locals[0..callee_params]`.
                 emit_call_depth_enter(
                     code,
-                    slot_disp32(callee_params) as u32,
+                    (callee_params & 0x001F_FFFF) * 8,
                     &mut trap_relocs,
                 );
                 emit_push(code, Reg::Rbp);
