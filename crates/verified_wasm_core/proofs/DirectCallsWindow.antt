@@ -319,7 +319,7 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
     let pe_is : st.regs.cr0.pe ≡ true = pe_of_long st.regs user.long_mode in
     let pe_next : (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }).cr0.pe
         ≡ true = pe_of_long _ user_next.long_mode in
-    rw (next, reached, z, z, shadow_is, mode_is, pe_is)
+    rw (next, reached, z, z, shadow_is, pe_is)
       (grind only (valid.mem_bounded,
         valid.code_canonical, valid.scratch_canonical, valid.mem_canonical,
         valid.code_mem_disjoint, valid.code_scratch_disjoint, valid.mem_scratch_disjoint,
