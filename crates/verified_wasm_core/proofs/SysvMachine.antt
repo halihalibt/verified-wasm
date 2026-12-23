@@ -209,7 +209,6 @@ push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi nex
         translation_write sb (List.length code) la (rsp0 - 8) la_nat (omega only lo)
           (omega only (lo, hi)),
         whole, zext_self (get r.gpr src), shift_none (get r.gpr src),
-        append-nil (bytes_to_accesses (Loc-place (List.range' (rsp0 - 8) 8) (get r.gpr src))),
         user.long_mode, at_rsp,
         splice_all (Bits.ofNat 64 rsp0)
           (add_bits (Bits.ofNat 64 rsp0) (BitVec.neg (8 # 64))),
