@@ -1,0 +1,76 @@
+-- s3-lower-globals-mem-grow: exact global/memory lowering chunks,
+-- observed as bytes and through fetch_decode_at_rip at every RIP.
+-- VmCtx slots: MemLen 1 (disp 8), GlobalsBase 7 (disp 56),
+-- MemCapPages 9 (disp 72). A global index above 0x00FF_FFFF would
+-- push the byte displacement 8*idx out of the positive disp32
+-- range, so it is rejected with no byte emitted and the state
+-- unchanged; every other op appends exactly its chunk.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌*◌
+from Rattle.verified_wasm_core.types use
+    lower_global_mem-GlobalOrMemOp as Op,
+    lower_global_mem-JitCompileErr as JitCompileErr,
+    jit_divrem-JitFuncState as JitFuncState
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions, fetch_decode_at_rip
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, Option, [], ◌++◌, ◌≡◌, ◌∷◌
+from X86.State.Regs use Regs
+from X86.Syntax.Instr use Instr
+from native.Bool use ltb
+from std.Bool use cond
+use X86.Std.List
+
+-- The register-held operand count stays inside the scratch frame
+-- bound, observed together with the code image at every RIP.
+abbrev pub ValidJitState : JitFuncState → Type 0
+ValidJitState st =
+    (let observed : (ℕ × (CpuModel → SandboxRegions → Regs
+        → Option (Instr × Nat))) =
+       (st.sp, λ cpu sb r. fetch_decode_at_rip cpu sb (as_bytes st.code) r) in
+     observed ≡ (cond (ltb st.sp 1025) st.sp 1024,
+       λ cpu sb r. fetch_decode_at_rip cpu sb (as_bytes st.code) r))
+
+abbrev pub SimulatesGlobalOrMemChunkOnX86Model :
+    Op → List ℕ → JitFuncState → JitFuncState
+      → Actual (Unit {0}) JitCompileErr → Type 0
+SimulatesGlobalOrMemChunkOnX86Model op chunk old new result =
+    (let expected : List ℕ = elim op [
+       | Op.GlobalGet idx ↦ cond (ltb 16777215 idx) []
+           ([ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
+            , 0x48, 0x8B, 0x82 ]
+            ++ [ (8 * idx) % 256, ((8 * idx) / 256) % 256
+               , (((8 * idx) / 256) / 256) % 256
+               , ((((8 * idx) / 256) / 256) / 256) % 256 ])
+       | Op.GlobalSet idx ↦ cond (ltb 16777215 idx) []
+           ([ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00
+            , 0x48, 0x89, 0x82 ]
+            ++ [ (8 * idx) % 256, ((8 * idx) / 256) % 256
+               , (((8 * idx) / 256) / 256) % 256
+               , ((((8 * idx) / 256) / 256) / 256) % 256 ])
+       | Op.MemorySize ↦
+           [ 0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00
+           , 0x48, 0xC1, 0xE8, 0x10 ]
+       | Op.MemoryGrow ↦
+           [ 0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00
+           , 0x48, 0xC1, 0xE8, 0x10
+           , 0x48, 0x89, 0xC7, 0x48, 0x01, 0xCF
+           , 0x48, 0x3B, 0xBB, 0x48, 0x00, 0x00, 0x00 ]
+     ] in
+     let image = old.code ++ expected in
+     let observed : (List ℕ × JitFuncState
+         × Actual (Unit {0}) JitCompileErr
+         × (CpuModel → SandboxRegions → Regs → Option (Instr × Nat))) =
+       (chunk, new, result,
+         λ cpu sb r. fetch_decode_at_rip cpu sb (as_bytes new.code) r) in
+     observed ≡ (expected,
+       record { code = image; traps = old.traps; sp = old.sp },
+       elim op [
+         | Op.GlobalGet idx ↦ cond (ltb 16777215 idx)
+             (Err JitCompileErr.GlobalIndexTooLarge) (Ok tt)
+         | Op.GlobalSet idx ↦ cond (ltb 16777215 idx)
+             (Err JitCompileErr.GlobalIndexTooLarge) (Ok tt)
+         | Op.MemorySize ↦ Ok tt
+         | Op.MemoryGrow ↦ Ok tt
+       ],
+       λ cpu sb r. fetch_decode_at_rip cpu sb (as_bytes image) r))

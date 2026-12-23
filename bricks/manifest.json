@@ -14210,7 +14210,7 @@
     "s2-globals-store"
    ],
    "upstream_reuse_royalty_bps": 2000,
-   "status": "open_bounty",
+   "status": "proved_swarm",
    "rattle_signature": "pub fn lower_global_or_mem_op(st: &mut JitFuncState, op: GlobalOrMemOp) -> Result<(), JitCompileErr>",
    "requires": "ValidJitState st.old",
    "ensures": "SimulatesGlobalOrMemChunkOnX86Model op (added_bytes st.old.code st.new.code) st.old st.new result",
@@ -14225,7 +14225,7 @@
    "socket_id": "socket::s3-lower-globals-mem-grow",
    "compile_against": "socket_contract_only",
    "hour1_unlocked": true,
-   "spine_status": "UNVERIFIED_STUB",
+   "spine_status": "PROVED_RATTLE_ANTT",
    "shared_lemma_royalty_bps": 2000,
    "recommended_lemmas": [
     "VerifiedWasmLemmas.SfiBounds",
@@ -14249,7 +14249,7 @@
     "clean_code_supersede_enabled": true
    },
    "lifecycle": {
-    "active_layer": "impl",
+    "active_layer": "optimise",
     "def": {
      "status": "sealed_day0",
      "author": "day0-spec",
@@ -14257,12 +14257,12 @@
      "refutation_eligible": true
     },
     "impl": {
-     "status": "OPEN_IMPL",
-     "author": null,
-     "module": null
+     "status": "proved_swarm",
+     "author": "halihalibt",
+     "module": "crates/verified_wasm_core/src/lower_global_mem.rt"
     },
     "optimise": {
-     "status": "LOCKED_UNTIL_IMPL",
+     "status": "OPEN_OPTIMISE",
      "kind": "socket_ratchet",
      "stage_id": "wasm-core20-x86-64-universal-9w-v2",
      "current_rung": 0,
@@ -14291,7 +14291,7 @@
    "royalty_chain": {
     "cross_layer_royalty_bps": 2000,
     "def_author": "day0-spec",
-    "impl_author": null,
+    "impl_author": "halihalibt",
     "lemma_modules": [
      "VerifiedWasmLemmas.SfiBounds",
      "VerifiedWasmLemmas.X86Frame"

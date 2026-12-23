@@ -1,0 +1,92 @@
+from RattleGenerated.Prelude use ThisTarget
+mod LowerGlobalMem {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.specs.VmCtx use ValidVmCtxOffset
+from Rattle.verified_wasm_core.types use vmctx-VmCtxField as Field
+from RattleIntegers.Integer use pos
+from VerifiedWasmJitProofs.LoweringProofs use encodes_single
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    LowGpr, as_bytes, decode_load64_rbx_disp32, disp32_addr, universal_decode
+from VerifiedWasmSpec.X86JitSpec use EncodesX86Seq
+use X86.Base.Bits
+from X86.Init use List, [], ◌#◌, ◌≡◌, ◌∷◌, refl
+from X86.Base.Size use Size
+from X86.State.Regs use Gpr, Seg
+from X86.Syntax.General use Move
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Reg, RegMemImm, TwoOperands
+use X86.Std.List
+
+abbrev load_globals_base : Instr
+load_globals_base =
+    Instr.move (Move.mov Size.b64
+      (TwoOperands.reg (Reg.low Gpr.rdx)
+        (RegMemImm.mem (disp32_addr Gpr.rbx Seg.ds
+          (Bits.sext 64 (Bits.ofBytes 32
+            [ 0x38 # 8, 0 # 8, 0 # 8, 0 # 8 ]))))))
+
+abbrev load_mem_len : Instr
+load_mem_len =
+    Instr.move (Move.mov Size.b64
+      (TwoOperands.reg (Reg.low Gpr.rax)
+        (RegMemImm.mem (disp32_addr Gpr.rbx Seg.ds
+          (Bits.sext 64 (Bits.ofBytes 32
+            [ 0x08 # 8, 0 # 8, 0 # 8, 0 # 8 ]))))))
+
+pub globals_base_encodes :
+    EncodesX86Seq
+      (as_bytes [ 0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00 ])
+      [ load_globals_base ]
+globals_base_encodes =
+    encodes_single _ _ (λ cpu.
+      universal_decode _
+        (decode_load64_rbx_disp32 LowGpr.rdx (0x38 # 8) (0 # 8) (0 # 8) (0 # 8))
+        cpu)
+
+pub mem_len_encodes :
+    EncodesX86Seq
+      (as_bytes [ 0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00 ])
+      [ load_mem_len ]
+mem_len_encodes =
+    encodes_single _ _ (λ cpu.
+      universal_decode _
+        (decode_load64_rbx_disp32 LowGpr.rax (0x08 # 8) (0 # 8) (0 # 8) (0 # 8))
+        cpu)
+
+pub vmctx_globals_base_slot :
+    ValidVmCtxOffset Field.GlobalsBase (pos 56)
+vmctx_globals_base_slot = refl
+
+pub vmctx_mem_len_slot :
+    ValidVmCtxOffset Field.MemLen (pos 8)
+vmctx_mem_len_slot = refl
+
+pub vmctx_mem_cap_pages_slot :
+    ValidVmCtxOffset Field.MemCapPages (pos 72)
+vmctx_mem_cap_pages_slot = refl
+
+pub lower_global_mem-lower_global_or_mem_op-returns-in-GlobalGet :
+    needs.lower_global_mem-lower_global_or_mem_op-returns-in-GlobalGet-goal
+lower_global_mem-lower_global_or_mem_op-returns-in-GlobalGet it =
+    rw (it.in-GlobalGet.is, it.extend_from_bytes.ensures.value,
+        it.extend_from_bytes-2.ensures.value,
+        it.to_le_bytes.ensures.value) refl
+
+pub lower_global_mem-lower_global_or_mem_op-returns-in-GlobalSet :
+    needs.lower_global_mem-lower_global_or_mem_op-returns-in-GlobalSet-goal
+lower_global_mem-lower_global_or_mem_op-returns-in-GlobalSet it =
+    rw (it.in-GlobalSet.is, it.extend_from_bytes.ensures.value,
+        it.extend_from_bytes-2.ensures.value,
+        it.to_le_bytes.ensures.value) refl
+
+pub lower_global_mem-lower_global_or_mem_op-returns-in-MemorySize :
+    needs.lower_global_mem-lower_global_or_mem_op-returns-in-MemorySize-goal
+lower_global_mem-lower_global_or_mem_op-returns-in-MemorySize it =
+    rw (it.in-MemorySize.is, it.extend_from_bytes.ensures.value) refl
+
+pub lower_global_mem-lower_global_or_mem_op-returns-in-MemoryGrow :
+    needs.lower_global_mem-lower_global_or_mem_op-returns-in-MemoryGrow-goal
+lower_global_mem-lower_global_or_mem_op-returns-in-MemoryGrow it =
+    rw (it.in-MemoryGrow.is, it.extend_from_bytes.ensures.value) refl

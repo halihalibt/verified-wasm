@@ -27,6 +27,7 @@ use crate::branch_enc::emit_jcc_rel32;
 use crate::call_depth::emit_call_depth_enter;
 use crate::lower_arith64::{I64ArithOp, lower_i64_arith};
 use crate::lower_bit64::{I64BitOp, lower_i64_bit_shift};
+use crate::lower_global_mem::{GlobalOrMemOp, lower_global_or_mem_op};
 use crate::vmctx::{VmCtxField, vmctx_offset};
 use crate::x86_enc::*;
 use crate::x86_shift::{X86ShiftKind, emit_shift_cl};
@@ -602,24 +603,26 @@ fn compile_internal_func(
             }
             WasmOp::GlobalGet(idx) => {
                 emit_fuel_tick(code, &mut trap_relocs);
-                emit_load64_disp32(code, Reg::Rdx, Reg::Rbx, CTX_OFF_GLOBALS_BASE);
-                emit_load64_disp32(code, Reg::Rax, Reg::Rdx, slot_disp32(idx));
+                let mut st = JitFuncState { code: core::mem::take(code), traps: core::mem::take(&mut trap_relocs), sp: 0 };
+                let lowered = lower_global_or_mem_op(&mut st, GlobalOrMemOp::GlobalGet(idx));
+                *code = st.code;
+                trap_relocs = st.traps;
+                if lowered.is_err() { return false; }
                 emit_vpush_rax(code, 0);
             }
             WasmOp::GlobalSet(idx) => {
                 emit_fuel_tick(code, &mut trap_relocs);
                 emit_vpop_reg(code, Reg::Rax);
-                emit_load64_disp32(code, Reg::Rdx, Reg::Rbx, CTX_OFF_GLOBALS_BASE);
-                emit_store64_disp32(code, Reg::Rdx, slot_disp32(idx), Reg::Rax);
+                let mut st = JitFuncState { code: core::mem::take(code), traps: core::mem::take(&mut trap_relocs), sp: 1 };
+                let lowered = lower_global_or_mem_op(&mut st, GlobalOrMemOp::GlobalSet(idx));
+                *code = st.code;
+                trap_relocs = st.traps;
+                if lowered.is_err() { return false; }
             }
             WasmOp::MemLoad { kind: MemLoadKind::I32Load | MemLoadKind::I64Load32U, offset } => {
                 emit_fuel_tick(code, &mut trap_relocs);
                 emit_vpop32_reg(code, Reg::Rax); // zero-extended 32-bit guest base
-                let mut st = JitFuncState {
-                    code: core::mem::take(code),
-                    traps: core::mem::take(&mut trap_relocs),
-                    sp: 1,
-                };
+                let mut st = JitFuncState { code: core::mem::take(code), traps: core::mem::take(&mut trap_relocs), sp: 1 };
                 lower_i32_load(&mut st, offset);
                 *code = st.code;
                 trap_relocs = st.traps;
@@ -674,11 +677,7 @@ fn compile_internal_func(
                 emit_fuel_tick(code, &mut trap_relocs);
                 emit_vpop_reg(code, Reg::Rcx); // value
                 emit_vpop32_reg(code, Reg::Rax); // zero-extended 32-bit guest base
-                let mut st = JitFuncState {
-                    code: core::mem::take(code),
-                    traps: core::mem::take(&mut trap_relocs),
-                    sp: 2,
-                };
+                let mut st = JitFuncState { code: core::mem::take(code), traps: core::mem::take(&mut trap_relocs), sp: 2 };
                 lower_i32_store(&mut st, offset);
                 *code = st.code;
                 trap_relocs = st.traps;
@@ -703,18 +702,22 @@ fn compile_internal_func(
             }
             WasmOp::MemorySize => {
                 emit_fuel_tick(code, &mut trap_relocs);
-                emit_ctx_load_rax(code, VmCtxField::MemLen);
-                emit_shr64_imm8(code, Reg::Rax, 16);
+                let mut st = JitFuncState { code: core::mem::take(code), traps: core::mem::take(&mut trap_relocs), sp: 0 };
+                let lowered = lower_global_or_mem_op(&mut st, GlobalOrMemOp::MemorySize);
+                *code = st.code;
+                trap_relocs = st.traps;
+                if lowered.is_err() { return false; }
                 emit_vpush_rax(code, 0);
             }
             WasmOp::MemoryGrow => {
                 emit_fuel_tick(code, &mut trap_relocs);
                 emit_vpop32_reg(code, Reg::Rcx); // delta pages (zero-extended 32->64)
-                emit_ctx_load_rax(code, VmCtxField::MemLen);
-                emit_shr64_imm8(code, Reg::Rax, 16); // cur_pages
-                emit_mov64(code, Reg::Rdi, Reg::Rax);
-                emit_alu64(code, AluOp::Add, Reg::Rdi, Reg::Rcx); // new_pages = cur_pages + delta
-                emit_cmp64_disp32(code, Reg::Rdi, Reg::Rbx, CTX_OFF_MEM_CAP_PAGES);
+                // cur_pages, new_pages = cur_pages + delta, cap compare
+                let mut st = JitFuncState { code: core::mem::take(code), traps: core::mem::take(&mut trap_relocs), sp: 1 };
+                let lowered = lower_global_or_mem_op(&mut st, GlobalOrMemOp::MemoryGrow);
+                *code = st.code;
+                trap_relocs = st.traps;
+                if lowered.is_err() { return false; }
                 let p_fail = reserve_jcc(code, CondCode::Above);
                 emit_shl64_imm8(code, Reg::Rdi, 16);
                 emit_store64_disp32(code, Reg::Rbx, CTX_OFF_MEM_LEN, Reg::Rdi);

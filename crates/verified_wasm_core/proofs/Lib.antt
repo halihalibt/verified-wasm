@@ -181,3 +181,4 @@ pub mod IntConv
 pub mod LowerArith64
 pub mod LowerBit64
 pub mod CallDepth
+pub mod LowerGlobalMem

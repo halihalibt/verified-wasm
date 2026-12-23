@@ -90,3 +90,4 @@ pub mod int_conv;
 pub mod lower_arith64;
 pub mod lower_bit64;
 pub mod call_depth;
+pub mod lower_global_mem;

@@ -1,0 +1,85 @@
+//! s3-lower-globals-mem-grow: global.get/global.set and
+//! memory.size/memory.grow chunk emission. The caller keeps the fuel
+//! tick and the virtual-stack push/pop: rax holds the value for
+//! global.set and rcx the delta pages for memory.grow. The grow chunk
+//! ends at the cap compare; the caller emits the fail branch, the
+//! mem_len store and the done jump. A global index whose byte
+//! displacement 8*idx would leave the positive disp32 range is
+//! rejected before any byte is emitted, leaving the state unchanged.
+
+use crate::jit_divrem::JitFuncState;
+
+ghost {
+    from Rattle.verified_wasm_core.specs.LowerGlobalMem
+        use SimulatesGlobalOrMemChunkOnX86Model, ValidJitState
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GlobalOrMemOp {
+    GlobalGet(u32),
+    GlobalSet(u32),
+    MemorySize,
+    MemoryGrow,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum JitCompileErr {
+    GlobalIndexTooLarge,
+}
+
+#[total]
+pub fn lower_global_or_mem_op(st: &mut JitFuncState, op: GlobalOrMemOp) -> Result<(), JitCompileErr>
+    requires { ValidJitState st.old }
+    ensures {
+        SimulatesGlobalOrMemChunkOnX86Model op
+            (drop (length st.old.code) st.new.code) st.old st.new result
+    }
+{
+    match op {
+        GlobalOrMemOp::GlobalGet(idx) => {
+            if idx > 0x00FF_FFFF {
+                return Err(JitCompileErr::GlobalIndexTooLarge);
+            }
+            // mov rdx, [rbx + 56] (globals_base); mov rax, [rdx + 8*idx]
+            st.code.extend_from_bytes(&[
+                0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00,
+                0x48, 0x8B, 0x82,
+            ]);
+            st.code.extend_from_bytes(&(8 * idx).to_le_bytes());
+            return Ok(());
+        }
+        GlobalOrMemOp::GlobalSet(idx) => {
+            if idx > 0x00FF_FFFF {
+                return Err(JitCompileErr::GlobalIndexTooLarge);
+            }
+            // mov rdx, [rbx + 56] (globals_base); mov [rdx + 8*idx], rax
+            st.code.extend_from_bytes(&[
+                0x48, 0x8B, 0x93, 0x38, 0x00, 0x00, 0x00,
+                0x48, 0x89, 0x82,
+            ]);
+            st.code.extend_from_bytes(&(8 * idx).to_le_bytes());
+            return Ok(());
+        }
+        GlobalOrMemOp::MemorySize => {
+            // mov rax, [rbx + 8] (mem_len); shr rax, 16
+            st.code.extend_from_bytes(&[
+                0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00,
+                0x48, 0xC1, 0xE8, 0x10,
+            ]);
+            return Ok(());
+        }
+        GlobalOrMemOp::MemoryGrow => {
+            // mov rax, [rbx + 8] (mem_len); shr rax, 16 (cur_pages);
+            // mov rdi, rax; add rdi, rcx (new_pages);
+            // cmp rdi, [rbx + 72] (mem_cap_pages)
+            st.code.extend_from_bytes(&[
+                0x48, 0x8B, 0x83, 0x08, 0x00, 0x00, 0x00,
+                0x48, 0xC1, 0xE8, 0x10,
+                0x48, 0x89, 0xC7,
+                0x48, 0x01, 0xCF,
+                0x48, 0x3B, 0xBB, 0x48, 0x00, 0x00, 0x00,
+            ]);
+            return Ok(());
+        }
+    }
+}
