@@ -9,7 +9,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod SimdConvert {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
-from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.verified_wasm_core.crate.proofs.CanonNan {𝓁} use field32_exp, field32_mant
 from VerifiedWasmSpec.Semantics use is_nan_f32
 from X86.Init use false, true, ◌#◌
@@ -58,14 +58,14 @@ simd_float-trunc_sat_lane-returns-then-exponent-lt127 it =
       (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
         it.if-exponent-ge158.is, it.if-exponent-lt127.is))
 
-pub simd_float-trunc_sat_lane-returns-else-then-bits-ge2147483648 :
-    needs.simd_float-trunc_sat_lane-returns-else-then-bits-ge2147483648-goal
-simd_float-trunc_sat_lane-returns-else-then-bits-ge2147483648 it =
+pub simd_float-trunc_sat_lane-returns-then-negative :
+    needs.simd_float-trunc_sat_lane-returns-then-negative-goal
+simd_float-trunc_sat_lane-returns-then-negative it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
       (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
         it.if-exponent-ge158.is, it.if-exponent-lt127.is, it.significand.is,
-        it.magnitude.is, it.if-bits-ge2147483648.is, it.ranges.bits))
+        it.magnitude.is, it.negative.is, it.if-negative.is, it.ranges.bits))
 
 pub simd_float-trunc_sat_lane-returns :
     needs.simd_float-trunc_sat_lane-returns-goal
@@ -74,4 +74,4 @@ simd_float-trunc_sat_lane-returns it =
         field32_mant it.args.bits it.ranges.bits)
       (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
         it.if-exponent-ge158.is, it.if-exponent-lt127.is, it.significand.is,
-        it.magnitude.is, it.if-bits-ge2147483648.is, it.ranges.bits))
+        it.magnitude.is, it.negative.is, it.if-negative.is, it.ranges.bits))

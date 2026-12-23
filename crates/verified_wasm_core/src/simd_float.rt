@@ -68,7 +68,8 @@ fn trunc_sat_lane(bits: u32) -> i32
     }
     let significand = 8388608 + fraction;
     let magnitude = (significand << 7) >> ((157 - exponent) as u32);
-    if bits >= 2147483648 {
+    let negative = bits >= 2147483648;
+    if negative {
         -(magnitude as i32)
     } else {
         magnitude as i32
