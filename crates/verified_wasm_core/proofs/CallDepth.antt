@@ -80,5 +80,5 @@ call_depth-emit_call_depth_enter-returns it =
             it.to_le_bytes.ensures.value)
           (append_assoc it.args.buf.old call_depth_guard
             ([ 0x48, 0x81, 0xEE ] ++ Le.le32_bytes it.args.frame_bytes)) in
-    (bytes, vmctx_call_depth_slot, jcc_encodes, load_encodes,
+    (rw bytes refl, vmctx_call_depth_slot, jcc_encodes, load_encodes,
       store_encodes, depth_bound_corollary)
