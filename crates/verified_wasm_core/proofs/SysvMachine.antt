@@ -26,7 +26,7 @@ from X86.Config.Config use CpuModel
 from X86.Init use
     DecidableEq, List, Nat, [], addBits, eqNat, false, inl, inr, min, refl, subBits, true,
     ◌#◌, ◌&&◌, ◌<<<◌, ◌==◌, ◌⊎◌,
-    ◌>>>◌, ◌≡◌, ◌+◌ as add_bits, ◌-◌ as sub_bits, ◌|||◌
+    if◌then◌else◌, ◌>>>◌, ◌≡◌, ◌+◌ as add_bits, ◌-◌ as sub_bits, ◌|||◌
 from X86.Insn.Instr use dispatch
 from X86.Proofs.Basics use or_true
 from X86.Proofs.Bytes use Contents-read_congr
