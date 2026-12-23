@@ -159,7 +159,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
                 length_append before (as_bytes epi_bytes ++ after),
                 length_append (as_bytes epi_bytes) after) in
           by_cases (Bits.ofNat 64 (sb.code_base + (List.length before + o)) == ret_rip)
-            (λ h. grind_qf only (h, ap toNat (eq_of_beq _ _ h), nat_eq, ret_out, fits, small,
+            (λ h. grind_qf only (h, ap toNat (eq_of_beq ⦃i = eqBits⦄ _ _ h), nat_eq, ret_out, fits, small,
               length_append before (as_bytes epi_bytes ++ after),
               length_append (as_bytes epi_bytes) after))
             (λ h. h) in
