@@ -202,7 +202,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
                       ∙ other entry.regs.gpr Gpr.rsp Gpr.rdi (Bits.ofNat 64 (rsp0 - 8))
                           (λ e. absurd cc)))
                     (done (Bits.ofNat 64 (sb.code_base + (List.length before + 2 + 3)))
-                      lo hi))))))
+                      lo hi)))))))
 
   pub execute : entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
       rsp0 % 8 ≡ 0 → sb.scratch_base + 16 ≤ rsp0 →
