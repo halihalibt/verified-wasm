@@ -204,6 +204,7 @@ jobs:
       - name: Full 5-gate verifier (cachegrind, cumulative)
         id: verifier
         run: |
+          set +e
           set -uo pipefail
           SALT="0x$(printf '%s' "${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${{ inputs.brick }}" | sha256sum | cut -c1-16)"
           export VERIFIED_WASM_BAZEL_DISK_CACHE="$HOME/.cache/bazel-disk-cache"
