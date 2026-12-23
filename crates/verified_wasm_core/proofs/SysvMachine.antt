@@ -34,6 +34,7 @@ use X86.Sem.Access
 use X86.Sem.Physical
 use X86.Sem.Segmentation
 use X86.Sem.Stack
+from X86.State.Mode use is64Bit, long64
 from X86.State.Regs use Gpr, Regs, eqGpr
 from X86.State.Translation use Access-isShadow, Access-isUser, AccessKind, Privilege, Translation
 use X86.Std.BitVec
@@ -171,7 +172,9 @@ push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi nex
       grind_qf only (la_nat, aligned) in
     let line_ok : (8 ≤ᵇ 64 - toNat la % 64) ≡ true = grind_qf only (la_nat, aligned) in
     let whole : ((rsp0 - 8) % 8 + 8 ≤ᵇ 8) ≡ true = grind_qf only aligned in
-    rw (user.long_mode, user.no_ignores_tags, sp_down, wrap_same la, zero_add la, wrap_same la,
+    let mode64 : is64Bit long64 ≡ true = refl in
+    rw (user.long_mode, user.no_ignores_tags, sp_down, mode64, wrap_same la, zero_add la,
+        wrap_same la,
         canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,
         user.user_mode, user.long_mode, no_lass, align_off,
         page_ok, line_ok, user.user_mode, user.long_mode, wrap_same la,
@@ -212,7 +215,7 @@ unfolding ProgWp steps frame_steps read_u64_mem
     Segmentation.checked Segmentation.canonicalRange Segmentation.start Segmentation.longModeBase
     Physical.locate Physical.locateLines Physical.locateInPage Physical.translate
     Physical.load Physical.loadPieces Physical.loadPiece Physical.split Physical.tears
-    Physical.tearing Physical.within set loc_to_accesses Bits.splice get
+    Physical.tearing Physical.within set loc_to_accesses Bits.splice get Bits.slice Bits.zext
 pop_reg sb code cpu start r m post dst addr v valid user at_rsp aligned lo hi slot next =
     let la = Bits.ofNat 64 addr in
     let la_nat : toNat la ≡ addr =
@@ -249,7 +252,8 @@ pop_reg sb code cpu start r m post dst addr v valid user at_rsp aligned lo hi sl
         whole, slot, val_simp,
         user.long_mode, at_rsp, splice_all la (add_bits la (8 # 64)), up_eq,
         append-nil (loc_to_accesses false (List.range' addr 8)),
-        append-nil (loc_to_accesses false (List.range' addr 8)))
+        append-nil (loc_to_accesses false (List.range' addr 8)),
+        append-nil (loc_to_accesses false (List.range' addr 8)), zext_self v)
       next
 
 -- Consume the return slot and go back to the caller.
