@@ -6,8 +6,8 @@ from Prim.Native.Nat use ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.verified_wasm_core.crate.proofs.FuelMachine use elsewhere, written
 from Rattle.verified_wasm_core.crate.proofs.SfiMachine use steps
 from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
-from RattleX86Words.Proofs.Bits use bitwise_rules, same_bits
-from RattleX86Words.Proofs.Words use slice_lowest, toNat-splice_low, zext_self
+from RattleX86Words.Proofs.Bits use bitwise_rules, same_bits, toNat-splice_low
+from RattleX86Words.Proofs.Words use slice_lowest, zext_self
 from VerifiedWasmJitProofs.X86EncoderProofs use x86_mov64, x86_pop64, x86_push64, x86_ret
 from VerifiedWasmSpec.Syntax use U64
 from VerifiedWasmSpec.X86JitSpec use
@@ -16,12 +16,13 @@ from VerifiedWasmSpec.X86JitSpec use
 from X86.Base.Address use Contents, Loc-place
 use X86.Base.Bits
 from X86.Base.Bits use Byte, toNat
-from X86.Base.Prelude use ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Base.Prelude use Compare, ◌<ᵇ◌, ◌≤ᵇ◌
 from X86.Base.Size use Size32Up
 from X86.Base.Table use get, set
 from X86.Config.Config use CpuModel
 from X86.Init use
-    List, Nat, [], addBits, inl, inr, min, refl, subBits, true, ◌#◌, ◌&&◌, ◌<<<◌, ◌==◌,
+    DecidableEq, List, Nat, [], addBits, false, inl, inr, min, refl, subBits, true,
+    ◌#◌, ◌&&◌, ◌<<<◌, ◌==◌, ◌⊎◌,
     ◌>>>◌, ◌≡◌, ◌+◌ as add_bits, ◌-◌ as sub_bits, ◌|||◌
 from X86.Insn.Instr use dispatch
 from X86.Proofs.Basics use or_true
@@ -73,7 +74,7 @@ splice_all old new =
     rw sl (BitVec.ext _ _ (omega (toNat-splice_low old new omega, BitVec.toNat_lt old)))
 
 slice_all : (x : U64) → Bits.zext 64 (Bits.slice x 0 64) ≡ x
-slice_all x = ap (Bits.zext 64) (slice_lowest x 64) ∙ zext_self x
+slice_all x = ap (Bits.zext 64) (slice_lowest x 64) ∙ wrap_same x
 
 pub read_contained : (sb : SandboxRegions) (addr : Nat) →
     sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →

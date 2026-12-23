@@ -30,7 +30,8 @@ from X86.Config.Config use CpuModel
 from X86.Decode.Decoder use decode
 from X86.Decode.Parser use Parser
 from X86.Init use
-    List, Nat, [], addBits, eqBits, false, inl, inr, refl, some, ◌#◌, ◌++◌, ◌==◌, ◌≡◌,
+    DecidableEq, List, Nat, [], addBits, eqBits, false, inl, inr, refl, some, true,
+    ◌#◌, ◌++◌, ◌==◌, ◌≡◌,
     ◌⊎◌, ◌∷◌, ◌+◌ as add_bits, ◌&&◌
 from X86.Insn.Instr use dispatch
 from X86.Proofs.Encode.Feed use Parser-feed, bits, length_append, none_ne, some_inj
@@ -43,33 +44,33 @@ from std.List use append-nil
 from std.Logic use ◌≢◌
 from std.Path use ap, subst, sym, ◌∙◌
 
-abbrev pro_bytes : List Nat
+abbrev pub pro_bytes : List Nat
 pro_bytes = [ 0x53, 0x55, 0x48, 0x89, 0xFB ]
 
-abbrev epi_bytes : List Nat
+abbrev pub epi_bytes : List Nat
 epi_bytes = [ 0x5D, 0x5B, 0xC3 ]
 
-push_rbx_decodes : DecodesBoth (as_bytes [ 0x53 ]) (x86_push64 Gpr.rbx)
+pub push_rbx_decodes : DecodesBoth (as_bytes [ 0x53 ]) (x86_push64 Gpr.rbx)
 unfolding Unfold.all vendor_pair_decode Parser-feed bits
 push_rbx_decodes = refl
 
-push_rbp_decodes : DecodesBoth (as_bytes [ 0x55 ]) (x86_push64 Gpr.rbp)
+pub push_rbp_decodes : DecodesBoth (as_bytes [ 0x55 ]) (x86_push64 Gpr.rbp)
 unfolding Unfold.all vendor_pair_decode Parser-feed bits
 push_rbp_decodes = refl
 
-mov_ctx_decodes : DecodesBoth (as_bytes [ 0x48, 0x89, 0xFB ]) (x86_mov64 Gpr.rbx Gpr.rdi)
+pub mov_ctx_decodes : DecodesBoth (as_bytes [ 0x48, 0x89, 0xFB ]) (x86_mov64 Gpr.rbx Gpr.rdi)
 unfolding Unfold.all vendor_pair_decode Parser-feed bits
 mov_ctx_decodes = refl
 
-pop_rbp_decodes : DecodesBoth (as_bytes [ 0x5D ]) (x86_pop64 Gpr.rbp)
+pub pop_rbp_decodes : DecodesBoth (as_bytes [ 0x5D ]) (x86_pop64 Gpr.rbp)
 unfolding Unfold.all vendor_pair_decode Parser-feed bits
 pop_rbp_decodes = refl
 
-pop_rbx_decodes : DecodesBoth (as_bytes [ 0x5B ]) (x86_pop64 Gpr.rbx)
+pub pop_rbx_decodes : DecodesBoth (as_bytes [ 0x5B ]) (x86_pop64 Gpr.rbx)
 unfolding Unfold.all vendor_pair_decode Parser-feed bits
 pop_rbx_decodes = refl
 
-ret_decodes : DecodesBoth (as_bytes [ 0xC3 ]) x86_ret
+pub ret_decodes : DecodesBoth (as_bytes [ 0xC3 ]) x86_ret
 unfolding Unfold.all vendor_pair_decode Parser-feed bits
 ret_decodes = refl
 
@@ -85,7 +86,7 @@ feed_suffix _ _ _ e = none_ne e
 
 -- One instruction of a run whose stopping point is a return address
 -- outside the image, rather than an offset inside it.
-step_to : (cpu : CpuModel) (sb : SandboxRegions) (code : List Byte) (r : Regs) (m : Contents)
+pub step_to : (cpu : CpuModel) (sb : SandboxRegions) (code : List Byte) (r : Regs) (m : Contents)
     (k here : Nat) (chunk rest : List Byte) (ins : Instr) (stop_rip : U64)
     (Q : X86MachineState → List MemoryAccess → Type 0) →
     sb.code_base + List.length code < 2 ^ 47 →

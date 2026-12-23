@@ -33,7 +33,8 @@ from X86.Config.Config use CpuModel
 from X86.Decode.Decoder use decode
 from X86.Decode.Parser use Parser
 from X86.Init use
-    List, Nat, [], addBits, eqBits, false, inl, inr, refl, some, ◌#◌, ◌++◌, ◌==◌, ◌≡◌,
+    DecidableEq, List, Nat, [], addBits, eqBits, false, inl, inr, refl, some, true,
+    ◌#◌, ◌++◌, ◌==◌, ◌≡◌,
     ◌⊎◌, ◌∷◌, ◌+◌ as add_bits, ◌&&◌
 from X86.Insn.Instr use dispatch
 from X86.Proofs.Encode.Feed use Parser-feed, bits, length_append, none_ne, some_inj

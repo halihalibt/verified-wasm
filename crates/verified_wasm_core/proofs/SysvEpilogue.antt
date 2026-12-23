@@ -33,7 +33,8 @@ from X86.Config.Config use CpuModel
 from X86.Decode.Decoder use decode
 from X86.Decode.Parser use Parser
 from X86.Init use
-    List, Nat, [], addBits, eqBits, false, inl, inr, refl, some, ◌#◌, ◌++◌, ◌==◌, ◌≡◌,
+    DecidableEq, List, Nat, [], addBits, eqBits, false, inl, inr, refl, some, true,
+    ◌#◌, ◌++◌, ◌==◌, ◌≡◌,
     ◌⊎◌, ◌∷◌, ◌+◌ as add_bits, ◌&&◌
 from X86.Insn.Instr use dispatch
 from X86.Proofs.Encode.Feed use Parser-feed, bits, length_append, none_ne, some_inj
@@ -109,7 +110,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
           (accesses_contained_append sb acc2 (acc3 ++ [])
             (read_contained sb (rsp0 - 8) (omega only lo) (omega only hi))
             (accesses_contained_append sb acc3 []
-              (read_contained sb rsp0 (omega only lo) hi) tt))) ,
+              (read_contained sb rsp0 (omega only lo) hi) tt))),
         still_user entry.regs ret_rip g3 entry.regs.flags refl user,
         refl, refl,
         other g2 Gpr.rsp Gpr.rbx (Bits.ofNat 64 (rsp0 + 8)) (λ e. absurd cc)
