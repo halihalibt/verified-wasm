@@ -1,0 +1,26 @@
+-- Exact ALU results and their effects on the frozen Wasm instruction semantics.
+from Prim.Native.Nat use ℕ
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Result, Store, WasmVal, eval_i64_binop, exec_instr
+from VerifiedWasmSpec.Syntax use I64BinOp, Instr, InstrSeq, U64, WasmModule
+from X86.Init use List, ◌#◌, ◌∷◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+-- The right operand is on top of the left operand, above an arbitrary stack suffix.
+abbrev pub I64BinopStackStep : I64BinOp → U64 → U64 → U64 → Type 0
+I64BinopStackStep kind a b out =
+    let actual : (Result U64 × (WasmModule → Store → Frame → InstrSeq → List WasmVal → InstrOutcome)) =
+      (Result.ok out,
+       λ (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (suffix : List WasmVal).
+         InstrOutcome.Next s (record fr { stack = WasmVal.v64 out ∷ suffix }) rest) in
+    actual ≡
+      (eval_i64_binop kind a b,
+       λ (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (suffix : List WasmVal).
+         exec_instr m (Instr.i64_binop kind) rest s
+           (record fr { stack = WasmVal.v64 b ∷ WasmVal.v64 a ∷ suffix }))
+
+abbrev pub MatchesSpecI64AddSubMul : ℕ → ℕ → ℕ → ℕ → Type 0
+MatchesSpecI64AddSubMul op a b out =
+    I64BinopStackStep (cond (eqb op 0) I64BinOp.add (cond (eqb op 1) I64BinOp.sub I64BinOp.mul))
+      (a # 64) (b # 64) (out # 64)

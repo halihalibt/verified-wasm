@@ -1,0 +1,148 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ValueType {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.specs.ValueType use MatchesSpecValType, SupportedValType, ValueTypeEncoding
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Syntax use ValType as FrozenType
+from VerifiedWasmSpec.Validation use type_allowed
+from X86.Init use Option as SpecOption, none, some
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub to_spec_valtype : LiveType → FrozenType
+to_spec_valtype LiveType.I32 = FrozenType.i32
+to_spec_valtype LiveType.I64 = FrozenType.i64
+to_spec_valtype LiveType.F32 = FrozenType.f32
+to_spec_valtype LiveType.F64 = FrozenType.f64
+to_spec_valtype LiveType.V128 = FrozenType.v128
+
+abbrev pub spec_valtype_byte : FrozenType → ℕ
+spec_valtype_byte FrozenType.i32 = 127
+spec_valtype_byte FrozenType.i64 = 126
+spec_valtype_byte FrozenType.f32 = 125
+spec_valtype_byte FrozenType.f64 = 124
+spec_valtype_byte FrozenType.v128 = 123
+
+abbrev pub spec_valtype : ℕ → SpecOption FrozenType
+spec_valtype b =
+    cond (eqb b 127) (some FrozenType.i32)
+      (cond (eqb b 126) (some FrozenType.i64)
+        (cond (eqb b 125) (some FrozenType.f32)
+          (cond (eqb b 124) (some FrozenType.f64)
+            (cond (eqb b 123) (some FrozenType.v128) none))))
+
+abbrev pub supported_valtype : ℕ → Bool → SpecOption FrozenType
+supported_valtype b floats = elim (spec_valtype b) [
+  | none ↦ none
+  | some FrozenType.v128 ↦ none
+  | some ty ↦ cond (type_allowed floats ty) (some ty) none
+]
+
+abbrev pub observed_type : Option LiveType → SpecOption FrozenType
+observed_type None = none
+observed_type (Some ty) = some (to_spec_valtype ty)
+
+pub decoded_type_exact : (b : ℕ) (result : Option LiveType) → MatchesSpecValType b result
+    → observed_type result ≡ spec_valtype b
+decoded_type_exact b None exact = exact
+decoded_type_exact b (Some LiveType.I32) exact = exact
+decoded_type_exact b (Some LiveType.I64) exact = exact
+decoded_type_exact b (Some LiveType.F32) exact = exact
+decoded_type_exact b (Some LiveType.F64) exact = exact
+decoded_type_exact b (Some LiveType.V128) exact = exact
+
+pub supported_type_exact : (b : ℕ) (floats : Bool) (result : Option LiveType) → SupportedValType b floats result
+    → observed_type result ≡ supported_valtype b floats
+supported_type_exact b floats None exact = exact (spec_valtype b) refl
+supported_type_exact b floats (Some LiveType.I32) exact = exact (spec_valtype b) refl
+supported_type_exact b floats (Some LiveType.I64) exact = exact (spec_valtype b) refl
+supported_type_exact b floats (Some LiveType.F32) exact = exact (spec_valtype b) refl
+supported_type_exact b floats (Some LiveType.F64) exact = exact (spec_valtype b) refl
+supported_type_exact b floats (Some LiveType.V128) exact = exact (spec_valtype b) refl
+
+pub decode_encoded_valtype : (ty : FrozenType) → spec_valtype (spec_valtype_byte ty) ≡ some ty
+decode_encoded_valtype FrozenType.i32 = refl
+decode_encoded_valtype FrozenType.i64 = refl
+decode_encoded_valtype FrozenType.f32 = refl
+decode_encoded_valtype FrozenType.f64 = refl
+decode_encoded_valtype FrozenType.v128 = refl
+
+pub decoded_valtype_byte : (b : ℕ) (ty : FrozenType) → spec_valtype b ≡ some ty → b ≡ spec_valtype_byte ty
+decoded_valtype_byte b FrozenType.i32 exact = grind_qf only exact
+decoded_valtype_byte b FrozenType.i64 exact = grind_qf only exact
+decoded_valtype_byte b FrozenType.f32 exact = grind_qf only exact
+decoded_valtype_byte b FrozenType.f64 exact = grind_qf only exact
+decoded_valtype_byte b FrozenType.v128 exact = grind_qf only exact
+
+pub decoded_live_valtype_byte : (b : ℕ) (ty : LiveType)
+    → MatchesSpecValType b (Some ty) → b ≡ spec_valtype_byte (to_spec_valtype ty)
+decoded_live_valtype_byte b ty exact = decoded_valtype_byte b (to_spec_valtype ty) (sym (decoded_type_exact b (Some ty) exact))
+
+pub valtype_byte_injective : (a b : FrozenType) → spec_valtype_byte a ≡ spec_valtype_byte b → a ≡ b
+valtype_byte_injective a b equal =
+    let decoded = sym (decode_encoded_valtype a) ∙ ap spec_valtype equal ∙ decode_encoded_valtype b in
+    ap (λ value. elim value [ none ↦ a | some ty ↦ ty ]) decoded
+
+pub value_type-decode_valtype-returns : needs.value_type-decode_valtype-returns-goal
+value_type-decode_valtype-returns it =
+    let b = it.args.b in
+    let not_i32 : eqb b 127 ≡ false = grind_qf only it.if-b-eq127.is in
+    let not_i64 : eqb b 126 ≡ false = grind_qf only it.if-b-eq126.is in
+    let not_f32 : eqb b 125 ≡ false = grind_qf only it.if-b-eq125.is in
+    let not_f64 : eqb b 124 ≡ false = grind_qf only it.if-b-eq124.is in
+    let not_v128 : eqb b 123 ≡ false = grind_qf only it.if-b-eq123.is in
+    rw (not_i32, not_i64, not_f32, not_f64, not_v128) refl
+
+decoded_is : (b : ℕ) (decoded : SpecOption FrozenType) (live : Option LiveType) (ty kind : LiveType)
+    → MatchesSpecValType b live → ValueTypeEncoding b decoded
+    → live ≡ Some ty → ty ≡ kind → decoded ≡ some (to_spec_valtype kind)
+decoded_is b decoded live ty kind classified exact found selected =
+    exact ∙ sym (decoded_type_exact b live classified) ∙ ap observed_type (found ∙ ap Some selected)
+
+pub value_type-supported_type-returns-in-I32 : needs.value_type-supported_type-returns-in-I32-goal
+unfolding type_allowed
+value_type-supported_type-returns-in-I32 it decoded exact =
+    rw (decoded_is it.args.b decoded it.decode_valtype.result it.in-Some.field-0 LiveType.I32
+        it.decode_valtype.ensures.value exact it.in-Some.is it.in-I32.is) refl
+
+pub value_type-supported_type-returns-in-I64 : needs.value_type-supported_type-returns-in-I64-goal
+unfolding type_allowed
+value_type-supported_type-returns-in-I64 it decoded exact =
+    rw (decoded_is it.args.b decoded it.decode_valtype.result it.in-Some.field-0 LiveType.I64
+        it.decode_valtype.ensures.value exact it.in-Some.is it.in-I64.is) refl
+
+pub value_type-supported_type-returns-then-floats : needs.value_type-supported_type-returns-then-floats-goal
+unfolding type_allowed
+value_type-supported_type-returns-then-floats it decoded exact =
+    let enabled : it.args.floats ≡ true = grind_qf only it.if-floats.is in
+    let parsed = decoded_is it.args.b decoded it.decode_valtype.result it.in-Some.field-0 LiveType.F32
+      it.decode_valtype.ensures.value exact it.in-Some.is it.in-F32.is in
+    rw (parsed, enabled) refl
+
+pub value_type-supported_type-returns-in-F32 : needs.value_type-supported_type-returns-in-F32-goal
+unfolding type_allowed
+value_type-supported_type-returns-in-F32 it decoded exact =
+    let disabled : it.args.floats ≡ false = grind_qf only it.if-floats.is in
+    let parsed = decoded_is it.args.b decoded it.decode_valtype.result it.in-Some.field-0 LiveType.F32
+      it.decode_valtype.ensures.value exact it.in-Some.is it.in-F32.is in
+    rw (parsed, disabled) refl
+
+pub value_type-supported_type-returns-then-floats-2 : needs.value_type-supported_type-returns-then-floats-2-goal
+unfolding type_allowed
+value_type-supported_type-returns-then-floats-2 it decoded exact =
+    let enabled : it.args.floats ≡ true = grind_qf only it.if-floats-in-F64.is in
+    let parsed = decoded_is it.args.b decoded it.decode_valtype.result it.in-Some.field-0 LiveType.F64
+      it.decode_valtype.ensures.value exact it.in-Some.is it.in-F64.is in
+    rw (parsed, enabled) refl
+
+pub value_type-supported_type-returns-in-F64 : needs.value_type-supported_type-returns-in-F64-goal
+unfolding type_allowed
+value_type-supported_type-returns-in-F64 it decoded exact =
+    let disabled : it.args.floats ≡ false = grind_qf only it.if-floats-in-F64.is in
+    let parsed = decoded_is it.args.b decoded it.decode_valtype.result it.in-Some.field-0 LiveType.F64
+      it.decode_valtype.ensures.value exact it.in-Some.is it.in-F64.is in
+    rw (parsed, disabled) refl

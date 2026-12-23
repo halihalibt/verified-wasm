@@ -1,0 +1,114 @@
+from RattleGenerated.Prelude use ThisTarget
+mod WideLeb {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} use
+    bytes_of, prefix_last, prefix_last_large, prefix_short, prefix_continue, tuple_view
+from native.Nat use pow-le-pow_right
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Validation use decode_uleb_bounded
+from X86.Base.Bits use Byte
+from X86.Init use List, Option as SpecOption, none, some, ◌#◌, ◌∷◌
+from native.List use get_elem?, drop, take
+from std.List use map
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+
+-- Lift the shared radix-128 bound to a full word. This includes the
+-- maximum (127 + 128 * (2^57 - 1)), without modular wraparound.
+in_wide : (rem b high : ℕ) → 7 < rem → rem ≤ 64 → high < 2 ^ (rem - 7) → b % 128 + 128 * high < 2 ^ 64
+in_wide rem b high room word below =
+    let bits : b % 128 + 128 * high < 2 ^ rem = Start.in_bits rem b high room below in
+    let whole : 2 ^ rem ≤ 2 ^ 64 = pow-le-pow_right {n = 2} (omega) word in
+    omega only (bits, whole)
+
+pub wide_leb-word_prefix-returns-then-rem-eq64-clause-exact :
+    needs.wide_leb-word_prefix-returns-then-rem-eq64-clause-exact-goal
+wide_leb-word_prefix-returns-then-rem-eq64-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let end = it.args.end in
+    let b = it.element-bytes.value in
+    let small : b < 128 = it.if-b-lt128.is in
+    let before : start < end = omega only (it.requires.0, it.if-start-end.is) in
+    let same : it.payload.result ≡ b = it.payload.is ∙ (omega only small) in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is), same, it.if-rem-eq64.is)
+      (prefix_last (it.args.fuel - 1) 64 raw start end b it.element-bytes.is before small (omega only small))
+
+pub wide_leb-word_prefix-returns-then-start-end-clause-exact :
+    needs.wide_leb-word_prefix-returns-then-start-end-clause-exact-goal
+wide_leb-word_prefix-returns-then-start-end-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let end = it.args.end in
+    let fuel = it.args.fuel in let rem = it.args.rem in
+    elim it.after-if-fuel-eq0-2.branch [
+      | inl way ↦ rw way.if-fuel-eq0.is (sym (Start.no_fuel rem (bytes_of raw start end)))
+      | inr way ↦
+          let empty : end - start ≡ zero = omega only way.if-start-end.is in
+          rw empty (sym (Start.no_bytes fuel rem))
+    ]
+
+pub wide_leb-word_prefix-returns-then-payload-ne0-clause-exact :
+    needs.wide_leb-word_prefix-returns-then-payload-ne0-clause-exact-goal
+wide_leb-word_prefix-returns-then-payload-ne0-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let end = it.args.end in
+    let rem = it.args.rem in let b = it.element-bytes.value in
+    let small : b < 128 = it.if-b-lt128.is in
+    let before : start < end = omega only (it.requires.0, it.if-start-end.is) in
+    let same : it.payload.result ≡ b = it.payload.is ∙ (omega only small) in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is))
+      (prefix_last_large (it.args.fuel - 1) rem raw start end b it.element-bytes.is before small
+        (Start.large_of b rem (rw same at it.if-payload-ne0.is)))
+
+pub wide_leb-word_prefix-returns-then-b-lt128-clause-exact :
+    needs.wide_leb-word_prefix-returns-then-b-lt128-clause-exact-goal
+wide_leb-word_prefix-returns-then-b-lt128-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let end = it.args.end in
+    let rem = it.args.rem in let b = it.element-bytes.value in
+    let small : b < 128 = it.if-b-lt128.is in
+    let before : start < end = omega only (it.requires.0, it.if-start-end.is) in
+    let same : it.payload.result ≡ b = it.payload.is ∙ (omega only small) in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is), same)
+      (prefix_last (it.args.fuel - 1) rem raw start end b it.element-bytes.is before small
+        (Start.fits_of b rem (rw same at it.if-payload-ne0.is)))
+
+pub wide_leb-word_prefix-returns-then-rem-le7-clause-exact :
+    needs.wide_leb-word_prefix-returns-then-rem-le7-clause-exact-goal
+wide_leb-word_prefix-returns-then-rem-le7-clause-exact it =
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is))
+      (prefix_short (it.args.fuel - 1) it.args.rem it.args.bytes.now it.args.start it.args.end
+        it.element-bytes.value it.element-bytes.is (omega only (it.requires.0, it.if-start-end.is))
+        it.if-b-lt128.is it.ranges-b.b it.if-rem-le7.is)
+
+pub wide_leb-word_prefix-overflow_mul-result : needs.wide_leb-word_prefix-overflow_mul-result-goal
+wide_leb-word_prefix-overflow_mul-result it =
+    let parsed = it.in-Some.field-0 in
+    let below = it.word_prefix.ensures.bounded parsed.0 parsed.1 (it.in-Some.is ∙ ap Some (tuple_view parsed)) in
+    let word = in_wide it.args.rem it.element-bytes.value parsed.0 it.if-rem-le7.is it.requires.2 below in
+    omega only word
+
+pub wide_leb-word_prefix-overflow_add-result-in-Some : needs.wide_leb-word_prefix-overflow_add-result-in-Some-goal
+wide_leb-word_prefix-overflow_add-result-in-Some it =
+    let parsed = it.in-Some.field-0 in
+    let below = it.word_prefix.ensures.bounded parsed.0 parsed.1 (it.in-Some.is ∙ ap Some (tuple_view parsed)) in
+    rw it.payload.is
+      (in_wide it.args.rem it.element-bytes.value parsed.0 it.if-rem-le7.is it.requires.2 below)
+
+pub wide_leb-word_prefix-returns-clause-exact : needs.wide_leb-word_prefix-returns-clause-exact-goal
+wide_leb-word_prefix-returns-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let end = it.args.end in
+    let rem = it.args.rem in let b = it.element-bytes.value in
+    let before : start < end = omega only (it.requires.0, it.if-start-end.is) in
+    let inner = it.word_prefix.ensures.exact in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is)) (elim it.match-word_prefix.branch [
+      | inl way ↦
+          let parsed = way.in-Some.field-0 in
+          let pair = way.in-Some.is ∙ ap Some (tuple_view parsed) in
+          rw (way.value-is, it.payload.is)
+            (prefix_continue (it.args.fuel - 1) rem raw start end b (Some (parsed.0, parsed.1))
+              it.element-bytes.is before it.if-b-lt128.is it.ranges-b.b it.if-rem-le7.is (rw pair at inner))
+      | inr way ↦
+          rw way.value-is
+            (prefix_continue (it.args.fuel - 1) rem raw start end b None
+              it.element-bytes.is before it.if-b-lt128.is it.ranges-b.b it.if-rem-le7.is (rw way.in-None.is at inner))
+    ])

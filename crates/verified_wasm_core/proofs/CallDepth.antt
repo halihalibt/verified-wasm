@@ -1,0 +1,84 @@
+from RattleGenerated.Prelude use ThisTarget
+mod CallDepth {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as Le
+from Rattle.verified_wasm_core.crate.proofs.DivEnc use drop_prefix
+from Rattle.verified_wasm_core.specs.CallDepth use
+    SimulatesCallDepthGuardOnX86Model, call_depth_guard, frame_le,
+    load_call_depth, store_call_depth
+from Rattle.verified_wasm_core.specs.VmCtx use ValidVmCtxOffset
+from Rattle.verified_wasm_core.types use vmctx-VmCtxField as Field
+from RattleIntegers.Integer use pos
+from VerifiedWasmJitProofs.LoweringProofs use encodes_single
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    LowGpr, as_bytes, decode_jae_rel32, decode_load64_rbx_disp32,
+    decode_store64_rbx_disp32, universal_decode, x86_jcc_rel32
+from VerifiedWasmSpec.X86JitSpec use EncodesX86Seq
+use X86.Base.Bits
+from X86.Init use List, ◌#◌, ◌++◌, ◌≡◌, refl
+from X86.Syntax.Operand use Cond
+use X86.Std.List
+from std.List use append_assoc
+from std.Path use ap
+
+pub vmctx_call_depth_slot :
+    ValidVmCtxOffset Field.CallDepth (pos 32)
+vmctx_call_depth_slot = refl
+
+pub jcc_encodes :
+    EncodesX86Seq (as_bytes [ 0x0F, 0x83, 0x00, 0x00, 0x00, 0x00 ])
+      [ x86_jcc_rel32 Cond.aboveOrEqual
+          (Bits.sext 64 (Bits.ofBytes 32
+            [ 0 # 8, 0 # 8, 0 # 8, 0 # 8 ])) ]
+jcc_encodes =
+    encodes_single _ _ (λ cpu.
+      universal_decode _ (decode_jae_rel32 (0 # 8) (0 # 8) (0 # 8) (0 # 8)) cpu)
+
+pub load_encodes :
+    EncodesX86Seq
+      (as_bytes [ 0x48, 0x8B, 0x83, 0x20, 0x00, 0x00, 0x00 ])
+      [ load_call_depth ]
+load_encodes =
+    encodes_single _ _ (λ cpu.
+      universal_decode _
+        (decode_load64_rbx_disp32 LowGpr.rax (0x20 # 8) (0 # 8) (0 # 8) (0 # 8))
+        cpu)
+
+pub store_encodes :
+    EncodesX86Seq
+      (as_bytes [ 0x48, 0x89, 0x83, 0x20, 0x00, 0x00, 0x00 ])
+      [ store_call_depth ]
+store_encodes =
+    encodes_single _ _ (λ cpu.
+      universal_decode _
+        (decode_store64_rbx_disp32 LowGpr.rax (0x20 # 8) (0 # 8) (0 # 8) (0 # 8))
+        cpu)
+
+pub guard_suffix_length :
+    (before after : List ℕ) (fb : ℕ)
+    → after ≡ before ++ call_depth_guard
+        ++ [ 0x48, 0x81, 0xEE ] ++ frame_le fb
+    → List.length (List.drop (List.length before) after) ≡ 41
+guard_suffix_length before after fb bytes =
+    rw bytes (ap List.length
+      (drop_prefix {𝓁} before
+        (call_depth_guard ++ [ 0x48, 0x81, 0xEE ] ++ frame_le fb)))
+
+pub depth_bound_corollary :
+    (depth : ℕ) → depth < 64 → depth + 1 ≤ 64
+depth_bound_corollary depth below = omega
+
+pub call_depth-emit_call_depth_enter-returns :
+    needs.call_depth-emit_call_depth_enter-returns-goal
+call_depth-emit_call_depth_enter-returns it =
+    let bytes : it.args.buf.new ≡ it.args.buf.old ++ call_depth_guard
+        ++ [ 0x48, 0x81, 0xEE ] ++ frame_le it.args.frame_bytes =
+        rw (it.extend_from_bytes.ensures.value,
+            it.extend_from_bytes-2.ensures.value,
+            it.to_le_bytes.ensures.value)
+          (append_assoc it.args.buf.old call_depth_guard
+            ([ 0x48, 0x81, 0xEE ] ++ Le.le32_bytes it.args.frame_bytes)) in
+    (bytes, vmctx_call_depth_slot, jcc_encodes, load_encodes,
+      store_encodes, depth_bound_corollary, it.requires)

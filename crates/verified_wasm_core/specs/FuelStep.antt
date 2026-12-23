@@ -1,0 +1,67 @@
+-- An instruction's metering boundary. Source steps below always have a nonempty
+-- instruction sequence, since the frozen step for closing a frame is free.
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.types use jit_divrem-TrapPadKind as Pad, jit_divrem-TrapReloc as Patch
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, Store, StepResult, Trap, apply_fuel, exec_instr, step
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, WasmModule
+from VerifiedWasmSpec.X86JitSpec use IsUserState64, SandboxRegions, SimulatesChunkOnModel, X86MachineState, read_u64_mem
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get
+from X86.Init use List, Nat, [], ◌∷◌, ◌++◌, ◌≡◌, ◌⊎◌
+from X86.State.Regs use Gpr
+use X86.Std.List
+from std.Logic use ◌≢◌
+
+abbrev pub Reaches : (sb : SandboxRegions) (code : List Byte) (start stop : Nat)
+    (entry : X86MachineState) (After : X86MachineState → Type 0) → Type 0
+Reaches sb code start stop entry After =
+    SimulatesChunkOnModel sb code
+      (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + start)))
+      (Bits.ofNat 64 (sb.code_base + stop)) After
+
+abbrev pub Metered : (sb : SandboxRegions) (code : List Byte) (start end trap : Nat) → Type 0
+Metered sb code start end trap =
+    (entry : X86MachineState) →
+    toNat (get entry.regs.gpr Gpr.rbx) % 8 ≡ 0 →
+    sb.scratch_base ≤ toNat (get entry.regs.gpr Gpr.rbx) →
+    toNat (get entry.regs.gpr Gpr.rbx) + 80 ≤ sb.scratch_base + sb.scratch_cap →
+    ((toNat (read_u64_mem entry.mem (toNat (get entry.regs.gpr Gpr.rbx) + 24)) ≡ zero) → Reaches sb code start trap entry (λ final.
+        (IsUserState64 final.regs × ((r : Gpr) → r ≢ Gpr.rax → get final.regs.gpr r ≡ get entry.regs.gpr r))
+        × (final.mem ≡ entry.mem)
+        × ((m : WasmModule) (s : Store) (f : Frame) (i : Instr) (rest : InstrSeq) →
+            step m zero s f (InstrSeq.scons i rest) ≡ StepResult.Trapped zero s Trap.OutOfFuel)))
+    × ((n : Nat) → toNat (read_u64_mem entry.mem (toNat (get entry.regs.gpr Gpr.rbx) + 24)) ≡ suc n → Reaches sb code start end entry (λ final.
+        let slot = toNat (get entry.regs.gpr Gpr.rbx) + 24 in
+        let actual = toNat (read_u64_mem final.mem slot) in
+        (IsUserState64 final.regs × ((r : Gpr) → r ≢ Gpr.rax → get final.regs.gpr r ≡ get entry.regs.gpr r))
+        × (actual ≡ n) × ((a : Nat) → (a < slot) ⊎ (slot + 8 ≤ a) → get final.mem a ≡ get entry.mem a)
+        × ((m : WasmModule) (s : Store) (f : Frame) (i : Instr) (rest : InstrSeq) →
+            step m (suc n) s f (InstrSeq.scons i rest) ≡ apply_fuel actual (exec_instr m i rest s f))))
+
+-- The first two premises are the two equations of step on a nonempty
+-- code list. The caller can discharge each by unfolding step.
+-- Apply precisely the new relocations to any surrounding image. A fuel trap
+-- pad follows the metered operation, strictly past the normal continuation.
+abbrev pub SimulatesSpecFuelTickOnX86Model : (chunk : List Nat) (old new : List Patch)
+    (prefix emitted : List Nat) → Type 0
+SimulatesSpecFuelTickOnX86Model chunk old new prefix emitted =
+    ((m : WasmModule) (s : Store) (f : Frame) (i : Instr) (rest : InstrSeq) (n : Nat) →
+      step m (suc n) s f (InstrSeq.scons i rest) ≡ apply_fuel n (exec_instr m i rest s f) →
+      emitted ≡ prefix ++ [ 0x48, 0x8B, 0x43, 24, 0x48, 0x83, 0xE8, 1, 0x0F, 0x82,
+                             0, 0, 0, 0, 0x48, 0x89, 0x43, 24 ])
+    × ((m : WasmModule) (s : Store) (f : Frame) (i : Instr) (rest : InstrSeq) →
+      step m zero s f (InstrSeq.scons i rest) ≡ StepResult.Trapped zero s Trap.OutOfFuel →
+      new ≡ old ++ [ record { patch_pos = List.length prefix + 10; kind = Pad.OutOfFuel } ])
+    × ((sb : SandboxRegions) (before after : List Byte) (exits : Pad → Nat) →
+      List.length before ≡ List.length prefix →
+      List.length before + List.length chunk < exits Pad.OutOfFuel →
+      exits Pad.OutOfFuel < List.length (before ++ (as_bytes chunk ++ after)) →
+      exits Pad.OutOfFuel < 2 ^ 31 →
+      Metered sb
+        (List.foldl (λ image t. List.take t.patch_pos image
+            ++ (Bits.toBytes (Bits.ofNat 32 (exits t.kind + 2 ^ 32 - (t.patch_pos + 4)))
+                ++ List.drop (t.patch_pos + 4) image))
+          (before ++ (as_bytes chunk ++ after)) (List.drop (List.length old) new))
+        (List.length before) (List.length before + List.length chunk) (exits Pad.OutOfFuel))

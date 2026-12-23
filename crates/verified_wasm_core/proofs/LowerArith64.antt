@@ -1,0 +1,169 @@
+-- The general register rule keeps the caller in user mode. In addition,
+-- Arith64Window gives an exact one-step trace at the emitted code offset.
+from RattleGenerated.Prelude use ThisTarget
+mod LowerArith64 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix
+from Rattle.verified_wasm_core.crate.proofs.RegBinary use Writes, correct, product64, run
+from Rattle.verified_wasm_core.specs.LowerArith64 use SimulatesI64ArithChunkOnX86Model
+from Rattle.verified_wasm_core.types use
+    lower_arith64-I64ArithOp as Op, jit_divrem-JitFuncState as JitFuncState
+from VerifiedWasmJitProofs.Arith64Window use Arith64Op, arith_bytes, arith64_window_wp, wasm_op
+from VerifiedWasmJitProofs.LogicalOps use flag_cases
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, as_bytes, decode_add64, decode_imul64, decode_sub64, x86_alu64, x86_imul64
+from VerifiedWasmSpec.Semantics use InstrOutcome, Result, WasmVal, eval_i64_binop, exec_instr
+from VerifiedWasmSpec.Syntax use I64BinOp, Instr, U64
+from VerifiedWasmSpec.X86JitSpec use ModelWp, ProgWp, SandboxRegions, ValidSandbox, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use
+    List, Nat, [], addBits, addNat, mulBits, refl, subBits, subNat,
+    ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from X86.Proofs.Encode.Address use zext_self
+from X86.Proofs.Encode.Feed use length_append
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use AluOp
+from X86.Syntax.Instr use Instr as MachineOp
+from std.List use append_assoc, map-append
+from std.Path use ap, sym, ◌∙◌
+
+abbrev bytes : Op → List Nat
+bytes op = elim op [
+  | Op.Add ↦ [ 0x48, 0x01, 0xC8 ]
+  | Op.Sub ↦ [ 0x48, 0x29, 0xC8 ]
+  | Op.Mul ↦ [ 0x48, 0x0F, 0xAF, 0xC1 ] ]
+
+abbrev kind : Op → I64BinOp
+kind op = elim op [
+  | Op.Add ↦ I64BinOp.add | Op.Sub ↦ I64BinOp.sub | Op.Mul ↦ I64BinOp.mul ]
+
+abbrev placed : JitFuncState → Op → JitFuncState
+placed old op = record { code = old.code ++ bytes op; traps = old.traps; sp = old.sp - 1 }
+
+abbrev window : Op → Arith64Op
+window Op.Add = Arith64Op.add
+window Op.Sub = Arith64Op.sub
+window Op.Mul = Arith64Op.mul
+
+decode_kind : (op : Op) → wasm_op (window op) ≡ kind op
+decode_kind Op.Add = refl
+decode_kind Op.Sub = refl
+decode_kind Op.Mul = refl
+
+code_bytes : (op : Op) → as_bytes (bytes op) ≡ arith_bytes (window op)
+code_bytes Op.Add = refl
+code_bytes Op.Sub = refl
+code_bytes Op.Mul = refl
+
+-- Use the old and new code buffers directly, including any subsequently
+-- emitted tail. This also pins the exact empty list of data accesses.
+installed : (op : Op) (old new : JitFuncState) → new ≡ placed old op →
+    (a b out : U64) → eval_i64_binop (kind op) a b ≡ Result.ok out →
+    (cpu : CpuModel) (sb : SandboxRegions) (tail : List Byte) (entry : X86MachineState) →
+    let image = as_bytes new.code ++ tail in
+    let stop = Bits.ofNat 64 (sb.code_base + List.length (as_bytes new.code)) in
+    ValidSandbox sb → List.length image ≤ sb.code_len →
+    entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length (as_bytes old.code)) →
+    get entry.regs.gpr Gpr.rax ≡ a → get entry.regs.gpr Gpr.rcx ≡ b →
+    ModelWp 1 cpu sb image stop entry (λ final acc.
+      (final.regs.rip ≡ stop) × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax out)
+      × (final.mem ≡ entry.mem) × (acc ≡ []))
+installed op old new built a b out result cpu sb tail entry =
+    let prefix = as_bytes old.code in
+    let body = arith_bytes (window op) in
+    let exact : as_bytes new.code ≡ prefix ++ body =
+      ap (λ st. as_bytes st.code) built ∙ map-append (Bits.ofNat 8) old.code (bytes op)
+        ∙ ap (λ part. prefix ++ part) (code_bytes op) in
+    rw (exact, length_append prefix body, append_assoc prefix body tail)
+      (λ valid fits rip ax cx.
+        arith64_window_wp (window op) cpu sb prefix tail entry out valid fits rip
+          (rw (decode_kind op, ax, cx) result))
+
+-- In both arithmetic directions the model reads all 64 input bits and
+-- writes all 64 result bits. Subtraction is RAX minus RCX.
+writes_add : Writes (x86_alu64 AluOp.add Gpr.rax Gpr.rcx) (λ a b. a + b)
+unfolding ProgWp Unfold.all
+writes_add _ r next _ _ m Post done =
+    let x = get r.gpr Gpr.rax in
+    let y = get r.gpr Gpr.rcx in
+    let eq : Bits.zext 64 (Bits.zext 64 x + Bits.zext 64 y) ≡ x + y =
+      λ i. zext_self 64 (zext_self 64 x i + zext_self 64 y i) i in
+    correct r next m Post eq done _ refl
+
+writes_sub : Writes (x86_alu64 AluOp.sub Gpr.rax Gpr.rcx) (λ a b. a - b)
+unfolding ProgWp Unfold.all
+writes_sub _ r next _ _ m Post done =
+    let x = get r.gpr Gpr.rax in
+    let y = get r.gpr Gpr.rcx in
+    let eq : Bits.zext 64 (Bits.zext 64 x - Bits.zext 64 y) ≡ x - y =
+      λ i. zext_self 64 (zext_self 64 x i - zext_self 64 y i) i in
+    correct r next m Post eq done _ refl
+
+-- Keep the low 64 bits of signed IMUL. The register frame holds for
+-- every legal choice of the four undefined flags, including overflow.
+writes_mul : Writes (x86_imul64 Gpr.rax Gpr.rcx) (λ a b. a * b)
+unfolding ProgWp Unfold.all
+writes_mul _ r next _ _ m Post done =
+    let x = get r.gpr Gpr.rax in
+    let y = get r.gpr Gpr.rcx in
+    let lo = product64 (Bits.zext 64 x) (Bits.zext 64 y) in
+    let eq = ap (Bits.zext 64) lo
+      ∙ (λ i. zext_self 64 (zext_self 64 x i * zext_self 64 y i) i) in
+    let finish = correct r next m Post eq done in
+    flag_cases (finish _ refl) (λ _ _ _ _ _ _ _ _. finish _ refl)
+
+bridge : (op : Op) (f : U64 → U64 → U64) (ins : MachineOp) →
+    ((a b : U64) → eval_i64_binop (kind op) a b ≡ Result.ok (f a b)) →
+    0 < List.length (as_bytes (bytes op)) → DecodesBoth (as_bytes (bytes op)) ins → Writes ins f →
+    (old new : JitFuncState) → new ≡ placed old op →
+    SimulatesI64ArithChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+unfolding exec_instr
+bridge op f ins semantics positive dec writes old new built m s fr rest tl a b =
+    let suffix = ap (λ state. List.drop (List.length old.code) state.code) built
+      ∙ drop_prefix old.code (bytes op) in
+    let next : exec_instr m (Instr.i64_binop (kind op)) rest s
+        (record fr { stack = WasmVal.v64 b ∷ WasmVal.v64 a ∷ tl })
+        ≡ InstrOutcome.Next s (record fr { stack = WasmVal.v64 (f a b) ∷ tl }) rest =
+      rw (semantics a b) refl in
+    rw suffix (f a b, semantics a b, (λ i. (next i, bytes op, built i)),
+      run (as_bytes (bytes op)) ins f positive dec writes a b (f a b) refl,
+      installed op old new built a b (f a b) (semantics a b))
+
+verified : (op : Op) (old new : JitFuncState) → new ≡ placed old op →
+    SimulatesI64ArithChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+unfolding eval_i64_binop
+verified Op.Add = bridge Op.Add (λ a b. a + b) (x86_alu64 AluOp.add Gpr.rax Gpr.rcx)
+    (λ _ _. refl) omega (decode_add64 LowGpr.rax LowGpr.rcx) writes_add
+verified Op.Sub = bridge Op.Sub (λ a b. a - b) (x86_alu64 AluOp.sub Gpr.rax Gpr.rcx)
+    (λ _ _. refl) omega (decode_sub64 LowGpr.rax LowGpr.rcx) writes_sub
+verified Op.Mul = bridge Op.Mul (λ a b. a * b) (x86_imul64 Gpr.rax Gpr.rcx)
+    (λ _ _. refl) omega (decode_imul64 LowGpr.rax LowGpr.rcx) writes_mul
+
+assembled : (op : Op) (old new : JitFuncState) {out : List Nat} →
+    new ≡ record { code = out; traps = old.traps; sp = old.sp - 1 } →
+    out ≡ old.code ++ bytes op →
+    SimulatesI64ArithChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+assembled op old new whole appended =
+    verified op old new (whole ∙ λ i. record { code = appended i; traps = old.traps; sp = old.sp - 1 })
+
+pub lower_arith64-lower_i64_arith-returns-in-Add : needs.lower_arith64-lower_i64_arith-returns-in-Add-goal
+lower_arith64-lower_i64_arith-returns-in-Add it =
+    rw it.in-Add.is (assembled Op.Add it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_alu64.ensures.value.0 i).0))
+
+pub lower_arith64-lower_i64_arith-returns-in-Sub : needs.lower_arith64-lower_i64_arith-returns-in-Sub-goal
+lower_arith64-lower_i64_arith-returns-in-Sub it =
+    rw it.in-Sub.is (assembled Op.Sub it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_alu64-in-Sub.ensures.value.0 i).0))
+
+pub lower_arith64-lower_i64_arith-returns-in-Mul : needs.lower_arith64-lower_i64_arith-returns-in-Mul-goal
+lower_arith64-lower_i64_arith-returns-in-Mul it =
+    rw it.in-Mul.is (assembled Op.Mul it.args.st.old it.args.st.new it.end-st
+      it.extend_from_bytes.ensures.value)

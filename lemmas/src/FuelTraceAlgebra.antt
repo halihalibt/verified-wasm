@@ -1,0 +1,115 @@
+-- A charged prefix ends before the next administrative (snil) step.
+-- Its successor code comes from exec_instr, so branches need not fall through.
+from VerifiedWasmSpec.Syntax use WasmModule, Instr, InstrSeq
+from VerifiedWasmSpec.Semantics use
+    Store, Frame, WasmVal, Trap, Result, ExecOutcome, StepResult, InstrOutcome,
+    exec_instr, apply_fuel, step, step_zero_fuel_traps, run_steps
+from X86.Init use List, Nat, zero, suc, refl, addNat, ◌+◌, ◌≡◌
+from std.Path use ap, ◌∙◌
+
+pub record Cursor : Type 0 where
+  pub store : Store
+  pub frame : Frame
+  pub code : InstrSeq
+
+abbrev pub Charged : WasmModule → Nat → Cursor → Cursor → Type 0
+Charged _ zero x y = x ≡ y
+Charged m (suc n) x y =
+    (i : Instr) × (rest : InstrSeq) × (z : Cursor) ×
+    (x.code ≡ InstrSeq.scons i rest) ×
+    (exec_instr m i rest x.store x.frame ≡ InstrOutcome.Next z.store z.frame z.code) ×
+    Charged m n z y
+
+-- Glue independent block certificates with a caller-chosen total count.
+pub charged_compose :
+    (m : WasmModule) (n k total : Nat) (x y z : Cursor)
+    → total ≡ n + k → Charged m n x y → Charged m k y z → Charged m total x z
+charged_compose _ zero k total _ _ _ count same right =
+    let base : total ≡ k = omega only count in
+    rw (base, same) right
+charged_compose m (suc n) k total x y z count left right =
+    let (i, rest, mid, head, next, tail) = left in
+    let size : total ≡ suc (n + k) = omega only count in
+    rw size (i, rest, mid, head, next, charged_compose m n k (n + k) mid y z refl tail right)
+
+-- Expose the continuation of run_steps to transport a step equation under
+-- the eliminator, without unfolding the instruction interpreter.
+abbrev resume : Nat → WasmModule → StepResult → ExecOutcome
+resume b m r =
+    elim r [
+      | StepResult.Running f s fr c ↦ run_steps b m f s fr c
+      | StepResult.Returned f s vs ↦ record { result = Result.ok vs; store = s; rem_fuel = f }
+      | StepResult.Trapped f s t ↦ record { result = Result.trap t; store = s; rem_fuel = f }
+    ]
+
+dispatch :
+    (m : WasmModule) (b f : Nat) (x : Cursor) (i : Instr) (rest : InstrSeq) (o : InstrOutcome)
+    → x.code ≡ InstrSeq.scons i rest → exec_instr m i rest x.store x.frame ≡ o
+    → run_steps (suc b) m (suc f) x.store x.frame x.code ≡ resume b m (apply_fuel f o)
+unfolding run_steps step
+dispatch m b f x i rest o head action =
+    rw head (ap (resume b m) (ap (apply_fuel f) action))
+
+-- Both counters can have independent slack. Equality preserves every field,
+-- even when the arbitrary continuation unwinds, grows memory, or traps.
+pub charged_replay :
+    (m : WasmModule) (n b f : Nat) (x y : Cursor) → Charged m n x y
+    → run_steps (n + b) m (n + f) x.store x.frame x.code ≡ run_steps b m f y.store y.frame y.code
+unfolding apply_fuel
+charged_replay m zero b f x y same =
+    let budget : zero + b ≡ b = omega in
+    let fuel : zero + f ≡ f = omega in
+    rw (budget, fuel, same)
+charged_replay m (suc n) b f x y path =
+    let (i, rest, z, head, next, tail) = path in
+    let budget : suc n + b ≡ suc (n + b) = omega in
+    let fuel : suc n + f ≡ suc (n + f) = omega in
+    let first = dispatch m (n + b) (n + f) x i rest (InstrOutcome.Next z.store z.frame z.code) head next in
+    rw (budget, fuel) (first ∙ charged_replay m n b f z y tail)
+
+-- The host step limit takes priority even if guest fuel remains.
+pub charged_budget_exhausted :
+    (m : WasmModule) (n extra : Nat) (x y : Cursor) → Charged m n x y
+    → run_steps n m (n + extra) x.store x.frame x.code ≡
+        record { result = Result.trap Trap.OutOfFuel; store = y.store; rem_fuel = zero }
+unfolding run_steps
+charged_budget_exhausted m n extra x y path =
+    let budget : n + zero ≡ n = omega in
+    let replay = charged_replay m n zero extra x y path in
+    rw budget at replay
+
+-- With budget left, guest exhaustion requires a pending instruction.
+pub charged_fuel_exhausted :
+    (m : WasmModule) (n b : Nat) (x y : Cursor) (i : Instr) (rest : InstrSeq)
+    → Charged m n x y → y.code ≡ InstrSeq.scons i rest
+    → run_steps (n + suc b) m n x.store x.frame x.code ≡
+        record { result = Result.trap Trap.OutOfFuel; store = y.store; rem_fuel = zero }
+unfolding run_steps
+charged_fuel_exhausted m n b x y i rest path head =
+    let fuel : n + zero ≡ n = omega in
+    let replay = charged_replay m n (suc b) zero x y path in
+    let stop = step_zero_fuel_traps m y.store y.frame i rest in
+    (rw (fuel, head) at replay) ∙ ap (resume b m) stop
+
+-- Once the faulting instruction is funded, adding arbitrary fuel changes
+-- only the residual count. Preserve its actual post-store and trap reason.
+pub charged_trap_stable :
+    (m : WasmModule) (n b f : Nat) (x y : Cursor) (i : Instr) (rest : InstrSeq) (s : Store) (t : Trap)
+    → Charged m n x y → y.code ≡ InstrSeq.scons i rest
+    → exec_instr m i rest y.store y.frame ≡ InstrOutcome.Fail s t
+    → run_steps (n + suc b) m (n + suc f) x.store x.frame x.code ≡
+        record { result = Result.trap t; store = s; rem_fuel = f }
+unfolding apply_fuel
+charged_trap_stable m n b f x y i rest s t path head fault =
+    charged_replay m n (suc b) (suc f) x y path ∙ dispatch m b f y i rest (InstrOutcome.Fail s t) head fault
+
+-- A return can also arise from snil. Use a step certificate here so that
+-- the terminal transition need not spend an instruction credit.
+pub charged_return :
+    (m : WasmModule) (n b f rem : Nat) (x y : Cursor) (s : Store) (vs : List WasmVal)
+    → Charged m n x y → step m f y.store y.frame y.code ≡ StepResult.Returned rem s vs
+    → run_steps (n + suc b) m (n + f) x.store x.frame x.code ≡
+        record { result = Result.ok vs; store = s; rem_fuel = rem }
+unfolding run_steps
+charged_return m n b f rem x y s vs path done =
+    charged_replay m n (suc b) f x y path ∙ ap (resume b m) done

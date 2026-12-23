@@ -1,0 +1,23 @@
+//! RSI already addresses the free slot. The slot number belongs to the
+//! stack invariant, not to the MOV displacement. With no static height the
+//! caller uses a window based at RSI. Branch resets know the target height.
+ghost { from Rattle.verified_wasm_core.specs.VStack use SimulatesScratchVstackPushOnX86Model };
+
+#[total]
+pub fn emit_vpush_rax(buf: &mut Vec<u8>, slot: u32)
+    ensures {
+        SimulatesScratchVstackPushOnX86Model (8 * slot) (drop (length buf.old) buf.new)
+    }
+{
+    append_scratch_push(buf);
+}
+
+// Share the exact encoding with compound lowerings. The existing instruction
+// simulation remains the contract of the public, slot-indexed entry point.
+#[total]
+pub fn append_scratch_push(buf: &mut Vec<u8>)
+    ensures { buf.new ≡ buf.old ++ [ 0x48, 0x89, 0x86, 0, 0, 0, 0, 0x48, 0x81, 0xC6, 8, 0, 0, 0 ] }
+{
+    // mov [rsi+disp32(0)], rax / add rsi, imm32(8)
+    buf.extend_from_bytes(&[0x48, 0x89, 0x86, 0, 0, 0, 0, 0x48, 0x81, 0xC6, 8, 0, 0, 0]);
+}

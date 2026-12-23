@@ -1,0 +1,142 @@
+-- A register-to-register binary instruction in any surrounding code image.
+-- The operator f describes all 64 bits written to RAX, including high zeros.
+from Prim.Native.Nat use ◌+◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use step
+from VerifiedWasmJitProofs.LogicalOps use lift32
+from VerifiedWasmJitProofs.LoweringProofs use prove_chunk_sim_via_wp
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, MemoryAccess, ModelWp, ProgWp,
+    SandboxRegions, SimulatesChunkOnModel, X86MachineState
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, [], modNat, mulBits, mulNat, refl, ◌%◌, ◌*◌, ◌^◌, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Encode.Feed use bits, length_append
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Instr use Instr as MachineOp
+from native.Nat use mul-mod
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Writes : MachineOp → (U64 → U64 → U64) → Type 1
+Writes ins f =
+    (cpu : CpuModel) (r : Regs) (next : U64)
+    (sb : SandboxRegions) (code : List Byte) (m : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) →
+    ((flags : Flags) → flags.df ≡ r.flags.df →
+      Post (record r {
+        rip = next; flags = flags;
+        gpr = set r.gpr Gpr.rax (f (get r.gpr Gpr.rax) (get r.gpr Gpr.rcx));
+      }) m []) →
+    ProgWp sb code (dispatch ins (record { cpu = cpu; start = r }) (record r { rip = next })) m Post
+
+-- Transport a continuation from the Wasm result to the raw machine word.
+-- Flags stay universally quantified, with only the direction bit preserved.
+pub correct : (r : Regs) (next : U64) (m : Contents) (Post : Regs → Contents → List MemoryAccess → Type 0)
+    {raw out : U64} → raw ≡ out →
+    ((flags : Flags) → flags.df ≡ r.flags.df →
+      Post (record r { rip = next; flags = flags; gpr = set r.gpr Gpr.rax out }) m []) →
+    ((flags : Flags) → flags.df ≡ r.flags.df →
+      Post (record r { rip = next; flags = flags; gpr = set r.gpr Gpr.rax raw }) m [])
+correct r next m Post eq done flags df =
+    subst (λ word. Post (record r { rip = next; flags = flags; gpr = set r.gpr Gpr.rax word }) m [])
+      (sym eq) (done flags df)
+
+drop_bytes : (xs ys : List Byte) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+drop_bytes [] ys = refl
+drop_bytes (_ ∷ xs) ys = drop_bytes xs ys
+
+pub run : (body : List Byte) (ins : MachineOp) (f : U64 → U64 → U64) →
+    0 < List.length body → DecodesBoth body ins → Writes ins f →
+    (a b out : U64) → f a b ≡ out →
+    (sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState) →
+    SimulatesChunkOnModel sb (before ++ (body ++ after))
+      (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before))
+          × (get st.regs.gpr Gpr.rax ≡ a)
+          × (get st.regs.gpr Gpr.rcx ≡ b))
+      (Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)))
+      (λ final. (get final.regs.gpr Gpr.rax ≡ out)
+          × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax out)
+          × (final.mem ≡ entry.mem) × IsUserState64 final.regs)
+unfolding ModelWp
+run body ins f filled dec writes a b out calculated sb before after entry =
+    prove_chunk_sim_via_wp λ cpu st valid fits usr (same, rip, ax, cx).
+      let image = before ++ (body ++ after) in
+      let stop = List.length before + List.length body in
+      let ip = Bits.ofNat 64 (sb.code_base + stop) in
+      let inside : stop ≤ List.length image =
+        omega only (length_append before (body ++ after), length_append body after) in
+      let word = f (get st.regs.gpr Gpr.rax) (get st.regs.gpr Gpr.rcx) in
+      let result : word ≡ out = rw (ax, cx) calculated in
+      let g = set st.regs.gpr Gpr.rax word in
+      let value : get g Gpr.rax ≡ out = unfold get set in result in
+      let exact : g ≡ set entry.regs.gpr Gpr.rax out =
+        ap (λ v. set st.regs.gpr Gpr.rax v) result
+        ∙ ap (λ s. set s.regs.gpr Gpr.rax out) same in
+      let post : X86MachineState → List MemoryAccess → Type 0 =
+        λ final accesses. AllAccessesContained sb accesses
+          × ((get final.regs.gpr Gpr.rax ≡ out)
+              × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax out)
+              × (final.mem ≡ entry.mem) × IsUserState64 final.regs) in
+      (1, step cpu sb image st.regs st.mem 0 (List.length before) stop body after ins post
+        (omega only (valid.code_canonical, fits)) dec filled (drop_bytes before (body ++ after))
+        (omega only filled) inside inside rip
+        (writes cpu st.regs ip sb image st.mem
+          (λ r m trace. ModelWp 0 cpu sb image ip (record { regs = r; mem = m })
+            (λ final more. post final (trace ++ more)))
+          λ flags df.
+          (refl, (tt, (value, exact, ap (λ s. s.mem) same, still_user st.regs ip g flags df usr)))))
+
+narrow : (x : U32) → Bits.zext 32 (Bits.zext 64 x) ≡ x
+unfolding Bits.zext BitVec.setWidth BitVec.ofNat BitVec.toNat
+narrow x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+pub run32 : (body : List Byte) (ins : MachineOp) (f : U32 → U32 → U32) →
+    0 < List.length body → DecodesBoth body ins → Writes ins (lift32 f) →
+    (a b : U32) (sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState) →
+    SimulatesChunkOnModel sb (before ++ (body ++ after))
+      (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before))
+          × (get st.regs.gpr Gpr.rax ≡ Bits.zext 64 a)
+          × (get st.regs.gpr Gpr.rcx ≡ Bits.zext 64 b))
+      (Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)))
+      (λ final. (get final.regs.gpr Gpr.rax ≡ Bits.zext 64 (f a b))
+          × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax (Bits.zext 64 (f a b)))
+          × (final.mem ≡ entry.mem) × IsUserState64 final.regs)
+run32 body ins f filled dec writes a b =
+    run body ins (lift32 f) filled dec writes (Bits.zext 64 a) (Bits.zext 64 b)
+      (Bits.zext 64 (f a b)) (rw (narrow a, narrow b) refl)
+
+-- The frozen Multiply library uses this residue argument internally. Expose
+-- the two low-word facts independently of its weaker register postcondition
+-- so the exact frame proof can use them for both widths and all flag choices.
+low_product :
+    (w : Nat) (a b : Bits.Bits w)
+    → ((x : Bits.Bits w) → Bits.toNat (Bits.sext (2 * w) x) % 2 ^ w ≡ Bits.toNat x)
+    → ((p : Nat) → Bits.toNat (Bits.slice (Bits.ofNat (2 * w) p) 0 w) ≡ p % 2 ^ w)
+    → Bits.slice (Bits.sext (2 * w) a * Bits.sext (2 * w) b) 0 w ≡ a * b
+unfolding bits BitVec.mul
+low_product w a b residue truncate =
+    let x = Bits.toNat (Bits.sext (2 * w) a) in
+    let y = Bits.toNat (Bits.sext (2 * w) b) in
+    BitVec.ext _ _ (truncate (x * y) ∙ mul-mod x y (2 ^ w)
+      ∙ (λ i. residue a i * residue b i % 2 ^ w))
+
+pub product32 : (a b : U32) → Bits.slice (Bits.sext 64 a * Bits.sext 64 b) 0 32 ≡ a * b
+unfolding bits Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt
+product32 a b = low_product 32 a b
+    (λ x. grind_qf only (BitVec.toNat_lt x))
+    (λ p. omega)
+
+pub product64 : (a b : U64) → Bits.slice (Bits.sext 128 a * Bits.sext 128 b) 0 64 ≡ a * b
+unfolding bits Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt
+product64 a b = low_product 64 a b
+    (λ x. grind_qf only (BitVec.toNat_lt x))
+    (λ p. omega)

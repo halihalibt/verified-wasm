@@ -1,0 +1,89 @@
+-- The concrete buffer and trap-list updates determine the relocation and its target.
+from RattleGenerated.Prelude use ThisTarget
+mod FuelGoals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemLink use patch, patch_in
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.FuelDecode use body, size
+from Rattle.verified_wasm_core.crate.proofs.FuelRun {𝓁} use both
+from Rattle.verified_wasm_core.specs.FuelStep use Metered, SimulatesSpecFuelTickOnX86Model
+from Rattle.verified_wasm_core.types use jit_divrem-TrapPadKind as Pad, jit_divrem-TrapReloc as Patch
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, Store, step, step_zero_fuel_traps
+from VerifiedWasmSpec.Syntax use U32, WasmModule, Instr, InstrSeq
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, Nat, [], refl, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Feed use length_append
+use X86.Std.BitVec
+use X86.Std.List
+from std.List use append_assoc
+from std.Path use ◌∙◌
+
+abbrev head : List Nat
+head = [ 0x48, 0x8B, 0x43, 24, 0x48, 0x83, 0xE8, 1, 0x0F, 0x82 ]
+
+abbrev tail : List Nat
+tail = [ 0, 0, 0, 0, 0x48, 0x89, 0x43, 24 ]
+
+abbrev added : Nat → List Patch
+added start = [ record { patch_pos = start + 10; kind = Pad.OutOfFuel } ]
+
+drop_prefix : {A : Type 0} (xs ys : List A) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+drop_prefix [] ys = refl
+drop_prefix (x ∷ xs) ys = drop_prefix xs ys
+
+linked : (before after : List Byte) (d : U32) →
+    patch (List.length before + 10) d (before ++ (as_bytes (head ++ tail) ++ after))
+      ≡ before ++ (body d ++ after)
+unfolding Bits.toBytes
+linked before after d = patch_in before (as_bytes (head ++ tail) ++ after) 10 d
+
+within : (before after : List Byte) (d : U32) →
+    List.length (before ++ (as_bytes (head ++ tail) ++ after)) ≡ List.length (before ++ (body d ++ after))
+within before after d =
+    rw (length_append before (as_bytes (head ++ tail) ++ after),
+        length_append before (body d ++ after), length_append (as_bytes (head ++ tail)) after,
+        length_append (body d) after, size d) refl
+
+run : (sb : SandboxRegions) (before after : List Byte) (exits : Pad → Nat) →
+    let trap = exits Pad.OutOfFuel in
+    let field = List.length before + 10 in
+    let code = before ++ (as_bytes (head ++ tail) ++ after) in
+    List.length before + 18 < trap → trap < List.length code → trap < 2 ^ 31 →
+    Metered sb (patch field (rel32 field trap) code) (List.length before) (List.length before + 18) trap
+run sb before after exits room inside near =
+    let trap = exits Pad.OutOfFuel in
+    let d = rel32 (List.length before + 10) trap in
+    rw (linked before after d)
+      (λ entry. both sb before after d entry trap room (rw (← within before after d) inside) near refl)
+
+emission : (old new : List Nat) (prev next : List Patch) →
+    new ≡ (old ++ head) ++ tail → next ≡ prev ++ [ record {
+      patch_pos = List.length (old ++ head); kind = Pad.OutOfFuel } ] →
+    SimulatesSpecFuelTickOnX86Model (List.drop (List.length old) new) prev next old new
+emission old new prev next code traps =
+    let whole = code ∙ append_assoc old head tail in
+    let new_trap : next ≡ prev ++ added (List.length old) = rw (traps, length_append old head) refl in
+    rw (whole, drop_prefix old (head ++ tail), new_trap, drop_prefix prev (added (List.length old)))
+      ((λ m s f i rest n paid. refl), (λ m s f i rest trapped. refl),
+       λ sb before after exits sized room inside near.
+          rw (← sized) (run sb before after exits room inside near))
+
+-- Recover both concrete outputs with no machine or source execution premise.
+pub exact_outputs : (prefix out chunk : List Nat) (old new : List Patch) →
+    SimulatesSpecFuelTickOnX86Model chunk old new prefix out →
+    (m : WasmModule) (s : Store) (f : Frame) (i : Instr) (rest : InstrSeq) →
+    (out ≡ prefix ++ (head ++ tail)) × (new ≡ old ++ added (List.length prefix))
+unfolding step
+exact_outputs prefix out chunk old new tick m s f i rest =
+    (tick.0 m s f i rest 0 refl, tick.1 m s f i rest (step_zero_fuel_traps m s f i rest))
+
+pub jit_fuel-emit_fuel_tick-returns : needs.jit_fuel-emit_fuel_tick-returns-goal
+jit_fuel-emit_fuel_tick-returns it =
+    emission it.args.buf.old it.args.buf.new it.args.patches.old it.args.patches.new
+      (rw (it.extend_from_bytes-2.ensures.value, it.extend_from_bytes.ensures.value) refl)
+      (rw (it.push.ensures.value, it.len.ensures.value, it.extend_from_bytes.ensures.value) refl)

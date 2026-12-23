@@ -1,0 +1,34 @@
+-- The comparator uses the full native vector length. Its success is
+-- equivalent to the original section decoding as exactly that length.
+from RattleGenerated.Prelude use ThisTarget
+mod DataCount {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.specs.DataCount use CountConsistent
+from X86.Init use false, true
+from native.Bool use eqb
+from native.List use length
+from std.Path use refl, ◌≡◌
+
+same_count : (n : ℕ) → CountConsistent n n true
+same_count n raw start end parsed = (λ yes. parsed.0 n refl, λ ok. refl)
+
+different_count : (n size : ℕ) → eqb n size ≡ false → CountConsistent n size false
+different_count n size different raw start end parsed =
+    (λ yes. absurd (cc only yes),
+     λ ok. let eq : n ≡ size = cc only (parsed.1 size ok) in
+           absurd (grind_qf only (eq, different)))
+
+pub decoder-matches_data_count-returns-then-count-len-clause-consistency :
+    needs.decoder-matches_data_count-returns-then-count-len-clause-consistency-goal
+decoder-matches_data_count-returns-then-count-len-clause-consistency it =
+    different_count it.args.declared (length it.args.chunks.now)
+      (grind_qf only (it.count.is, it.len.ensures.value, it.if-count-len.is))
+
+pub decoder-matches_data_count-returns-clause-consistency :
+    needs.decoder-matches_data_count-returns-clause-consistency-goal
+decoder-matches_data_count-returns-clause-consistency it =
+    let same : length it.args.chunks.now ≡ it.args.declared =
+          omega only (it.count.is, it.len.ensures.value, it.if-count-len.is) in
+    rw same (same_count it.args.declared)

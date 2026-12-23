@@ -1,0 +1,160 @@
+-- Machine rules for the two operations beyond SfiMachine.load_slot and
+-- DivRemSteps.jump_taken/jump_not_taken. The aligned store and disjointness
+-- arguments generalize verifier/nonvacuity/AddFuncWitness.antt to any code.
+from Prim.Native.Nat use ◌+◌, ◌≤◌, ◌<◌, ◌-◌, ◌^◌, ◌%◌
+from Rattle.verified_wasm_core.crate.proofs.FuelDecode use dec, store
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use borrow, steps
+from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
+from RattleX86Words.Proofs.Words use zext_self
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, MemoryAccess, ProgWp, SandboxRegions, ValidSandbox, bytes_to_accesses,
+    flat_translate, read_u64_mem, sandbox_allows_access
+from X86.Arith.Scalar use Cond-holds, subFlags
+from X86.Base.Address use Bytes-loc, Contents, Contents-write, Loc-place
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Base.Size use Size, Size32Up
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use
+    List, Nat, [], addBits, eqBits, eqNat, min, modNat, subBits, true, false, inl, inr, refl, ◌#◌,
+    ◌&&◌, ◌==◌, ◌>>>◌, ◌≡◌, ◌⊎◌, ◌+◌ as add_bits, ◌-◌ as sub_bits
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Basics use or_true
+from X86.Proofs.Bytes use Contents-get_write, Contents-read_write_place, nodup, written_outside
+use X86.Sem.Access
+use X86.Sem.Physical
+use X86.Sem.Segmentation
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, Regs, Seg, eqGpr
+from X86.State.Translation use Access-isUser, Access-isShadow, AccessKind, Privilege, Translation
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Operand use Cond, Reg, RegImm, TwoOperands
+from X86.Syntax.Instr use Instr
+from X86.Syntax.General use Move
+from VerifiedWasmJitProofs.X86EncoderProofs use disp32_addr
+from std.Bool use and-false
+from std.List use append-nil
+from std.Path use ◌∙◌
+
+abbrev pub charged : U64 → U64
+charged v = sub_bits v (1 # 64)
+
+abbrev pub charged_flags : U64 → Flags → Flags
+charged_flags v f = subFlags v (1 # 64) (charged v) f
+
+pub exhausted : (v : U64) (f : Flags) → Cond-holds (charged_flags v f) Cond.below ≡ (toNat v <ᵇ 1)
+unfolding Cond-holds BitVec.ofNat BitVec.toNat
+exhausted v f = borrow v (1 # 64) f
+
+pub debit : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r : Regs) (m : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) (v : U64) → get r.gpr Gpr.rax ≡ v →
+    Post (record r { gpr = set r.gpr Gpr.rax (charged v); flags = charged_flags v r.flags }) m [] →
+    ProgWp sb code (dispatch dec (record { cpu = cpu; start = start }) r) m Post
+unfolding ProgWp steps
+debit sb code cpu start r m post v at_ax next =
+    rw (zext_self (get r.gpr Gpr.rax), at_ax, zext_self (charged v)) next
+
+abbrev pub written : Contents → Nat → U64 → Contents
+written m addr v = Contents-write m (Loc-place (List.range' addr 8) v)
+
+pub readback : (m : Contents) (addr : Nat) (v : U64) → read_u64_mem (written m addr v) addr ≡ v
+unfolding read_u64_mem
+readback m addr v =
+    let distinct : nodup (List.range' addr 8) ≡ true = grind_qf in
+    Contents-read_write_place m (List.range' addr 8) refl distinct v
+
+pub elsewhere : (m : Contents) (addr : Nat) (v : U64) (x : Nat) →
+    (x < addr) ⊎ (addr + 8 ≤ x) → get (written m addr v) x ≡ get m x
+elsewhere m addr v x apart =
+    let out : List.contains (Bytes-loc (Loc-place (List.range' addr 8) v)) x ≡ false =
+      unfold Bytes-loc Loc-place in elim apart [
+        | inl lo ↦ grind_qf only lo
+        | inr hi ↦ grind_qf only hi
+      ] in
+    Contents-get_write m (Loc-place (List.range' addr 8) v) x
+      ∙ written_outside (Loc-place (List.range' addr 8) v) x (get m x) out
+
+pub store_contained : (sb : SandboxRegions) (addr : Nat) (v : U64) →
+    sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    AllAccessesContained sb (bytes_to_accesses (Loc-place (List.range' addr 8) v))
+unfolding bytes_to_accesses Loc-place
+store_contained _ _ _ lo hi =
+    (inr (lo, omega only hi),
+      (inr (omega only lo, omega only hi),
+        (inr (omega only lo, omega only hi),
+          (inr (omega only lo, omega only hi),
+            (inr (omega only lo, omega only hi),
+              (inr (omega only lo, omega only hi),
+                (inr (omega only lo, omega only hi),
+                  (inr (omega only lo, omega only hi), tt))))))))
+
+shift_none : (x : U64) → (x >>> 0) ≡ x
+unfolding BitVec.◌>>>◌ BitVec.ofNat BitVec.toNat
+shift_none x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+zero_add : (x : U64) → add_bits (0 # 64) x ≡ x
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+zero_add x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+translation : (sb : SandboxRegions) (len : Nat) (la : U64) (addr : Nat) →
+    toNat la ≡ addr → sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    flat_translate sb len la (record { kind = AccessKind.write; privilege = Privilege.user; width = Size32Up.b64 })
+      ≡ Translation.ok addr
+unfolding flat_translate sandbox_allows_access Access-isUser Access-isShadow
+translation sb len la addr here lo hi =
+    let inside : ((sb.scratch_base ≤ᵇ addr) && (addr <ᵇ sb.scratch_base + sb.scratch_cap)) ≡ true =
+      grind_qf only (lo, hi) in
+    rw (here, inside, or_true ((sb.mem_base ≤ᵇ addr) && (addr <ᵇ sb.mem_base + sb.mem_cap)))
+
+-- MOV [base+d], RAX. Both the metering and virtual-stack stores have
+-- a DS memory operand, a 64-bit offset and one aligned scratch write.
+abbrev pub rax_store : Gpr → U64 → Instr
+rax_store base d = Instr.move (Move.mov Size.b64
+    (TwoOperands.mem (disp32_addr base Seg.ds d) (RegImm.reg (Reg.low Gpr.rax))))
+
+pub save_disp : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r : Regs) (m : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) (addr : Nat) (v : U64) (base : Gpr) (d : U64) →
+    ValidSandbox sb → IsUserState64 r →
+    toNat (add_bits (add_bits (get r.gpr base) (0 # 64)) d) ≡ addr →
+    addr % 8 ≡ 0 → sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    get r.gpr Gpr.rax ≡ v →
+    Post r (written m addr v) (bytes_to_accesses (Loc-place (List.range' addr 8) v)) →
+    ProgWp sb code (dispatch (rax_store base d) (record { cpu = cpu; start = start }) r) m Post
+unfolding ProgWp steps Physical.locate Physical.locateLines Physical.locateInPage Physical.translate
+    Physical.store Physical.storePieces Physical.storePiece Physical.mayRepeat Physical.split Physical.tears
+    Physical.tearing Physical.within Physical.Atomicity-isMove
+save_disp sb code cpu start r m post addr v base d valid user here aligned lo hi at_ax next =
+    let la = add_bits (add_bits (get r.gpr base) (0 # 64)) d in
+    let low : toNat la + (8 - 1) < 2 ^ 47 = omega only (here, hi, valid.scratch_canonical) in
+    let first = canonical_of_low la (omega only low) r in
+    let last = canonical_of_low (Segmentation.lastByte la 8)
+      (unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low) r in
+    let wrapped : Bits.zext 64 (Bits.zext 64 la) ≡ la = zext_self (Bits.zext 64 la) ∙ zext_self la in
+    let lass = not-lassViolation_of_low r la 8 low
+      (record { kind = AccessKind.write; privilege = Privilege.user; width = Size32Up.b64 }) refl in
+    let unrestricted : Access.checksAlignment r ≡ false =
+      unfold Access.checksAlignment in rw (user.no_ac, and-false r.cr0.am) in
+    let page : (min 8 (4096 - toNat la % 4096) == 8) ≡ true = grind_qf only (here, aligned) in
+    let line : (8 ≤ᵇ 64 - toNat la % 64) ≡ true = grind_qf only (here, aligned) in
+    let whole : (addr % 8 + 8 ≤ᵇ 8) ≡ true = grind_qf only aligned in
+    rw (user.long_mode, user.no_ignores_tags, wrapped, zero_add la, wrapped,
+        first, last, user.user_mode, user.long_mode, lass, unrestricted, page, line,
+        user.user_mode, user.long_mode, wrapped, translation sb (List.length code) la addr here lo hi,
+        whole, zext_self (get r.gpr Gpr.rax), at_ax, shift_none v,
+        append-nil (bytes_to_accesses (Loc-place (List.range' addr 8) v)))
+      (tt, next)
+
+pub save : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r : Regs) (m : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) (addr : Nat) (v : U64) →
+    ValidSandbox sb → IsUserState64 r →
+    toNat (add_bits (add_bits (get r.gpr Gpr.rbx) (0 # 64)) (24 # 64)) ≡ addr →
+    addr % 8 ≡ 0 → sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    get r.gpr Gpr.rax ≡ v →
+    Post r (written m addr v) (bytes_to_accesses (Loc-place (List.range' addr 8) v)) →
+    ProgWp sb code (dispatch store (record { cpu = cpu; start = start }) r) m Post
+save sb code cpu start r m post addr v =
+    save_disp sb code cpu start r m post addr v Gpr.rbx (24 # 64)

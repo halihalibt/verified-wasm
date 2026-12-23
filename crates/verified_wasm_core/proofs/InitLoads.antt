@@ -1,0 +1,99 @@
+-- Read the initial image using the same i32.load as the interpreter.
+-- The old store/readback contract continues to apply after mutation.
+from RattleGenerated.Prelude use ThisTarget
+mod InitLoads {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.InitActive use
+    allocation_bounds, allocation_success, frozen_segment, initial_data, initial_size
+from Rattle.verified_wasm_core.crate.proofs.InitViews use image_bytes
+from Rattle.verified_wasm_core.crate.proofs.LoadWindow {𝓁} use load_out_of_bounds, window_map
+from Rattle.verified_wasm_core.crate.proofs.StateModel use mem_length
+from Rattle.verified_wasm_core.specs.InitialMemory use ValidInitialMemory
+from Rattle.verified_wasm_core.specs.Loads use MatchesSpecMemLoad32
+from Rattle.verified_wasm_core.types use
+    types-DataSegmentDef as Segment, types-TrapCode as TrapCode, types-VerifiedModule as VerifiedModule
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmLemmas.ActiveData use Untouched, apply_data, data_final_slice
+from VerifiedWasmSpec.Semantics use Result, Trap, effective_addr, mem_load_bytes, zero_bytes
+from VerifiedWasmSpec.Syntax use MemArg
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, ◌#◌, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.List use drop, length, take
+from std.List use map, map-append
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev arg : ℕ → MemArg
+arg offset = record { align = 0; offset = offset }
+
+abbrev load_word : List ℕ → ℕ → ℕ → Result (List Byte)
+load_word out base offset =
+    mem_load_bytes (image_bytes out) (base # 32) (arg offset) 4
+
+-- A complete four-byte subrange, with arbitrary older initializers and
+-- arbitrary disjoint or empty later writes. No global memory-fit premise.
+word_slice : (m : VerifiedModule) (cap : ℕ) (out : List ℕ) (base offset : ℕ)
+    (before later : List Segment) (d : Segment) (i : ℕ)
+    → base < 2 ^ 32 → ValidInitialMemory m cap (Ok out)
+    → m.datas ≡ before ++ (d ∷ later)
+    → base + offset ≡ d.offset + i → i + 4 ≤ length d.bytes
+    → Untouched (base + offset) 4 (map frozen_segment later)
+    → load_word out base offset ≡ Result.ok (image_bytes (take 4 (drop i d.bytes)))
+unfolding effective_addr
+word_slice m cap out base offset before later d i hb accepted split same inside clear =
+    let (_, ran) = allocation_success m cap out accepted in
+    let cut = ap (map frozen_segment) split ∙ map-append frozen_segment before (d ∷ later) in
+    let addr : effective_addr (base # 32) (arg offset) ≡ base + offset =
+          rw (toNat-ofNat_of_lt 32 base hb) refl in
+    let bytes = data_final_slice (zero_bytes (initial_size m)) (image_bytes out)
+          (map frozen_segment before) (map frozen_segment later) (frozen_segment d)
+          (base # 32) (arg offset) i 4 (rw cut at ran) (addr ∙ same)
+          (rw (mem_length d.bytes) inside) (rw addr clear) in
+    bytes ∙ ap Result.ok (window_map d.bytes i 4)
+
+word_value : (out : List ℕ) (base offset : ℕ) (bytes : List Byte) (read : Actual ℕ TrapCode)
+    → load_word out base offset ≡ Result.ok bytes
+    → MatchesSpecMemLoad32 out base offset read
+    → read ≡ Ok (Bits.toNat (Bits.ofBytes 32 bytes))
+word_value out base offset bytes (Ok v) hit loaded =
+    let eq = rw hit at loaded.0 in
+    let value : v ≡ Bits.toNat (Bits.ofBytes 32 bytes) = cc only eq in
+    rw value refl
+word_value out base offset bytes (Err e) hit loaded =
+    let bad : load_word out base offset ≡ Result.trap Trap.OutOfBoundsMemory = λ i. (loaded.0 i).1 in
+    absurd (cc only (hit, bad))
+
+-- A crossing load traps even if its first byte lies inside the last page.
+word_outside : (m : VerifiedModule) (cap : ℕ) (out : List ℕ)
+    (base offset : ℕ) (read : Actual ℕ TrapCode)
+    → base < 2 ^ 32 → ValidInitialMemory m cap (Ok out)
+    → initial_size m < base + offset + 4
+    → MatchesSpecMemLoad32 out base offset read
+    → read ≡ Err TrapCode.OutOfBoundsMemory
+word_outside m cap out base offset (Ok v) hb accepted over loaded =
+    let (size, _) = allocation_bounds m cap out accepted in
+    let miss = load_out_of_bounds out base offset 0 4 hb (omega only (size, over)) in
+    let bad = rw miss at loaded.0 in
+    absurd (cc only bad)
+word_outside m cap out base offset (Err e) hb accepted over loaded =
+    let code : e ≡ TrapCode.OutOfBoundsMemory = λ i. (loaded.0 i).0 in
+    rw code refl
+
+pub loads-exec_i32_load-returns-clause-initial :
+    needs.loads-exec_i32_load-returns-clause-initial-goal
+loads-exec_i32_load-returns-clause-initial it m cap before later d i accepted split same inside clear =
+    let out = it.args.mem.now in
+    let bytes = word_slice m cap out it.args.base it.args.offset before later d i
+          it.ranges.base accepted split same inside clear in
+    word_value out it.args.base it.args.offset (image_bytes (take 4 (drop i d.bytes)))
+      it.read_i32_word.result bytes it.read_i32_word.ensures.value
+
+pub loads-exec_i32_load-returns-clause-initial_oob :
+    needs.loads-exec_i32_load-returns-clause-initial_oob-goal
+loads-exec_i32_load-returns-clause-initial_oob it m cap accepted over =
+    word_outside m cap it.args.mem.now it.args.base it.args.offset it.read_i32_word.result
+      it.ranges.base accepted over it.read_i32_word.ensures.value

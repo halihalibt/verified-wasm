@@ -1,0 +1,129 @@
+-- The relations of `specs/Typecheck.antt` as functions, for the proofs of the two typechecking bricks.
+-- Each relation is an equation for its last argument. So the function that solves it exists for every live value, and
+-- a contract holds as soon as it holds for the solutions. No contract mentions a name of this module.
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.specs.Typecheck use
+    IsAluLocalInstr, IsMemInstr, Represents, SameTypes, Steps
+from Rattle.verified_wasm_core.types use
+    typecheck-PolyStack as PolyStack, typecheck-ValContext as ValContext, typecheck-WasmInstr as WasmInstr,
+    types-ValType as LiveType
+from VerifiedWasmSpec.Syntax use Instr, MemType, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, pop_list, pop_one, push_list, step_sig
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌∷◌
+from native.List use drop
+from std.Bool use Bool, cond, false, true
+from std.List use foldr, map, reverse
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub spec_type : LiveType → ValType
+spec_type LiveType.I32 = ValType.i32
+spec_type LiveType.I64 = ValType.i64
+spec_type LiveType.F32 = ValType.f32
+spec_type LiveType.F64 = ValType.f64
+spec_type LiveType.V128 = ValType.v128
+
+abbrev pub known : List (Option LiveType) → List ValType
+known [] = []
+known (none ∷ _) = []
+known (some ty ∷ rest) = spec_type ty ∷ known rest
+
+abbrev pub spec_state : PolyStack → StackState
+spec_state st = record { poly = st.poly; stack = known (reverse (drop st.base st.stack)) }
+
+pub same_types : (live : List LiveType) → SameTypes live (map spec_type live)
+unfolding SameTypes
+same_types [] = refl
+same_types (LiveType.I32 ∷ rest) = ap (λ l. ValType.i32 ∷ l) (same_types rest)
+same_types (LiveType.I64 ∷ rest) = ap (λ l. ValType.i64 ∷ l) (same_types rest)
+same_types (LiveType.F32 ∷ rest) = ap (λ l. ValType.f32 ∷ l) (same_types rest)
+same_types (LiveType.F64 ∷ rest) = ap (λ l. ValType.f64 ∷ l) (same_types rest)
+same_types (LiveType.V128 ∷ rest) = ap (λ l. ValType.v128 ∷ l) (same_types rest)
+
+pub types_are : (live : List LiveType) (types : List ValType) → SameTypes live types → types ≡ map spec_type live
+unfolding SameTypes
+types_are live types same = same ∙ sym (same_types live)
+
+pub type_is : (live : LiveType) (ty : ValType) → SameTypes [ live ] [ ty ] → spec_type live ≡ ty
+type_is live ty same = sym (ap (λ l. elim l [ [] ↦ ty | t ∷ _ ↦ t ]) (types_are [ live ] [ ty ] same))
+
+pub represents : (st : PolyStack) → Represents st (spec_state st)
+unfolding Represents
+represents st = ap (λ l. record { poly = st.poly; stack = l }) (prefix (reverse (drop st.base st.stack)))
+  where
+    prefix : (above : List (Option LiveType)) → known above ≡ (foldr (λ operand below. elim operand [
+        | none ↦ []
+        | some ty ↦ elim ty [
+            | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32
+            | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+          ] ∷ below
+        ]) [] above)
+    prefix [] = refl
+    prefix (none ∷ _) = refl
+    prefix (some LiveType.I32 ∷ rest) = ap (λ l. ValType.i32 ∷ l) (prefix rest)
+    prefix (some LiveType.I64 ∷ rest) = ap (λ l. ValType.i64 ∷ l) (prefix rest)
+    prefix (some LiveType.F32 ∷ rest) = ap (λ l. ValType.f32 ∷ l) (prefix rest)
+    prefix (some LiveType.F64 ∷ rest) = ap (λ l. ValType.f64 ∷ l) (prefix rest)
+    prefix (some LiveType.V128 ∷ rest) = ap (λ l. ValType.v128 ∷ l) (prefix rest)
+
+pub state_is : (st : PolyStack) (state : StackState) → Represents st state → state ≡ spec_state st
+unfolding Represents
+state_is st state is = is ∙ sym (represents st)
+
+pub to_steps : (pops pushes : List LiveType) (old new : PolyStack) (r : Bool)
+    → step_sig (map spec_type pops) (map spec_type pushes) (spec_state old) ≡ cond r (some (spec_state new)) none
+    → Steps pops pushes old new r
+unfolding Steps
+to_steps pops pushes old new r is before after ins outs b a i o =
+    rw (state_is old before b, state_is new after a, types_are pops ins i, types_are pushes outs o) is
+
+pub from_steps : (pops pushes : List LiveType) (old new : PolyStack) (r : Bool) → Steps pops pushes old new r
+    → step_sig (map spec_type pops) (map spec_type pushes) (spec_state old) ≡ cond r (some (spec_state new)) none
+unfolding Steps
+from_steps pops pushes old new r steps =
+    steps _ _ _ _ (represents old) (represents new) (same_types pops) (same_types pushes)
+
+pub step_no_result : (a : ValType) (s : StackState) (found : Option StackState) → pop_one a s ≡ found
+    → step_sig [ a ] [] s ≡ found
+unfolding step_sig pop_list push_list
+step_no_result a s none popped = rw popped refl
+step_no_result a s (some left) popped = rw popped refl
+
+pub to_popped : (ty : LiveType) (old new : PolyStack) (r : Bool)
+    → pop_one (spec_type ty) (spec_state old) ≡ cond r (some (spec_state new)) none → Steps [ ty ] [] old new r
+to_popped ty old new r is = to_steps [ ty ] [] old new r (step_no_result _ _ _ is)
+
+pub popped : (ty : LiveType) (old new : PolyStack) (r : Bool) → Steps [ ty ] [] old new r
+    → pop_one (spec_type ty) (spec_state old) ≡ cond r (some (spec_state new)) none
+popped ty old new r steps = sym (step_no_result _ _ _ refl) ∙ from_steps [ ty ] [] old new r steps
+
+pub to_pushed : (ty : LiveType) (old new : PolyStack) → spec_state new ≡ push_list [ spec_type ty ] (spec_state old)
+    → Steps [] [ ty ] old new true
+unfolding step_sig pop_list
+to_pushed ty old new is = to_steps [] [ ty ] old new true (ap some (sym is))
+
+pub pushed : (ty : LiveType) (old new : PolyStack) → Steps [] [ ty ] old new true
+    → some (push_list [ spec_type ty ] (spec_state old)) ≡ some (spec_state new)
+unfolding step_sig pop_list
+pushed ty old new steps = from_steps [] [ ty ] old new true steps
+
+-- The hypotheses of `SoundAluLocalTyping` and `SoundMemTyping` always have a solution, so neither holds vacuously.
+pub hypotheses_hold : (ctx : ValContext) (ins : WasmInstr) (old new : PolyStack)
+    → (C : ValCtx) × (before after : StackState) × (alu mem : Option Instr)
+      × SameTypes ctx.locals C.locals × (List.isEmpty C.mems ≡ cond ctx.has_mem false true)
+      × Represents old before × Represents new after × IsAluLocalInstr ins.op alu × IsMemInstr ins.op ins.align ins.float mem
+hypotheses_hold ctx ins old new =
+    (context (memories ctx.has_mem), spec_state old, spec_state new, _, _,
+      same_types ctx.locals, counted ctx.has_mem, represents old, represents new, refl, refl)
+  where
+    memories : Bool → List MemType
+    memories true = [ record { limits = record { min = 0; max = none } } ]
+    memories false = []
+    counted : (has_mem : Bool) → List.isEmpty (memories has_mem) ≡ cond has_mem false true
+    counted true = refl
+    counted false = refl
+    context : List MemType → ValCtx
+    context mems = record {
+      types = []; funcs = []; tables = []; mems = mems; globals = []; locals = map spec_type ctx.locals;
+      labels = []; return_ty = none;
+    }

@@ -1,0 +1,79 @@
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Result, Store, Trap, WasmVal, decode_load_val, exec_instr, mem_load_bytes
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, MemArg, MemWidth, ValType, WasmModule
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, ◌#◌, ◌∷◌
+from std.List use map
+from std.Path use ◌≡◌
+
+-- The alignment hint has no role in effective_addr. Use zero for each
+-- unaligned load. The frozen semantics returns bytes or a trap, and
+-- decode_load_val supplies the value on the successful branch.
+
+abbrev pub MatchesSpecMemLoad8U : List ℕ → ℕ → ℕ → Actual ℕ TrapCode → Type 0
+MatchesSpecMemLoad8U raw base offset (Ok v) =
+    let bytes = map (λ b. b # 8) raw in
+    let read = mem_load_bytes bytes (base # 32) (record { align = 0; offset = offset }) 1 in
+    let value : Result WasmVal = elim read [
+      | Result.ok bs ↦ Result.ok (decode_load_val ValType.i32 MemWidth.w8_u bs)
+      | Result.trap t ↦ Result.trap t
+    ] in
+    value ≡ Result.ok (WasmVal.v32 (v # 32))
+MatchesSpecMemLoad8U raw base offset (Err e) =
+    (let actual : TrapCode × Result (List Byte) =
+      (e, mem_load_bytes (map (λ b. b # 8) raw) (base # 32) (record { align = 0; offset = offset }) 1) in
+      actual) ≡ (TrapCode.OutOfBoundsMemory, Result.trap Trap.OutOfBoundsMemory)
+
+abbrev pub MatchesSpecMemLoad16S : List ℕ → ℕ → ℕ → Actual ℕ TrapCode → Type 0
+MatchesSpecMemLoad16S raw base offset (Ok v) =
+    let bytes = map (λ b. b # 8) raw in
+    let read = mem_load_bytes bytes (base # 32) (record { align = 0; offset = offset }) 2 in
+    let value : Result WasmVal = elim read [
+      | Result.ok bs ↦ Result.ok (decode_load_val ValType.i32 MemWidth.w16_s bs)
+      | Result.trap t ↦ Result.trap t
+    ] in
+    value ≡ Result.ok (WasmVal.v32 (v # 32))
+MatchesSpecMemLoad16S raw base offset (Err e) =
+    (let actual : TrapCode × Result (List Byte) =
+      (e, mem_load_bytes (map (λ b. b # 8) raw) (base # 32) (record { align = 0; offset = offset }) 2) in
+      actual) ≡ (TrapCode.OutOfBoundsMemory, Result.trap Trap.OutOfBoundsMemory)
+
+-- Record the exact natural result, so equality cannot hide a multiple of
+-- 2^32. The second conjunct specifies the complete instruction transition.
+abbrev pub MatchesSpecMemLoad32 : List ℕ → ℕ → ℕ → Actual ℕ TrapCode → Type 0
+MatchesSpecMemLoad32 raw base offset (Ok v) =
+    (let bytes = map (λ b. b # 8) raw in
+     let arg : MemArg = record { align = 0; offset = offset } in
+     let value : Result ℕ = elim (mem_load_bytes bytes (base # 32) arg 4) [
+      | Result.ok bs ↦ Result.ok (Bits.toNat (Bits.ofBytes 32 bs))
+      | Result.trap t ↦ Result.trap t
+     ] in value ≡ Result.ok v) ×
+      ((m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) (below : List WasmVal) (align : ℕ)
+        → s.mem ≡ map (λ b. b # 8) raw → f.stack ≡ WasmVal.v32 (base # 32) ∷ below
+        → exec_instr m (Instr.mem_load ValType.i32 MemWidth.w32 (record { align = align; offset = offset })) rest s f
+          ≡ InstrOutcome.Next s (record f { stack = WasmVal.v32 (v # 32) ∷ below }) rest)
+MatchesSpecMemLoad32 raw base offset (Err e) =
+    ((let actual : TrapCode × Result (List Byte) =
+       (e, mem_load_bytes (map (λ b. b # 8) raw) (base # 32) (record { align = 0; offset = offset }) 4) in
+       actual) ≡ (TrapCode.OutOfBoundsMemory, Result.trap Trap.OutOfBoundsMemory)) ×
+      ((m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) (below : List WasmVal) (align : ℕ)
+        → s.mem ≡ map (λ b. b # 8) raw → f.stack ≡ WasmVal.v32 (base # 32) ∷ below
+        → exec_instr m (Instr.mem_load ValType.i32 MemWidth.w32 (record { align = align; offset = offset })) rest s f
+          ≡ InstrOutcome.Fail s Trap.OutOfBoundsMemory)
+
+abbrev pub MatchesSpecMemLoad64 : List ℕ → ℕ → ℕ → Actual ℕ TrapCode → Type 0
+MatchesSpecMemLoad64 raw base offset (Ok v) =
+    let bytes = map (λ b. b # 8) raw in
+    let read = mem_load_bytes bytes (base # 32) (record { align = 0; offset = offset }) 8 in
+    let value : Result WasmVal = elim read [
+      | Result.ok bs ↦ Result.ok (decode_load_val ValType.i64 MemWidth.w64 bs)
+      | Result.trap t ↦ Result.trap t
+    ] in
+    value ≡ Result.ok (WasmVal.v64 (v # 64))
+MatchesSpecMemLoad64 raw base offset (Err e) =
+    (let actual : TrapCode × Result (List Byte) =
+      (e, mem_load_bytes (map (λ b. b # 8) raw) (base # 32) (record { align = 0; offset = offset }) 8) in
+      actual) ≡ (TrapCode.OutOfBoundsMemory, Result.trap Trap.OutOfBoundsMemory)

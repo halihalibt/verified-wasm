@@ -1,0 +1,57 @@
+//! A signed i64 immediate has seven low bits and up to nine high groups.
+//! Decode the high part with the unsigned reader, then select its signed
+//! representative by the sign bit of the last group. No temporary buffer.
+ghost { from RattleLemmas.Widths use to_ℤ, w64 };
+ghost { from native.Bool use leb };
+
+// At most 63 bits are carried by the high groups. This scales the range
+// without host-dependent shifts or a lookup table.
+fn group_span(groups: usize) -> u64
+    requires { groups ≤ 9 }
+    ensures { result ≡ 2 ^ (7 * groups) }
+{
+    if groups == 0 {
+        return 1;
+    }
+    128 * group_span(groups - 1)
+}
+
+// The low seven bits are common to both polarities. The signed high
+// part must fit 57 bits, so its distance from 0 or -1 must fit 56.
+pub fn join_tail(low: u64, high: u64, groups: usize, next: usize) -> Option<(i64, usize)>
+    requires { low < 128 }
+    ensures {
+        result ≡ (
+            let span = 2 ^ (7 * groups) in
+            let distance = span - 1 - high in
+            cond (leb 10 groups) None
+              (cond (leb span high) None
+                (cond (leb (span / 2) high)
+                  (cond (leb (2 ^ 56) distance) None
+                    (Some (to_ℤ w64 (18446744073709551615 - ((127 - low) + 128 * distance)), next)))
+                  (cond (leb (2 ^ 56) high) None
+                    (Some (to_ℤ w64 (low + 128 * high), next))))))
+    }
+{
+    if groups > 9 {
+        return None;
+    }
+    let span = group_span(groups);
+    if high >= span {
+        return None;
+    }
+    let half = span / 2;
+    if high < half {
+        if high >= 72057594037927936 {
+            return None;
+        }
+        let positive = low + 128 * high;
+        return Some((positive.cast_signed(), next));
+    }
+    let distance = span - 1 - high;
+    if distance >= 72057594037927936 {
+        return None;
+    }
+    let negative = 18446744073709551615u64 - ((127 - low) + 128 * distance);
+    Some((negative.cast_signed(), next))
+}

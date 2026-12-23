@@ -1,0 +1,59 @@
+-- Connect the individual assignment semantics of patch_rel32 to the
+-- relocation function used by the division and remainder lowerings.
+from RattleGenerated.Prelude use ThisTarget
+mod RelocBytes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemLink use patch
+use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LeImm
+use Rattle.verified_wasm_core.crate.proofs.StoreWindow {𝓁} as Window
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from X86.Init use List, [], ◌#◌, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.List use length, set
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Strip the untouched prefix one byte at a time. At the field itself
+-- four existing slots must be present, but none needs to contain zero.
+write_four : (raw : List ℕ) (field a b c d : ℕ) → field + 4 ≤ length raw →
+    as_bytes (Window.set_bytes raw field [ a, b, c, d ])
+      ≡ List.take field (as_bytes raw) ++
+        (as_bytes [ a, b, c, d ] ++ List.drop (field + 4) (as_bytes raw))
+unfolding Window.set_bytes
+write_four [] field a b c d fits = absurd (omega only fits)
+write_four (_ ∷ []) zero a b c d fits = absurd (omega only fits)
+write_four (_ ∷ _ ∷ []) zero a b c d fits = absurd (omega only fits)
+write_four (_ ∷ _ ∷ _ ∷ []) zero a b c d fits = absurd (omega only fits)
+write_four (_ ∷ _ ∷ _ ∷ _ ∷ rest) zero a b c d fits = refl
+write_four (x ∷ xs) (suc field) a b c d fits =
+    let next : suc field + 4 ≡ suc (field + 4) = omega only in
+    rw next (ap (λ rest. x # 8 ∷ rest) (write_four xs field a b c d (omega only fits)))
+
+-- The argument is the unsigned bit pattern of the displacement. Its
+-- interpretation as a signed distance is independent of writing the bytes.
+pub patch_bytes : (raw : List ℕ) (field word : ℕ) → field + 4 ≤ length raw →
+    as_bytes (Window.set_bytes raw field (LeImm.le32_bytes word))
+      ≡ patch field (word # 32) (as_bytes raw)
+patch_bytes raw field word fits =
+    write_four raw field (word % 256) ((word / 256) % 256)
+      (((word / 256) / 256) % 256) ((((word / 256) / 256) / 256) % 256) fits
+    ∙ ap (λ payload. List.take field (as_bytes raw) ++
+          (payload ++ List.drop (field + 4) (as_bytes raw))) (LeImm.le32_is_toBytes word)
+
+pub patch_length : (raw : List ℕ) (field word : ℕ) → field + 4 ≤ length raw →
+    length (Window.set_bytes raw field (LeImm.le32_bytes word)) ≡ length raw
+patch_length raw field word fits = Window.set_bytes_length raw (LeImm.le32_bytes word) field fits
+
+-- Direct form for the four writes after rewriting to_le_bytes.
+pub patch_writes : (raw : List ℕ) (field word : ℕ) → field + 4 ≤ length raw →
+    as_bytes (set (set (set (set raw field (word % 256))
+      (field + 1) ((word / 256) % 256))
+      (field + 2) (((word / 256) / 256) % 256))
+      (field + 3) ((((word / 256) / 256) / 256) % 256))
+      ≡ patch field (word # 32) (as_bytes raw)
+unfolding Window.set_bytes
+patch_writes raw field word fits =
+    let i1 : field + 1 ≡ suc field = omega only in
+    let i2 : field + 2 ≡ suc (suc field) = omega only in
+    let i3 : field + 3 ≡ suc (suc (suc field)) = omega only in
+    rw (i1, i2, i3) (patch_bytes raw field word fits)

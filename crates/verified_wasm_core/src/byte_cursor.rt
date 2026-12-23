@@ -1,0 +1,20 @@
+//! Panic-free byte lookup. The cursor may be anywhere, including past EOF.
+ghost { from Rattle.verified_wasm_core.specs.Utf8Name use ByteRead };
+ghost { from native.List use get_elem? };
+ghost { from X86.Init use some };
+
+#[inline]
+#[total]
+pub fn read_byte(bytes: &[u8], pos: usize) -> Option<(u8, usize)>
+    ensures { ByteRead bytes.now pos result }
+    ensures found {
+        (b next : ℕ) → result ≡ Some (b, next) →
+            (pos < length bytes.now) × (get_elem? bytes.now pos ≡ some b) × (next ≡ pos + 1)
+    }
+    ensures missing { result ≡ None → length bytes.now ≤ pos }
+{
+    if pos < bytes.len() {
+        return Some((bytes[pos], pos + 1));
+    }
+    None
+}

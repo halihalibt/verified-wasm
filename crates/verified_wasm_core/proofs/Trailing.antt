@@ -1,0 +1,75 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Trailing {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleX86Words.Proofs.Bits use bit-eq-test_bit
+from X86.Arith.Lanes use trailingZeros
+from X86.Base.Bits use Bits, bit, onePositions, toNat
+from X86.Std.List use filter, headD, range'
+from native.Bits use test_bit, test_bit_def, test_bit-mod-two-pow, zero-test_bit
+from native.Bool use eqb, ltb
+from native.Decide use dec_lt
+from std.Bool use Bool, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- If the window contains no set bit, the scan returns the default.
+empty_scan : (p : ℕ → Bool) (len start fallback : ℕ)
+    → ((i : ℕ) → i < start + len → p i ≡ false)
+    → headD (filter p (range' start len)) fallback ≡ fallback
+empty_scan p zero start fallback clear = refl
+empty_scan p (suc len) start fallback clear =
+    rw (clear start (omega only))
+      (empty_scan p len (suc start) fallback λ i inside. clear i (omega only inside))
+
+first_set : (p : ℕ → Bool) (len start index fallback : ℕ)
+    → start ≤ index → index < start + len
+    → ((i : ℕ) → i < index → p i ≡ false) → p index ≡ true
+    → headD (filter p (range' start len)) fallback ≡ index
+first_set p zero start index fallback ordered inside clear present =
+    absurd (omega only (ordered, inside))
+first_set p (suc len) start index fallback ordered inside clear present =
+    go (eqb start index) refl
+      (λ before. first_set p len (suc start) index fallback (omega only before) (omega only inside) clear present)
+  where
+    go : (equal : Bool) → eqb start index ≡ equal
+        → (start < index → headD (filter p (range' (suc start) len)) fallback ≡ index)
+        → headD (filter p (range' start (suc len))) fallback ≡ index
+    go true same later =
+        let at_index : start ≡ index = grind_qf only same in
+        rw (at_index, present) refl
+    go false different later =
+        let before : start < index = grind_qf only (ordered, different) in
+        rw (clear start before)
+          (later before)
+
+-- Below the cut, the original bit agrees with the bit of the zero remainder.
+bit_below : {n : ℕ} (x : Bits n) (count : ℕ) → toNat x % 2 ^ count ≡ 0
+    → (i : ℕ) → i < count → bit x i ≡ false
+bit_below x count divisible i below =
+    let visible : ltb i count ≡ true = grind_qf only below in
+    let clear_remainder = ap (λ value. test_bit value i) divisible ∙ zero-test_bit i in
+    let clear : test_bit (toNat x) i ≡ false =
+      rw visible at (sym (test_bit-mod-two-pow count (toNat x) i) ∙ clear_remainder) in
+    bit-eq-test_bit x i ∙ clear
+
+pub trailing_exact : {n : ℕ} (x : Bits n) (count : ℕ)
+    → (toNat x ≡ 0 → count ≡ n)
+    → toNat x % 2 ^ count ≡ 0
+    → (0 < toNat x → (count < n) × (toNat x / 2 ^ count % 2 ≡ 1))
+    → trailingZeros x ≡ count
+unfolding trailingZeros onePositions
+trailing_exact {n} x count on_zero divisible on_positive =
+    elim (dec_lt 0 (toNat x)) [
+      | yes positive ↦
+          let (inside, odd) = on_positive positive in
+          let present : bit x count ≡ true =
+            bit-eq-test_bit x count ∙ test_bit_def (toNat x) count ∙
+              ap (λ value. eqb value 1) odd ∙ (grind_qf only) in
+          first_set (bit x) n 0 count n (omega only) (omega only inside)
+            (bit_below x count divisible) present
+      | no not_positive ↦
+          let zero_word : toNat x ≡ 0 = omega only not_positive in
+          let clear : (i : ℕ) → i < 0 + n → bit x i ≡ false = λ i _.
+            bit-eq-test_bit x i ∙ ap (λ value. test_bit value i) zero_word ∙ zero-test_bit i in
+          empty_scan (bit x) n 0 n clear ∙ sym (on_zero zero_word)
+    ]

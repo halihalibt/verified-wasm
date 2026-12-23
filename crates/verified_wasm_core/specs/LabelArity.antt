@@ -1,0 +1,18 @@
+-- A label row contains the types supplied at the destination, not just
+-- their count. A successful empty row remains distinct from absence.
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from VerifiedWasmSpec.Syntax use ValType
+from X86.Init use List, Option, none, some
+use X86.Std.List
+from std.List use map, reverse
+from std.Path use ◌≡◌
+
+abbrev pub MatchesSpecLabelLookup : List (List LiveType) → ℕ → Option (List LiveType) → Type 0
+MatchesSpecLabelLookup labels depth observed =
+    let view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+    ] in
+    List.get? (reverse (map (map view) labels)) depth ≡
+      (elim observed [ none ↦ none | some row ↦ some (map view row) ])

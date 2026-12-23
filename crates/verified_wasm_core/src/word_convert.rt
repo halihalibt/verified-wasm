@@ -1,0 +1,76 @@
+//! Integer width conversions for the WebAssembly interpreter.
+
+ghost { from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, WasmVal, exec_instr };
+ghost { from VerifiedWasmSpec.Syntax use Instr, InstrSeq, U64, WasmModule };
+ghost { from X86.Base.Bits use sext, zext };
+ghost { from X86.Init use ◌#◌ };
+
+#[total]
+pub fn wrap_i64(a: u64) -> u32
+    ensures bits { (result # 32) ≡ zext 32 (a # 64) }
+{
+    (a % 4294967296) as u32
+}
+
+#[total]
+pub fn extend_i32_s(a: u32) -> u64
+    ensures {
+        let actual : (U64 × (WasmModule → Store → Frame → InstrSeq → InstrOutcome)) = (result # 64,
+          λ (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq).
+            InstrOutcome.Next s (record fr { stack = WasmVal.v64 (result # 64) ∷ fr.stack }) rest) in
+        actual ≡ (sext 64 (a # 32),
+          λ (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq).
+            exec_instr m Instr.i64_extend_i32_s rest s
+              (record fr { stack = WasmVal.v32 (a # 32) ∷ fr.stack }))
+    }
+{
+    let wide = a as u64;
+    if a < 2147483648 { wide } else { wide + 0xFFFF_FFFF_0000_0000 }
+}
+
+#[total]
+pub fn extend_i32_u(a: u32) -> u64
+    ensures { (result # 64) ≡ zext 64 (a # 32) }
+{
+    a as u64
+}
+
+// Truncate to the source width, then fill the high bits from its sign bit.
+#[total]
+pub fn i32_extend8_s(a: u32) -> u32
+    ensures { (result # 32) ≡ sext 32 (zext 8 (a # 32)) }
+{
+    let low = a % 256;
+    if low < 128 { low } else { low + 0xFFFF_FF00 }
+}
+
+#[total]
+pub fn i32_extend16_s(a: u32) -> u32
+    ensures { (result # 32) ≡ sext 32 (zext 16 (a # 32)) }
+{
+    let low = a % 65536;
+    if low < 32768 { low } else { low + 0xFFFF_0000 }
+}
+
+#[total]
+pub fn i64_extend8_s(a: u64) -> u64
+    ensures { (result # 64) ≡ sext 64 (zext 8 (a # 64)) }
+{
+    let low = a % 256;
+    if low < 128 { low } else { low + 0xFFFF_FFFF_FFFF_FF00 }
+}
+
+#[total]
+pub fn i64_extend16_s(a: u64) -> u64
+    ensures { (result # 64) ≡ sext 64 (zext 16 (a # 64)) }
+{
+    let low = a % 65536;
+    if low < 32768 { low } else { low + 0xFFFF_FFFF_FFFF_0000 }
+}
+
+#[total]
+pub fn i64_extend32_s(a: u64) -> u64
+    ensures { (result # 64) ≡ sext 64 (zext 32 (a # 64)) }
+{
+    extend_i32_s(wrap_i64(a))
+}

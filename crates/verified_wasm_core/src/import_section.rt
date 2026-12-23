@@ -1,0 +1,168 @@
+//! Import-section grammar. Decode names and typed descriptors without
+//! resolving a host, assigning indices or consulting a platform page cap.
+use crate::import_types::{ImportDesc, WasmImport};
+use crate::limits::decode_limits;
+use crate::prefix::uleb_prefix;
+use crate::table_section::table_entry;
+use crate::utf8_name::decode_name;
+use crate::value_type::decode_valtype;
+
+ghost { from VerifiedWasmLemmas.ImportVectors use function_desc, table_desc, memory_desc, global_desc, descriptor, import_entry as parse_import, imports };
+ghost { from Rattle.verified_wasm_core.types use import_types-ImportDesc as Desc, import_types-WasmImport as Decl };
+ghost { from Rattle.verified_wasm_core.specs.ImportSection use ExactImportDesc, ImportEntry, AppendsImports, ExactImportBody, ExactImportSection };
+
+fn function_import(bytes: &[u8], start: usize) -> Option<(ImportDesc, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact { ExactImportDesc function_desc bytes.now start result }
+    ensures cursor { (d : Desc) (next : ℕ) → result ≡ Some (d, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let item = match uleb_prefix(bytes, start, bytes.len(), 5, 32) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((ImportDesc::Func(item.0), item.1))
+}
+
+fn table_import(bytes: &[u8], start: usize) -> Option<(ImportDesc, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact { ExactImportDesc table_desc bytes.now start result }
+    ensures cursor { (d : Desc) (next : ℕ) → result ≡ Some (d, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let item = match table_entry(bytes, start) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((ImportDesc::Table(item.0), item.1))
+}
+
+fn memory_import(bytes: &[u8], start: usize) -> Option<(ImportDesc, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact { ExactImportDesc memory_desc bytes.now start result }
+    ensures cursor { (d : Desc) (next : ℕ) → result ≡ Some (d, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let item = match decode_limits(bytes, start, 65536) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((ImportDesc::Mem(item.0), item.1))
+}
+
+// As with an imported function's signature, apply the engine's floating
+// point and vector policy at validation time, after decoding the wire type.
+fn global_import(bytes: &[u8], start: usize) -> Option<(ImportDesc, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact { ExactImportDesc global_desc bytes.now start result }
+    ensures cursor { (d : Desc) (next : ℕ) → result ≡ Some (d, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    if start == bytes.len() {
+        return None;
+    }
+    let ty = match decode_valtype(bytes[start]) {
+        Some(ty) => ty,
+        None => return None,
+    };
+    let pos = start + 1;
+    if pos == bytes.len() {
+        return None;
+    }
+    let flag = bytes[pos];
+    if flag > 1 {
+        return None;
+    }
+    Some((ImportDesc::Global { val_type: ty, mutable: flag == 1 }, start + 2))
+}
+
+pub fn import_desc(bytes: &[u8], start: usize) -> Option<(ImportDesc, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact { ExactImportDesc descriptor bytes.now start result }
+    ensures cursor { (d : Desc) (next : ℕ) → result ≡ Some (d, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    if start == bytes.len() {
+        return None;
+    }
+    let tag = bytes[start];
+    if tag == 0 {
+        return function_import(bytes, start + 1);
+    }
+    if tag == 1 {
+        return table_import(bytes, start + 1);
+    }
+    if tag == 2 {
+        return memory_import(bytes, start + 1);
+    }
+    if tag == 3 {
+        return global_import(bytes, start + 1);
+    }
+    None
+}
+
+fn import_entry(bytes: &[u8], start: usize) -> Option<(WasmImport, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact { ImportEntry parse_import bytes.now start result }
+    ensures cursor { (e : Decl) (next : ℕ) → result ≡ Some (e, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let owner = match decode_name(bytes, start) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let field = match decode_name(bytes, owner.1) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let item = match import_desc(bytes, field.1) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((WasmImport { module_name: owner.0, field_name: field.0, desc: item.0 }, item.1))
+}
+
+// Balanced recursion uses logarithmic stack depth even for a huge count
+// with an empty body. Push only complete rows, preserving repeated names.
+fn append_imports(bytes: &[u8], start: usize, count: u32, out: &mut Vec<WasmImport>) -> Option<usize>
+    requires { start ≤ length bytes.now }
+    ensures exact { AppendsImports imports bytes.now start count out.old out.new result }
+    ensures cursor { (next : ℕ) → result ≡ Some next → (start ≤ next) × (next ≤ length bytes.now) }
+{
+    if count == 0 {
+        return Some(start);
+    }
+    if count == 1 {
+        let item = match import_entry(bytes, start) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        out.push(item.0);
+        return Some(item.1);
+    }
+    let left = count / 2;
+    let mid = match append_imports(bytes, start, left, out) {
+        Some(next) => next,
+        None => return None,
+    };
+    append_imports(bytes, mid, count - left, out)
+}
+
+fn import_body(bytes: &[u8]) -> Option<Vec<WasmImport>>
+    ensures { ExactImportBody imports bytes.now result }
+{
+    let count = match uleb_prefix(bytes, 0, bytes.len(), 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let mut table = Vec::new();
+    let next = match append_imports(bytes, count.1, count.0, &mut table) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    if next != bytes.len() {
+        return None;
+    }
+    Some(table)
+}
+
+pub fn decode_import_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<WasmImport>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactImportSection imports bytes.now start end result }
+{
+    import_body(&bytes[start..end])
+}

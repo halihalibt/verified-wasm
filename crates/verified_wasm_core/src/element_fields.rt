@@ -1,0 +1,247 @@
+//! Element flags 0..7. The mode is an unsigned LEB, but a legacy
+//! elemkind, a reference type, an opcode or an end marker is one byte.
+use crate::data_section::{marker, offset_word};
+use crate::prefix::uleb_prefix;
+
+ghost { from VerifiedWasmLemmas.ElementInitializers use table_index, offset_value, ref_type, header, Head };
+ghost { from VerifiedWasmLemmas.ElementInitializers use func_value, null_ref, ref_payload, reference };
+ghost { from Rattle.verified_wasm_core.types use element_fields-ElemHead as Info };
+ghost { from X86.Base.Bits use Byte };
+ghost { from X86.Init use Option as SpecOption, none, some, ◌#◌ };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+ghost { from std.List use map };
+
+#[derive(Clone, Copy)]
+pub struct ElemHead {
+    pub flag: u32,
+    pub table: u32,
+    pub offset: u32,
+    pub tag: u8,
+}
+
+#[total]
+fn explicit_index(flag: u32) -> bool
+    ensures { result ≡ cond (eqb flag 2) true (eqb flag 6) }
+{
+    if flag == 2 { return true; }
+    flag == 6
+}
+
+#[total]
+fn default_funcref(flag: u32) -> bool
+    ensures { result ≡ cond (eqb flag 0) true (eqb flag 4) }
+{
+    if flag == 0 { return true; }
+    flag == 4
+}
+
+#[total]
+pub fn active_element(flag: u32) -> bool
+    ensures { result ≡ cond (cond (eqb flag 0) true (eqb flag 4)) true (cond (eqb flag 2) true (eqb flag 6)) }
+{
+    if default_funcref(flag) { return true; }
+    explicit_index(flag)
+}
+
+pub fn elem_table(bytes: &[u8], start: usize, flag: u32) -> Option<(u32, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact {
+        let view = λ (i : ℕ). map (λ b. b # 8) (take (length bytes.now - i) (drop i bytes.now)) in
+        let actual : SpecOption (ℕ × List Byte) = elim result [
+          | None ↦ none | Some (n, next) ↦ some (n, view next)
+        ] in
+        actual ≡ table_index flag (view start)
+    }
+    ensures cursor { (n next : ℕ) → result ≡ Some (n, next) → (start ≤ next) × (next ≤ length bytes.now) }
+{
+    if !explicit_index(flag) {
+        return Some((0, start));
+    }
+    uleb_prefix(bytes, start, bytes.len(), 5, 32)
+}
+
+fn elem_offset(bytes: &[u8], start: usize, flag: u32) -> Option<(u32, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact {
+        let view = λ (i : ℕ). map (λ b. b # 8) (take (length bytes.now - i) (drop i bytes.now)) in
+        let actual : SpecOption (ℕ × List Byte) = elim result [
+          | None ↦ none | Some (n, next) ↦ some (n, view next)
+        ] in
+        actual ≡ offset_value flag (view start)
+    }
+    ensures cursor { (n next : ℕ) → result ≡ Some (n, next) → (start ≤ next) × (next ≤ length bytes.now) }
+{
+    if !active_element(flag) {
+        return Some((0, start));
+    }
+    let imm = match marker(bytes, start, 0x41) {
+        Some(next) => next,
+        None => return None,
+    };
+    let word = match offset_word(bytes, imm) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let next = match marker(bytes, word.1, 0x0B) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    Some((word.0, next))
+}
+
+pub fn elem_type(bytes: &[u8], start: usize, flag: u32) -> Option<(u8, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact {
+        let view = λ (i : ℕ). map (λ b. b # 8) (take (length bytes.now - i) (drop i bytes.now)) in
+        let actual : SpecOption (ℕ × List Byte) = elim result [
+          | None ↦ none | Some (tag, next) ↦ some (tag, view next)
+        ] in
+        actual ≡ ref_type flag (view start)
+    }
+    ensures cursor { (tag next : ℕ) → result ≡ Some (tag, next) → (start ≤ next) × (next ≤ length bytes.now) }
+{
+    if default_funcref(flag) {
+        return Some((0x70, start));
+    }
+    if flag < 4 {
+        let end = match marker(bytes, start, 0) {
+            Some(pos) => pos,
+            None => return None,
+        };
+        return Some((0x70, end));
+    }
+    match marker(bytes, start, 0x70) {
+        Some(next) => return Some((0x70, next)),
+        None => (),
+    }
+    let next = match marker(bytes, start, 0x6F) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    Some((0x6F, next))
+}
+
+pub fn elem_header(bytes: &[u8], start: usize) -> Option<(ElemHead, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact {
+        let view = λ (i : ℕ). map (λ b. b # 8) (take (length bytes.now - i) (drop i bytes.now)) in
+        let actual : SpecOption (Head × List Byte) = elim result [
+          | None ↦ none | Some (h, next) ↦ some ((h.flag, h.table, h.offset, h.tag), view next)
+        ] in
+        actual ≡ header (view start)
+    }
+    ensures cursor { (h : Info) (next : ℕ) → result ≡ Some (h, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let flags = match uleb_prefix(bytes, start, bytes.len(), 5, 32) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    if flags.0 > 7 {
+        return None;
+    }
+    let table = match elem_table(bytes, flags.1, flags.0) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let offset = match elem_offset(bytes, table.1, flags.0) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let ty = match elem_type(bytes, offset.1, flags.0) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((ElemHead { flag: flags.0, table: table.0, offset: offset.0, tag: ty.0 }, ty.1))
+}
+
+fn func_index(bytes: &[u8], start: usize) -> Option<(Option<u32>, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact {
+        let view = λ (i : ℕ). map (λ b. b # 8) (take (length bytes.now - i) (drop i bytes.now)) in
+        let actual : SpecOption (SpecOption ℕ × List Byte) = elim result [
+          | None ↦ none | Some (item, next) ↦ some (elim item [ None ↦ none | Some f ↦ some f ], view next)
+        ] in
+        actual ≡ func_value (view start)
+    }
+    ensures cursor { (v : Option ℕ) (next : ℕ) → result ≡ Some (v, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let idx = match uleb_prefix(bytes, start, bytes.len(), 5, 32) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((Some(idx.0), idx.1))
+}
+
+fn null_value(bytes: &[u8], start: usize, tag: u8) -> Option<(Option<u32>, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact {
+        let view = λ (i : ℕ). map (λ b. b # 8) (take (length bytes.now - i) (drop i bytes.now)) in
+        let actual : SpecOption (SpecOption ℕ × List Byte) = elim result [
+          | None ↦ none | Some (item, next) ↦ some (elim item [ None ↦ none | Some f ↦ some f ], view next)
+        ] in
+        actual ≡ null_ref tag (view start)
+    }
+    ensures cursor { (v : Option ℕ) (next : ℕ) → result ≡ Some (v, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let next = match marker(bytes, start, tag) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    Some((None, next))
+}
+
+// Index vectors have no per-item opcode. In the expression form a null
+// must match the declared heap type and ref.func requires funcref.
+fn reference_value(bytes: &[u8], start: usize, flag: u32, tag: u8) -> Option<(Option<u32>, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact {
+        let view = λ (i : ℕ). map (λ b. b # 8) (take (length bytes.now - i) (drop i bytes.now)) in
+        let actual : SpecOption (SpecOption ℕ × List Byte) = elim result [
+          | None ↦ none | Some (item, next) ↦ some (elim item [ None ↦ none | Some f ↦ some f ], view next)
+        ] in
+        actual ≡ ref_payload flag tag (view start)
+    }
+    ensures cursor { (v : Option ℕ) (next : ℕ) → result ≡ Some (v, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    if flag < 4 {
+        return func_index(bytes, start);
+    }
+    match marker(bytes, start, 0xD0) {
+        Some(next) => return null_value(bytes, next, tag),
+        None => (),
+    }
+    if tag != 112 {
+        return None;
+    }
+    let index = match marker(bytes, start, 0xD2) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    func_index(bytes, index)
+}
+
+pub fn elem_ref(bytes: &[u8], start: usize, flag: u32, tag: u8) -> Option<(Option<u32>, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact {
+        let view = λ (i : ℕ). map (λ b. b # 8) (take (length bytes.now - i) (drop i bytes.now)) in
+        let actual : SpecOption (SpecOption ℕ × List Byte) = elim result [
+          | None ↦ none | Some (item, next) ↦ some (elim item [ None ↦ none | Some f ↦ some f ], view next)
+        ] in
+        actual ≡ reference flag tag (view start)
+    }
+    ensures cursor { (v : Option ℕ) (next : ℕ) → result ≡ Some (v, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let item = match reference_value(bytes, start, flag, tag) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    if flag < 4 {
+        return Some((item.0, item.1));
+    }
+    let next = match marker(bytes, item.1, 0x0B) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    Some((item.0, next))
+}

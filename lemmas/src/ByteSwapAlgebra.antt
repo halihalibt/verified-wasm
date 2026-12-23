@@ -1,0 +1,108 @@
+-- Byte-swap laws for `X86.Arith.Lanes.reverseLanes 8`, the operation the x86
+-- model uses for `bswap`/`movbe` at 32 and 64 bits (`Insn.General.Move`).
+-- The value equations name every output byte in terms of the input bytes;
+-- involution and the low/high byte exchange are read off them.
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Arith.Lanes use reverseLanes
+use X86.Std.BitVec
+from X86.Init use
+    addNat, divNat, modNat, mulNat,
+    ◌≡◌, ◌%◌, ◌*◌, ◌/◌, ◌+◌, ◌<◌
+from native.Nat use mod-eq_of_lt, mod-lt, mod-add-div, div-div-eq-div-mul
+from std.Path use ap, ◌∙◌
+
+-- At byte width there is a single lane, so byte swap is the identity.
+pub bswap8_id : (x : Bits 8) → reverseLanes 8 x ≡ x
+unfolding reverseLanes Bits.ofLanes Bits.ofList Bits.lane Bits.slice Bits.zext
+  BitVec.setWidth BitVec.ofNat BitVec.toNat BitVec.◌>>>◌
+bswap8_id x = BitVec.ext _ _ (grind (BitVec.toNat_lt x, mod-eq_of_lt))
+
+-- 16-bit value: the two bytes exchange places.  Split the input value
+-- into its low byte (`% 256`) and high byte (`/ 256`); each is a genuine
+-- byte, and the split recomposes the input, so the swapped value is the
+-- low byte shifted up plus the high byte.
+pub bswap16_value : (x : Bits 16) →
+    X86.Base.Bits.toNat (reverseLanes 8 x)
+      ≡ (X86.Base.Bits.toNat x % 256) * 256 + X86.Base.Bits.toNat x / 256
+unfolding reverseLanes Bits.ofLanes Bits.ofList Bits.lane Bits.slice Bits.zext
+  BitVec.setWidth BitVec.ofNat BitVec.toNat BitVec.◌>>>◌
+bswap16_value x =
+    let hlt : Bits.toNat x < 65536 = BitVec.toNat_lt x in
+    let hlo : Bits.toNat x % 256 < 256 = mod-lt (Bits.toNat x) omega in
+    let hhi : Bits.toNat x / 256 < 256 = grind (hlt) in
+    let hsplit : Bits.toNat x % 256 + 256 * (Bits.toNat x / 256) ≡ Bits.toNat x =
+          mod-add-div (Bits.toNat x) 256 in
+    grind (hlt, hlo, hhi, hsplit, mod-eq_of_lt, mod-lt, mod-add-div,
+      div-div-eq-div-mul)
+
+-- 32-bit value: output byte `i` is input byte `3 - i`.
+pub bswap32_value : (x : Bits 32) →
+    Bits.toNat (reverseLanes 8 x) ≡
+    (Bits.toNat x % 256) * 16777216 + ((Bits.toNat x / 256) % 256) * 65536
+      + ((Bits.toNat x / 65536) % 256) * 256 + Bits.toNat x / 16777216
+unfolding reverseLanes Bits.ofLanes Bits.ofList Bits.lane Bits.slice Bits.zext
+  BitVec.setWidth BitVec.ofNat BitVec.toNat BitVec.◌>>>◌
+bswap32_value x =
+    let hlt : Bits.toNat x < 4294967296 = BitVec.toNat_lt x in
+    let hb0 : Bits.toNat x % 256 < 256 = mod-lt (Bits.toNat x) omega in
+    let hb1 : (Bits.toNat x / 256) % 256 < 256 =
+          mod-lt (Bits.toNat x / 256) omega in
+    let hb2 : (Bits.toNat x / 65536) % 256 < 256 =
+          mod-lt (Bits.toNat x / 65536) omega in
+    let hb3 : Bits.toNat x / 16777216 < 256 = grind (hlt) in
+    let hsplit : Bits.toNat x % 256 + 256 * (Bits.toNat x / 256) ≡ Bits.toNat x =
+          mod-add-div (Bits.toNat x) 256 in
+    grind (hlt, hb0, hb1, hb2, hb3, hsplit, mod-eq_of_lt, mod-lt,
+      mod-add-div, div-div-eq-div-mul)
+
+-- 64-bit value: output byte `i` is input byte `7 - i`.
+bswap64_value : (x : Bits 64) →
+    Bits.toNat (reverseLanes 8 x) ≡
+    (Bits.toNat x % 256) * 72057594037927936
+      + ((Bits.toNat x / 256) % 256) * 281474976710656
+      + ((Bits.toNat x / 65536) % 256) * 1099511627776
+      + ((Bits.toNat x / 16777216) % 256) * 4294967296
+      + ((Bits.toNat x / 4294967296) % 256) * 16777216
+      + ((Bits.toNat x / 1099511627776) % 256) * 65536
+      + ((Bits.toNat x / 281474976710656) % 256) * 256
+      + Bits.toNat x / 72057594037927936
+unfolding reverseLanes Bits.ofLanes Bits.ofList Bits.lane Bits.slice Bits.zext
+  BitVec.setWidth BitVec.ofNat BitVec.toNat BitVec.◌>>>◌
+bswap64_value x =
+    grind (BitVec.toNat_lt x, mod-eq_of_lt, mod-lt, mod-add-div, div-div-eq-div-mul)
+
+-- Byte swap is an involution at 32 bits.
+pub bswap32_involutive : (x : Bits 32) →
+    reverseLanes 8 (reverseLanes 8 x) ≡ x
+bswap32_involutive x = BitVec.ext _ _ (
+    bswap32_value (reverseLanes 8 x)
+    ∙ ap (λ v. (v % 256) * 16777216 + ((v / 256) % 256) * 65536
+          + ((v / 65536) % 256) * 256 + v / 16777216) (bswap32_value x)
+    ∙ grind (BitVec.toNat_lt x, mod-eq_of_lt, mod-lt, mod-add-div, div-div-eq-div-mul))
+
+-- Byte swap is an involution at 64 bits.
+pub bswap64_involutive : (x : Bits 64) →
+    reverseLanes 8 (reverseLanes 8 x) ≡ x
+bswap64_involutive x = BitVec.ext _ _ (
+    bswap64_value (reverseLanes 8 x)
+    ∙ ap (λ v. (v % 256) * 72057594037927936
+          + ((v / 256) % 256) * 281474976710656
+          + ((v / 65536) % 256) * 1099511627776
+          + ((v / 16777216) % 256) * 4294967296
+          + ((v / 4294967296) % 256) * 16777216
+          + ((v / 1099511627776) % 256) * 65536
+          + ((v / 281474976710656) % 256) * 256
+          + v / 72057594037927936) (bswap64_value x)
+    ∙ grind (BitVec.toNat_lt x, mod-eq_of_lt, mod-lt, mod-add-div, div-div-eq-div-mul))
+
+-- The extreme bytes exchange places at 64 bits: the input low byte becomes
+-- the output high byte and conversely.
+pub bswap64_low_high_exchange : (x : Bits 64) →
+    (Bits.toNat (reverseLanes 8 x) / 72057594037927936 ≡ Bits.toNat x % 256)
+    × (Bits.toNat (reverseLanes 8 x) % 256 ≡ Bits.toNat x / 72057594037927936)
+bswap64_low_high_exchange x =
+    (ap (λ v. v / 72057594037927936) (bswap64_value x)
+       ∙ grind (BitVec.toNat_lt x, mod-eq_of_lt, mod-lt, mod-add-div, div-div-eq-div-mul),
+     ap (λ v. v % 256) (bswap64_value x)
+       ∙ grind (BitVec.toNat_lt x, mod-eq_of_lt, mod-lt, mod-add-div, div-div-eq-div-mul))

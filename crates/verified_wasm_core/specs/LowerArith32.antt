@@ -1,0 +1,40 @@
+-- The low halves of the incoming registers are the Wasm operands. Arbitrary
+-- upper halves are allowed, and a successful result clears RAX[63:32].
+from Prim.Native.Nat use ◌+◌, ◌-◌
+from Rattle.verified_wasm_core.types use jit_divrem-JitFuncState as JitFuncState
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Result, Store, WasmVal, eval_i32_binop, exec_instr
+from VerifiedWasmSpec.Syntax use I32BinOp, Instr, InstrSeq, U32, U64, WasmModule
+from VerifiedWasmSpec.X86JitSpec use IsUserState64, SandboxRegions, SimulatesChunkOnModel, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get, set
+from X86.Init use List, Nat, [], ◌++◌, ◌∷◌, ◌≡◌
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.List
+from native.Bool use eqb
+from std.Bool use cond
+
+abbrev pub SimulatesI32ArithChunkOnX86Model : Nat → List Nat → JitFuncState → JitFuncState → Type 0
+SimulatesI32ArithChunkOnX86Model op chunk old new =
+    (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal) (x y : U64) →
+    (out : U32)
+    × (let kind = cond (eqb op 0) I32BinOp.add (cond (eqb op 1) I32BinOp.sub I32BinOp.mul) in
+       eval_i32_binop kind (Bits.zext 32 x) (Bits.zext 32 y) ≡ Result.ok out)
+    × (let kind = cond (eqb op 0) I32BinOp.add (cond (eqb op 1) I32BinOp.sub I32BinOp.mul) in
+       let bytes = cond (eqb op 0) [ 0x01, 0xC8 ]
+                    (cond (eqb op 1) [ 0x29, 0xC8 ] [ 0x0F, 0xAF, 0xC1 ]) in
+       let observed : (InstrOutcome × List Nat × JitFuncState) =
+         (exec_instr m (Instr.i32_binop kind) rest s (record fr {
+             stack = WasmVal.v32 (Bits.zext 32 y) ∷ WasmVal.v32 (Bits.zext 32 x) ∷ tl;
+           }), chunk, new) in
+       observed ≡ (InstrOutcome.Next s (record fr { stack = WasmVal.v32 out ∷ tl }) rest,
+         bytes, record { code = old.code ++ chunk; traps = old.traps; sp = old.sp - 1 }))
+    × ((sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState) →
+        SimulatesChunkOnModel sb (before ++ (as_bytes chunk ++ after))
+          (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before))
+              × (get st.regs.gpr Gpr.rax ≡ x) × (get st.regs.gpr Gpr.rcx ≡ y))
+          (Bits.ofNat 64 (sb.code_base + (List.length before + List.length (as_bytes chunk))))
+          (λ final. (get final.regs.gpr Gpr.rax ≡ Bits.zext 64 out)
+              × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax (Bits.zext 64 out))
+              × (final.mem ≡ entry.mem) × IsUserState64 final.regs))

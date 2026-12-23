@@ -1,0 +1,211 @@
+from RattleGenerated.Prelude use ThisTarget
+mod SignedWide {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Int use signed
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} use past
+from Rattle.verified_wasm_core.crate.proofs.TableEntry {𝓁} use position
+from Rattle.verified_wasm_core.specs.WideLeb use MatchesUleb64
+from Rattle.verified_wasm_core.specs.SignedWide use MatchesSleb64
+from RattleGenerated.Prelude use None, Some, Option
+from RattleIntegers.Integer use ℤ
+from RattleLemmas.Widths use to_ℤ, w64
+from X86.Init use Bool, List, false, some, true
+from std.Bool use cond
+from native.Bool use leb
+from native.List use get_elem?, length
+from native.Nat use pow-add, pow-le-pow_right
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A high field of g groups encodes a residue modulo 2^(7g).
+-- A nonnegative residue is the signed upper quotient. A negative
+-- residue is its unsigned distance from -1, with complemented low bits.
+-- A 64-bit signed word has exactly 56 magnitude bits above bit 6.
+abbrev SignedTail : ℕ → ℕ → ℕ → ℕ → Option (ℤ × ℕ)
+SignedTail low high groups next =
+    let span = 2 ^ (7 * groups) in
+    let distance = span - 1 - high in
+    cond (leb 10 groups) None
+      (cond (leb span high) None
+        (cond (leb (span / 2) high)
+          (cond (leb (2 ^ 56) distance) None
+            (Some (to_ℤ w64 (18446744073709551615 - ((127 - low) + 128 * distance)), next)))
+          (cond (leb (2 ^ 56) high) None
+            (Some (to_ℤ w64 (low + 128 * high), next)))))
+
+abbrev span : ℕ → ℕ
+span g = 2 ^ (7 * g)
+
+le : (a b : ℕ) → a ≤ b → leb a b ≡ true
+le a b bound = grind_qf only bound
+
+lt : (a b : ℕ) → b < a → leb a b ≡ false
+lt a b bound = grind_qf only bound
+
+word64 : (n : ℕ) → n < 2 ^ 64 → to_ℤ w64 n ≡ signed 64 n
+word64 n small = rw (lt (2 ^ 64) n small) refl
+
+radix : (g : ℕ) → 0 < g → span g ≡ 128 * span (g - 1)
+radix g more =
+    let cut : 7 * g ≡ 7 + 7 * (g - 1) = omega only more in
+    ap (λ e. 2 ^ e) cut ∙ pow-add 2 7 (7 * (g - 1))
+
+-- The two inequalities discard unused bits of the signed high part.
+-- Exactly nine high groups are possible. Their ninth digit is the
+-- original tenth payload. Every interior digit fails the range check.
+both_invalid : (flag : Bool) (answer : Option (ℤ × ℕ)) → cond flag answer answer ≡ answer
+both_invalid false answer = refl
+both_invalid true answer = refl
+
+pub reject_tenth : (low payload rest next : ℕ)
+    → rest < 2 ^ 56 → 0 < payload → payload < 127
+    → SignedTail low (rest + 72057594037927936 * payload) 9 next ≡ None
+reject_tenth low payload rest next small nonzero interior =
+    let high = rest + 72057594037927936 * payload in
+    let fits : high < span 9 = omega only (small, interior) in
+    let over : 2 ^ 56 ≤ high = omega only nonzero in
+    let far : 2 ^ 56 ≤ span 9 - 1 - high = omega only (small, interior) in
+    rw (lt (span 9) high fits, le (2 ^ 56) high over,
+        le (2 ^ 56) (span 9 - 1 - high) far) (both_invalid (leb (span 9 / 2) high) None)
+
+pub zero_tenth : (low rest next : ℕ) → rest < 2 ^ 56
+    → SignedTail low rest 9 next ≡ Some (to_ℤ w64 (low + 128 * rest), next)
+zero_tenth low rest next small =
+    rw (lt (span 9) rest (omega only small),
+        lt (span 9 / 2) rest (omega only small), lt (2 ^ 56) rest small) refl
+
+pub ones_tenth : (low rest next : ℕ) → low < 128 → rest < 2 ^ 56
+    → SignedTail low (rest + 72057594037927936 * 127) 9 next
+      ≡ Some (to_ℤ w64 (9223372036854775808 + low + 128 * rest), next)
+ones_tenth low rest next digit small =
+    let high = rest + 72057594037927936 * 127 in
+    let distance = span 9 - 1 - high in
+    let word : 18446744073709551615 - ((127 - low) + 128 * distance)
+        ≡ 9223372036854775808 + low + 128 * rest = omega only (digit, small) in
+    rw (lt (span 9) high (omega only small),
+        le (span 9 / 2) high (omega only), lt (2 ^ 56) distance (omega only small), word) refl
+
+-- Reconstruct the physical cursor from the suffix in the frozen unsigned
+-- result. Even redundant legal groups contribute to the sign position.
+read_tail : (raw : List ℕ) (pos b high next : ℕ) (answer : Option (ℤ × ℕ))
+    → get_elem? raw pos ≡ some b → 128 ≤ b
+    → MatchesUleb64 raw (pos + 1) (Some (high, next)) → next ≤ length raw
+    → answer ≡ SignedTail (b % 128) high (next - (pos + 1)) next
+    → MatchesSleb64 raw pos answer
+read_tail raw pos b high next answer head more parsed bound joined =
+    rw (head, le 128 b more, sym parsed, position raw next bound) joined
+
+no_tail : (raw : List ℕ) (pos b : ℕ)
+    → get_elem? raw pos ≡ some b → 128 ≤ b
+    → MatchesUleb64 raw (pos + 1) None → MatchesSleb64 raw pos None
+no_tail raw pos b head more rejected = rw (head, le 128 b more, sym rejected) refl
+
+pub signed_wide-group_span-overflow_mul-result :
+    needs.signed_wide-group_span-overflow_mul-result-goal
+signed_wide-group_span-overflow_mul-result it =
+    let g = it.args.groups in
+    let bound : span g ≤ 2 ^ 63 = pow-le-pow_right {n = 2} (omega) {i = 7 * g} {j = 63} (omega only it.requires) in
+    omega only (it.group_span.ensures.value, radix g (omega only it.if-groups-eq0.is), bound)
+
+pub signed_wide-group_span-returns :
+    needs.signed_wide-group_span-returns-goal
+signed_wide-group_span-returns it =
+    rw it.group_span.ensures.value (sym (radix it.args.groups (omega only it.if-groups-eq0.is)))
+
+pub signed_wide-join_tail-returns-then-groups-gt9 :
+    needs.signed_wide-join_tail-returns-then-groups-gt9-goal
+signed_wide-join_tail-returns-then-groups-gt9 it =
+    rw (le 10 it.args.groups (omega only it.if-groups-gt9.is)) refl
+
+pub signed_wide-join_tail-returns-then-high-span :
+    needs.signed_wide-join_tail-returns-then-high-span-goal
+signed_wide-join_tail-returns-then-high-span it =
+    let g = it.args.groups in let h = it.args.high in
+    rw (lt 10 g (omega only it.if-groups-gt9.is),
+        le (span g) h (omega only (it.group_span-span.ensures.value, it.if-high-span.is))) refl
+
+pub signed_wide-join_tail-returns-then-high-ge72057594037927936 :
+    needs.signed_wide-join_tail-returns-then-high-ge72057594037927936-goal
+signed_wide-join_tail-returns-then-high-ge72057594037927936 it =
+    let g = it.args.groups in let h = it.args.high in
+    let size = it.group_span-span.ensures.value in
+    rw (lt 10 g (omega only it.if-groups-gt9.is),
+        lt (span g) h (omega only (size, it.if-high-span.is)),
+        lt (span g / 2) h (omega only (size, it.half.is, it.if-high-half.is)),
+        le (2 ^ 56) h it.if-high-ge72057594037927936.is) refl
+
+pub signed_wide-join_tail-returns-then-high-half :
+    needs.signed_wide-join_tail-returns-then-high-half-goal
+signed_wide-join_tail-returns-then-high-half it =
+    let g = it.args.groups in let h = it.args.high in
+    let size = it.group_span-span.ensures.value in
+    let small : h < 2 ^ 56 = it.if-high-ge72057594037927936.is in
+    rw (lt 10 g (omega only it.if-groups-gt9.is),
+        lt (span g) h (omega only (size, it.if-high-span.is)),
+        lt (span g / 2) h (omega only (size, it.half.is, it.if-high-half.is)),
+        lt (2 ^ 56) h small, it.cast_signed.ensures.value, it.positive.is,
+        word64 (it.args.low + 128 * h) (omega only (it.requires, small))) refl
+
+pub signed_wide-join_tail-returns-then-distance-ge72057594037927936 :
+    needs.signed_wide-join_tail-returns-then-distance-ge72057594037927936-goal
+signed_wide-join_tail-returns-then-distance-ge72057594037927936 it =
+    let g = it.args.groups in let h = it.args.high in
+    let size = it.group_span-span.ensures.value in
+    rw (lt 10 g (omega only it.if-groups-gt9.is),
+        lt (span g) h (omega only (size, it.if-high-span.is)),
+        le (span g / 2) h (omega only (size, it.half.is, it.if-high-half.is)),
+        le (2 ^ 56) (span g - 1 - h)
+          (omega only (size, it.distance.is, it.if-distance-ge72057594037927936.is))) refl
+
+pub signed_wide-join_tail-returns :
+    needs.signed_wide-join_tail-returns-goal
+signed_wide-join_tail-returns it =
+    let g = it.args.groups in let h = it.args.high in
+    let size = it.group_span-span.ensures.value in
+    let d = span g - 1 - h in
+    rw (lt 10 g (omega only it.if-groups-gt9.is),
+        lt (span g) h (omega only (size, it.if-high-span.is)),
+        le (span g / 2) h (omega only (size, it.half.is, it.if-high-half.is)),
+        lt (2 ^ 56) d (omega only (size, it.distance.is, it.if-distance-ge72057594037927936.is)),
+        it.cast_signed-2.ensures.value, it.negative.is, it.distance.is, size,
+        word64 (18446744073709551615 - ((127 - it.args.low) + 128 * d)) (omega only)) refl
+
+pub decoder-decode_s64_leb-returns-then-pos-len :
+    needs.decoder-decode_s64_leb-returns-then-pos-len-goal
+decoder-decode_s64_leb-returns-then-pos-len it =
+    let end = it.if-pos-len.is ∙ it.len.ensures.value in
+    rw (past it.args.bytes.now it.args.pos (omega only end)) refl
+
+pub decoder-decode_s64_leb-returns-then-b-lt64 :
+    needs.decoder-decode_s64_leb-returns-then-b-lt64-goal
+decoder-decode_s64_leb-returns-then-b-lt64 it =
+    let b = it.element-bytes.value in
+    rw (it.element-bytes.is, lt 128 b it.if-b-lt128.is, lt 64 b it.if-b-lt64.is,
+        it.cast_signed.ensures.value, word64 b (omega only it.if-b-lt64.is)) refl
+
+pub decoder-decode_s64_leb-returns-then-b-lt128 :
+    needs.decoder-decode_s64_leb-returns-then-b-lt128-goal
+decoder-decode_s64_leb-returns-then-b-lt128 it =
+    let b = it.element-bytes.value in
+    rw (it.element-bytes.is, lt 128 b it.if-b-lt128.is, le 64 b it.if-b-lt64.is,
+        it.cast_signed-then-b-lt128.ensures.value, it.one.is,
+        word64 (18446744073709551615 - (127 - b)) (omega only)) refl
+
+pub decoder-decode_s64_leb-returns-in-None :
+    needs.decoder-decode_s64_leb-returns-in-None-goal
+decoder-decode_s64_leb-returns-in-None it =
+    no_tail it.args.bytes.now it.args.pos it.element-bytes.value
+        it.element-bytes.is it.if-b-lt128.is
+        (rw it.in-None.is at it.decode_u64_leb.ensures.value)
+
+pub decoder-decode_s64_leb-returns :
+    needs.decoder-decode_s64_leb-returns-goal
+decoder-decode_s64_leb-returns it =
+    let p = it.in-Some.field-0 in
+    let pair = it.in-Some.is ∙ ap Some (Prefix.tuple_view p) in
+    let bound = it.decode_u64_leb.ensures.cursor p.0 p.1 pair in
+    read_tail it.args.bytes.now it.args.pos it.element-bytes.value p.0 p.1 it.join_tail.result
+      it.element-bytes.is it.if-b-lt128.is (rw pair at it.decode_u64_leb.ensures.value)
+      bound.1 (rw it.groups.is at it.join_tail.ensures.value)

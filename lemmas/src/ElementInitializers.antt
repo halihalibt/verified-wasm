@@ -1,0 +1,198 @@
+-- Core 2.0 element segments for modules without imports. The frozen
+-- module has table declarations but no element field. Keep the binary
+-- flags and reference tags, including the distinction between passive
+-- and declarative segments. Every parser returns the untouched suffix.
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌
+from VerifiedWasmLemmas.SignedImmediate use parse_s32
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte, toNat
+from X86.Init use Bool, List, Option, [], none, some, true, ◌++◌, ◌∷◌
+from native.Bool use eqb, leb
+from std.Bool use cond
+from std.List use append_assoc
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Reader : Type 0 → Type 0
+Reader A = List Byte → Option (A × List Byte)
+
+abbrev pub Series : Type 0 → Type 0
+Series A = Option (List A × List Byte)
+
+abbrev pub extend : {A : Type 0} → List A → Series A → Series A
+extend first = elim [ none ↦ none | some (later, rest) ↦ some (first ++ later, rest) ]
+
+-- Two independent vector levels use this operation. Parsing either
+-- half can fail, even after the first half has advanced the cursor.
+unfoldable pub sequence : {A : Type 0} → Reader A → ℕ → Reader (List A)
+sequence read zero input = some ([], input)
+sequence read (suc n) input = elim (read input) [
+  | none ↦ none
+  | some (x, mid) ↦ extend [ x ] (sequence read n mid)
+]
+
+abbrev pub follow : {A : Type 0} → Reader A → ℕ → Series A → Series A
+follow read right = elim [
+  | none ↦ none
+  | some (first, mid) ↦ extend first (sequence read right mid)
+]
+
+pub extend_empty : {A : Type 0} (out : Series A) → extend [] out ≡ out
+extend_empty none = refl
+extend_empty (some (later, rest)) = refl
+
+extend_twice : {A : Type 0} (before first : List A) (out : Series A)
+    → extend (before ++ first) out ≡ extend before (extend first out)
+extend_twice before first none = refl
+extend_twice before first (some (later, rest)) = ap (λ ds. some (ds, rest)) (append_assoc before first later)
+
+pub follow_extend : {A : Type 0} (read : Reader A) (before : List A) (right : ℕ) (first : Series A)
+    → follow read right (extend before first) ≡ extend before (follow read right first)
+follow_extend read before right none = refl
+follow_extend read before right (some (ds, mid)) = extend_twice before ds (sequence read right mid)
+
+abbrev pub first_then : {A : Type 0} → Reader A → ℕ → Option (A × List Byte) → Series A
+first_then read count = elim [
+  | none ↦ none
+  | some (d, mid) ↦ extend [ d ] (sequence read count mid)
+]
+
+pub sequence_zero : {A : Type 0} (read : Reader A) (input : List Byte)
+    → sequence read 0 input ≡ some ([], input)
+unfolding sequence
+sequence_zero read input = refl
+
+pub sequence_one : {A : Type 0} (read : Reader A) (input : List Byte)
+    → sequence read 1 input ≡ first_then read 0 (read input)
+unfolding sequence
+sequence_one read input = refl
+
+split_tail : {A : Type 0} (read : Reader A) (left right : ℕ) (head : Option (A × List Byte))
+    → ((middle : List Byte) → sequence read (left + right) middle ≡ follow read right (sequence read left middle))
+    → first_then read (left + right) head ≡ follow read right (first_then read left head)
+split_tail read left right none split = refl
+split_tail read left right (some (d, mid)) split =
+    ap (extend [ d ]) (split mid) ∙ sym (follow_extend read [ d ] right (sequence read left mid))
+
+pub sequence_split : {A : Type 0} (read : Reader A) (left right : ℕ) (input : List Byte)
+    → sequence read (left + right) input ≡ follow read right (sequence read left input)
+unfolding sequence
+sequence_split read zero right input =
+    let sum : zero + right ≡ right = omega only in
+    ap (λ count. sequence read count input) sum ∙ sym (extend_empty (sequence read right input))
+sequence_split read (suc left) right input =
+    let sum : suc left + right ≡ suc (left + right) = omega only in
+    ap (λ count. sequence read count input) sum ∙
+      split_tail read left right (read input) (sequence_split read left right)
+
+pub sequence_join : {A : Type 0} (read : Reader A) (left right : ℕ)
+    (input middle rest : List Byte) (first later : List A)
+    → sequence read left input ≡ some (first, middle)
+    → sequence read right middle ≡ some (later, rest)
+    → sequence read (left + right) input ≡ some (first ++ later, rest)
+sequence_join read left right input middle rest first later one two =
+    sequence_split read left right input ∙ ap (follow read right) one ∙ ap (extend first) two
+
+-- The mode is encoded as a ULEB32, the tags and opcodes as single bytes.
+abbrev pub mark : ℕ → List Byte → Option (List Byte)
+mark tag = elim [
+  | [] ↦ none
+  | b ∷ tail ↦ cond (eqb (toNat b) tag) (some tail) none
+]
+
+abbrev pub has_table_index : ℕ → Bool
+has_table_index flag = cond (eqb flag 2) true (eqb flag 6)
+
+abbrev pub default_type : ℕ → Bool
+default_type flag = cond (eqb flag 0) true (eqb flag 4)
+
+abbrev pub is_active : ℕ → Bool
+is_active flag = cond (default_type flag) true (has_table_index flag)
+
+abbrev pub table_index : ℕ → Reader ℕ
+table_index flag input = cond (has_table_index flag) (decode_uleb32 input) (some (0, input))
+
+abbrev pub offset_value : ℕ → Reader ℕ
+offset_value flag input = cond (is_active flag)
+    (elim (mark 65 input) [
+      | none ↦ none
+      | some imm ↦ elim (parse_s32 imm) [
+          | none ↦ none
+          | some (v, term) ↦ elim (mark 11 term) [
+              | none ↦ none
+              | some next ↦ some (v, next)
+            ]
+        ]
+    ]) (some (0, input))
+
+abbrev pub ref_type : ℕ → Reader ℕ
+ref_type flag input =
+    cond (default_type flag) (some (112, input))
+      (cond (leb flag 3)
+        (elim (mark 0 input) [ none ↦ none | some next ↦ some (112, next) ])
+        (elim (mark 112 input) [
+          | some next ↦ some (112, next)
+          | none ↦ elim (mark 111 input) [ none ↦ none | some next ↦ some (111, next) ]
+        ]))
+
+abbrev pub Head : Type 0
+Head = ℕ × ℕ × ℕ × ℕ
+
+abbrev pub header : Reader Head
+header input = elim (decode_uleb32 input) [
+    | none ↦ none
+    | some (flag, tail) ↦ cond (leb flag 7)
+        (elim (table_index flag tail) [
+          | none ↦ none
+          | some (idx, expr) ↦ elim (offset_value flag expr) [
+              | none ↦ none
+              | some (off, form) ↦ elim (ref_type flag form) [
+                  | none ↦ none
+                  | some (tag, body) ↦ some ((flag, idx, off, tag), body)
+                ]
+            ]
+        ]) none
+]
+
+-- No numeric sentinel denotes a null reference. Even function index
+-- 0xffffffff is parsed as a function and must pass module validation.
+abbrev pub func_value : Reader (Option ℕ)
+func_value input = elim (decode_uleb32 input) [
+    | none ↦ none
+    | some (idx, rest) ↦ some (some idx, rest)
+]
+
+abbrev pub null_ref : ℕ → Reader (Option ℕ)
+null_ref tag input = elim (mark tag input) [ none ↦ none | some tail ↦ some (none, tail) ]
+
+abbrev pub ref_payload : ℕ → ℕ → Reader (Option ℕ)
+ref_payload flag tag input = cond (leb flag 3) (func_value input)
+    (elim (mark 208 input) [
+      | some ty ↦ null_ref tag ty
+      | none ↦ cond (eqb tag 112)
+          (elim (mark 210 input) [ none ↦ none | some idx ↦ func_value idx ]) none
+    ])
+
+abbrev pub reference : ℕ → ℕ → Reader (Option ℕ)
+reference flag tag input = elim (ref_payload flag tag input) [
+    | none ↦ none
+    | some (v, tail) ↦ cond (leb flag 3) (some (v, tail))
+        (elim (mark 11 tail) [ none ↦ none | some rest ↦ some (v, rest) ])
+]
+
+abbrev pub Element : Type 0
+Element = Head × List (Option ℕ)
+
+abbrev pub entry : Reader Element
+entry input = elim (header input) [
+    | none ↦ none
+    | some ((flag, table, offset, tag), vector) ↦ elim (decode_uleb32 vector) [
+        | none ↦ none
+        | some (n, body) ↦ elim (sequence (reference flag tag) n body) [
+            | none ↦ none
+            | some (refs, rest) ↦ some (((flag, table, offset, tag), refs), rest)
+          ]
+      ]
+]
+
+abbrev pub elements : ℕ → Reader (List Element)
+elements n = sequence entry n

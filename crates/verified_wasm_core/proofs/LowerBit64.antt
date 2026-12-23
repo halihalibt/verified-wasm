@@ -1,0 +1,315 @@
+-- Strengthen the logical and CountCL dispatch rules to preserve the
+-- full general-register frame and DF for any flag choices. The call
+-- site supplies two cached operands, after charging the fuel tick.
+from RattleGenerated.Prelude use ThisTarget
+mod LowerBit64 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use step
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix
+from Rattle.verified_wasm_core.crate.proofs.RegBinary use Writes, correct, run
+from Rattle.verified_wasm_core.crate.proofs.X86ShiftDecode use rol64, ror64
+from Rattle.verified_wasm_core.specs.LowerBit64 use SimulatesI64BitShiftChunkOnX86Model
+from Rattle.verified_wasm_core.types use
+    lower_bit64-I64BitOp as Op, jit_divrem-JitFuncState as JitFuncState
+from VerifiedWasmJitProofs.LogicalOps use flag_cases
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, as_bytes, decode_and64, decode_or64, decode_xor64,
+    decode_shl64_cl, decode_shr64_cl, decode_sar64_cl, x86_alu64, x86_shift64_cl
+from VerifiedWasmSpec.Semantics use InstrOutcome, Result, WasmVal, eval_i64_binop, exec_instr
+from VerifiedWasmSpec.Syntax use I64BinOp, Instr, U64
+from VerifiedWasmSpec.X86JitSpec use
+    MemoryAccess, ModelWp, ProgWp, SandboxRegions, ValidSandbox, X86MachineState
+from X86.Arith.Scalar use ShiftOp-apply
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use
+    List, Nat, [], addNat, eqNat, false, modNat, refl, subNat,
+    ◌!=◌, ◌%◌, ◌&&&◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌==◌, ◌^^^◌, ◌|||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from X86.Proofs.Basics use by_cases
+from X86.Proofs.Encode.Address use zext_self
+from X86.Proofs.Encode.Feed use bits, length_append
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use AluOp, ShiftOp
+from X86.Syntax.Instr use Instr as MachineOp
+from std.List use append_assoc, map-append
+from std.Path use ap, ◌∙◌
+
+abbrev bytes : Op → List Nat
+bytes op = elim op [
+  | Op.And ↦ [ 0x48, 0x21, 0xC8 ]
+  | Op.Or ↦ [ 0x48, 0x09, 0xC8 ]
+  | Op.Xor ↦ [ 0x48, 0x31, 0xC8 ]
+  | Op.Shl ↦ [ 0x48, 0xD3, 0xE0 ]
+  | Op.ShrU ↦ [ 0x48, 0xD3, 0xE8 ]
+  | Op.ShrS ↦ [ 0x48, 0xD3, 0xF8 ]
+  | Op.Rotl ↦ [ 0x48, 0xD3, 0xC0 ]
+  | Op.Rotr ↦ [ 0x48, 0xD3, 0xC8 ] ]
+
+abbrev kind : Op → I64BinOp
+kind op = elim op [
+  | Op.And ↦ I64BinOp.and
+  | Op.Or ↦ I64BinOp.or
+  | Op.Xor ↦ I64BinOp.xor
+  | Op.Shl ↦ I64BinOp.shl
+  | Op.ShrU ↦ I64BinOp.shr_u
+  | Op.ShrS ↦ I64BinOp.shr_s
+  | Op.Rotl ↦ I64BinOp.rotl
+  | Op.Rotr ↦ I64BinOp.rotr ]
+
+abbrev placed : JitFuncState → Op → JitFuncState
+placed old op = record { code = old.code ++ bytes op; traps = old.traps; sp = old.sp - 1 }
+
+-- Logical instructions read both complete words. Shifts and rotates
+-- read only CL and mask its low six bits, even when RCX exceeds 255.
+both_inputs : (f : U64 → U64 → U64) (x y : U64) →
+    Bits.zext 64 (f (Bits.zext 64 x) (Bits.zext 64 y)) ≡ f x y
+both_inputs f x y = λ i. zext_self 64 (f (zext_self 64 x i) (zext_self 64 y i)) i
+
+abbrev shift : ShiftOp → U64 → U64 → U64
+shift op x y = ShiftOp-apply x (Bits.toNat y % 64) op
+
+masked : (y : U64) → Bits.field (Bits.zext 8 y) 0 6 ≡ Bits.toNat y % 64
+unfolding bits
+masked y = omega
+
+in_range : (y : U64) → (64 ≤ᵇ Bits.field (Bits.zext 8 y) 0 6) ≡ false
+unfolding bits
+in_range y = grind_qf only (masked y)
+
+from_cl : (op : ShiftOp) (x y : U64) →
+    Bits.zext 64 (ShiftOp-apply (Bits.zext 64 x) (Bits.field (Bits.zext 8 y) 0 6) op) ≡ shift op x y
+from_cl op x y = λ i. zext_self 64 (ShiftOp-apply (zext_self 64 x i) (masked y i) op) i
+
+writes_and : Writes (x86_alu64 AluOp.and Gpr.rax Gpr.rcx) (λ x y. x &&& y)
+unfolding ProgWp Unfold.all
+writes_and _ r next _ _ m Post done =
+    let eq = both_inputs (λ x y. x &&& y) (get r.gpr Gpr.rax) (get r.gpr Gpr.rcx) in
+    let finish = correct r next m Post eq done in
+    flag_cases (finish _ refl) (λ _ _. finish _ refl)
+
+writes_or : Writes (x86_alu64 AluOp.or Gpr.rax Gpr.rcx) (λ x y. x ||| y)
+unfolding ProgWp Unfold.all
+writes_or _ r next _ _ m Post done =
+    let eq = both_inputs (λ x y. x ||| y) (get r.gpr Gpr.rax) (get r.gpr Gpr.rcx) in
+    let finish = correct r next m Post eq done in
+    flag_cases (finish _ refl) (λ _ _. finish _ refl)
+
+writes_xor : Writes (x86_alu64 AluOp.xor Gpr.rax Gpr.rcx) (λ x y. x ^^^ y)
+unfolding ProgWp Unfold.all
+writes_xor _ r next _ _ m Post done =
+    let eq = both_inputs (λ x y. x ^^^ y) (get r.gpr Gpr.rax) (get r.gpr Gpr.rcx) in
+    let finish = correct r next m Post eq done in
+    flag_cases (finish _ refl) (λ _ _. finish _ refl)
+
+-- For shifts the machine tests zero, an out-of-range count and the
+-- one-bit case before selecting concrete or unconstrained flag bits.
+writes_shl : Writes (x86_shift64_cl ShiftOp.shl Gpr.rax) (shift ShiftOp.shl)
+unfolding ProgWp Unfold.all
+writes_shl _ r next _ _ m Post done =
+    let y = get r.gpr Gpr.rcx in
+    let k = Bits.field (Bits.zext 8 y) 0 6 in
+    let eq = from_cl ShiftOp.shl (get r.gpr Gpr.rax) y in
+    let finish = correct r next m Post eq done in
+    by_cases (k != 0)
+      (λ nz. by_cases (k != 1)
+        (λ many. rw (nz, in_range y, many)
+          (flag_cases (finish _ refl) (λ _ _ _ _. finish _ refl)))
+        (λ one. rw (nz, in_range y, one)
+          (flag_cases (finish _ refl) (λ _ _. finish _ refl))))
+      (λ zero. rw zero (finish _ refl))
+
+writes_shr_u : Writes (x86_shift64_cl ShiftOp.shr Gpr.rax) (shift ShiftOp.shr)
+unfolding ProgWp Unfold.all
+writes_shr_u _ r next _ _ m Post done =
+    let y = get r.gpr Gpr.rcx in
+    let k = Bits.field (Bits.zext 8 y) 0 6 in
+    let eq = from_cl ShiftOp.shr (get r.gpr Gpr.rax) y in
+    let finish = correct r next m Post eq done in
+    by_cases (k != 0)
+      (λ nz. by_cases (k != 1)
+        (λ many. rw (nz, in_range y, many)
+          (flag_cases (finish _ refl) (λ _ _ _ _. finish _ refl)))
+        (λ one. rw (nz, in_range y, one)
+          (flag_cases (finish _ refl) (λ _ _. finish _ refl))))
+      (λ zero. rw zero (finish _ refl))
+
+-- SAR admits both model choices for OF after a multi-bit shift.
+writes_shr_s : Writes (x86_shift64_cl ShiftOp.sar Gpr.rax) (shift ShiftOp.sar)
+unfolding ProgWp Unfold.all
+writes_shr_s _ r next _ _ m Post done =
+    let y = get r.gpr Gpr.rcx in
+    let k = Bits.field (Bits.zext 8 y) 0 6 in
+    let eq = from_cl ShiftOp.sar (get r.gpr Gpr.rax) y in
+    let finish = correct r next m Post eq done in
+    by_cases (k != 0)
+      (λ nz. rw nz (flag_cases
+        (flag_cases (finish _ refl) (λ _ _. finish _ refl))
+        (by_cases (k != 1)
+          (λ many. rw many (flag_cases (finish _ refl) (λ _ _ _ _. finish _ refl)))
+          (λ one. rw one (flag_cases (finish _ refl) (λ _ _. finish _ refl))))))
+      (λ zero. rw zero (finish _ refl))
+
+-- Rotations leave OF undefined for a count above one.
+writes_rotl : Writes (x86_shift64_cl ShiftOp.rol Gpr.rax) (shift ShiftOp.rol)
+unfolding ProgWp Unfold.all
+writes_rotl _ r next _ _ m Post done =
+    let y = get r.gpr Gpr.rcx in
+    let k = Bits.field (Bits.zext 8 y) 0 6 in
+    let eq = from_cl ShiftOp.rol (get r.gpr Gpr.rax) y in
+    let finish = correct r next m Post eq done in
+    by_cases (k != 0)
+      (λ nz. by_cases (k == 1)
+        (λ one. rw (nz, one) (finish _ refl))
+        (λ many. rw (nz, many) (flag_cases (finish _ refl) (λ _ _. finish _ refl))))
+      (λ zero. rw zero (finish _ refl))
+
+writes_rotr : Writes (x86_shift64_cl ShiftOp.ror Gpr.rax) (shift ShiftOp.ror)
+unfolding ProgWp Unfold.all
+writes_rotr _ r next _ _ m Post done =
+    let y = get r.gpr Gpr.rcx in
+    let k = Bits.field (Bits.zext 8 y) 0 6 in
+    let eq = from_cl ShiftOp.ror (get r.gpr Gpr.rax) y in
+    let finish = correct r next m Post eq done in
+    by_cases (k != 0)
+      (λ nz. by_cases (k == 1)
+        (λ one. rw (nz, one) (finish _ refl))
+        (λ many. rw (nz, many) (flag_cases (finish _ refl) (λ _ _. finish _ refl))))
+      (λ zero. rw zero (finish _ refl))
+
+cut : (xs ys : List Byte) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+cut [] ys = refl
+cut (_ ∷ xs) ys = cut xs ys
+
+abbrev Arrived : X86MachineState → U64 → U64 → X86MachineState → List MemoryAccess → Type 0
+Arrived entry ip out final acc =
+    (final.regs.rip ≡ ip) × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax out)
+    × (final.regs.flags.df ≡ entry.regs.flags.df)
+    × (final.mem ≡ entry.mem) × (acc ≡ [])
+
+-- The full image includes the original bytes and any later suffix. With
+-- the entry registers fixed by the caller the transfer takes one step.
+installed : (op : Op) (f : U64 → U64 → U64) (ins : MachineOp) →
+    0 < List.length (as_bytes (bytes op)) → DecodesBoth (as_bytes (bytes op)) ins → Writes ins f →
+    (old new : JitFuncState) → new ≡ placed old op →
+    (a b : U64) (cpu : CpuModel) (sb : SandboxRegions) (tail : List Byte) (entry : X86MachineState) →
+    let image = as_bytes new.code ++ tail in
+    let stop = Bits.ofNat 64 (sb.code_base + List.length (as_bytes new.code)) in
+    ValidSandbox sb → List.length image ≤ sb.code_len →
+    entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length (as_bytes old.code)) →
+    get entry.regs.gpr Gpr.rax ≡ a → get entry.regs.gpr Gpr.rcx ≡ b →
+    ModelWp 1 cpu sb image stop entry (Arrived entry stop (f a b))
+unfolding ModelWp
+installed op f ins positive dec writes old new built a b cpu sb tail entry =
+    let prefix = as_bytes old.code in
+    let body = as_bytes (bytes op) in
+    let image = prefix ++ (body ++ tail) in
+    let stop = List.length prefix + List.length body in
+    let ip = Bits.ofNat 64 (sb.code_base + stop) in
+    let post = Arrived entry ip (f a b) in
+    let exact : as_bytes new.code ≡ prefix ++ body =
+      ap (λ st. as_bytes st.code) built ∙ map-append (Bits.ofNat 8) old.code (bytes op) in
+    let inside : stop ≤ List.length image =
+      omega only (length_append prefix (body ++ tail), length_append body tail) in
+    rw (exact, length_append prefix body, append_assoc prefix body tail)
+      (λ valid fits rip ax cx.
+        let word : f (get entry.regs.gpr Gpr.rax) (get entry.regs.gpr Gpr.rcx) ≡ f a b =
+          rw (ax, cx) refl in
+        step cpu sb image entry.regs entry.mem 0 (List.length prefix) stop body tail ins post
+          (omega only (valid.code_canonical, fits)) dec positive (cut prefix (body ++ tail))
+          (omega only positive) inside inside rip
+          (writes cpu entry.regs ip sb image entry.mem
+            (λ r m trace. ModelWp 0 cpu sb image ip (record { regs = r; mem = m })
+              (λ final more. post final (trace ++ more)))
+            λ flags df.
+              (refl, (refl, ap (set entry.regs.gpr Gpr.rax) word, df, refl, refl))))
+
+bridge : (op : Op) (f : U64 → U64 → U64) (ins : MachineOp) →
+    ((a b : U64) → eval_i64_binop (kind op) a b ≡ Result.ok (f a b)) →
+    0 < List.length (as_bytes (bytes op)) → DecodesBoth (as_bytes (bytes op)) ins → Writes ins f →
+    (old new : JitFuncState) → new ≡ placed old op →
+    SimulatesI64BitShiftChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+unfolding exec_instr
+bridge op f ins semantics positive dec writes old new built m s fr rest tl a b =
+    let suffix = ap (λ state. List.drop (List.length old.code) state.code) built
+      ∙ drop_prefix old.code (bytes op) in
+    let next : exec_instr m (Instr.i64_binop (kind op)) rest s
+        (record fr { stack = WasmVal.v64 b ∷ WasmVal.v64 a ∷ tl })
+        ≡ InstrOutcome.Next s (record fr { stack = WasmVal.v64 (f a b) ∷ tl }) rest =
+      rw (semantics a b) refl in
+    rw suffix (f a b, semantics a b, (λ i. (next i, bytes op, built i)),
+      run (as_bytes (bytes op)) ins f positive dec writes a b (f a b) refl,
+      installed op f ins positive dec writes old new built a b)
+
+verified : (op : Op) (old new : JitFuncState) → new ≡ placed old op →
+    SimulatesI64BitShiftChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+unfolding eval_i64_binop
+verified Op.And = bridge Op.And (λ x y. x &&& y) (x86_alu64 AluOp.and Gpr.rax Gpr.rcx)
+    (λ _ _. refl) omega (decode_and64 LowGpr.rax LowGpr.rcx) writes_and
+verified Op.Or = bridge Op.Or (λ x y. x ||| y) (x86_alu64 AluOp.or Gpr.rax Gpr.rcx)
+    (λ _ _. refl) omega (decode_or64 LowGpr.rax LowGpr.rcx) writes_or
+verified Op.Xor = bridge Op.Xor (λ x y. x ^^^ y) (x86_alu64 AluOp.xor Gpr.rax Gpr.rcx)
+    (λ _ _. refl) omega (decode_xor64 LowGpr.rax LowGpr.rcx) writes_xor
+verified Op.Shl = bridge Op.Shl (shift ShiftOp.shl) (x86_shift64_cl ShiftOp.shl Gpr.rax)
+    (λ _ _. refl) omega (decode_shl64_cl LowGpr.rax) writes_shl
+verified Op.ShrU = bridge Op.ShrU (shift ShiftOp.shr) (x86_shift64_cl ShiftOp.shr Gpr.rax)
+    (λ _ _. refl) omega (decode_shr64_cl LowGpr.rax) writes_shr_u
+verified Op.ShrS = bridge Op.ShrS (shift ShiftOp.sar) (x86_shift64_cl ShiftOp.sar Gpr.rax)
+    (λ _ _. refl) omega (decode_sar64_cl LowGpr.rax) writes_shr_s
+verified Op.Rotl = bridge Op.Rotl (shift ShiftOp.rol) (x86_shift64_cl ShiftOp.rol Gpr.rax)
+    (λ _ _. refl) omega (rol64 LowGpr.rax) writes_rotl
+verified Op.Rotr = bridge Op.Rotr (shift ShiftOp.ror) (x86_shift64_cl ShiftOp.ror Gpr.rax)
+    (λ _ _. refl) omega (ror64 LowGpr.rax) writes_rotr
+
+assembled : (op : Op) (old new : JitFuncState) {out : List Nat} →
+    new ≡ record { code = out; traps = old.traps; sp = old.sp - 1 } →
+    out ≡ old.code ++ bytes op →
+    SimulatesI64BitShiftChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+assembled op old new whole appended =
+    verified op old new (whole ∙ λ i. record { code = appended i; traps = old.traps; sp = old.sp - 1 })
+
+pub lower_bit64-lower_i64_bit_shift-returns-in-And : needs.lower_bit64-lower_i64_bit_shift-returns-in-And-goal
+lower_bit64-lower_i64_bit_shift-returns-in-And it =
+    rw it.in-And.is (assembled Op.And it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_alu64.ensures.value.0 i).0))
+
+pub lower_bit64-lower_i64_bit_shift-returns-in-Or : needs.lower_bit64-lower_i64_bit_shift-returns-in-Or-goal
+lower_bit64-lower_i64_bit_shift-returns-in-Or it =
+    rw it.in-Or.is (assembled Op.Or it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_alu64-in-Or.ensures.value.0 i).0))
+
+pub lower_bit64-lower_i64_bit_shift-returns-in-Xor : needs.lower_bit64-lower_i64_bit_shift-returns-in-Xor-goal
+lower_bit64-lower_i64_bit_shift-returns-in-Xor it =
+    rw it.in-Xor.is (assembled Op.Xor it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_alu64-in-Xor.ensures.value.0 i).0))
+
+pub lower_bit64-lower_i64_bit_shift-returns-in-Shl : needs.lower_bit64-lower_i64_bit_shift-returns-in-Shl-goal
+lower_bit64-lower_i64_bit_shift-returns-in-Shl it =
+    rw it.in-Shl.is (assembled Op.Shl it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_shift_cl.ensures.value.0 i).0))
+
+pub lower_bit64-lower_i64_bit_shift-returns-in-ShrU : needs.lower_bit64-lower_i64_bit_shift-returns-in-ShrU-goal
+lower_bit64-lower_i64_bit_shift-returns-in-ShrU it =
+    rw it.in-ShrU.is (assembled Op.ShrU it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_shift_cl-in-ShrU.ensures.value.0 i).0))
+
+pub lower_bit64-lower_i64_bit_shift-returns-in-ShrS : needs.lower_bit64-lower_i64_bit_shift-returns-in-ShrS-goal
+lower_bit64-lower_i64_bit_shift-returns-in-ShrS it =
+    rw it.in-ShrS.is (assembled Op.ShrS it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_shift_cl-in-ShrS.ensures.value.0 i).0))
+
+pub lower_bit64-lower_i64_bit_shift-returns-in-Rotl : needs.lower_bit64-lower_i64_bit_shift-returns-in-Rotl-goal
+lower_bit64-lower_i64_bit_shift-returns-in-Rotl it =
+    rw it.in-Rotl.is (assembled Op.Rotl it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_shift_cl-in-Rotl.ensures.value.0 i).0))
+
+pub lower_bit64-lower_i64_bit_shift-returns-in-Rotr : needs.lower_bit64-lower_i64_bit_shift-returns-in-Rotr-goal
+lower_bit64-lower_i64_bit_shift-returns-in-Rotr it =
+    rw it.in-Rotr.is (assembled Op.Rotr it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_shift_cl-in-Rotr.ensures.value.0 i).0))

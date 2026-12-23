@@ -1,0 +1,161 @@
+-- Counted vectors of WebAssembly indices. Each entry uses the frozen ULEB32 decoder.
+from Prim.Native.Nat use zero, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from VerifiedWasmLemmas.UlebPrefix use uleb_prefix_cut
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use length
+from std.List use append_assoc
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev IndexResult : Type 0
+IndexResult = Option (List ℕ × List Byte)
+
+abbrev prepend : ℕ → IndexResult → IndexResult
+prepend index = elim [ none ↦ none | some (indices, rest) ↦ some (index ∷ indices, rest) ]
+
+unfoldable pub decode_indices : ℕ → List Byte → Option (List ℕ × List Byte)
+decode_indices zero input = some ([], input)
+decode_indices (suc count) input = elim (decode_uleb32 input) [
+  | none ↦ none
+  | some (index, middle) ↦ prepend index (decode_indices count middle)
+]
+
+pub decode_indices_cons : (count : ℕ) (input middle rest : List Byte) (index : ℕ) (indices : List ℕ)
+    → decode_uleb32 input ≡ some (index, middle)
+    → decode_indices count middle ≡ some (indices, rest)
+    → decode_indices (suc count) input ≡ some (index ∷ indices, rest)
+unfolding decode_indices
+decode_indices_cons count input middle rest index indices first later = rw (first, later) refl
+
+abbrev append_values : List ℕ → IndexResult → IndexResult
+append_values first = elim [ none ↦ none | some (later, rest) ↦ some (first ++ later, rest) ]
+
+abbrev decode_after : ℕ → IndexResult → IndexResult
+decode_after right = elim [
+  | none ↦ none
+  | some (first, middle) ↦ append_values first (decode_indices right middle)
+]
+
+abbrev after_head : ℕ → Option (ℕ × List Byte) → IndexResult
+after_head count = elim [
+  | none ↦ none
+  | some (index, middle) ↦ prepend index (decode_indices count middle)
+]
+
+append_empty : (out : IndexResult) → append_values [] out ≡ out
+append_empty none = refl
+append_empty (some (later, rest)) = refl
+
+append_cons : (index : ℕ) (first : List ℕ) (later : IndexResult)
+    → prepend index (append_values first later) ≡ append_values (index ∷ first) later
+append_cons index first none = refl
+append_cons index first (some (later, rest)) = refl
+
+after_prepend : (index right : ℕ) (out : IndexResult)
+    → prepend index (decode_after right out) ≡ decode_after right (prepend index out)
+after_prepend index right none = refl
+after_prepend index right (some (first, middle)) = append_cons index first (decode_indices right middle)
+
+split_head : (left right : ℕ) (head : Option (ℕ × List Byte))
+    → ((middle : List Byte) → decode_indices (left + right) middle ≡ decode_after right (decode_indices left middle))
+    → after_head (left + right) head ≡ decode_after right (after_head left head)
+split_head left right none split = refl
+split_head left right (some (index, middle)) split =
+    ap (prepend index) (split middle) ∙ after_prepend index right (decode_indices left middle)
+
+-- Parse at any split count, preserving order and propagating either failure.
+pub decode_indices_split : (left right : ℕ) (input : List Byte)
+    → decode_indices (left + right) input ≡ elim (decode_indices left input) [
+        | none ↦ none
+        | some (first, middle) ↦ elim (decode_indices right middle) [
+            | none ↦ none
+            | some (later, rest) ↦ some (first ++ later, rest)
+          ]
+      ]
+unfolding decode_indices
+decode_indices_split zero right input =
+    let sum : zero + right ≡ right = omega in
+    ap (λ count. decode_indices count input) sum ∙ sym (append_empty (decode_indices right input))
+decode_indices_split (suc left) right input =
+    let sum : suc left + right ≡ suc (left + right) = omega in
+    ap (λ count. decode_indices count input) sum ∙
+      split_head left right (decode_uleb32 input) (decode_indices_split left right)
+
+pub decode_indices_join : (left right : ℕ) (input middle rest : List Byte) (first later : List ℕ)
+    → decode_indices left input ≡ some (first, middle)
+    → decode_indices right middle ≡ some (later, rest)
+    → decode_indices (left + right) input ≡ some (first ++ later, rest)
+decode_indices_join left right input middle rest first later parsed_first parsed_later =
+    decode_indices_split left right input ∙ ap (decode_after right) parsed_first ∙
+      ap (append_values first) parsed_later
+
+length_append_bytes : (first later : List Byte) → length (first ++ later) ≡ length first + length later
+length_append_bytes [] later = omega
+length_append_bytes (_ ∷ first) later = omega only (length_append_bytes first later)
+
+abbrev Cut : ℕ → List Byte → List ℕ → List Byte → Type 0
+Cut count input values rest =
+    (used : List Byte) × (input ≡ used ++ rest) × (length values ≡ count)
+    × (count ≤ length used) × (length used ≤ 5 * count)
+    × ((tail : List Byte) → decode_indices count (used ++ tail) ≡ some (values, tail))
+
+unprepend : (index : ℕ) (out : IndexResult) (values : List ℕ) (rest : List Byte)
+    → prepend index out ≡ some (values, rest)
+    → (later : List ℕ) × (out ≡ some (later, rest)) × (values ≡ index ∷ later)
+unprepend index none values rest full = absurd (cc only full)
+unprepend index (some (later, tail)) values rest full =
+    let same : tail ≡ rest = cc only full in
+    (later, ap (λ xs. some (later, xs)) same, cc only full)
+
+cut_head : (count : ℕ) (input : List Byte) (values : List ℕ) (rest : List Byte)
+    (head : Option (ℕ × List Byte))
+    → decode_uleb32 input ≡ head → after_head count head ≡ some (values, rest)
+    → ((middle : List Byte) (later : List ℕ) (tail : List Byte)
+        → decode_indices count middle ≡ some (later, tail) → Cut count middle later tail)
+    → Cut (suc count) input values rest
+cut_head count input values rest none first full cut = absurd (cc only full)
+cut_head count input values rest (some (index, middle)) first full cut =
+    let (later, parsed_tail, same_values) = unprepend index (decode_indices count middle) values rest full in
+    let (word, first_bytes, min_word, max_word, stable_word) = uleb_prefix_cut 5 32 input index middle first in
+    let (words, later_bytes, num_later, min_words, max_words, stable_words) = cut middle later rest parsed_tail in
+    let used = word ++ words in
+    let used_len = length_append_bytes word words in
+    let cut_input = first_bytes ∙ ap (λ xs. word ++ xs) later_bytes ∙ sym (append_assoc word words rest) in
+    let count_values : length values ≡ suc count = rw same_values (omega only num_later) in
+    (used, cut_input, count_values, omega only (used_len, min_word, min_words),
+      omega only (used_len, max_word, max_words),
+      λ tail. ap (decode_indices (suc count)) (append_assoc word words tail) ∙
+        decode_indices_cons count (word ++ (words ++ tail)) (words ++ tail) tail index later
+          (stable_word (words ++ tail)) (stable_words tail) ∙ ap (λ vs. some (vs, tail)) (sym same_values))
+
+-- Isolate the exact consumed bytes. The entire vector decodes in front of any new tail.
+pub decode_indices_cut : (count : ℕ) (input : List Byte) (values : List ℕ) (rest : List Byte)
+    → decode_indices count input ≡ some (values, rest)
+    → (used : List Byte) × (input ≡ used ++ rest) × (length values ≡ count)
+      × (count ≤ length used) × (length used ≤ 5 * count)
+      × ((tail : List Byte) → decode_indices count (used ++ tail) ≡ some (values, tail))
+unfolding decode_indices
+decode_indices_cut zero input values rest full =
+    let empty : values ≡ [] = cc only full in
+    ([], cc only full, rw empty refl, omega, omega,
+      λ tail. ap (λ vs. some (vs, tail)) (sym empty))
+decode_indices_cut (suc count) input values rest full =
+    cut_head count input values rest (decode_uleb32 input) refl full (decode_indices_cut count)
+
+pub decode_indices_bounds : (count : ℕ) (input : List Byte) (values : List ℕ) (rest : List Byte)
+    → decode_indices count input ≡ some (values, rest)
+    → (length values ≡ count) × (count ≤ length input - length rest)
+      × (length input - length rest ≤ 5 * count)
+decode_indices_bounds count input values rest full =
+    let (used, eq, num, low, high, _) = decode_indices_cut count input values rest full in
+    let size = ap length eq ∙ length_append_bytes used rest in
+    (num, omega only (size, low), omega only (size, high))
+
+pub decode_indices_append : (count : ℕ) (input extra : List Byte) (values : List ℕ) (rest : List Byte)
+    → decode_indices count input ≡ some (values, rest)
+    → decode_indices count (input ++ extra) ≡ some (values, rest ++ extra)
+decode_indices_append count input extra values rest full =
+    let (used, eq, _, _, _, stable) = decode_indices_cut count input values rest full in
+    ap (λ xs. decode_indices count (xs ++ extra)) eq ∙
+      ap (decode_indices count) (append_assoc used rest extra) ∙ stable (rest ++ extra)

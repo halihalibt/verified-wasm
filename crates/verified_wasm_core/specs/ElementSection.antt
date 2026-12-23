@@ -1,0 +1,35 @@
+-- The frozen module type has no element field. Supply the pure element
+-- grammar from ElementInitializers and project both runtime vector levels.
+-- The result fixes the entire declaration order and exhausts this section.
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.verified_wasm_core.types use element_section-WasmElemSeg as Segment
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use List, Option as SpecOption, [], none, some, ◌#◌, ◌∷◌
+from native.List use drop, take
+from std.List use map
+from std.Path use ◌≡◌
+
+abbrev pub ExactElemSection :
+    (ℕ → List Byte → SpecOption (List ((ℕ × ℕ × ℕ × ℕ) × List (SpecOption ℕ)) × List Byte))
+    → List ℕ → ℕ → ℕ → Option (List Segment) → Type 0
+ExactElemSection parse raw start end result =
+    let input = map (λ b. b # 8) (take (end - start) (drop start raw)) in
+    let live : Option ℕ → SpecOption ℕ = elim [ None ↦ none | Some f ↦ some f ] in
+    let project = λ (d : Segment).
+        let row : ((ℕ × ℕ × ℕ × ℕ) × List (SpecOption ℕ)) = ((d.info.flag, d.info.table, d.info.offset, d.info.tag), map live d.refs) in row in
+    let actual : SpecOption (List ((ℕ × ℕ × ℕ × ℕ) × List (SpecOption ℕ))) = elim result [
+      | None ↦ none
+      | Some ds ↦ some (map project ds)
+    ] in
+    actual ≡ elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (n, body) ↦ elim (parse n body) [
+          | none ↦ none
+          | some (ds, rest) ↦ elim rest [
+              | [] ↦ some ds
+              | b ∷ bs ↦ none
+            ]
+        ]
+    ]

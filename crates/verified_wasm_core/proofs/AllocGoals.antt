@@ -1,0 +1,55 @@
+from RattleGenerated.Prelude use ThisTarget
+mod AllocGoals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌
+from Rattle.verified_wasm_core.crate.proofs.InitModel {𝓁} use initial_ok, initial_oob
+from Rattle.verified_wasm_core.crate.proofs.InitViews use initial_pages
+from RattleGenerated.Prelude use None, Some
+use X86.Std.List
+from X86.Init use List, [], ◌++◌
+from native.List use length, replicate, take, take_of_length-le
+from std.Logic use inl, inr
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- A fresh vector contributes no retained prefix to resize_with_copies.
+fresh : (pages size : ℕ) (old raw : List ℕ)
+    → size ≡ pages * 65536 → old ≡ []
+    → raw ≡ take size old ++ replicate (size - length old) 0
+    → raw ≡ replicate (pages * 65536) 0
+fresh pages size old raw bytes nil resized =
+    let zero_len : length old ≡ 0 = rw nil refl in
+    let kept : take size old ≡ old = take_of_length-le old (omega only zero_len) in
+    let added : size - length old ≡ pages * 65536 = omega only (bytes, zero_len) in
+    rw (resized, kept, added, nil) refl
+
+pub memory_init-init_linear_memory-returns-then-not-install_data :
+    needs.memory_init-init_linear_memory-returns-then-not-install_data-goal
+memory_init-init_linear_memory-returns-then-not-install_data it =
+    let m = it.args.mod_ref.now in
+    let pages : it.match-memory.pages ≡ elim m.memory [ None ↦ 0 | Some lim ↦ lim.min_pages ] =
+      elim it.match-memory.branch [
+        | inl way ↦ rw (way.in-Some.is, way.pages-is) refl
+        | inr way ↦ rw (way.in-None.is, way.pages-is) refl
+      ] in
+    initial_oob m it.args.max_pages it.borrow-resize_with_copies.new it.borrow-deref_mut.new
+      (rw pages at it.if-pages-max_pages.is)
+      (fresh (initial_pages m) it.size.result it.new-mem.result it.borrow-resize_with_copies.new
+        (it.size.is ∙ ap (λ p. p * 65536) pages) it.new-mem.ensures.value it.resize_with_copies.ensures.value)
+      (rw (it.deref_mut.ensures.before, it.deref_mut.ensures.after,
+           it.deref.ensures.value, it.if-not-install_data.is) at it.install_data.ensures.exact)
+
+pub memory_init-init_linear_memory-returns : needs.memory_init-init_linear_memory-returns-goal
+memory_init-init_linear_memory-returns it =
+    let m = it.args.mod_ref.now in
+    let pages : it.match-memory.pages ≡ elim m.memory [ None ↦ 0 | Some lim ↦ lim.min_pages ] =
+      elim it.match-memory.branch [
+        | inl way ↦ rw (way.in-Some.is, way.pages-is) refl
+        | inr way ↦ rw (way.in-None.is, way.pages-is) refl
+      ] in
+    initial_ok m it.args.max_pages it.borrow-resize_with_copies.new it.borrow-deref_mut.new
+      (rw pages at it.if-pages-max_pages.is)
+      (fresh (initial_pages m) it.size.result it.new-mem.result it.borrow-resize_with_copies.new
+        (it.size.is ∙ ap (λ p. p * 65536) pages) it.new-mem.ensures.value it.resize_with_copies.ensures.value)
+      (rw (it.deref_mut.ensures.before, it.deref_mut.ensures.after,
+           it.deref.ensures.value, it.if-not-install_data.is) at it.install_data.ensures.exact)

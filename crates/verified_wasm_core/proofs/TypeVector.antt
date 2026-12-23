@@ -1,0 +1,230 @@
+from RattleGenerated.Prelude use ThisTarget
+mod TypeVector {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌<◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+use Rattle.verified_wasm_core.crate.proofs.ValueType {𝓁} as ValueType
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.specs.TypeVector use AppendsTypes, ExactTypeVector
+from VerifiedWasmLemmas.SignatureTable use parse_vector, vector_tag, vector_tags, tags_split
+from Rattle.verified_wasm_core.crate.proofs.TypeViews {𝓁} use vector_view, vector_slice
+from Rattle.verified_wasm_core.specs.ValueType use SupportedValType
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from RattleGenerated.Prelude use None, Option, Some
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, [], false, none, some, true, ◌#◌, ◌++◌, ◌∷◌
+from native.Bool use leb
+from native.List use get_elem?
+from std.Bool use cond
+from std.List use append-nil, append_assoc, map, map-append
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev Parsed : Type 0
+Parsed = SpecOption (List ValType × List Byte)
+
+abbrev extend : List ValType → Parsed → Parsed
+extend first = elim [ none ↦ none | some (later, rest) ↦ some (first ++ later, rest) ]
+
+abbrev follow : Bool → ℕ → Parsed → Parsed
+follow floats right = elim [
+  | none ↦ none
+  | some (first, mid) ↦ extend first (vector_tags floats right mid)
+]
+
+extend_empty : (out : Parsed) → extend [] out ≡ out
+extend_empty none = refl
+extend_empty (some (later, rest)) = refl
+
+extend_twice : (before first : List ValType) (out : Parsed)
+    → extend (before ++ first) out ≡ extend before (extend first out)
+extend_twice before first none = refl
+extend_twice before first (some (later, rest)) = ap (λ vs. some (vs, rest)) (append_assoc before first later)
+
+follow_extend : (floats : Bool) (before : List ValType) (right : ℕ) (first : Parsed)
+    → follow floats right (extend before first) ≡ extend before (follow floats right first)
+follow_extend floats before right none = refl
+follow_extend floats before right (some (types, mid)) = extend_twice before types (vector_tags floats right mid)
+
+split_before : (floats : Bool) (before : List LiveType) (left right : ℕ) (input : List Byte)
+    → follow floats right (extend (map vector_view before) (vector_tags floats left input))
+      ≡ extend (map vector_view before) (vector_tags floats (left + right) input)
+split_before floats before left right input =
+    follow_extend floats (map vector_view before) right (vector_tags floats left input) ∙
+      ap (extend (map vector_view before)) (sym (tags_split floats left right input))
+
+append_left_failed : (raw : List ℕ) (start end left right : ℕ) (floats : Bool) (before after : List LiveType)
+    → AppendsTypes vector_tags raw start end left floats before after None
+    → AppendsTypes vector_tags raw start end (left + right) floats before after None
+append_left_failed raw start end left right floats before after failed =
+    ap (follow floats right) failed ∙ split_before floats before left right (vector_slice raw start end)
+
+append_split : (raw : List ℕ) (start mid end left right : ℕ) (floats : Bool)
+    (before between after : List LiveType) (result : Option ℕ)
+    → AppendsTypes vector_tags raw start end left floats before between (Some mid)
+    → AppendsTypes vector_tags raw mid end right floats between after result
+    → AppendsTypes vector_tags raw start end (left + right) floats before after result
+append_split raw start mid end left right floats before between after result first later =
+    later ∙ ap (follow floats right) first ∙ split_before floats before left right (vector_slice raw start end)
+
+view_agrees : (ty : LiveType) → ValueType.to_spec_valtype ty ≡ vector_view ty
+view_agrees LiveType.I32 = refl
+view_agrees LiveType.I64 = refl
+view_agrees LiveType.F32 = refl
+view_agrees LiveType.F64 = refl
+view_agrees LiveType.V128 = refl
+
+append_zero : (raw : List ℕ) (start end : ℕ) (floats : Bool) (before : List LiveType)
+    → AppendsTypes vector_tags raw start end 0 floats before before (Some start)
+unfolding vector_tags
+append_zero raw start end floats before =
+    ap (λ vs. some (vs, vector_slice raw start end)) (sym (append-nil (map vector_view before)))
+
+append_empty : (raw : List ℕ) (end : ℕ) (floats : Bool) (before after : List LiveType)
+    → AppendsTypes vector_tags raw end end 1 floats before after None
+unfolding vector_tags
+append_empty raw end floats before after =
+    let empty : end - end ≡ zero = omega only in
+    rw empty refl
+
+append_unsupported : (raw : List ℕ) (start end b : ℕ) (floats : Bool) (before after : List LiveType)
+    → start < end → get_elem? raw start ≡ some b → b < 256
+    → SupportedValType b floats None
+    → AppendsTypes vector_tags raw start end 1 floats before after None
+unfolding vector_tags
+append_unsupported raw start end b floats before after inside found byte bad =
+    let decoded = ValueType.supported_type_exact b floats None bad in
+    let reject : vector_tag floats (b # 8) ≡ none = rw (toNat-ofNat_of_lt 8 b byte) (sym decoded) in
+    rw (Start.bytes_next raw start end b inside found, reject) refl
+
+append_one : (raw : List ℕ) (start end b : ℕ) (floats : Bool) (before after : List LiveType) (ty : LiveType)
+    → start < end → get_elem? raw start ≡ some b → b < 256
+    → SupportedValType b floats (Some ty) → after ≡ before ++ [ ty ]
+    → AppendsTypes vector_tags raw start end 1 floats before after (Some (start + 1))
+unfolding vector_tags
+append_one raw start end b floats before after ty inside found byte ok pushed =
+    let decoded = ValueType.supported_type_exact b floats (Some ty) ok in
+    let accept : vector_tag floats (b # 8) ≡ some (vector_view ty) =
+          rw (toNat-ofNat_of_lt 8 b byte) (sym decoded ∙ ap some (view_agrees ty)) in
+    let projected = ap (map vector_view) pushed ∙ map-append vector_view before [ ty ] in
+    rw (Start.bytes_next raw start end b inside found, accept, projected) refl
+
+-- The ULEB count is checked before any type tags. Results permit zero or
+-- one tag. Parameters consume the full unsigned count with no local cap.
+vector_no_count : (raw : List ℕ) (start end : ℕ) (floats single : Bool)
+    → UlebPrefix 5 32 raw start end None
+    → ExactTypeVector parse_vector raw start end floats single None
+vector_no_count raw start end floats single failed =
+    let bad : decode_uleb32 (vector_slice raw start end) ≡ none = sym failed in
+    rw bad refl
+
+vector_too_many : (raw : List ℕ) (start end count first : ℕ) (floats single : Bool)
+    → UlebPrefix 5 32 raw start end (Some (count, first))
+    → false ≡ cond single (leb count 1) true
+    → ExactTypeVector parse_vector raw start end floats single None
+vector_too_many raw start end count first floats single head bad = rw (← head, ← bad) refl
+
+vector_failed : (raw : List ℕ) (start end count first : ℕ) (floats single : Bool) (after : List LiveType)
+    → UlebPrefix 5 32 raw start end (Some (count, first))
+    → true ≡ cond single (leb count 1) true
+    → AppendsTypes vector_tags raw first end count floats [] after None
+    → ExactTypeVector parse_vector raw start end floats single None
+vector_failed raw start end count first floats single after head allowed rejected =
+    rw (← head, ← allowed) (rejected ∙ extend_empty (vector_tags floats count (vector_slice raw first end)))
+
+vector_ok : (raw : List ℕ) (start end count first next : ℕ) (floats single : Bool) (after : List LiveType)
+    → UlebPrefix 5 32 raw start end (Some (count, first))
+    → true ≡ cond single (leb count 1) true
+    → AppendsTypes vector_tags raw first end count floats [] after (Some next)
+    → ExactTypeVector parse_vector raw start end floats single (Some (after, next))
+vector_ok raw start end count first next floats single after head allowed parsed =
+    rw (← head, ← allowed) (parsed ∙ extend_empty (vector_tags floats count (vector_slice raw first end)))
+
+pub type_vector-append_types-returns-then-count-eq0-clause-exact :
+    needs.type_vector-append_types-returns-then-count-eq0-clause-exact-goal
+type_vector-append_types-returns-then-count-eq0-clause-exact it =
+    rw (it.if-count-eq0.is, it.end-out)
+      (append_zero it.args.bytes.now it.args.start it.args.end it.args.floats it.args.out.old)
+
+pub type_vector-append_types-returns-then-start-end-clause-exact :
+    needs.type_vector-append_types-returns-then-start-end-clause-exact-goal
+type_vector-append_types-returns-then-start-end-clause-exact it =
+    rw (it.if-count-eq1.is, it.if-start-end.is)
+      (append_empty it.args.bytes.now it.args.end it.args.floats it.args.out.old it.args.out.new)
+
+pub type_vector-append_types-returns-in-None-clause-exact :
+    needs.type_vector-append_types-returns-in-None-clause-exact-goal
+type_vector-append_types-returns-in-None-clause-exact it =
+    let inside : it.args.start < it.args.end = omega only (it.requires.0, it.if-start-end.is) in
+    rw it.if-count-eq1.is
+      (append_unsupported it.args.bytes.now it.args.start it.args.end it.element-bytes.value it.args.floats
+        it.args.out.old it.args.out.new inside it.element-bytes.is it.ranges-bytes.value
+        (rw it.in-None.is at it.supported_type.ensures.value))
+
+pub type_vector-append_types-returns-then-count-eq1-clause-exact :
+    needs.type_vector-append_types-returns-then-count-eq1-clause-exact-goal
+type_vector-append_types-returns-then-count-eq1-clause-exact it =
+    let ty = it.in-Some.field-0 in
+    let inside : it.args.start < it.args.end = omega only (it.requires.0, it.if-start-end.is) in
+    rw it.if-count-eq1.is
+      (append_one it.args.bytes.now it.args.start it.args.end it.element-bytes.value it.args.floats
+        it.args.out.old it.args.out.new ty inside it.element-bytes.is it.ranges-bytes.value
+        (rw it.in-Some.is at it.supported_type.ensures.value) it.push.ensures.value)
+
+pub type_vector-append_types-returns-in-None-2-clause-exact :
+    needs.type_vector-append_types-returns-in-None-2-clause-exact-goal
+type_vector-append_types-returns-in-None-2-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split (append_left_failed it.args.bytes.now it.args.start it.args.end left right it.args.floats
+      it.args.out.old it.borrow-append_types.new (rw it.in-None-append_types.is at it.append_types.ensures.exact))
+
+pub type_vector-append_types-returns-clause-exact :
+    needs.type_vector-append_types-returns-clause-exact-goal
+type_vector-append_types-returns-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    let mid = it.in-Some-append_types.field-0 in
+    rw split (append_split it.args.bytes.now it.args.start mid it.args.end left right it.args.floats
+      it.args.out.old it.borrow-append_types.new it.args.out.new it.append_types-2.result
+      (rw it.in-Some-append_types.is at it.append_types.ensures.exact) it.append_types-2.ensures.exact)
+
+pub type_vector-decode_type_vector-returns-in-None-clause-exact :
+    needs.type_vector-decode_type_vector-returns-in-None-clause-exact-goal
+type_vector-decode_type_vector-returns-in-None-clause-exact it =
+    vector_no_count it.args.bytes.now it.args.start it.args.end it.args.floats it.args.single
+      (rw it.in-None.is at it.uleb_prefix.ensures.exact)
+
+pub type_vector-decode_type_vector-returns-then-not-vector_arity-clause-exact :
+    needs.type_vector-decode_type_vector-returns-then-not-vector_arity-clause-exact-goal
+type_vector-decode_type_vector-returns-then-not-vector_arity-clause-exact it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    vector_too_many it.args.bytes.now it.args.start it.args.end count.0 count.1 it.args.floats it.args.single
+      (rw got at it.uleb_prefix.ensures.exact) (rw it.if-not-vector_arity.is at it.vector_arity.ensures.value)
+
+pub type_vector-decode_type_vector-returns-in-None-2-clause-exact :
+    needs.type_vector-decode_type_vector-returns-in-None-2-clause-exact-goal
+type_vector-decode_type_vector-returns-in-None-2-clause-exact it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let appended = rw it.in-None-append_types.is at it.append_types.ensures.exact in
+    vector_failed it.args.bytes.now it.args.start it.args.end count.0 count.1 it.args.floats it.args.single
+      it.borrow-append_types.new (rw got at it.uleb_prefix.ensures.exact)
+      (rw it.if-not-vector_arity.is at it.vector_arity.ensures.value) (rw it.new-types.ensures.value at appended)
+
+pub type_vector-decode_type_vector-returns-clause-exact :
+    needs.type_vector-decode_type_vector-returns-clause-exact-goal
+type_vector-decode_type_vector-returns-clause-exact it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let appended = rw it.in-Some-append_types.is at it.append_types.ensures.exact in
+    vector_ok it.args.bytes.now it.args.start it.args.end count.0 count.1 it.in-Some-append_types.field-0
+      it.args.floats it.args.single it.borrow-append_types.new (rw got at it.uleb_prefix.ensures.exact)
+      (rw it.if-not-vector_arity.is at it.vector_arity.ensures.value) (rw it.new-types.ensures.value at appended)

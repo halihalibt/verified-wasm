@@ -1,0 +1,225 @@
+//! Lowering of the guarded integer divisions and remainders: Stage 3 bricks `s3-lower-i32-div-s`,
+//! `s3-lower-i32-div-u-rem-u`, `s3-lower-i32-rem-s` and `s3-lower-i64-div-rem`.
+//!
+//! The operands are in registers, the numerator in `rax` and the divisor in `rcx`, and the result is left
+//! in `rax`. `rdx` and the flags are scratch. The caller moves operands between registers and the Wasm
+//! operand stack. Each contract runs the emitted bytes on `x86-model`: they compute what the frozen Wasm
+//! interpreter computes, they leave through the recorded trap jump when it traps, and no run raises `#DE`.
+
+use crate::jit::emit_div_rcx;
+
+ghost { from Rattle.verified_wasm_core.specs.DivRemLowering use SimulatesWasmChunkOnX86Model };
+ghost { from Rattle.verified_wasm_core.specs.DivRemLowering use SimulatesI32UdivUremChunkOnX86Model };
+ghost { from Rattle.verified_wasm_core.specs.DivRemLowering use SimulatesI64DivRemChunkOnX86Model };
+ghost { from VerifiedWasmSpec.Syntax use I32BinOp, Instr };
+ghost { from std.Bool use cond };
+
+ghost { from Rattle.verified_wasm_core.types use jit_divrem-TrapPadKind as Pad };
+
+/// The exits that a compiled function can trap to.
+#[derive(Clone, Copy)]
+pub enum TrapPadKind {
+    Unreachable,
+    OutOfFuel,
+    OutOfBounds,
+    DivByZero,
+    IntOverflow,
+    CallDepth,
+    AbortPropagate,
+}
+
+/// A `rel32` field, by its offset in the code, to be linked to an exit once the exits are placed.
+#[derive(Clone, Copy)]
+pub struct TrapReloc {
+    pub patch_pos: usize,
+    pub kind: TrapPadKind,
+}
+
+/// The function being compiled. `sp` counts the operands that are held in registers.
+pub struct JitFuncState {
+    pub code: Vec<u8>,
+    pub traps: Vec<TrapReloc>,
+    pub sp: usize,
+}
+
+/// `test rcx, rcx; je` to the exit for a zero divisor.
+#[total]
+fn emit_zero_guard(st: &mut JitFuncState, is_64: bool)
+    ensures {
+        st.new ≡ record {
+          code = st.old.code ++ (cond is_64
+            [ 0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0 ] [ 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0 ]);
+          traps = st.old.traps ++ [ record {
+            patch_pos = length st.old.code + cond is_64 5 4; kind = Pad.DivByZero } ];
+          sp = st.old.sp;
+        }
+    }
+{
+    if is_64 {
+        st.code.extend_from_bytes(&[0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0]);
+    } else {
+        st.code.extend_from_bytes(&[0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0]);
+    }
+    st.traps.push(TrapReloc { patch_pos: st.code.len() - 4, kind: TrapPadKind::DivByZero });
+}
+
+/// `xor edx, edx; div`. A remainder moves from `rdx`.
+#[total]
+fn lower_unsigned(st: &mut JitFuncState, is_64: bool, is_rem: bool)
+    requires { st.old.sp ≥ 2 }
+    ensures {
+        st.new ≡ record {
+          code = st.old.code ++ (cond is_64
+            (cond is_rem
+              [ 0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x31, 0xD2, 0x48, 0xF7, 0xF1, 0x48, 0x89, 0xD0 ]
+              [ 0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x31, 0xD2, 0x48, 0xF7, 0xF1 ])
+            (cond is_rem
+              [ 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x31, 0xD2, 0xF7, 0xF1, 0x89, 0xD0 ]
+              [ 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x31, 0xD2, 0xF7, 0xF1 ]));
+          traps = st.old.traps ++ [ record {
+            patch_pos = length st.old.code + cond is_64 5 4; kind = Pad.DivByZero } ];
+          sp = st.old.sp - 1;
+        }
+    }
+{
+    emit_zero_guard(st, is_64);
+    st.code.extend_from_bytes(&[0x31, 0xD2]);
+    emit_div_rcx(&mut st.code, is_64, false);
+    if is_rem {
+        if is_64 {
+            st.code.extend_from_bytes(&[0x48, 0x89, 0xD0]);
+        } else {
+            st.code.extend_from_bytes(&[0x89, 0xD0]);
+        }
+    }
+    st.sp -= 1;
+}
+
+/// `INT_MIN / -1` leaves for the overflow exit before `idiv` can raise `#DE`.
+#[total]
+fn lower_signed_quotient(st: &mut JitFuncState, is_64: bool)
+    requires { st.old.sp ≥ 2 }
+    ensures {
+        st.new ≡ record {
+          code = st.old.code ++ (cond is_64
+            [ 0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x48, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF,
+              0x0F, 0x85, 19, 0, 0, 0, 0x48, 0xBA, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x48, 0x39, 0xD0,
+              0x0F, 0x84, 0, 0, 0, 0, 0x48, 0x99, 0x48, 0xF7, 0xF9 ]
+            [ 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF,
+              0x0F, 0x85, 12, 0, 0, 0, 0x81, 0xF8, 0, 0, 0, 0x80,
+              0x0F, 0x84, 0, 0, 0, 0, 0x99, 0xF7, 0xF9, 0x89, 0xC0 ]);
+          traps = st.old.traps ++ [ record {
+            patch_pos = length st.old.code + cond is_64 5 4; kind = Pad.DivByZero },
+            record { patch_pos = length st.old.code + cond is_64 37 28; kind = Pad.IntOverflow } ];
+          sp = st.old.sp - 1;
+        }
+    }
+{
+    emit_zero_guard(st, is_64);
+    if is_64 {
+        // cmp rcx, -1; jne divide; mov rdx, INT64_MIN; cmp rax, rdx; je overflow; divide: cqo
+        st.code.extend_from_bytes(&[0x48, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 19, 0, 0, 0]);
+        st.code.extend_from_bytes(&[0x48, 0xBA, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x48, 0x39, 0xD0]);
+        st.code.extend_from_bytes(&[0x0F, 0x84, 0, 0, 0, 0]);
+    } else {
+        // cmp ecx, -1; jne divide; cmp eax, INT32_MIN; je overflow; divide: cdq
+        st.code.extend_from_bytes(&[0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 12, 0, 0, 0]);
+        st.code.extend_from_bytes(&[0x81, 0xF8, 0, 0, 0, 0x80]);
+        st.code.extend_from_bytes(&[0x0F, 0x84, 0, 0, 0, 0]);
+    }
+    st.traps.push(TrapReloc { patch_pos: st.code.len() - 4, kind: TrapPadKind::IntOverflow });
+    if is_64 {
+        st.code.extend_from_bytes(&[0x48, 0x99]);
+        emit_div_rcx(&mut st.code, true, true);
+    } else {
+        st.code.extend_from_bytes(&[0x99]);
+        emit_div_rcx(&mut st.code, false, true);
+        st.code.extend_from_bytes(&[0x89, 0xC0]);
+    }
+    st.sp -= 1;
+}
+
+/// The remainder by -1 is 0, and is not left to `idiv`, which raises `#DE` on `INT_MIN`.
+#[total]
+fn lower_signed_remainder(st: &mut JitFuncState, is_64: bool)
+    requires { st.old.sp ≥ 2 }
+    ensures {
+        st.new ≡ record {
+          code = st.old.code ++ (cond is_64
+            [ 0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x48, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF,
+              0x0F, 0x85, 7, 0, 0, 0, 0x31, 0xC0, 0xE9, 8, 0, 0, 0, 0x48, 0x99, 0x48, 0xF7, 0xF9,
+              0x48, 0x89, 0xD0 ]
+            [ 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF,
+              0x0F, 0x85, 7, 0, 0, 0, 0x31, 0xC0, 0xE9, 5, 0, 0, 0, 0x99, 0xF7, 0xF9, 0x89, 0xD0 ]);
+          traps = st.old.traps ++ [ record {
+            patch_pos = length st.old.code + cond is_64 5 4; kind = Pad.DivByZero } ];
+          sp = st.old.sp - 1;
+        }
+    }
+{
+    emit_zero_guard(st, is_64);
+    if is_64 {
+        // cmp rcx, -1; jne divide; xor eax, eax; jmp done; divide: cqo; idiv rcx; mov rax, rdx; done:
+        st.code.extend_from_bytes(&[0x48, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 7, 0, 0, 0]);
+        st.code.extend_from_bytes(&[0x31, 0xC0, 0xE9, 8, 0, 0, 0, 0x48, 0x99]);
+        emit_div_rcx(&mut st.code, true, true);
+        st.code.extend_from_bytes(&[0x48, 0x89, 0xD0]);
+    } else {
+        // cmp ecx, -1; jne divide; xor eax, eax; jmp done; divide: cdq; idiv ecx; mov eax, edx; done:
+        st.code.extend_from_bytes(&[0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 7, 0, 0, 0]);
+        st.code.extend_from_bytes(&[0x31, 0xC0, 0xE9, 5, 0, 0, 0, 0x99]);
+        emit_div_rcx(&mut st.code, false, true);
+        st.code.extend_from_bytes(&[0x89, 0xD0]);
+    }
+    st.sp -= 1;
+}
+
+#[total]
+pub fn lower_i32_div_s(st: &mut JitFuncState)
+    requires { st.old.sp ≥ 2 }
+    ensures {
+        SimulatesWasmChunkOnX86Model (Instr.i32_binop I32BinOp.div_s)
+          (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    lower_signed_quotient(st, false);
+}
+
+#[total]
+pub fn lower_i32_rem_s(st: &mut JitFuncState)
+    requires { st.old.sp ≥ 2 }
+    ensures {
+        SimulatesWasmChunkOnX86Model (Instr.i32_binop I32BinOp.rem_s)
+          (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    lower_signed_remainder(st, false);
+}
+
+#[total]
+pub fn lower_i32_udiv_urem(st: &mut JitFuncState, is_rem: bool)
+    requires { st.old.sp ≥ 2 }
+    ensures {
+        SimulatesI32UdivUremChunkOnX86Model is_rem
+          (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    lower_unsigned(st, false, is_rem);
+}
+
+#[total]
+pub fn lower_i64_div_rem(st: &mut JitFuncState, signed: bool, is_rem: bool)
+    requires { st.old.sp ≥ 2 }
+    ensures {
+        SimulatesI64DivRemChunkOnX86Model signed is_rem
+          (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    if !signed {
+        lower_unsigned(st, true, is_rem);
+    } else if is_rem {
+        lower_signed_remainder(st, true);
+    } else {
+        lower_signed_quotient(st, true);
+    }
+}

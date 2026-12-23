@@ -1,0 +1,43 @@
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from RattleGenerated.Prelude use None, Option, Some, ◌≡◌
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.Validation use type_allowed
+from X86.Init use Option as SpecOption, none, some
+from native.Bool use eqb
+from std.Bool use Bool, cond
+
+-- Core 2.0 binary encodings for the five types in the frozen value-type syntax.
+abbrev pub ValueTypeEncoding : ℕ → SpecOption ValType → Type 0
+ValueTypeEncoding b decoded =
+    decoded ≡ cond (eqb b 127) (some ValType.i32)
+      (cond (eqb b 126) (some ValType.i64)
+        (cond (eqb b 125) (some ValType.f32)
+          (cond (eqb b 124) (some ValType.f64)
+            (cond (eqb b 123) (some ValType.v128) none))))
+
+abbrev pub MatchesSpecValType : ℕ → Option LiveType → Type 0
+MatchesSpecValType b result =
+    ValueTypeEncoding b (elim result [
+      | None ↦ none
+      | Some ty ↦ some (elim ty [
+          | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+          | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+        ])
+    ])
+
+-- Apply the frozen floating-point policy to the binary type and reject SIMD locals.
+abbrev pub SupportedValType : ℕ → Bool → Option LiveType → Type 0
+SupportedValType b floats result =
+    (decoded : SpecOption ValType) → ValueTypeEncoding b decoded →
+      (elim result [
+        | None ↦ none
+        | Some ty ↦ some (elim ty [
+            | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+            | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+          ])
+      ]) ≡ elim decoded [
+        | none ↦ none
+        | some ValType.v128 ↦ none
+        | some ty ↦ cond (type_allowed floats ty) (some ty) none
+      ]

@@ -1,0 +1,112 @@
+-- Decoder facts that the seed `X86EncoderProofs` does not have: `[base + disp32]` loads for the other four bases, and LZCNT.
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, as_bytes, disp32_addr, vendor_pair_decode
+
+from VerifiedWasmSpec.X86JitSpec use DecodesX86
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Base.Size use Size, Size16Up
+from X86.Config.Config use CpuModel, CpuModel-has, Vendor
+from X86.Config.Feature use Feature, eqFeature, lzcnt
+from X86.Init use
+    Bool, List, Nat, Option, [], addNat,
+    mulNat, false, refl, some, true, if◌then◌else◌,
+    ◌==◌, ◌#◌, ◌*◌, ◌+◌, ◌∷◌, ◌≡◌
+use X86.Proofs.Unfold
+from X86.Proofs.Encode.Feed use Parser-feed
+from X86.State.Regs use Gpr, Seg
+from X86.Syntax.General use BitOps, FlagEffect, Move
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Half, Reg, RegMem, RegMemImm, TwoOperands
+from std.Path use ap, sym
+
+abbrev pub load64 : Gpr → Gpr → Seg → Bits 32 → Instr
+load64 dst base seg off =
+    Instr.move (Move.mov Size.b64 (TwoOperands.reg (Reg.low dst)
+      (RegMemImm.mem (disp32_addr base seg (Bits.sext 64 off)))))
+
+abbrev pub lzcnt32 : Gpr → Gpr → Instr
+lzcnt32 dst src = Instr.bitOps (BitOps.countZeros Half.high Size16Up.b32 dst (RegMem.reg (Reg.low src)) FlagEffect.set)
+
+abbrev pub lzcnt64 : Gpr → Gpr → Instr
+lzcnt64 dst src = Instr.bitOps (BitOps.countZeros Half.high Size16Up.b64 dst (RegMem.reg (Reg.low src)) FlagEffect.set)
+
+-- `cpu` with the LZCNT bit set. It is `cpu` itself when the processor has the feature.
+abbrev pub with_lzcnt : CpuModel → CpuModel
+with_lzcnt cpu = record cpu { features = λ g. if g == lzcnt then true else cpu.features g }
+
+pub pick : (fs : Feature → Bool) → fs lzcnt ≡ true → (g : Feature) (b : Bool) → (g == lzcnt) ≡ b
+    → (if b then true else fs g) ≡ fs g
+pick fs has g true same = rw (eqFeature.eq_of_beq g lzcnt same) (sym has)
+pick fs has g false same = refl
+
+pub with_lzcnt_same : (cpu : CpuModel) → CpuModel-has cpu lzcnt ≡ true → with_lzcnt cpu ≡ cpu
+unfolding CpuModel-has
+with_lzcnt_same cpu has =
+    λ i. record cpu { features = λ g. pick cpu.features has g (g == lzcnt) refl i }
+
+abbrev pub lz_pair : List Byte → CpuModel → Bool → Option (Instr × List Byte) × Option (Instr × List Byte)
+lz_pair bytes cpu = vendor_pair_decode bytes (with_lzcnt cpu)
+
+abbrev pub DecodesLz : List Byte → Instr → Type 0
+DecodesLz bytes ins = lz_pair bytes ≡ λ _ _. (some (ins, []), some (ins, []))
+
+pub lz_decode : (bytes : List Byte) {ins : Instr} → DecodesLz bytes ins
+    → (cpu : CpuModel) → DecodesX86 (with_lzcnt cpu) bytes ins
+unfolding vendor_pair_decode lz_pair
+lz_decode bytes {ins} both cpu =
+    elim cpu.vendor as (λ v. DecodesX86 (with_lzcnt (record cpu { vendor = v })) bytes ins) [
+      | Vendor.intel ↦ record { out = λ has_apx. ap (λ it. (it cpu has_apx).0) both }
+      | Vendor.amd ↦ record { out = λ has_apx. ap (λ it. (it cpu has_apx).1) both }
+    ]
+
+mod _ where
+  unfolding Unfold.all vendor_pair_decode lz_pair Parser-feed
+
+  pub decode_load_rax : {dst : Gpr} {d : Nat} → LowGpr dst d → (a b c e : Byte)
+      → DecodesBoth [ 0x48 # 8, 0x8B # 8, Bits.ofNat 8 (0x80 + 8 * d + 0), a, b, c, e ]
+          (load64 dst Gpr.rax Seg.ds (Bits.ofBytes 32 [ a, b, c, e ]))
+  decode_load_rax LowGpr.rax _ _ _ _ = refl
+  decode_load_rax _ _ _ _ _ = refl
+
+  pub decode_load_rcx : {dst : Gpr} {d : Nat} → LowGpr dst d → (a b c e : Byte)
+      → DecodesBoth [ 0x48 # 8, 0x8B # 8, Bits.ofNat 8 (0x80 + 8 * d + 1), a, b, c, e ]
+          (load64 dst Gpr.rcx Seg.ds (Bits.ofBytes 32 [ a, b, c, e ]))
+  decode_load_rcx LowGpr.rax _ _ _ _ = refl
+  decode_load_rcx _ _ _ _ _ = refl
+
+  pub decode_load_rdx : {dst : Gpr} {d : Nat} → LowGpr dst d → (a b c e : Byte)
+      → DecodesBoth [ 0x48 # 8, 0x8B # 8, Bits.ofNat 8 (0x80 + 8 * d + 2), a, b, c, e ]
+          (load64 dst Gpr.rdx Seg.ds (Bits.ofBytes 32 [ a, b, c, e ]))
+  decode_load_rdx LowGpr.rax _ _ _ _ = refl
+  decode_load_rdx _ _ _ _ _ = refl
+
+  pub decode_load_rdi : {dst : Gpr} {d : Nat} → LowGpr dst d → (a b c e : Byte)
+      → DecodesBoth [ 0x48 # 8, 0x8B # 8, Bits.ofNat 8 (0x80 + 8 * d + 7), a, b, c, e ]
+          (load64 dst Gpr.rdi Seg.ds (Bits.ofBytes 32 [ a, b, c, e ]))
+  decode_load_rdi LowGpr.rax _ _ _ _ = refl
+  decode_load_rdi _ _ _ _ _ = refl
+
+  pub decode_lzcnt32 : {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s
+      → DecodesLz (as_bytes [ 0xF3, 0x0F, 0xBD, 0xC0 + 8 * d + s ]) (lzcnt32 dst src)
+  decode_lzcnt32 LowGpr.rax LowGpr.rax = refl
+  decode_lzcnt32 LowGpr.rcx LowGpr.rax = refl
+  decode_lzcnt32 LowGpr.rdx LowGpr.rax = refl
+  decode_lzcnt32 LowGpr.rbx LowGpr.rax = refl
+  decode_lzcnt32 LowGpr.rsp LowGpr.rax = refl
+  decode_lzcnt32 LowGpr.rbp LowGpr.rax = refl
+  decode_lzcnt32 LowGpr.rsi LowGpr.rax = refl
+  decode_lzcnt32 LowGpr.rdi LowGpr.rax = refl
+  decode_lzcnt32 _ _ = refl
+
+  pub decode_lzcnt64 : {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s
+      → DecodesLz (as_bytes [ 0xF3, 0x48, 0x0F, 0xBD, 0xC0 + 8 * d + s ]) (lzcnt64 dst src)
+  decode_lzcnt64 LowGpr.rax LowGpr.rax = refl
+  decode_lzcnt64 LowGpr.rcx LowGpr.rax = refl
+  decode_lzcnt64 LowGpr.rdx LowGpr.rax = refl
+  decode_lzcnt64 LowGpr.rbx LowGpr.rax = refl
+  decode_lzcnt64 LowGpr.rsp LowGpr.rax = refl
+  decode_lzcnt64 LowGpr.rbp LowGpr.rax = refl
+  decode_lzcnt64 LowGpr.rsi LowGpr.rax = refl
+  decode_lzcnt64 LowGpr.rdi LowGpr.rax = refl
+  decode_lzcnt64 _ _ = refl

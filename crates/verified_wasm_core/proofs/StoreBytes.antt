@@ -1,0 +1,18 @@
+-- Byte encoding for the ordinary Wasm i32.store.
+-- Reuses the credited little-endian immediate proof in LeImmProofs.
+from RattleGenerated.Prelude use ThisTarget
+mod StoreBytes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LeImm
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use WasmVal, encode_store_val
+from VerifiedWasmSpec.Syntax use MemWidth
+from X86.Init use ◌#◌
+from std.Path use ◌≡◌
+
+pub i32_store_bytes_exact : (value : ℕ)
+    → as_bytes (LeImm.le32_bytes value)
+      ≡ encode_store_val MemWidth.w32 (WasmVal.v32 (value # 32))
+unfolding encode_store_val
+i32_store_bytes_exact value = LeImm.le32_is_toBytes value

@@ -1,0 +1,19 @@
+from Prim.Native.Nat use ℕ, ◌-◌
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Validation use decode_uleb64
+from X86.Base.Bits use Byte
+from X86.Init use List, Option as SpecOption, none, some, ◌#◌
+from native.List use drop, length, take
+from std.List use map
+from std.Path use ◌≡◌
+
+-- A success has to recover the exact remaining bytes at its cursor.
+-- A failure must also be a failure of the frozen ten-group decoder.
+abbrev pub MatchesUleb64 : List ℕ → ℕ → Option (ℕ × ℕ) → Type 0
+MatchesUleb64 raw pos result =
+    let suffix = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let decoded : SpecOption (ℕ × List Byte) = elim result [
+      | None ↦ none
+      | Some (n, next) ↦ some (n, suffix next)
+    ] in
+    decoded ≡ decode_uleb64 (suffix pos)

@@ -4,6 +4,8 @@ pub mod X86EncoderProofs
 pub mod LoweringProofs
 pub mod LogicalOps
 pub mod Multiply
+pub mod Arith64Window
 pub mod CountCL
 pub mod SignedShift32
 pub mod RelativeJump
+pub mod SignMoves

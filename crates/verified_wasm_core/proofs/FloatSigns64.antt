@@ -1,0 +1,40 @@
+from RattleGenerated.Prelude use ThisTarget
+mod FloatSigns64 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt, toNat-and, toNat-or, toNat-xor
+from VerifiedWasmSpec.Semantics use eval_f64_binop
+use X86.Std.BitVec
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.specs.FloatSigns use MatchesIeee754F64Copysign
+from RattleX86Words.Proofs.Words use ofNat-toNat
+from VerifiedWasmSpec.Semantics use exec_instr
+from VerifiedWasmSpec.Syntax use FloatBinOp
+from X86.Base.Bits use toNat
+from X86.Init use ◌#◌
+from std.Path use refl, ◌≡◌
+
+pub float_signs-f64_abs_bits-returns : needs.float_signs-f64_abs_bits-returns-goal
+unfolding BitVec.toNat BitVec.ofNat
+float_signs-f64_abs_bits-returns k =
+    rw (toNat-and, toNat-ofNat_of_lt 64 k.args.a k.ranges.a)
+
+pub float_signs-f64_neg_bits-returns : needs.float_signs-f64_neg_bits-returns-goal
+unfolding BitVec.toNat BitVec.ofNat
+float_signs-f64_neg_bits-returns k =
+    rw (toNat-xor, toNat-ofNat_of_lt 64 k.args.a k.ranges.a)
+
+pub f64_copysign_step : (a b out : ℕ)
+    → out ≡ toNat (eval_f64_binop FloatBinOp.copysign (a # 64) (b # 64))
+    → MatchesIeee754F64Copysign a b out
+unfolding exec_instr
+f64_copysign_step a b out exact =
+    (exact, λ m s f rest.
+      rw (exact, ofNat-toNat (eval_f64_binop FloatBinOp.copysign (a # 64) (b # 64))) refl)
+
+pub float_signs-f64_copysign_bits-returns : needs.float_signs-f64_copysign_bits-returns-goal
+unfolding eval_f64_binop BitVec.toNat BitVec.ofNat
+float_signs-f64_copysign_bits-returns k =
+    f64_copysign_step k.args.a k.args.b _
+      (rw (toNat-or, toNat-and, toNat-and, toNat-ofNat_of_lt 64 k.args.a k.ranges.a,
+        toNat-ofNat_of_lt 64 k.args.b k.ranges.b))

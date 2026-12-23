@@ -1,0 +1,36 @@
+-- Observe both the byte update and the instructions fetched from the
+-- resulting image. Rejection preserves the original buffer at every RIP.
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌^◌
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions, SimulatesChunkOnModel, fetch_decode_at_rip
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, Nat, Option, eqNat, false, true, ◌#◌, ◌++◌, ◌∷◌, ◌==◌, ◌≡◌
+from X86.State.Regs use Regs
+use X86.Std.List
+from X86.Syntax.Instr use Instr
+from native.Bool use ltb
+from std.Bool use cond
+
+abbrev pub PatchedBranchExecutesToTargetOnX86Model :
+    List Nat → Nat → Nat → List Nat → Bool → Type 0
+PatchedBranchExecutesToTargetOnX86Model before field target after result =
+    (let fits = cond (ltb (field + 4) (2 ^ 31)) (ltb target (2 ^ 31)) false in
+     let encoded = Bits.toBytes (Bits.ofNat 32 (target + 2 ^ 32 - (field + 4))) in
+     let image = cond fits
+       (List.take field (as_bytes before) ++ (encoded ++ List.drop (field + 4) (as_bytes before)))
+       (as_bytes before) in
+     let observed : (Bool × Nat × List Nat × List Byte × (CpuModel → SandboxRegions → Regs → Option (Instr × Nat))) =
+       (result, List.length after, cond result before after, as_bytes after,
+        λ cpu sb r. fetch_decode_at_rip cpu sb (as_bytes after) r) in
+     observed ≡ (fits, List.length before, before, image, λ cpu sb r. fetch_decode_at_rip cpu sb image r))
+    × ((sb : SandboxRegions) (p tail : List Byte) (a b c d : Byte)
+        → result ≡ true
+        → as_bytes before ≡ p ++ ((0xE9 # 8) ∷ a ∷ b ∷ c ∷ d ∷ tail)
+        → field ≡ List.length p + 1
+        → (List.length p == target) ≡ false
+        → SimulatesChunkOnModel sb (as_bytes after)
+            (λ st. st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length p))
+            (Bits.ofNat 64 (sb.code_base + target))
+            (λ final. final.regs.rip ≡ Bits.ofNat 64 (sb.code_base + target)))

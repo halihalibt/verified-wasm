@@ -1,7 +1,7 @@
 -- IMUL computes a signed double-width product. WebAssembly multiplication
 -- keeps just the low word. Sign extension preserves the residue of each
 -- operand modulo 2^w, so the two results agree even on signed overflow.
-from VerifiedWasmJitProofs.LogicalOps use flag_cases, socket32, socket64
+from VerifiedWasmJitProofs.LogicalOps use WritesRax, flag_cases, socket32, socket64
 from VerifiedWasmJitProofs.X86EncoderProofs use
     LowGpr, as_bytes, decode_imul32, decode_imul64, universal_decode, x86_imul32, x86_imul64
 from VerifiedWasmSockets.Sockets use Stage3RegAlu32Socket, Stage3RegAlu64Socket
@@ -62,17 +62,20 @@ i32_mul =
         flag_cases (done _ refl (ap (set r.gpr Gpr.rax) eq))
           (λ _ _ _ _ _ _ _ _. done _ refl (ap (set r.gpr Gpr.rax) eq)))
 
+pub i64_mul_writes_rax : WritesRax (x86_imul64 Gpr.rax Gpr.rcx) (λ a b. a * b)
+unfolding ProgWp Unfold.all
+i64_mul_writes_rax _ r _ _ _ _ _ done =
+    let x = get r.gpr Gpr.rax in
+    let y = get r.gpr Gpr.rcx in
+    let lo = product64 (Bits.zext 64 x) (Bits.zext 64 y) in
+    let eq = ap (Bits.zext 64) lo
+      ∙ (λ i. zext_self 64 (zext_self 64 x i * zext_self 64 y i) i) in
+    flag_cases (done _ refl (ap (set r.gpr Gpr.rax) eq))
+      (λ _ _ _ _ _ _ _ _. done _ refl (ap (set r.gpr Gpr.rax) eq))
+
 pub i64_mul : Stage3RegAlu64Socket I64BinOp.mul
-unfolding ProgWp Unfold.all eval_i64_binop
+unfolding Unfold.all eval_i64_binop
 i64_mul =
     socket64 I64BinOp.mul (λ a b. a * b) (as_bytes [ 0x48, 0x0F, 0xAF, 0xC1 ])
       (x86_imul64 Gpr.rax Gpr.rcx)
-      (λ _ _. refl) omega (universal_decode _ (decode_imul64 LowGpr.rax LowGpr.rcx))
-      (λ _ r _ _ _ _ _ done.
-        let x = get r.gpr Gpr.rax in
-        let y = get r.gpr Gpr.rcx in
-        let lo = product64 (Bits.zext 64 x) (Bits.zext 64 y) in
-        let eq = ap (Bits.zext 64) lo
-          ∙ (λ i. zext_self 64 (zext_self 64 x i * zext_self 64 y i) i) in
-        flag_cases (done _ refl (ap (set r.gpr Gpr.rax) eq))
-          (λ _ _ _ _ _ _ _ _. done _ refl (ap (set r.gpr Gpr.rax) eq)))
+      (λ _ _. refl) omega (universal_decode _ (decode_imul64 LowGpr.rax LowGpr.rcx)) i64_mul_writes_rax

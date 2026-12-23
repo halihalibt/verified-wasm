@@ -1,0 +1,101 @@
+from RattleGenerated.Prelude use ThisTarget
+mod NameModel {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.InitModel {𝓁} use empty, singleton
+use Rattle.verified_wasm_core.crate.proofs.LoadWindow {𝓁} as Window
+from Rattle.verified_wasm_core.crate.proofs.FramingSpec use length_drop
+from Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} use bytes_of
+from Rattle.verified_wasm_core.crate.proofs.StateModel use mem_length
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.specs.Utf8Name use ByteRead, ValidUtf8NameSlice
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmLemmas.Utf8Scan use utf8_run, run_split
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use List, [], none, some, ◌∷◌
+use X86.Std.List
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, take, take_of_length-le
+from std.Bool use cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub scanner : List ℕ → ℕ → ℕ
+scanner = utf8_run
+
+-- The frozen memory model uses an unbounded offset. Thus even a cursor
+-- beyond the final byte cannot be truncated to a smaller address.
+pub byte_some : (raw : List ℕ) (pos b next : ℕ)
+    → pos < length raw → get_elem? raw pos ≡ some b → next ≡ pos + 1
+    → ByteRead raw pos (Some (b, next))
+byte_some raw pos b next inside found step =
+    let addr : 0 + pos ≡ pos = omega only in
+    let win : take 1 (drop (0 + pos) raw) ≡ [ b ] =
+        rw addr (Window.window_cons raw pos 0 b found ∙
+                   ap (λ rest. b ∷ rest) (Window.window_zero raw (suc pos))) in
+    rw (Window.load_in_bounds raw 0 pos 0 1 (omega only) (omega only inside), win, step) refl
+
+pub byte_none : (raw : List ℕ) (pos : ℕ) → length raw ≤ pos → ByteRead raw pos None
+byte_none raw pos outside = Window.load_out_of_bounds raw 0 pos 0 1 (omega only) (omega only outside)
+
+pub no_size : (raw : List ℕ) (pos : ℕ)
+    → UlebPrefix 5 32 raw pos (length raw) None → ValidUtf8NameSlice utf8_run raw pos None
+no_size raw pos failed =
+    let bad : decode_uleb32 (bytes_of raw pos (length raw)) ≡ none = sym failed in
+    rw bad refl
+
+-- Matching the entire suffix recovers the *absolute* position, including
+-- when the length field used a permitted non-minimal representation.
+suffix_size : (raw : List ℕ) (start : ℕ) → start ≤ length raw
+    → List.length (bytes_of raw start (length raw)) ≡ length raw - start
+suffix_size raw start inside =
+    let size = length_drop raw start inside in
+    let whole : take (length raw - start) (drop start raw) ≡ drop start raw =
+        take_of_length-le (drop start raw) (omega only size) in
+    rw whole (mem_length (drop start raw) ∙ size)
+
+abbrev read_payload : List ℕ → ℕ → ℕ → Option (List ℕ × ℕ)
+read_payload raw start n =
+    let octets = take n (drop start raw) in
+    cond (leb n (length raw - start))
+      (cond (eqb (utf8_run octets 0) 0) (Some (octets, start + n)) None) None
+
+pub after_size : (raw : List ℕ) (pos n start : ℕ) (out : Option (List ℕ × ℕ))
+    → UlebPrefix 5 32 raw pos (length raw) (Some (n, start))
+    → start ≤ length raw → out ≡ read_payload raw start n
+    → ValidUtf8NameSlice utf8_run raw pos out
+after_size raw pos n start out parsed inside value =
+    let back : length raw - (length raw - start) ≡ start = omega only inside in
+    rw (← parsed, suffix_size raw start inside, back) value
+
+pub truncated : (raw : List ℕ) (pos n start : ℕ)
+    → UlebPrefix 5 32 raw pos (length raw) (Some (n, start))
+    → start ≤ length raw → length raw - start < n
+    → ValidUtf8NameSlice utf8_run raw pos None
+truncated raw pos n start parsed inside short =
+    let rejects : leb n (length raw - start) ≡ false = grind_qf only short in
+    after_size raw pos n start None parsed inside (rw rejects refl)
+
+pub decoded : (raw : List ℕ) (pos n start : ℕ) (octets : List ℕ)
+    → UlebPrefix 5 32 raw pos (length raw) (Some (n, start))
+    → start ≤ length raw → n ≤ length raw - start → octets ≡ take n (drop start raw)
+    → (flag : ℕ) → flag ≡ utf8_run octets 0
+    → ValidUtf8NameSlice utf8_run raw pos (cond (eqb flag 0) (Some (octets, start + n)) None)
+decoded raw pos n start octets parsed inside fits slice flag checked =
+    let accepts : leb n (length raw - start) ≡ true = grind_qf only fits in
+    after_size raw pos n start _ parsed inside (rw (accepts, checked, slice) refl)
+
+pub utf8_name-scan-returns-then-n-eq0 : needs.utf8_name-scan-returns-then-n-eq0-goal
+utf8_name-scan-returns-then-n-eq0 it =
+    rw (empty it.args.octets.now (sym it.len-n.ensures.value ∙ it.if-n-eq0.is)) refl
+
+pub utf8_name-scan-returns-then-n-eq1 : needs.utf8_name-scan-returns-then-n-eq1-goal
+utf8_name-scan-returns-then-n-eq1 it =
+    rw (singleton it.args.octets.now it.element-octets.value
+          (sym it.len-n.ensures.value ∙ it.if-n-eq1.is) it.element-octets.is)
+      it.step.ensures.value
+
+pub utf8_name-scan-returns : needs.utf8_name-scan-returns-goal
+utf8_name-scan-returns it =
+    it.scan.ensures.value ∙ rw (it.index-2.ensures.value, it.scan-mid.ensures.value,
+       it.index.ensures.value) (run_split it.args.octets.now it.cut.result it.args.state)

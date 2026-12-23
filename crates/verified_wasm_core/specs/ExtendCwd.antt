@@ -1,0 +1,53 @@
+-- s3-x86-enc-extend-cwd: movsxd r64,r32; movzx eax,al; cdq; cqo.
+from Rattle.verified_wasm_core.types use x86_enc-Reg as Reg
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes, x86_cdq, x86_cqo, x86_movsxd, x86_movzx_eax_al
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions, fetch_decode_at_rip, x86_64_user_dialect
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Config.Config use CpuModel
+use X86.Std.List
+from X86.Decode.Decoder use decode
+from X86.Proofs.Encode.Feed use Parser-feed
+from X86.Init use Bool, List, Nat, Option, [], addNat, mulNat, some, ◌++◌, ◌≡◌, ◌+◌, ◌*◌, ◌∷◌
+from X86.State.Regs use Gpr, Regs
+from X86.Syntax.Instr use Instr
+
+-- Exact suffix decode in any larger stream, prefix preservation, and
+-- fetch at the actual RIP in a larger code image.
+abbrev pub ExtendStream : (before after bytes : List Nat) (ins : Instr) → Type 0
+ExtendStream before after bytes ins =
+    (let added = List.drop (List.length before) after in
+      let observed : (List Nat × (CpuModel → Bool → List Byte → Option (Instr × List Byte))) =
+        (after, λ cpu apx tail. Parser-feed (decode (x86_64_user_dialect cpu apx)) (as_bytes added ++ tail)) in
+      observed ≡ (before ++ bytes, λ _ _ tail. some (ins, tail)))
+    × ((cpu : CpuModel) (sb : SandboxRegions) (r : Regs) (tail : List Byte)
+        → Bits.toNat r.rip ≡ sb.code_base + List.length (as_bytes before)
+        → fetch_decode_at_rip cpu sb (as_bytes after ++ tail) r
+            ≡ some (ins, List.length bytes))
+
+abbrev pub DecodesOnX86ModelMovsxd : List Nat → List Nat → Reg → Reg → Type 0
+DecodesOnX86ModelMovsxd before after dst src =
+    ExtendStream before after
+      [ 0x48, 0x63, 0xC0 + 8 * (elim dst [
+          | Reg.Rax ↦ 0 | Reg.Rcx ↦ 1 | Reg.Rdx ↦ 2 | Reg.Rbx ↦ 3
+          | Reg.Rsp ↦ 4 | Reg.Rbp ↦ 5 | Reg.Rsi ↦ 6 | Reg.Rdi ↦ 7 ])
+        + (elim src [
+          | Reg.Rax ↦ 0 | Reg.Rcx ↦ 1 | Reg.Rdx ↦ 2 | Reg.Rbx ↦ 3
+          | Reg.Rsp ↦ 4 | Reg.Rbp ↦ 5 | Reg.Rsi ↦ 6 | Reg.Rdi ↦ 7 ]) ]
+      (x86_movsxd
+        (elim dst [
+          | Reg.Rax ↦ Gpr.rax | Reg.Rcx ↦ Gpr.rcx | Reg.Rdx ↦ Gpr.rdx | Reg.Rbx ↦ Gpr.rbx
+          | Reg.Rsp ↦ Gpr.rsp | Reg.Rbp ↦ Gpr.rbp | Reg.Rsi ↦ Gpr.rsi | Reg.Rdi ↦ Gpr.rdi ])
+        (elim src [
+          | Reg.Rax ↦ Gpr.rax | Reg.Rcx ↦ Gpr.rcx | Reg.Rdx ↦ Gpr.rdx | Reg.Rbx ↦ Gpr.rbx
+          | Reg.Rsp ↦ Gpr.rsp | Reg.Rbp ↦ Gpr.rbp | Reg.Rsi ↦ Gpr.rsi | Reg.Rdi ↦ Gpr.rdi ]))
+
+abbrev pub DecodesOnX86ModelMovzxEaxAl : List Nat → List Nat → Type 0
+DecodesOnX86ModelMovzxEaxAl before after =
+    ExtendStream before after [ 0x0F, 0xB6, 0xC0 ] x86_movzx_eax_al
+
+abbrev pub DecodesOnX86ModelCdq : List Nat → List Nat → Type 0
+DecodesOnX86ModelCdq before after = ExtendStream before after [ 0x99 ] x86_cdq
+
+abbrev pub DecodesOnX86ModelCqo : List Nat → List Nat → Type 0
+DecodesOnX86ModelCqo before after = ExtendStream before after [ 0x48, 0x99 ] x86_cqo

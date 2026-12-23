@@ -1,0 +1,177 @@
+-- How the interpreter's state stands for the frozen `Store` and `Frame`, and the contracts of the instructions that only
+-- move it: bricks `s2-locals-frame`, `s2-parametric-ops`, `s2-globals-store` and `s2-mem-size-grow`.
+--
+-- The frozen semantics tags each value with its type. The interpreter keeps 64 bits per value and no tag. The frozen
+-- `encode_wasm_val64` is what forgets the tag, so the relation is stated with it. A later contract for an instruction
+-- of the interpreter can take `HoldsState` as it is, before the instruction and after it.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Rattle.verified_wasm_core.types use
+    interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame, types-TrapCode as TrapCode,
+    types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Bool, cond, false, true, ◌≡◌
+from VerifiedWasmSpec.Semantics use
+    CtrlKind, Frame, InstrOutcome, MAX_CALL_DEPTH, Store, Trap, WasmVal, default_val, exec_instr
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, Instr, InstrSeq, ValType, WasmModule, eqValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr
+from VerifiedWasmSpec.X86JitSpec use encode_wasm_val64, vals_match_types
+from X86.Base.Bits use toNat
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Init use List, Option, [], none, some, !◌, ◌#◌, ◌++◌, ◌==◌, ◌∷◌
+use X86.Std.List
+from native.List use length
+from std.List use foldr, map, reverse
+
+-- `slots` are the bits of `vals`, in the same order. A v128 has no slot, so no slots hold a list with one in it.
+unfoldable pub HoldsSlots : List ℕ → List WasmVal → Type 0
+HoldsSlots slots vals =
+    map some slots ≡ map (λ v. elim v [ WasmVal.vv128 _ ↦ none | x ↦ some (toNat (encode_wasm_val64 x)) ]) vals
+
+-- `arena` has the slots `callers`, which belong to the activations below this one, then those of `vals` and nothing else.
+unfoldable pub HoldsOver : (callers arena : List ℕ) → List WasmVal → Type 0
+HoldsOver callers arena vals =
+    map some arena
+    ≡ map some callers ++ map (λ v. elim v [ WasmVal.vv128 _ ↦ none | x ↦ some (toNat (encode_wasm_val64 x)) ]) vals
+
+-- The instance, the operand stack and the locals arena are the frozen `s` and `f`, above the slots of the callers.
+-- The frozen frame keeps its operands top first, and those below each open block apart, up to the function's own frame.
+-- The operand stack has them in one piece, top last. The interpreter grows memory up to 65536 pages at most.
+pub record HoldsState (callers caller_locals : List ℕ) (inst : VerifiedInstance) (vstack arena : List ℕ) (s : Store) (f : Frame) : Type 0 where
+  pub operands : HoldsOver callers vstack (reverse (f.stack ++ foldr (λ cf below.
+      elim cf.kind [ CtrlKind.func_k _ _ ↦ [] | _ ↦ cf.saved_stack ++ below ]) [] f.ctrls))
+  pub locals : HoldsOver caller_locals arena f.locals
+  pub globals : HoldsSlots inst.globals s.globals
+  pub store :
+    let live : Store = record {
+      mem = map (λ b. b # 8) inst.memory; max_pages = cond (inst.max_pages ≤ᵇ 65536) inst.max_pages 65536; globals = s.globals } in
+    s ≡ live
+
+-- The types that validation has at this point are those of the values.
+pub record HasTypes (C : ValCtx) (operands : List ValType) (s : Store) (f : Frame) : Type 0 where
+  pub stack : vals_match_types f.stack operands ≡ true
+  pub locals : vals_match_types f.locals C.locals ≡ true
+  pub globals : vals_match_types s.globals (map (λ g. g.val_type) C.globals) ≡ true
+
+abbrev pub IsStateInstr : WasmOp → Option Instr → Type 0
+IsStateInstr op instr =
+    instr ≡ elim op [
+      | WasmOp.Nop ↦ some Instr.nop
+      | WasmOp.Unreachable ↦ some Instr.unreachable
+      | WasmOp.Drop ↦ some Instr.drop
+      | WasmOp.Select ↦ some Instr.select
+      | WasmOp.LocalGet i ↦ some (Instr.local_get i)
+      | WasmOp.LocalSet i ↦ some (Instr.local_set i)
+      | WasmOp.LocalTee i ↦ some (Instr.local_tee i)
+      | WasmOp.GlobalGet i ↦ some (Instr.global_get i)
+      | WasmOp.GlobalSet i ↦ some (Instr.global_set i)
+      | WasmOp.MemorySize ↦ some Instr.memory_size
+      | WasmOp.MemoryGrow ↦ some Instr.memory_grow
+      | _ ↦ none
+    ]
+
+-- One step of the interpreter against one of the frozen `exec_instr`, for every state in the relation in which the
+-- frozen `check_instr` accepts the instruction. Without a trap, the frozen step goes on too, the relation holds again above
+-- the same slots of the callers, and the operands have the types that validation computed. With a trap, the instruction is
+-- `unreachable` and the frozen step fails with the same trap. So the checks of the interpreter that answer
+-- `InvalidModule` never fire on such a state.
+abbrev pub SimulatesStateOp : WasmOp → ActiveFrame → (inst : VerifiedInstance) (vstack arena : List ℕ)
+    → (inst' : VerifiedInstance) (vstack' arena' : List ℕ) → Option TrapCode → Type 0
+SimulatesStateOp op fr inst vstack arena inst' vstack' arena' none =
+    (m : WasmModule) (C : ValCtx) (instr : Instr) (rest : InstrSeq) (s : Store) (f : Frame) (types : List ValType) (after : StackState)
+    (callers caller_locals : List ℕ)
+    → IsStateInstr op (some instr) → length callers ≡ fr.stack_base → length caller_locals ≡ fr.locals_base
+    → HoldsState callers caller_locals inst vstack arena s f → HasTypes C types s f
+    → check_instr C instr (record { poly = false; stack = types }) ≡ some after
+    → (s' : Store) × (f' : Frame) × (exec_instr m instr rest s f ≡ InstrOutcome.Next s' f' rest)
+      × HoldsState callers caller_locals inst' vstack' arena' s' f' × HasTypes C after.stack s' f'
+SimulatesStateOp op fr inst vstack arena inst' vstack' arena' (some trap) =
+    (m : WasmModule) (C : ValCtx) (instr : Instr) (rest : InstrSeq) (s : Store) (f : Frame) (types : List ValType) (after : StackState)
+    (callers caller_locals : List ℕ)
+    → IsStateInstr op (some instr) → length callers ≡ fr.stack_base → length caller_locals ≡ fr.locals_base
+    → HoldsState callers caller_locals inst vstack arena s f → HasTypes C types s f
+    → check_instr C instr (record { poly = false; stack = types }) ≡ some after
+    → (instr ≡ Instr.unreachable)
+      × (exec_instr m instr rest s f
+          ≡ InstrOutcome.Fail s (elim trap [ TrapCode.Unreachable ↦ Trap.Unreachable | _ ↦ Trap.InvalidModule ]))
+
+-- `local.get` on the locals alone: the frozen step pushes a value with the bits of the result, or fails if there is none.
+abbrev pub MatchesSpecLocalGet : List ℕ → ℕ → Option ℕ → Type 0
+MatchesSpecLocalGet locals idx (some v) =
+    (m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) → HoldsSlots locals f.locals
+    → (w : WasmVal) × HoldsSlots [ v ] [ w ]
+      × (exec_instr m (Instr.local_get idx) rest s f ≡ InstrOutcome.Next s (record f { stack = w ∷ f.stack }) rest)
+MatchesSpecLocalGet locals idx none =
+    (m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) → HoldsSlots locals f.locals
+    → exec_instr m (Instr.local_get idx) rest s f ≡ InstrOutcome.Fail s Trap.InvalidModule
+
+abbrev pub MatchesSpecGlobalGet : List ℕ → ℕ → Option ℕ → Type 0
+MatchesSpecGlobalGet globals idx (some v) =
+    (m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) → HoldsSlots globals s.globals
+    → (w : WasmVal) × HoldsSlots [ v ] [ w ]
+      × (exec_instr m (Instr.global_get idx) rest s f ≡ InstrOutcome.Next s (record f { stack = w ∷ f.stack }) rest)
+MatchesSpecGlobalGet globals idx none =
+    (m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) → HoldsSlots globals s.globals
+    → exec_instr m (Instr.global_get idx) rest s f ≡ InstrOutcome.Fail s Trap.InvalidModule
+
+-- The frozen `global.set` pops a value with the bits of `val` and leaves the globals that the slots now hold. The result
+-- says whether there is such a global: only then does the frozen `global.get` read the value back.
+abbrev pub MatchesSpecGlobalSet : List ℕ → ℕ → ℕ → List ℕ → Bool → Type 0
+MatchesSpecGlobalSet old idx val new result =
+    (m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) (w : WasmVal) (below : List WasmVal)
+    → HoldsSlots old s.globals → HoldsSlots [ val ] [ w ] → f.stack ≡ w ∷ below
+    → (s' : Store) × HoldsSlots new s'.globals
+      × (exec_instr m (Instr.global_set idx) rest s f ≡ InstrOutcome.Next s' (record f { stack = below }) rest)
+      × (exec_instr m (Instr.global_get idx) rest s' (record f { stack = below })
+          ≡ cond result (InstrOutcome.Next s' f rest) (InstrOutcome.Fail s' Trap.InvalidModule))
+
+-- The same for `local.set`, on the locals from `base` on. Those of the callers stay.
+abbrev pub MatchesSpecLocalSet : ℕ → List ℕ → ℕ → ℕ → List ℕ → Bool → Type 0
+MatchesSpecLocalSet base old idx val new result =
+    (m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) (w : WasmVal) (below : List WasmVal) (callers : List ℕ)
+    → length callers ≡ base → HoldsOver callers old f.locals → HoldsSlots [ val ] [ w ] → f.stack ≡ w ∷ below
+    → (f' : Frame) × HoldsOver callers new f'.locals
+      × (exec_instr m (Instr.local_set idx) rest s f ≡ InstrOutcome.Next s f' rest)
+      × (exec_instr m (Instr.local_get idx) rest s f'
+          ≡ cond result (InstrOutcome.Next s (record f' { stack = f.stack }) rest) (InstrOutcome.Fail s Trap.InvalidModule))
+
+-- The frozen `select` leaves a value with the bits of the result in place of its three operands.
+abbrev pub MatchesSpecSelect : ℕ → ℕ → ℕ → ℕ → Type 0
+MatchesSpecSelect v1 v2 cond result =
+    (m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) (c x y : WasmVal) (below : List WasmVal)
+    → HoldsSlots [ cond, v2, v1 ] [ c, y, x ] → vals_match_types [ c ] [ ValType.i32 ] ≡ true → f.stack ≡ c ∷ y ∷ x ∷ below
+    → (w : WasmVal) × HoldsSlots [ result ] [ w ]
+      × (exec_instr m Instr.select rest s f ≡ InstrOutcome.Next s (record f { stack = w ∷ below }) rest)
+
+-- The frozen `memory.size` pushes the result.
+abbrev pub MatchesSpecMemSize : List ℕ → ℕ → Type 0
+MatchesSpecMemSize mem result =
+    (m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) → s.mem ≡ map (λ b. b # 8) mem
+    → exec_instr m Instr.memory_size rest s f ≡ InstrOutcome.Next s (record f { stack = WasmVal.v32 (result # 32) ∷ f.stack }) rest
+
+-- The frozen `memory.grow` leaves the memory `new` and pushes the result, both when it grows and when it refuses.
+abbrev pub MatchesSpecMemGrow : List ℕ → ℕ → ℕ → List ℕ → ℕ → Type 0
+MatchesSpecMemGrow old delta max new result =
+    (m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) (below : List WasmVal)
+    → s.mem ≡ map (λ b. b # 8) old → s.max_pages ≡ cond (max ≤ᵇ 65536) max 65536 → f.stack ≡ WasmVal.v32 (delta # 32) ∷ below
+    → exec_instr m Instr.memory_grow rest s f
+      ≡ InstrOutcome.Next (record s { mem = map (λ b. b # 8) new }) (record f { stack = WasmVal.v32 (result # 32) ∷ below }) rest
+
+-- `count` slots more hold the default values of any `count` declared locals.
+abbrev pub OpensLocals : ℕ → List ℕ → List ℕ → Type 0
+OpensLocals count old new =
+    (types : List ValType) (callers : List ℕ) (vals : List WasmVal)
+    → length types ≡ count → List.all types (λ t. ! (t == ValType.v128)) ≡ true → HoldsOver callers old vals
+    → HoldsOver callers new (vals ++ map default_val types)
+
+-- The frozen `call` of a function with its operands in place enters `callee.body` in a frame that the slots after the call
+-- hold. What was left of the operand stack and the whole locals arena are the slots of the callers from then on.
+abbrev pub SimulatesCall : ActiveFrame → (params total_locals : ℕ) (vstack arena vstack' arena' : List ℕ) → Type 0
+SimulatesCall fr params total_locals vstack arena vstack' arena' =
+    (m : WasmModule) (idx : ℕ) (rest : InstrSeq) (callee : FuncBody) (ft : FuncType) (inst : VerifiedInstance) (s : Store) (f : Frame)
+    (callers caller_locals : List ℕ)
+    → List.get? m.funcs idx ≡ some callee → List.get? m.types callee.type_idx ≡ some ft
+    → params ≡ length ft.params → total_locals ≡ params + length callee.locals
+    → List.all callee.locals (λ t. ! (t == ValType.v128)) ≡ true
+    → length callers ≡ fr.stack_base → HoldsState callers caller_locals inst vstack arena s f
+    → params ≤ length f.stack → (MAX_CALL_DEPTH ≤ᵇ f.call_depth) ≡ false
+    → (f' : Frame) × (exec_instr m (Instr.call idx) rest s f ≡ InstrOutcome.Next s f' callee.body)
+      × HoldsState vstack' arena inst vstack' arena' s f'

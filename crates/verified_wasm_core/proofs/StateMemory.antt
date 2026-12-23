@@ -1,0 +1,154 @@
+-- Proofs of `select`, `memory.size` and `memory.grow`, and of the zeroed locals of a call.
+from RattleGenerated.Prelude use ThisTarget
+mod StateMemory {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from RattleX86Words.Proofs.Words use ofNat-mod, toNat-ofNat_of_lt
+from Rattle.verified_wasm_core.crate.proofs.StateModel use
+    at_most, extended_from, injected_slot, is_32, is_nonzero, is_zero, limit_is, low_word, map-append, mem_length,
+    more_than, slot, slot_32, slot_64, typed_32, zero_slots, zeroed_bytes
+from Rattle.verified_wasm_core.crate.proofs.StateOps {𝓁} use from_of, holds_from, holds, one, one_of, slots_of
+from Rattle.verified_wasm_core.crate.proofs.StateForms use from_over, to_over
+from Rattle.verified_wasm_core.specs.InterpState use
+    MatchesSpecMemGrow, MatchesSpecMemSize, MatchesSpecSelect, OpensLocals
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, WasmVal, default_val, exec_instr
+from VerifiedWasmSpec.Syntax use InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.X86JitSpec use val_has_type, vals_match_types
+from X86.Base.Bits use toNat
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+use X86.Std.List
+from X86.Init use List, [], some, eqBits, if◌then◌else◌, ◌!=◌, ◌#◌, ◌&&◌, ◌++◌, ◌∷◌
+from native.List use length, replicate, take, take-append_of_le, take_left, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub state-low32-returns-clause-low : needs.state-low32-returns-clause-low-goal
+state-low32-returns-clause-low it = low_word it.args.x
+
+-- `chosen` is the first operand for a condition other than zero.
+pub selected : (v1 v2 c r : ℕ) → (¬ (c ≡ 0) × (r ≡ v1)) ⊎ ((c ≡ 0) × (r ≡ v2)) → MatchesSpecSelect v1 v2 c r
+unfolding exec_instr vals_match_types
+selected v1 v2 c r way m rest s f cv x y below h typed top =
+    let (ec, (ey, (ex, _))) = slots_of [ c, v2, v1 ] [ cv, y, x ] h in
+    let (b, b_is) = typed_32 cv (elim_true (val_has_type cv ValType.i32) typed) in
+    let (word, small) = is_32 c b (ec ∙ ap slot b_is) in
+    let top' : f.stack ≡ WasmVal.v32 (c # 32) ∷ y ∷ x ∷ below = top ∙ ap (λ v. v ∷ y ∷ x ∷ below) (b_is ∙ ap WasmVal.v32 word) in
+    elim way [
+      | inl (nonzero, is) ↦ (x, one r x (ap some is ∙ ex), rw (top', is_nonzero c small nonzero) refl)
+      | inr (none_left, is) ↦ (y, one r y (ap some is ∙ ey), rw (top', is_zero c none_left) refl)
+    ]
+  where
+    elim_true : (b : Bool) → (b && true) ≡ true → b ≡ true
+    elim_true true _ = refl
+    elim_true false h = h
+
+-- The contract says no less than the equation of bricks/manifest.json.
+pub as_written : (m : WasmModule) (v1 v2 c r : ℕ) → v1 < 2 ^ 64 → v2 < 2 ^ 64 → c < 2 ^ 32 → MatchesSpecSelect v1 v2 c r
+    → r ≡ (if (c # 32) != (0 # 32) then v1 else v2)
+unfolding exec_instr vals_match_types val_has_type
+as_written m v1 v2 c r small1 small2 small chosen =
+    let x = WasmVal.v64 (v1 # 64) in
+    let y = WasmVal.v64 (v2 # 64) in
+    let s : Store = record { mem = []; max_pages = zero; globals = [] } in
+    let f : Frame = record { locals = []; stack = WasmVal.v32 (c # 32) ∷ y ∷ x ∷ []; ctrls = []; call_depth = zero } in
+    let (w, bits, goes) = chosen m InstrSeq.snil s f (WasmVal.v32 (c # 32)) x y []
+      (holds _ _ (slot_32 c small, (slot_64 v2 small2, (slot_64 v1 small1, tt)))) refl refl in
+    let picked : (if (c # 32) != (0 # 32) then x else y) ≡ w = ap top goes in
+    either ((c # 32) != (0 # 32)) w picked (one_of r w bits)
+  where
+    top : InstrOutcome → WasmVal
+    top (InstrOutcome.Next _ f _) = elim f.stack [ [] ↦ WasmVal.v32 (0 # 32) | v ∷ _ ↦ v ]
+    top _ = WasmVal.v32 (0 # 32)
+    either : (b : Bool) (w : WasmVal) → (if b then WasmVal.v64 (v1 # 64) else WasmVal.v64 (v2 # 64)) ≡ w → some r ≡ slot w
+        → r ≡ (if b then v1 else v2)
+    either true w is e = injected_slot (e ∙ ap slot (sym is) ∙ sym (slot_64 v1 small1))
+    either false w is e = injected_slot (e ∙ ap slot (sym is) ∙ sym (slot_64 v2 small2))
+
+pub state-exec_select-returns : needs.state-exec_select-returns-goal
+state-exec_select-returns it =
+    selected it.args.v1 it.args.v2 it.args.cond it.if-cond-ne0.value (elim it.if-cond-ne0.branch [
+      | inl way ↦ inl (way.if-cond-ne0.is, way.value-is)
+      | inr way ↦ inr (way.if-cond-ne0.is, way.value-is)
+    ])
+
+pub sized : (mem : List ℕ) (r : ℕ) → r ≡ (length mem / 65536) % 2 ^ 32 → MatchesSpecMemSize mem r
+unfolding exec_instr
+sized mem r is m rest s f h =
+    rw (h, mem_length mem, is, ofNat-mod 32 (length mem / 65536)) refl
+
+pub state-exec_memory_size-returns : needs.state-exec_memory_size-returns-goal
+state-exec_memory_size-returns it =
+    sized it.args.mem.now _ (low_word (it.len.result / 65536) ∙ ap (λ n. (n / 65536) % 2 ^ 32) it.len.ensures.value)
+
+pub grown : (old : List ℕ) (delta max limit : ℕ) → delta < 2 ^ 32 → cond (max ≤ᵇ 65536) max 65536 ≡ limit
+    → length old / 65536 + delta ≤ limit
+    → MatchesSpecMemGrow old delta max (old ++ replicate (delta * 65536) 0) (length old / 65536)
+unfolding exec_instr
+grown old delta max limit small limit-is fits m rest s f below h cap top =
+    let same = map-append old (replicate (delta * 65536) 0) in
+    rw (top, h, cap, limit-is, mem_length old, toNat-ofNat_of_lt 32 delta small, at_most _ _ fits, zeroed_bytes (delta * 65536), same) refl
+
+pub refused : (old : List ℕ) (delta max limit : ℕ) → delta < 2 ^ 32 → cond (max ≤ᵇ 65536) max 65536 ≡ limit
+    → limit < length old / 65536 + delta → MatchesSpecMemGrow old delta max old 4294967295
+unfolding exec_instr
+refused old delta max limit small limit-is over m rest s f below h cap top =
+    rw (top, mem_part) (ap (λ l. InstrOutcome.Next (record s { mem = l }) (record f { stack = WasmVal.v32 (4294967295 # 32) ∷ below }) rest) h)
+  where
+    mem_part : (List.length s.mem / 65536 + toNat (delta # 32) ≤ᵇ s.max_pages) ≡ false
+    mem_part = rw (cap, limit-is, h, mem_length old, toNat-ofNat_of_lt 32 delta small) (more_than _ _ over)
+
+pub state-exec_memory_grow-returns-then-delta-limit : needs.state-exec_memory_grow-returns-then-delta-limit-goal
+state-exec_memory_grow-returns-then-delta-limit it =
+    let limit = it.if-max_pages-lt65536.limit in
+    let pages : it.pages.result ≡ length it.args.mem.old / 65536 = it.pages.is ∙ ap (λ n. n / 65536) it.len.ensures.value in
+    let over : limit < length it.args.mem.old / 65536 + it.args.delta_pages = elim it.after-if-pages-limit-2.branch [
+      | inl way ↦ omega only (way.if-pages-limit.is, pages)
+      | inr way ↦ omega only (way.if-pages-limit.is, way.if-delta-limit.is, pages, it.delta.is)
+    ] in
+    rw it.end-mem (refused it.args.mem.old it.args.delta_pages it.args.max_pages limit it.ranges.delta_pages (limit_is it.args.max_pages limit picked) over)
+  where
+    picked : ((it.args.max_pages < 65536) × (it.if-max_pages-lt65536.limit ≡ it.args.max_pages))
+        ⊎ ((65536 ≤ it.args.max_pages) × (it.if-max_pages-lt65536.limit ≡ 65536))
+    picked = elim it.if-max_pages-lt65536.branch [
+      | inl way ↦ inl (way.if-max_pages-lt65536.is, way.limit-is ∙ way.limit.is)
+      | inr way ↦ inr (way.if-max_pages-lt65536.is, way.limit-is)
+    ]
+
+pub state-exec_memory_grow-returns : needs.state-exec_memory_grow-returns-goal
+state-exec_memory_grow-returns it =
+    let old = it.args.mem.old in
+    let limit = it.if-max_pages-lt65536.limit in
+    let pages : it.pages.result ≡ length old / 65536 = it.pages.is ∙ ap (λ n. n / 65536) it.len.ensures.value in
+    let fits : length old / 65536 + it.args.delta_pages ≤ limit =
+      omega only (it.if-pages-limit.is, it.if-delta-limit.is, pages, it.delta.is) in
+    let longer : it.new_len.result ≡ length old + it.args.delta_pages * 65536 = omega only (it.new_len.is, it.len-2.ensures.value, it.delta.is) in
+    let whole : take it.new_len.result old ≡ old = take_of_length-le old (omega only longer) in
+    let more : it.new_len.result - length old ≡ it.args.delta_pages * 65536 = omega only longer in
+    rw (it.resize_with_copies.ensures.value, whole, more, pages)
+      (grown old it.args.delta_pages it.args.max_pages limit it.ranges.delta_pages (limit_is it.args.max_pages limit picked) fits)
+  where
+    picked : ((it.args.max_pages < 65536) × (it.if-max_pages-lt65536.limit ≡ it.args.max_pages))
+        ⊎ ((65536 ≤ it.args.max_pages) × (it.if-max_pages-lt65536.limit ≡ 65536))
+    picked = elim it.if-max_pages-lt65536.branch [
+      | inl way ↦ inl (way.if-max_pages-lt65536.is, way.limit-is ∙ way.limit.is)
+      | inr way ↦ inr (way.if-max_pages-lt65536.is, way.limit-is)
+    ]
+
+pub opened : (old : List ℕ) (count : ℕ) → OpensLocals count old (old ++ replicate count 0)
+opened old count types callers vals counted plain h =
+    let base = length callers in
+    let (same, held) = from_over callers old vals h in
+    let more = replicate (length types) 0 in
+    let low = (from_of base old vals held).0 in
+    rw (sym counted) (to_over callers (old ++ more) _ (take-append_of_le base old more low ∙ same) (holds_from base _ _
+      (extended_from base old more vals (map default_val types) (from_of base old vals held) (zero_slots types plain))))
+
+pub state-zero_locals-returns-clause-opens : needs.state-zero_locals-returns-clause-opens-goal
+state-zero_locals-returns-clause-opens it = rw it.extend_with_copies.ensures.value (opened it.args.locals.old it.args.count)
+
+pub state-zero_locals-returns-clause-keeps : needs.state-zero_locals-returns-clause-keeps-goal
+state-zero_locals-returns-clause-keeps it =
+    rw it.extend_with_copies.ensures.value (take_left it.args.locals.old (replicate it.args.count 0))

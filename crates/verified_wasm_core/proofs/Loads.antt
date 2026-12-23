@@ -1,0 +1,192 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Loads {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.LoadValues {𝓁} as Values
+use Rattle.verified_wasm_core.crate.proofs.LoadWindow {𝓁} as Window
+from Rattle.verified_wasm_core.specs.Loads use MatchesSpecMemLoad8U, MatchesSpecMemLoad16S, MatchesSpecMemLoad32, MatchesSpecMemLoad64
+from RattleGenerated.Prelude use Ok, ⊤
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmSpec.Semantics use decode_load_val, exec_instr, mem_byte_width
+from X86.Init use List, [], some, ◌∷◌
+from native.Bool use ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use false, true
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- The individual checked reads are consecutive and cover the entire value.
+abbrev ReadSequence : List ℕ → ℕ → List ℕ → Type 0
+ReadSequence raw start [] = ⊤
+ReadSequence raw start (byte ∷ tail) = (get_elem? raw start ≡ some byte) × ReadSequence raw (suc start) tail
+
+read_window : (raw payload : List ℕ) (start : ℕ) → ReadSequence raw start payload
+    → take (length payload) (drop start raw) ≡ payload
+read_window raw [] start _ = Window.window_zero raw start
+read_window raw (byte ∷ tail) start reads =
+    Window.window_cons raw start (length tail) byte reads.0
+    ∙ ap (λ rest. byte ∷ rest) (read_window raw tail (suc start) reads.1)
+
+load8_ok : (raw : List ℕ) (base offset byte result : ℕ)
+    → base < 2 ^ 32 → base + offset + 1 ≤ length raw → byte < 256
+    → ReadSequence raw (base + offset) [ byte ] → byte ≡ result
+    → MatchesSpecMemLoad8U raw base offset (Ok result)
+load8_ok raw base offset byte result base_fits fits small reads result_is =
+    rw (Window.load_in_bounds raw base offset 0 1 base_fits fits,
+        read_window raw [ byte ] (base + offset) reads,
+        Values.load_i32_u8 byte small, result_is) refl
+
+load16_ok : (raw : List ℕ) (base offset b0 b1 result : ℕ)
+    → base < 2 ^ 32 → base + offset + 2 ≤ length raw → b0 < 256 → b1 < 256
+    → ReadSequence raw (base + offset) [ b0, b1 ]
+    → Values.signed16_value (b0 + b1 * 256) ≡ result
+    → MatchesSpecMemLoad16S raw base offset (Ok result)
+load16_ok raw base offset b0 b1 result base_fits fits small0 small1 reads result_is =
+    rw (Window.load_in_bounds raw base offset 0 2 base_fits fits,
+        read_window raw [ b0, b1 ] (base + offset) reads,
+        Values.load_i32_s16 b0 b1 small0 small1, result_is) refl
+
+load32_ok : (raw : List ℕ) (base offset b0 b1 b2 b3 result : ℕ)
+    → base < 2 ^ 32 → base + offset + 4 ≤ length raw
+    → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256
+    → ReadSequence raw (base + offset) [ b0, b1, b2, b3 ]
+    → Values.le32_value b0 b1 b2 b3 ≡ result
+    → MatchesSpecMemLoad32 raw base offset (Ok result)
+unfolding exec_instr mem_byte_width decode_load_val
+load32_ok raw base offset b0 b1 b2 b3 result base_fits fits h0 h1 h2 h3 reads result_is =
+    let read = Window.load_in_bounds raw base offset 0 4 base_fits fits in
+    let bytes = read_window raw [ b0, b1, b2, b3 ] (base + offset) reads in
+    let word = Values.load_word32 b0 b1 b2 b3 h0 h1 h2 h3 in
+    let bounded : result < 2 ^ 32 = omega only (h0, h1, h2, h3, result_is) in
+    (rw (read, bytes, word, result_is, toNat-ofNat_of_lt 32 result bounded) refl,
+      λ m rest s f below align memory stack.
+        rw (stack, memory, Window.load_in_bounds raw base offset align 4 base_fits fits, bytes, word, result_is) refl)
+
+load64_ok : (raw : List ℕ) (base offset b0 b1 b2 b3 b4 b5 b6 b7 result : ℕ)
+    → base < 2 ^ 32 → base + offset + 8 ≤ length raw
+    → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256 → b4 < 256 → b5 < 256 → b6 < 256 → b7 < 256
+    → ReadSequence raw (base + offset) [ b0, b1, b2, b3, b4, b5, b6, b7 ]
+    → Values.le64_value b0 b1 b2 b3 b4 b5 b6 b7 ≡ result
+    → MatchesSpecMemLoad64 raw base offset (Ok result)
+load64_ok raw base offset b0 b1 b2 b3 b4 b5 b6 b7 result base_fits fits h0 h1 h2 h3 h4 h5 h6 h7 reads result_is =
+    rw (Window.load_in_bounds raw base offset 0 8 base_fits fits,
+        read_window raw [ b0, b1, b2, b3, b4, b5, b6, b7 ] (base + offset) reads,
+        Values.load_i64 b0 b1 b2 b3 b4 b5 b6 b7 h0 h1 h2 h3 h4 h5 h6 h7, result_is) refl
+
+pub loads-exec_i32_load8_u-returns-then-addr-len : needs.loads-exec_i32_load8_u-returns-then-addr-len-goal
+loads-exec_i32_load8_u-returns-then-addr-len it =
+    rw (Window.load_out_of_bounds it.args.mem.now it.args.base it.args.offset 0 1 it.ranges.base
+      (omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value))) refl
+
+pub loads-exec_i32_load8_u-returns : needs.loads-exec_i32_load8_u-returns-goal
+loads-exec_i32_load8_u-returns it =
+    let b0 = it.element-mem.value in
+    let index : it.i.result ≡ it.args.base + it.args.offset = omega only (it.i.is, it.addr.is) in
+    let fits : it.args.base + it.args.offset + 1 ≤ length it.args.mem.now =
+      omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value) in
+    load8_ok it.args.mem.now it.args.base it.args.offset b0 it.b0.result it.ranges.base fits
+      it.ranges-mem.value (rw index at it.element-mem.is, tt) (omega only it.b0.is)
+
+pub loads-exec_i32_load16_s-returns-then-addr-len : needs.loads-exec_i32_load16_s-returns-then-addr-len-goal
+loads-exec_i32_load16_s-returns-then-addr-len it =
+    rw (Window.load_out_of_bounds it.args.mem.now it.args.base it.args.offset 0 2 it.ranges.base
+      (omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value))) refl
+
+pub loads-exec_i32_load16_s-returns-then-lo-lt32768 : needs.loads-exec_i32_load16_s-returns-then-lo-lt32768-goal
+unfolding Values.signed16_value
+loads-exec_i32_load16_s-returns-then-lo-lt32768 it =
+    let start = it.args.base + it.args.offset in
+    let b0 = it.element-mem.value in let b1 = it.element-mem-2.value in
+    let index : it.i.result ≡ start = omega only (it.i.is, it.addr.is) in
+    let next : it.i.result + 1 ≡ suc start = omega only index in
+    let fits : start + 2 ≤ length it.args.mem.now = omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value) in
+    let word : b0 + b1 * 256 ≡ it.lo.result = omega only (it.lo.is, it.b0.is, it.b1.is) in
+    let low : ltb (b0 + b1 * 256) 32768 ≡ true = grind_qf only (word, it.if-lo-lt32768.is) in
+    load16_ok it.args.mem.now it.args.base it.args.offset b0 b1 it.lo.result it.ranges.base fits
+      it.ranges-mem.value it.ranges-mem-2.value
+      (rw index at it.element-mem.is, (rw next at it.element-mem-2.is, tt)) (rw (low, word) refl)
+
+pub loads-exec_i32_load16_s-returns : needs.loads-exec_i32_load16_s-returns-goal
+unfolding Values.signed16_value
+loads-exec_i32_load16_s-returns it =
+    let start = it.args.base + it.args.offset in
+    let b0 = it.element-mem.value in let b1 = it.element-mem-2.value in
+    let index : it.i.result ≡ start = omega only (it.i.is, it.addr.is) in
+    let next : it.i.result + 1 ≡ suc start = omega only index in
+    let fits : start + 2 ≤ length it.args.mem.now = omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value) in
+    let word : b0 + b1 * 256 ≡ it.lo.result = omega only (it.lo.is, it.b0.is, it.b1.is) in
+    let high : ltb (b0 + b1 * 256) 32768 ≡ false = grind_qf only (word, it.if-lo-lt32768.is) in
+    load16_ok it.args.mem.now it.args.base it.args.offset b0 b1 (it.lo.result + 4294901760) it.ranges.base fits
+      it.ranges-mem.value it.ranges-mem-2.value
+      (rw index at it.element-mem.is, (rw next at it.element-mem-2.is, tt)) (rw (high, word) refl)
+
+pub loads-read_i32_word-returns-then-addr-len : needs.loads-read_i32_word-returns-then-addr-len-goal
+unfolding exec_instr mem_byte_width
+loads-read_i32_word-returns-then-addr-len it =
+    let raw = it.args.mem.now in let base = it.args.base in let offset = it.args.offset in
+    let outside : length raw < base + offset + 4 = omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value) in
+    (rw (Window.load_out_of_bounds raw base offset 0 4 it.ranges.base outside) refl,
+      λ m rest s f below align memory stack.
+        rw (stack, memory, Window.load_out_of_bounds raw base offset align 4 it.ranges.base outside) refl)
+
+pub loads-read_i32_word-returns : needs.loads-read_i32_word-returns-goal
+unfolding Values.le32_value
+loads-read_i32_word-returns it =
+    let raw = it.args.mem.now in let base = it.args.base in let offset = it.args.offset in
+    let start = base + offset in
+    let b0 = it.element-mem.value in let b1 = it.element-mem-2.value in
+    let b2 = it.element-mem-3.value in let b3 = it.element-mem-4.value in
+    let index : it.i.result ≡ start = omega only (it.i.is, it.addr.is) in
+    let fits : start + 4 ≤ length raw = omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value) in
+    let i1 : it.i.result + 1 ≡ suc start = omega only index in
+    let i2 : it.i.result + 2 ≡ suc (suc start) = omega only index in
+    let i3 : it.i.result + 3 ≡ suc (suc (suc start)) = omega only index in
+    let reads : ReadSequence raw start [ b0, b1, b2, b3 ] =
+      (rw index at it.element-mem.is,
+        (rw i1 at it.element-mem-2.is,
+          (rw i2 at it.element-mem-3.is,
+            (rw i3 at it.element-mem-4.is, tt)))) in
+    let word : Values.le32_value b0 b1 b2 b3 ≡ it.value.result =
+      omega only (it.value.is, it.b0.is, it.b1.is, it.b2.is, it.b3.is) in
+    load32_ok raw base offset b0 b1 b2 b3 it.value.result it.ranges.base fits
+      it.ranges-mem.value it.ranges-mem-2.value it.ranges-mem-3.value it.ranges-mem-4.value reads word
+
+pub loads-exec_i64_load-returns-then-addr-len : needs.loads-exec_i64_load-returns-then-addr-len-goal
+loads-exec_i64_load-returns-then-addr-len it =
+    rw (Window.load_out_of_bounds it.args.mem.now it.args.base it.args.offset 0 8 it.ranges.base
+      (omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value))) refl
+
+pub loads-exec_i64_load-returns : needs.loads-exec_i64_load-returns-goal
+unfolding Values.le64_value
+loads-exec_i64_load-returns it =
+    let raw = it.args.mem.now in let base = it.args.base in let offset = it.args.offset in
+    let start = base + offset in
+    let b0 = it.element-mem.value in let b1 = it.element-mem-2.value in
+    let b2 = it.element-mem-3.value in let b3 = it.element-mem-4.value in
+    let b4 = it.element-mem-5.value in let b5 = it.element-mem-6.value in
+    let b6 = it.element-mem-7.value in let b7 = it.element-mem-8.value in
+    let index : it.i.result ≡ start = omega only (it.i.is, it.addr.is) in
+    let fits : start + 8 ≤ length raw = omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value) in
+    let i1 : it.i.result + 1 ≡ suc start = omega only index in
+    let i2 : it.i.result + 2 ≡ suc (suc start) = omega only index in
+    let i3 : it.i.result + 3 ≡ suc (suc (suc start)) = omega only index in
+    let i4 : it.i.result + 4 ≡ suc (suc (suc (suc start))) = omega only index in
+    let i5 : it.i.result + 5 ≡ suc (suc (suc (suc (suc start)))) = omega only index in
+    let i6 : it.i.result + 6 ≡ suc (suc (suc (suc (suc (suc start))))) = omega only index in
+    let i7 : it.i.result + 7 ≡ suc (suc (suc (suc (suc (suc (suc start)))))) = omega only index in
+    let reads : ReadSequence raw start [ b0, b1, b2, b3, b4, b5, b6, b7 ] =
+      (rw index at it.element-mem.is,
+        (rw i1 at it.element-mem-2.is,
+          (rw i2 at it.element-mem-3.is,
+            (rw i3 at it.element-mem-4.is,
+              (rw i4 at it.element-mem-5.is,
+                (rw i5 at it.element-mem-6.is,
+                  (rw i6 at it.element-mem-7.is,
+                    (rw i7 at it.element-mem-8.is, tt)))))))) in
+    let word : Values.le64_value b0 b1 b2 b3 b4 b5 b6 b7 ≡ it.value.result =
+      omega only (it.value.is, it.b0.is, it.b1.is, it.b2.is, it.b3.is, it.b4.is, it.b5.is, it.b6.is, it.b7.is) in
+    load64_ok raw base offset b0 b1 b2 b3 b4 b5 b6 b7 it.value.result it.ranges.base fits
+      it.ranges-mem.value it.ranges-mem-2.value
+      it.ranges-mem-3.value it.ranges-mem-4.value
+      it.ranges-mem-5.value it.ranges-mem-6.value
+      it.ranges-mem-7.value it.ranges-mem-8.value reads word

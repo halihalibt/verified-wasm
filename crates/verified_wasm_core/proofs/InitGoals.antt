@@ -1,0 +1,43 @@
+from RattleGenerated.Prelude use ThisTarget
+mod InitGoals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.InitModel {𝓁} use
+    copy_empty, copy_byte, copy_join, install_failed, install_join
+from std.Path use sym, ◌∙◌
+
+pub memory_init-copy_window-returns-then-n-eq0-clause-exact :
+    needs.memory_init-copy_window-returns-then-n-eq0-clause-exact-goal
+memory_init-copy_window-returns-then-n-eq0-clause-exact it =
+    copy_empty it.args.mem.old it.args.payload.now it.args.mem.new it.args.start
+      (sym it.len-n.ensures.value ∙ it.if-n-eq0.is) it.end-mem
+
+pub memory_init-copy_window-returns-then-n-eq1-clause-exact :
+    needs.memory_init-copy_window-returns-then-n-eq1-clause-exact-goal
+memory_init-copy_window-returns-then-n-eq1-clause-exact it =
+    copy_byte it.args.mem.old it.args.payload.now it.args.mem.new it.args.start it.element-payload.value
+      it.requires (sym it.len-n.ensures.value ∙ it.if-n-eq1.is) it.element-payload.is it.end-mem
+
+pub memory_init-copy_window-returns-clause-exact :
+    needs.memory_init-copy_window-returns-clause-exact-goal
+memory_init-copy_window-returns-clause-exact it =
+    rw it.end-mem
+      (copy_join it.args.mem.old it.borrow-copy_window.new it.borrow-copy_window-2.new it.args.payload.now
+        it.args.start it.cut.result (omega only (it.cut.is, it.len-n.ensures.value))
+        (rw it.index.ensures.value at it.copy_window.ensures.exact)
+        (rw it.index-2.ensures.value at it.copy_window-2.ensures.exact))
+
+pub memory_init-install_data-returns-then-not-install_data-clause-exact :
+    needs.memory_init-install_data-returns-then-not-install_data-clause-exact-goal
+memory_init-install_data-returns-then-not-install_data-clause-exact it =
+    install_failed it.args.mem.old it.borrow-install_data.new it.args.mem.new it.args.segments.now it.cut.result
+      (rw (it.index.ensures.value, it.if-not-install_data.is) at it.install_data.ensures.exact)
+
+pub memory_init-install_data-returns-clause-exact :
+    needs.memory_init-install_data-returns-clause-exact-goal
+memory_init-install_data-returns-clause-exact it =
+    rw it.end-mem
+      (install_join it.args.mem.old it.borrow-install_data.new it.borrow-install_data-2.new it.args.segments.now
+        it.cut.result it.install_data-2.result
+        (rw (it.index.ensures.value, it.if-not-install_data.is) at it.install_data.ensures.exact)
+        (rw it.index-2.ensures.value at it.install_data-2.ensures.exact))

@@ -1,0 +1,66 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from Rattle's compiler/backend/refinement/model/arithmetic/src/Proofs/Logarithm.antt.
+-- The Wasm proof target mounts Words but not Arithmetic. Keep the variable-stride
+-- invariant here and specialize it directly to the core LeadingZeros contract.
+from RattleGenerated.Prelude use ThisTarget
+mod Leading {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Proofs.Numbers use div-two-pow-div
+from RattleLists.Cases use by_test
+from RattleX86Words.Proofs.Words use beq-zero
+from X86.Arith.Lanes use leadingZeros
+from X86.Base.Bits use Bits, toNat
+from X86.Std.Nat use ble, log2Fuel, log2 as model_log
+from native.Bits use log2_self-le, lt-log2_self, lt-two-pow_self, two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb
+from native.Nat use div-add-mod, div-mul-le_self, le-div_iff_mul-le, mod-lt, mul-le-mul_right
+from std.Bool use cond
+from std.Path use ap, refl, ◌≡◌
+
+-- A positive word divided by the power selected by the model has top digit one.
+stride_top : (fuel width n : ℕ)
+    → 0 < width → 0 < n → (1 < n → n + width ≤ fuel + 2)
+    → n / 2 ^ log2Fuel fuel width n ≡ 1
+stride_top zero _ n moves positive enough = grind_qf
+stride_top (suc fuel) width n moves positive enough =
+    by_test (ble (2 ^ width) n)
+      (λ wide.
+        let rest = n / 2 ^ width in
+        let lower : 1 * 2 ^ width ≤ n = grind_qf only wide in
+        let budget : 1 < rest → rest + 2 * width ≤ fuel + 2 =
+          λ more. omega (enough omega, div-mul-le_self n (2 ^ width),
+            mul-le-mul_right width more, mul-le-mul_right rest (lt-two-pow_self width)) in
+        let nonzero = (le-div_iff_mul-le (two-pow-pos width)).1 lower in
+        rw (wide, ← div-two-pow-div) (stride_top fuel _ rest omega nonzero budget))
+      λ narrow.
+        by_test (ble 2 width)
+          (λ halve.
+            rw (narrow, halve) (stride_top fuel (width / 2) n grind_qf positive λ more. grind_qf))
+          λ final.
+            let last_width : width ≡ 1 = grind_qf in
+            rw (narrow, final) (grind_qf (ap (2 ^◌) last_width))
+
+-- The native bit-length witness uses log2, whereas x86 steps use log2Fuel.
+pub log_agreement : (value : ℕ) → 0 < value → model_log value ≡ log2 value
+log_agreement value positive =
+    let top = stride_top value 1 value omega positive (λ _. omega) in
+    let parts = rw top at (div-add-mod value (2 ^ model_log value)) in
+    grind_qf (mod-lt value (two-pow-pos (model_log value)), log2_self-le value positive,
+      lt-log2_self value, two-pow-le-two-pow (suc (model_log value)) (log2 value),
+      two-pow-le-two-pow (suc (log2 value)) (model_log value))
+
+pub leading_exact : {n : ℕ} (x : Bits n) (count : ℕ)
+    → (toNat x ≡ 0 → count ≡ n)
+    → (0 < toNat x → log2 (toNat x) + 1 + count ≡ n)
+    → leadingZeros x ≡ count
+unfolding leadingZeros
+leading_exact {n} x count on_zero on_positive =
+    rw (beq-zero x) (numeric (toNat x) on_zero on_positive)
+  where
+    numeric : (value : ℕ) → (value ≡ 0 → count ≡ n)
+        → (0 < value → log2 value + 1 + count ≡ n)
+        → cond (eqb value 0) n (n - 1 - model_log value) ≡ count
+    numeric zero z p = omega only (z refl)
+    numeric (suc a) z p = grind_qf only (p omega, log_agreement (suc a) omega)

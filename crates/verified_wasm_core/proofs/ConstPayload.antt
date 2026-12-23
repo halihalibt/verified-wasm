@@ -1,0 +1,138 @@
+-- Charging leaves the previous stack untouched. Pushing leaves the charged
+-- counter untouched. These two frame properties turn the local runs into
+-- a single seven-instruction simulation of the frozen step.
+from RattleGenerated.Prelude use ThisTarget
+mod ConstPayload {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌+◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.ConstMov {𝓁} use Writes, loaded, payload, push_bytes
+from Rattle.verified_wasm_core.crate.proofs.FuelDecode use body, size
+from Rattle.verified_wasm_core.crate.proofs.FuelRun {𝓁} use Paid, continue_paid
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use other, same
+from Rattle.verified_wasm_core.crate.proofs.VStack {𝓁} use Pushed
+from Rattle.verified_wasm_core.specs.FuelStep use Reaches
+from Rattle.verified_wasm_core.specs.VStack use SimulatesScratchVstackPushOnX86Model
+from VerifiedWasmJitProofs.LoweringProofs use model_wp_mono
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth, as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, StepResult, Store, WasmVal, apply_fuel, exec_instr, step
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, U32, U64, WasmModule
+from VerifiedWasmSpec.X86JitSpec use AllAccessesContained, HasSlotVals, IsUserState64, MemoryAccess, ModelWp, SandboxRegions,
+    X86MachineState, encode_wasm_val64, read_u64_mem
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get, set
+from X86.Init use List, Nat, [], inl, inr, refl, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from X86.Proofs.Bytes use Contents-read_congr
+from X86.Proofs.Encode.Feed use length_append
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.List
+from X86.Syntax.Instr use Instr as MachineOp
+from std.List use append_assoc, reverse
+from std.Path use ap, sym, ◌∙◌
+
+from std.Logic use ◌≢◌
+
+abbrev pub Completed : (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) (ins : Instr)
+    (top : WasmVal) (slot start addr n : Nat) (entry final : X86MachineState) → Type 0
+Completed m s f rest ins top slot start addr n entry final =
+    let actual = toNat (read_u64_mem final.mem slot) in
+    (step m (suc n) s f (InstrSeq.scons ins rest)
+        ≡ StepResult.Running actual s (record f { stack = top ∷ f.stack }) rest)
+    × (actual ≡ n)
+    × IsUserState64 final.regs
+    × (get final.regs.gpr Gpr.rsi ≡ Bits.ofNat 64 (addr + 8))
+    × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rsi → get final.regs.gpr r ≡ get entry.regs.gpr r)
+    × (read_u64_mem final.mem addr ≡ encode_wasm_val64 top)
+    × HasSlotVals final.mem start (reverse f.stack ++ [ top ])
+    × ((x : Nat) → (x < slot) ⊎ (slot + 8 ≤ x) → (x < addr) ⊎ (addr + 8 ≤ x)
+        → get final.mem x ≡ get entry.mem x)
+
+preserved : (initial paid : Contents) (slot start : Nat) (xs : List WasmVal) →
+    slot + 8 ≤ start →
+    ((x : Nat) → (x < slot) ⊎ (slot + 8 ≤ x) → get paid x ≡ get initial x) →
+    HasSlotVals initial start xs → HasSlotVals paid start xs
+unfolding read_u64_mem
+preserved initial paid slot start [] apart keep _ = tt
+preserved initial paid slot start (x ∷ xs) apart keep (head,tail) =
+    let same_word : read_u64_mem paid start ≡ read_u64_mem initial start =
+      Contents-read_congr _ _ (List.range' start 8) 64
+        (λ a hit. keep a (inr (grind_qf only (hit, apart)))) in
+    (same_word ∙ head, preserved initial paid slot (start + 8) xs (omega only apart) keep tail)
+
+module _ (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) (ins : Instr) (top : WasmVal)
+    (source : exec_instr m ins rest s f ≡ InstrOutcome.Next s (record f { stack = top ∷ f.stack }) rest)
+    (sb : SandboxRegions) (entry : X86MachineState) (start n : Nat) where
+  abbrev ctx : Nat
+  ctx = toNat (get entry.regs.gpr Gpr.rbx)
+
+  abbrev addr : Nat
+  addr = start + 8 * List.length (reverse f.stack)
+
+  abbrev slot : Nat
+  slot = ctx + 24
+
+  abbrev word : U64
+  word = encode_wasm_val64 top
+
+  abbrev Good : X86MachineState → Type 0
+  Good = Completed m s f rest ins top slot start addr n entry
+
+  finish : ctx + 80 ≤ start → HasSlotVals entry.mem start (reverse f.stack) →
+      (paid : X86MachineState) (ip : U64) → Paid slot n entry paid →
+      (final : X86MachineState) (acc : List MemoryAccess) →
+      Pushed sb (loaded paid ip word) addr final acc → AllAccessesContained sb acc × Good final
+  unfolding apply_fuel read_u64_mem
+  finish apart old paid ip ((_, kept), remaining, uncharged, metered) final acc
+      (contained, _, user, regs, _, read, outside, slots) =
+      let ready = loaded paid ip word in
+      let fuel_still : read_u64_mem final.mem slot ≡ read_u64_mem paid.mem slot =
+        Contents-read_congr _ _ (List.range' slot 8) 64
+          (λ a hit. outside a (inl (grind_qf only (hit, apart)))) in
+      let fuel = ap toNat fuel_still in
+      let same_word = same paid.regs.gpr Gpr.rax word in
+      let prior = preserved entry.mem paid.mem slot start (reverse f.stack) (omega only apart) uncharged old in
+      let advanced = ap (λ g. get g Gpr.rsi) regs ∙ same ready.regs.gpr Gpr.rsi (Bits.ofNat 64 (addr + 8)) in
+      let value = toNat (read_u64_mem paid.mem slot) in
+      (contained,
+        (metered m s f ins rest ∙ ap (apply_fuel value) source
+          ∙ ap (λ k. StepResult.Running k s (record f { stack = top ∷ f.stack }) rest) (sym fuel),
+        fuel ∙ remaining, user, advanced,
+        (λ r ra rs. ap (λ g. get g r) regs ∙ other ready.regs.gpr Gpr.rsi r (Bits.ofNat 64 (addr + 8)) rs
+          ∙ other paid.regs.gpr Gpr.rax r word ra ∙ kept r ra),
+        read ∙ same_word, slots start (reverse f.stack) top refl same_word prior,
+        λ x a b. outside x b ∙ uncharged x a))
+
+  pub run : (before mov after : List Byte) (field : U32) (op : MachineOp) →
+      let stop = List.length before + 18 + List.length mov + 14 in
+      let image = before ++ (body field ++ (mov ++ (as_bytes push_bytes ++ after))) in
+      ctx % 8 ≡ 0 → sb.scratch_base ≤ ctx → ctx + 80 ≤ start →
+      addr + 8 ≤ sb.scratch_base + sb.scratch_cap → addr % 8 ≡ 0 →
+      toNat (get entry.regs.gpr Gpr.rsi) ≡ addr → HasSlotVals entry.mem start (reverse f.stack) →
+      toNat (read_u64_mem entry.mem slot) ≡ suc n →
+      0 < List.length mov → DecodesBoth mov op → Writes op word →
+      SimulatesScratchVstackPushOnX86Model 0 push_bytes →
+      Reaches sb image (List.length before) stop entry Good
+  run before mov after field op aligned lo apart hi exact ptr lower positive filled dec writes push =
+      let tail = as_bytes push_bytes ++ after in
+      let post = mov ++ tail in
+      let image = before ++ (body field ++ post) in
+      let stop = List.length before + 18 + List.length mov + 14 in
+      let prefix = before ++ body field in
+      let joined = append_assoc before (body field) post in
+      let first : List.length prefix ≡ List.length before + 18 =
+        rw (length_append before (body field), size field) refl in
+      let within : stop ≤ List.length image = omega only (length_append before (body field ++ post),
+        length_append (body field) post, size field, length_append mov tail, length_append (as_bytes push_bytes) after) in
+      continue_paid sb before post field entry stop Good (omega only (size field)) within
+        aligned lo (omega only (apart, hi)) 3 n positive
+        λ cpu valid fits paid charged rip.
+          let pointer = ap toNat (charged.0.1 Gpr.rsi (λ e. absurd cc)) ∙ ptr in
+          let ip = Bits.ofNat 64 (sb.code_base + (List.length prefix + List.length mov)) in
+          let used = payload sb cpu prefix mov after op paid word addr valid (rw joined fits)
+            charged.0.0 (rw first rip) (omega only (lo, apart)) hi exact pointer filled dec writes push in
+          let transferred : ModelWp 3 cpu sb (prefix ++ post)
+                (Bits.ofNat 64 (sb.code_base + (List.length prefix + List.length mov + 14))) paid
+                (λ final acc. AllAccessesContained sb acc × Good final) =
+            model_wp_mono 3 paid (finish apart lower paid ip charged) used in
+          rw (joined, first) at transferred

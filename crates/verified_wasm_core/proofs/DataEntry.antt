@@ -1,0 +1,124 @@
+-- The decoder composes exact prefix relations. Failure at any field
+-- propagates to the entire entry, without admitting shorter alternatives.
+from RattleGenerated.Prelude use ThisTarget
+mod DataEntry {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use signed, stream, Mark
+from Rattle.verified_wasm_core.specs.DataSection use ActiveMode, OffsetWord, DataBytes, DataEntry as ExactEntry
+from RattleGenerated.Prelude use None, Some
+from X86.Init use List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+payload_pair : (pair : List ℕ × ℕ) → pair ≡ (pair.0, pair.1)
+payload_pair (bytes, next) = refl
+
+bad_mode : (raw : List ℕ) (start : ℕ)
+    → ActiveMode raw start None
+    → ExactEntry signed raw start None
+bad_mode raw start mode =
+    rw (sym mode) refl
+
+pub data_section-data_entry-returns-in-None-clause-exact :
+    needs.data_section-data_entry-returns-in-None-clause-exact-goal
+data_section-data_entry-returns-in-None-clause-exact it =
+    bad_mode it.args.bytes.now it.args.start
+      (rw it.in-None.is at it.active_mode.ensures.exact)
+
+bad_opener : (raw : List ℕ) (start expr : ℕ)
+    → ActiveMode raw start (Some expr)
+    → Mark raw expr 65 None
+    → ExactEntry signed raw start None
+bad_opener raw start expr mode opener =
+    rw (sym mode, sym opener) refl
+
+pub data_section-data_entry-returns-in-None-2-clause-exact :
+    needs.data_section-data_entry-returns-in-None-2-clause-exact-goal
+data_section-data_entry-returns-in-None-2-clause-exact it =
+    bad_opener it.args.bytes.now it.args.start it.in-Some.field-0
+      (rw it.in-Some.is at it.active_mode.ensures.exact)
+      (rw it.in-None-marker.is at it.marker.ensures.exact)
+
+bad_offset : (raw : List ℕ) (start expr immediate : ℕ)
+    → ActiveMode raw start (Some expr)
+    → Mark raw expr 65 (Some immediate)
+    → OffsetWord stream raw immediate None
+    → ExactEntry signed raw start None
+bad_offset raw start expr immediate mode opener offset =
+    rw (sym mode, sym opener, sym offset) refl
+
+pub data_section-data_entry-returns-in-None-3-clause-exact :
+    needs.data_section-data_entry-returns-in-None-3-clause-exact-goal
+data_section-data_entry-returns-in-None-3-clause-exact it =
+    bad_offset it.args.bytes.now it.args.start it.in-Some.field-0 it.in-Some-marker.field-0
+      (rw it.in-Some.is at it.active_mode.ensures.exact)
+      (rw it.in-Some-marker.is at it.marker.ensures.exact)
+      (rw it.in-None-offset_word.is at it.offset_word.ensures.exact)
+
+bad_end_tag : (raw : List ℕ) (start expr immediate word term : ℕ)
+    → ActiveMode raw start (Some expr)
+    → Mark raw expr 65 (Some immediate)
+    → OffsetWord stream raw immediate (Some (word, term))
+    → Mark raw term 11 None
+    → ExactEntry signed raw start None
+bad_end_tag raw start expr immediate word term mode opener offset end_tag =
+    rw (sym mode, sym opener, sym offset, sym end_tag) refl
+
+pub data_section-data_entry-returns-in-None-4-clause-exact :
+    needs.data_section-data_entry-returns-in-None-4-clause-exact-goal
+data_section-data_entry-returns-in-None-4-clause-exact it =
+    let word = it.in-Some-offset_word.field-0 in
+    let off = it.in-Some-offset_word.is ∙ ap Some (Prefix.tuple_view word) in
+    bad_end_tag it.args.bytes.now it.args.start it.in-Some.field-0 it.in-Some-marker.field-0 word.0 word.1
+      (rw it.in-Some.is at it.active_mode.ensures.exact)
+      (rw it.in-Some-marker.is at it.marker.ensures.exact)
+      (rw off at it.offset_word.ensures.exact)
+      (rw it.in-None-marker-2.is at it.marker-2.ensures.exact)
+
+bad_bytes : (raw : List ℕ) (start expr immediate word term body : ℕ)
+    → ActiveMode raw start (Some expr)
+    → Mark raw expr 65 (Some immediate)
+    → OffsetWord stream raw immediate (Some (word, term))
+    → Mark raw term 11 (Some body)
+    → DataBytes raw body None
+    → ExactEntry signed raw start None
+bad_bytes raw start expr immediate word term body mode opener offset end_tag bytes =
+    rw (sym mode, sym opener, sym offset, sym end_tag, sym bytes) refl
+
+pub data_section-data_entry-returns-in-None-5-clause-exact :
+    needs.data_section-data_entry-returns-in-None-5-clause-exact-goal
+data_section-data_entry-returns-in-None-5-clause-exact it =
+    let word = it.in-Some-offset_word.field-0 in
+    let off = it.in-Some-offset_word.is ∙ ap Some (Prefix.tuple_view word) in
+    bad_bytes it.args.bytes.now it.args.start it.in-Some.field-0 it.in-Some-marker.field-0 word.0 word.1 it.in-Some-marker-2.field-0
+      (rw it.in-Some.is at it.active_mode.ensures.exact)
+      (rw it.in-Some-marker.is at it.marker.ensures.exact)
+      (rw off at it.offset_word.ensures.exact)
+      (rw it.in-Some-marker-2.is at it.marker-2.ensures.exact)
+      (rw it.in-None-data_bytes.is at it.data_bytes.ensures.exact)
+
+complete : (raw : List ℕ) (start expr immediate word term body next : ℕ) (bs : List ℕ)
+    → ActiveMode raw start (Some expr)
+    → Mark raw expr 65 (Some immediate)
+    → OffsetWord stream raw immediate (Some (word, term))
+    → Mark raw term 11 (Some body)
+    → DataBytes raw body (Some (bs, next))
+    → ExactEntry signed raw start (Some (record { offset = word; bytes = bs }, next))
+complete raw start expr immediate word term body next bs mode opener offset end_tag bytes =
+    rw (sym mode, sym opener, sym offset, sym end_tag, sym bytes) refl
+
+pub data_section-data_entry-returns-clause-exact :
+    needs.data_section-data_entry-returns-clause-exact-goal
+data_section-data_entry-returns-clause-exact it =
+    let word = it.in-Some-offset_word.field-0 in
+    let off = it.in-Some-offset_word.is ∙ ap Some (Prefix.tuple_view word) in
+    let payload = it.in-Some-data_bytes.field-0 in
+    let decodedBytes = it.in-Some-data_bytes.is ∙ ap Some (payload_pair payload) in
+    complete it.args.bytes.now it.args.start it.in-Some.field-0 it.in-Some-marker.field-0 word.0 word.1 it.in-Some-marker-2.field-0 payload.1 payload.0
+      (rw it.in-Some.is at it.active_mode.ensures.exact)
+      (rw it.in-Some-marker.is at it.marker.ensures.exact)
+      (rw off at it.offset_word.ensures.exact)
+      (rw it.in-Some-marker-2.is at it.marker-2.ensures.exact)
+      (rw decodedBytes at it.data_bytes.ensures.exact)

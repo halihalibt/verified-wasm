@@ -1,0 +1,181 @@
+-- Prove every header branch with its returned suffix. The flag selects
+-- an optional explicit table index, an optional i32.const, and either
+-- an implicit reference type, a legacy elemkind, or a reference type.
+from RattleGenerated.Prelude use ThisTarget
+mod ElementFields {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} use not_ble
+from RattleGenerated.Prelude use Some
+use X86.Std.Nat
+from X86.Init use false, true
+from native.Bool use eqb, leb
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub element_fields-elem_table-returns-then-not-explicit_index-clause-exact :
+    needs.element_fields-elem_table-returns-then-not-explicit_index-clause-exact-goal
+element_fields-elem_table-returns-then-not-explicit_index-clause-exact it =
+    let choice = rw it.if-not-explicit_index.is at it.explicit_index.ensures.value in
+    rw (sym choice) refl
+
+pub element_fields-elem_table-returns-clause-exact :
+    needs.element_fields-elem_table-returns-clause-exact-goal
+element_fields-elem_table-returns-clause-exact it =
+    let choice = rw it.if-not-explicit_index.is at it.explicit_index.ensures.value in
+    rw (sym choice) (rw it.len.ensures.value at it.uleb_prefix.ensures.exact)
+
+pub element_fields-elem_offset-returns-then-not-active_element-clause-exact :
+    needs.element_fields-elem_offset-returns-then-not-active_element-clause-exact-goal
+element_fields-elem_offset-returns-then-not-active_element-clause-exact it =
+    let choice = rw it.if-not-active_element.is at it.active_element.ensures.value in
+    rw (sym choice) refl
+
+pub element_fields-elem_offset-returns-in-None-clause-exact :
+    needs.element_fields-elem_offset-returns-in-None-clause-exact-goal
+element_fields-elem_offset-returns-in-None-clause-exact it =
+    let choice = rw it.if-not-active_element.is at it.active_element.ensures.value in
+    let opener = rw it.in-None.is at it.marker.ensures.exact in
+    rw (sym choice, sym opener) refl
+
+pub element_fields-elem_offset-returns-in-None-2-clause-exact :
+    needs.element_fields-elem_offset-returns-in-None-2-clause-exact-goal
+element_fields-elem_offset-returns-in-None-2-clause-exact it =
+    let choice = rw it.if-not-active_element.is at it.active_element.ensures.value in
+    let opener = rw it.in-Some.is at it.marker.ensures.exact in
+    let word_read = rw it.in-None-offset_word.is at it.offset_word.ensures.exact in
+    rw (sym choice, sym opener, sym word_read) refl
+
+pub element_fields-elem_offset-returns-in-None-3-clause-exact :
+    needs.element_fields-elem_offset-returns-in-None-3-clause-exact-goal
+element_fields-elem_offset-returns-in-None-3-clause-exact it =
+    let choice = rw it.if-not-active_element.is at it.active_element.ensures.value in
+    let opener = rw it.in-Some.is at it.marker.ensures.exact in
+    let word = it.in-Some-offset_word.field-0 in
+    let got_word = it.in-Some-offset_word.is ∙ ap Some (Prefix.tuple_view word) in
+    let word_read = rw got_word at it.offset_word.ensures.exact in
+    let end_tag = rw it.in-None-marker.is at it.marker-2.ensures.exact in
+    rw (sym choice, sym opener, sym word_read, sym end_tag) refl
+
+pub element_fields-elem_offset-returns-clause-exact :
+    needs.element_fields-elem_offset-returns-clause-exact-goal
+element_fields-elem_offset-returns-clause-exact it =
+    let choice = rw it.if-not-active_element.is at it.active_element.ensures.value in
+    let opener = rw it.in-Some.is at it.marker.ensures.exact in
+    let word = it.in-Some-offset_word.field-0 in
+    let got_word = it.in-Some-offset_word.is ∙ ap Some (Prefix.tuple_view word) in
+    let word_read = rw got_word at it.offset_word.ensures.exact in
+    let end_tag = rw it.in-Some-marker.is at it.marker-2.ensures.exact in
+    rw (sym choice, sym opener, sym word_read, sym end_tag) refl
+
+pub element_fields-elem_type-returns-then-default_funcref-clause-exact :
+    needs.element_fields-elem_type-returns-then-default_funcref-clause-exact-goal
+element_fields-elem_type-returns-then-default_funcref-clause-exact it =
+    let choice = rw it.if-default_funcref.is at it.default_funcref.ensures.value in
+    rw (sym choice) refl
+
+pub element_fields-elem_type-returns-in-None-clause-exact :
+    needs.element_fields-elem_type-returns-in-None-clause-exact-goal
+element_fields-elem_type-returns-in-None-clause-exact it =
+    let choice = rw it.if-default_funcref.is at it.default_funcref.ensures.value in
+    let legacy = rw it.in-None.is at it.marker.ensures.exact in
+    rw (sym choice, Nat.ble_of_le it.args.flag 3 (omega only it.if-flag-lt4.is), sym legacy) refl
+
+pub element_fields-elem_type-returns-then-flag-lt4-clause-exact :
+    needs.element_fields-elem_type-returns-then-flag-lt4-clause-exact-goal
+element_fields-elem_type-returns-then-flag-lt4-clause-exact it =
+    let choice = rw it.if-default_funcref.is at it.default_funcref.ensures.value in
+    let legacy = rw it.in-Some.is at it.marker.ensures.exact in
+    rw (sym choice, Nat.ble_of_le it.args.flag 3 (omega only it.if-flag-lt4.is), sym legacy) refl
+
+pub element_fields-elem_type-returns-in-Some-clause-exact :
+    needs.element_fields-elem_type-returns-in-Some-clause-exact-goal
+element_fields-elem_type-returns-in-Some-clause-exact it =
+    let choice = rw it.if-default_funcref.is at it.default_funcref.ensures.value in
+    let funcref = rw it.in-Some-marker.is at it.marker-2.ensures.exact in
+    rw (sym choice, not_ble it.args.flag 3 (omega only it.if-flag-lt4.is), sym funcref) refl
+
+pub element_fields-elem_type-returns-in-None-2-clause-exact :
+    needs.element_fields-elem_type-returns-in-None-2-clause-exact-goal
+element_fields-elem_type-returns-in-None-2-clause-exact it =
+    let choice = rw it.if-default_funcref.is at it.default_funcref.ensures.value in
+    let funcref = rw it.in-None-marker.is at it.marker-2.ensures.exact in
+    let externref = rw it.in-None-marker-2.is at it.marker-3.ensures.exact in
+    rw (sym choice, not_ble it.args.flag 3 (omega only it.if-flag-lt4.is), sym funcref, sym externref) refl
+
+pub element_fields-elem_type-returns-clause-exact :
+    needs.element_fields-elem_type-returns-clause-exact-goal
+element_fields-elem_type-returns-clause-exact it =
+    let choice = rw it.if-default_funcref.is at it.default_funcref.ensures.value in
+    let funcref = rw it.in-None-marker.is at it.marker-2.ensures.exact in
+    let externref = rw it.in-Some-marker-2.is at it.marker-3.ensures.exact in
+    rw (sym choice, not_ble it.args.flag 3 (omega only it.if-flag-lt4.is), sym funcref, sym externref) refl
+
+-- The ULEB guard precedes all interpretation of the mode bits.
+pub element_fields-elem_header-returns-in-None-clause-exact :
+    needs.element_fields-elem_header-returns-in-None-clause-exact-goal
+element_fields-elem_header-returns-in-None-clause-exact it =
+    let flags_read = rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact in
+    rw (sym flags_read) refl
+
+pub element_fields-elem_header-returns-then-flags-gt7-clause-exact :
+    needs.element_fields-elem_header-returns-then-flags-gt7-clause-exact-goal
+element_fields-elem_header-returns-then-flags-gt7-clause-exact it =
+    let flags = it.in-Some.field-0 in
+    let got_flags = it.in-Some.is ∙ ap Some (Prefix.tuple_view flags) in
+    let flags_read = rw (got_flags, it.len.ensures.value) at it.uleb_prefix.ensures.exact in
+    rw (sym flags_read, not_ble flags.0 7 it.if-flags-gt7.is) refl
+
+pub element_fields-elem_header-returns-in-None-2-clause-exact :
+    needs.element_fields-elem_header-returns-in-None-2-clause-exact-goal
+element_fields-elem_header-returns-in-None-2-clause-exact it =
+    let flags = it.in-Some.field-0 in
+    let got_flags = it.in-Some.is ∙ ap Some (Prefix.tuple_view flags) in
+    let flags_read = rw (got_flags, it.len.ensures.value) at it.uleb_prefix.ensures.exact in
+    let table_read = rw it.in-None-elem_table.is at it.elem_table.ensures.exact in
+    rw (sym flags_read, Nat.ble_of_le flags.0 7 it.if-flags-gt7.is, sym table_read) refl
+
+pub element_fields-elem_header-returns-in-None-3-clause-exact :
+    needs.element_fields-elem_header-returns-in-None-3-clause-exact-goal
+element_fields-elem_header-returns-in-None-3-clause-exact it =
+    let flags = it.in-Some.field-0 in
+    let got_flags = it.in-Some.is ∙ ap Some (Prefix.tuple_view flags) in
+    let flags_read = rw (got_flags, it.len.ensures.value) at it.uleb_prefix.ensures.exact in
+    let table = it.in-Some-elem_table.field-0 in
+    let got_table = it.in-Some-elem_table.is ∙ ap Some (Prefix.tuple_view table) in
+    let table_read = rw got_table at it.elem_table.ensures.exact in
+    let offset_read = rw it.in-None-elem_offset.is at it.elem_offset.ensures.exact in
+    rw (sym flags_read, Nat.ble_of_le flags.0 7 it.if-flags-gt7.is, sym table_read, sym offset_read) refl
+
+pub element_fields-elem_header-returns-in-None-4-clause-exact :
+    needs.element_fields-elem_header-returns-in-None-4-clause-exact-goal
+element_fields-elem_header-returns-in-None-4-clause-exact it =
+    let flags = it.in-Some.field-0 in
+    let got_flags = it.in-Some.is ∙ ap Some (Prefix.tuple_view flags) in
+    let flags_read = rw (got_flags, it.len.ensures.value) at it.uleb_prefix.ensures.exact in
+    let table = it.in-Some-elem_table.field-0 in
+    let got_table = it.in-Some-elem_table.is ∙ ap Some (Prefix.tuple_view table) in
+    let table_read = rw got_table at it.elem_table.ensures.exact in
+    let offset = it.in-Some-elem_offset.field-0 in
+    let got_offset = it.in-Some-elem_offset.is ∙ ap Some (Prefix.tuple_view offset) in
+    let offset_read = rw got_offset at it.elem_offset.ensures.exact in
+    let ty_read = rw it.in-None-elem_type.is at it.elem_type.ensures.exact in
+    rw (sym flags_read, Nat.ble_of_le flags.0 7 it.if-flags-gt7.is, sym table_read, sym offset_read, sym ty_read) refl
+
+pub element_fields-elem_header-returns-clause-exact :
+    needs.element_fields-elem_header-returns-clause-exact-goal
+element_fields-elem_header-returns-clause-exact it =
+    let flags = it.in-Some.field-0 in
+    let got_flags = it.in-Some.is ∙ ap Some (Prefix.tuple_view flags) in
+    let flags_read = rw (got_flags, it.len.ensures.value) at it.uleb_prefix.ensures.exact in
+    let table = it.in-Some-elem_table.field-0 in
+    let got_table = it.in-Some-elem_table.is ∙ ap Some (Prefix.tuple_view table) in
+    let table_read = rw got_table at it.elem_table.ensures.exact in
+    let offset = it.in-Some-elem_offset.field-0 in
+    let got_offset = it.in-Some-elem_offset.is ∙ ap Some (Prefix.tuple_view offset) in
+    let offset_read = rw got_offset at it.elem_offset.ensures.exact in
+    let ty = it.in-Some-elem_type.field-0 in
+    let got_ty = it.in-Some-elem_type.is ∙ ap Some (Prefix.tuple_view ty) in
+    let ty_read = rw got_ty at it.elem_type.ensures.exact in
+    rw (sym flags_read, Nat.ble_of_le flags.0 7 it.if-flags-gt7.is, sym table_read, sym offset_read, sym ty_read) refl

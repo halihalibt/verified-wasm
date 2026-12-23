@@ -1,0 +1,31 @@
+-- EmitStream compares the actual added bytes with the frozen decoder for
+-- arbitrary trailing code and also checks fetch at the matching RIP.
+from Rattle.verified_wasm_core.types use x86_enc-Reg as GprCode, x86_shift-X86ShiftKind as Kind
+from Rattle.verified_wasm_core.specs.X86Enc use EmitStream
+from VerifiedWasmJitProofs.X86EncoderProofs use x86_shift32_cl, x86_shift64_cl
+from X86.Init use Bool, List, Nat, [], addNat, mulNat, ◌*◌, ◌+◌, ◌∷◌
+from X86.State.Regs use Gpr-ofNumber
+from X86.Syntax.General use ShiftOp
+from std.Bool use cond
+
+abbrev pub DecodesOnX86ModelShift : List Nat → List Nat → Bool → Kind → GprCode → Type 0
+DecodesOnX86ModelShift before after wide kind dst =
+    EmitStream before after
+      (let ext : Nat = elim kind [
+         | Kind.Rol ↦ 0 | Kind.Ror ↦ 1 | Kind.Shl ↦ 4 | Kind.Shr ↦ 5 | Kind.Sar ↦ 7
+       ] in
+       let d : Nat = elim dst [
+         | GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3
+         | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6 | GprCode.Rdi ↦ 7
+       ] in
+       let m = 0xC0 + 8 * ext + d in
+       cond wide [ 0x48, 0xD3, m ] [ 0xD3, m ])
+      (let op : ShiftOp = elim kind [
+         | Kind.Rol ↦ ShiftOp.rol | Kind.Ror ↦ ShiftOp.ror | Kind.Shl ↦ ShiftOp.shl
+         | Kind.Shr ↦ ShiftOp.shr | Kind.Sar ↦ ShiftOp.sar
+       ] in
+       let d : Nat = elim dst [
+         | GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3
+         | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6 | GprCode.Rdi ↦ 7
+       ] in
+       cond wide (x86_shift64_cl op (Gpr-ofNumber d)) (x86_shift32_cl op (Gpr-ofNumber d)))

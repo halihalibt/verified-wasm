@@ -1,0 +1,125 @@
+-- Exact scalar section. A GlobalType alone would forget the initializer,
+-- so project each record into the frozen type paired with its U64 slot.
+from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌
+from Rattle.verified_wasm_core.types use types-ValType as LiveType, types-GlobalDef as LiveGlobal
+from RattleGenerated.Prelude use None, Some, Option
+from RattleIntegers.Integer use modulo
+from RattleLemmas.Widths use to_ℤ, w64
+from VerifiedWasmSpec.Syntax use GlobalType, ValType, U64
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use Bool, List, Option as SpecOption, none, some, true, ◌#◌, ◌++◌
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use cond
+from std.List use map
+from std.Path use ◌≡◌
+
+abbrev pub GlobalHeader : (Bool → List ℕ → ℕ → SpecOption GlobalType)
+    → List ℕ → ℕ → Bool → Option (LiveType × Bool) → Type 0
+GlobalHeader global_head raw start floats result =
+    let view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let actual : SpecOption GlobalType = elim result [
+      | None ↦ none
+      | Some (ty, flag) ↦ some (record { val_type = view ty; mutable = flag })
+    ] in
+    actual ≡ global_head floats raw start
+
+abbrev pub GlobalBits : ((ℕ → U64) → ValType → List ℕ → ℕ → SpecOption (U64 × ℕ))
+    → List ℕ → ℕ → LiveType → Option (ℕ × ℕ) → Type 0
+GlobalBits immediate raw start ty result =
+    let view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let encode = λ (n : ℕ). modulo (to_ℤ w64 n) (2 ^ 64) # 64 in
+    let actual : SpecOption (U64 × ℕ) = elim result [
+      | None ↦ none
+      | Some (v, next) ↦ some (v # 64, next)
+    ] in
+    actual ≡ immediate encode (view ty) raw start
+
+abbrev pub GlobalExpr : ((ℕ → U64) → ValType → List ℕ → ℕ → SpecOption (U64 × ℕ))
+    → List ℕ → ℕ → LiveType → Option (ℕ × ℕ) → Type 0
+GlobalExpr expression raw start ty result =
+    let view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let encode = λ (n : ℕ). modulo (to_ℤ w64 n) (2 ^ 64) # 64 in
+    let actual : SpecOption (U64 × ℕ) = elim result [
+      | None ↦ none
+      | Some (v, next) ↦ some (v # 64, next)
+    ] in
+    actual ≡ expression encode (view ty) raw start
+
+abbrev pub GlobalEntry : ((ℕ → U64) → Bool → List ℕ → ℕ → SpecOption ((GlobalType × U64) × ℕ))
+    → List ℕ → ℕ → Bool → Option (LiveGlobal × ℕ) → Type 0
+GlobalEntry global_entry raw start floats result =
+    let view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let project : (LiveGlobal → (GlobalType × U64)) = λ g.
+       (record { val_type = view g.val_type; mutable = g.mutable }, g.init_bits # 64) in
+    let encode = λ (n : ℕ). modulo (to_ℤ w64 n) (2 ^ 64) # 64 in
+    let actual : SpecOption ((GlobalType × U64) × ℕ) = elim result [
+      | None ↦ none
+      | Some (g, next) ↦ some (project g, next)
+    ] in
+    actual ≡ global_entry encode floats raw start
+
+abbrev pub AppendsGlobals : ((ℕ → U64) → Bool → List ℕ → ℕ → ℕ → SpecOption (List (GlobalType × U64) × ℕ))
+    → List ℕ → ℕ → ℕ → Bool → List LiveGlobal → List LiveGlobal → Option ℕ → Type 0
+AppendsGlobals globals raw start count floats before after result =
+    let view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let project : (LiveGlobal → (GlobalType × U64)) = λ g.
+       (record { val_type = view g.val_type; mutable = g.mutable }, g.init_bits # 64) in
+    let encode = λ (n : ℕ). modulo (to_ℤ w64 n) (2 ^ 64) # 64 in
+    let actual : SpecOption (List (GlobalType × U64) × ℕ) = elim result [
+      | None ↦ none
+      | Some next ↦ some (map project after, next)
+    ] in
+    actual ≡ elim (globals encode floats raw count start) [
+      | none ↦ none
+      | some (table, next) ↦ some (map project before ++ table, next)
+    ]
+
+abbrev pub ExactGlobalBody : ((ℕ → U64) → Bool → List ℕ → ℕ → ℕ → SpecOption (List (GlobalType × U64) × ℕ))
+    → List ℕ → Bool → Option (List LiveGlobal) → Type 0
+ExactGlobalBody globals raw floats result =
+    let view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let project : (LiveGlobal → (GlobalType × U64)) = λ g.
+       (record { val_type = view g.val_type; mutable = g.mutable }, g.init_bits # 64) in
+    let encode = λ (n : ℕ). modulo (to_ℤ w64 n) (2 ^ 64) # 64 in
+    let input = map (λ b. b # 8) (take (length raw - 0) (drop 0 raw)) in
+    let actual : SpecOption (List (GlobalType × U64)) = elim result [
+      | None ↦ none
+      | Some table ↦ some (map project table)
+    ] in
+    actual ≡ elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (count, rest) ↦ elim (globals encode floats raw count (length raw - length rest)) [
+          | none ↦ none
+          | some (table, next) ↦ cond (eqb next (length raw)) (some table) none
+        ]
+    ]
+
+abbrev pub ExactGlobalSection : ((ℕ → U64) → Bool → List ℕ → ℕ → ℕ → SpecOption (List (GlobalType × U64) × ℕ))
+    → List ℕ → ℕ → ℕ → Option (List LiveGlobal) → Type 0
+ExactGlobalSection globals raw start end result =
+    ExactGlobalBody globals (take (end - start) (drop start raw)) true result

@@ -1,0 +1,40 @@
+from RattleGenerated.Prelude use ThisTarget
+mod SignExtension {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from RattleX86Words.Proofs.Bits use msb-eq-leb
+from RattleX86Words.Proofs.Signed use toNat-sext
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt, toNat-zext
+from X86.Base.Bits use sext, zext
+from X86.Init use ◌#◌, ◌≡◌
+use X86.Std.BitVec
+from native.Bool use leb
+from std.Bool use cond
+from std.Path use ap, ◌∙◌
+
+-- Truncating to n bits keeps the low residue. In the negative half, a
+-- two's-complement extension to m bits sets exactly the upper m-n bits.
+extend : (n m a r : ℕ) → n ≤ m → a < 2 ^ m → r < 2 ^ m
+    → (let lo = a % 2 ^ n in
+       r ≡ cond (leb (2 ^ (n - 1)) lo) (lo + 2 ^ m - 2 ^ n) lo)
+    → (r # m) ≡ sext m (zext n (a # m))
+extend n m a r wide ha hr value =
+    BitVec.ext _ _ (rw (toNat-ofNat_of_lt m r hr, toNat-sext m _ wide,
+        msb-eq-leb, toNat-zext, toNat-ofNat_of_lt m a ha) value)
+
+pub word_convert-i32_extend8_s-returns : needs.word_convert-i32_extend8_s-returns-goal
+word_convert-i32_extend8_s-returns known = extend 8 32 _ _ omega omega omega grind_qf
+
+pub word_convert-i32_extend16_s-returns : needs.word_convert-i32_extend16_s-returns-goal
+word_convert-i32_extend16_s-returns known = extend 16 32 _ _ omega omega omega grind_qf
+
+pub word_convert-i64_extend8_s-returns : needs.word_convert-i64_extend8_s-returns-goal
+word_convert-i64_extend8_s-returns known = extend 8 64 _ _ omega omega omega grind_qf
+
+pub word_convert-i64_extend16_s-returns : needs.word_convert-i64_extend16_s-returns-goal
+word_convert-i64_extend16_s-returns known = extend 16 64 _ _ omega omega omega grind_qf
+
+pub word_convert-i64_extend32_s-returns : needs.word_convert-i64_extend32_s-returns-goal
+word_convert-i64_extend32_s-returns known =
+    ap (λ words. words.0) known.extend_i32_s.ensures.value ∙ ap (sext 64) known.wrap_i64.ensures.bits

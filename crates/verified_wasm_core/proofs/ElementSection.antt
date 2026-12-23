@@ -1,0 +1,184 @@
+-- Parse each complete header first, then its count and the ordered vector
+-- of references. Require exact exhaustion only at the section boundary.
+from RattleGenerated.Prelude use ThisTarget
+mod ElementSection {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.FunctionSection {𝓁} as Section
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.DataBytes {𝓁} use raw_suffix, slice_window
+from Rattle.verified_wasm_core.crate.proofs.ElementVectors {𝓁} use Appends, live, project, pair
+from Rattle.verified_wasm_core.specs.ElementSection use ExactElemSection
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.types use element_section-WasmElemSeg as Segment, element_fields-ElemHead as Info
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmLemmas.ElementInitializers use sequence, entry, elements, header, reference, extend_empty, Head
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use List, [], none, some
+from native.List use drop, length, take
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev fields : Info → Head
+fields h = (h.flag, h.table, h.offset, h.tag)
+
+missing_header : (raw : List ℕ) (start : ℕ)
+    → none ≡ header (view raw start)
+    → none ≡ entry (view raw start)
+missing_header raw start failed = rw (sym failed) refl
+
+missing_count : (raw : List ℕ) (start mid : ℕ) (h : Info)
+    → some (fields h, view raw mid) ≡ header (view raw start)
+    → UlebPrefix 5 32 raw mid (length raw) None
+    → none ≡ entry (view raw start)
+missing_count raw start mid h head failed = rw (sym head, sym failed) refl
+
+missing_reference : (raw : List ℕ) (start mid count first : ℕ) (h : Info) (refs : List (Option ℕ))
+    → some (fields h, view raw mid) ≡ header (view raw start)
+    → UlebPrefix 5 32 raw mid (length raw) (Some (count, first))
+    → Appends live (reference h.flag h.tag) raw first count [] refs None
+    → none ≡ entry (view raw start)
+missing_reference raw start mid count first h refs head size failed =
+    let bad : none ≡ sequence (reference h.flag h.tag) count (view raw first) =
+          failed ∙ extend_empty (sequence (reference h.flag h.tag) count (view raw first)) in
+    rw (sym head, sym size, sym bad) refl
+
+decoded : (raw : List ℕ) (start mid count first next : ℕ) (h : Info) (refs : List (Option ℕ))
+    → some (fields h, view raw mid) ≡ header (view raw start)
+    → UlebPrefix 5 32 raw mid (length raw) (Some (count, first))
+    → Appends live (reference h.flag h.tag) raw first count [] refs (Some next)
+    → some ((fields h, map live refs), view raw next) ≡ entry (view raw start)
+decoded raw start mid count first next h refs head size appended =
+    let ok : some (map live refs, view raw next) ≡ sequence (reference h.flag h.tag) count (view raw first) =
+          appended ∙ extend_empty (sequence (reference h.flag h.tag) count (view raw first)) in
+    rw (sym head, sym size, sym ok) refl
+
+pub element_section-elem_entry-returns-in-None-clause-exact :
+    needs.element_section-elem_entry-returns-in-None-clause-exact-goal
+element_section-elem_entry-returns-in-None-clause-exact it =
+    missing_header it.args.bytes.now it.args.start (rw it.in-None.is at it.elem_header.ensures.exact)
+
+pub element_section-elem_entry-returns-in-None-2-clause-exact :
+    needs.element_section-elem_entry-returns-in-None-2-clause-exact-goal
+element_section-elem_entry-returns-in-None-2-clause-exact it =
+    let meta = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (pair meta) in
+    missing_count it.args.bytes.now it.args.start meta.1 meta.0
+      (rw got at it.elem_header.ensures.exact)
+      (rw (it.in-None-uleb_prefix.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+
+pub element_section-elem_entry-returns-in-None-3-clause-exact :
+    needs.element_section-elem_entry-returns-in-None-3-clause-exact-goal
+element_section-elem_entry-returns-in-None-3-clause-exact it =
+    let meta = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (pair meta) in
+    let count = it.in-Some-uleb_prefix.field-0 in
+    let size = it.in-Some-uleb_prefix.is ∙ ap Some (pair count) in
+    missing_reference it.args.bytes.now it.args.start meta.1 count.0 count.1 meta.0 it.borrow-append_refs.new
+      (rw got at it.elem_header.ensures.exact)
+      (rw (size, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw (it.in-None-append_refs.is, it.new-refs.ensures.value) at it.append_refs.ensures.exact)
+
+pub element_section-elem_entry-returns-clause-exact :
+    needs.element_section-elem_entry-returns-clause-exact-goal
+element_section-elem_entry-returns-clause-exact it =
+    let meta = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (pair meta) in
+    let count = it.in-Some-uleb_prefix.field-0 in
+    let size = it.in-Some-uleb_prefix.is ∙ ap Some (pair count) in
+    decoded it.args.bytes.now it.args.start meta.1 count.0 count.1 it.in-Some-append_refs.field-0 meta.0 it.borrow-append_refs.new
+      (rw got at it.elem_header.ensures.exact)
+      (rw (size, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw (it.in-Some-append_refs.is, it.new-refs.ensures.value) at it.append_refs.ensures.exact)
+
+-- Recover the top-level result including complete consumption, then
+-- transport from a bounded sub-slice back to the caller's raw buffer.
+pub no_count : (raw : List ℕ)
+    → UlebPrefix 5 32 raw 0 (length raw) None
+    → ExactElemSection elements raw 0 (length raw) None
+no_count raw failed =
+    let bad : decode_uleb32 (view raw 0) ≡ none = sym failed in
+    rw bad refl
+
+pub rejected : (raw : List ℕ) (count first : ℕ) (after : List Segment)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first))
+    → Appends project entry raw first count [] after None
+    → ExactElemSection elements raw 0 (length raw) None
+rejected raw count first after head failed =
+    let bad : none ≡ elements count (view raw first) =
+          failed ∙ extend_empty (elements count (view raw first)) in
+    rw (sym head, sym bad) refl
+
+pub excess : (raw : List ℕ) (count first next : ℕ) (after : List Segment)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first))
+    → Appends project entry raw first count [] after (Some next)
+    → next < length raw
+    → ExactElemSection elements raw 0 (length raw) None
+excess raw count first next after head parsed short =
+    let (b, more) = Section.suffix_before_end raw next (length raw) short (omega only) in
+    let ok : some (map project after, view raw next) ≡ elements count (view raw first) =
+          parsed ∙ extend_empty (elements count (view raw first)) in
+    rw (sym head, sym ok, more) refl
+
+pub accepted : (raw : List ℕ) (count first : ℕ) (after : List Segment)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first))
+    → Appends project entry raw first count [] after (Some (length raw))
+    → ExactElemSection elements raw 0 (length raw) (Some after)
+accepted raw count first after head parsed =
+    let ok : some (map project after, view raw (length raw)) ≡ elements count (view raw first) =
+          parsed ∙ extend_empty (elements count (view raw first)) in
+    rw (sym head, sym ok, Section.suffix_at_end raw (length raw)) refl
+
+pub element_section-element_body-returns-in-None :
+    needs.element_section-element_body-returns-in-None-goal
+element_section-element_body-returns-in-None it =
+    no_count it.args.bytes.now
+      (rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+
+pub element_section-element_body-returns-in-None-2 :
+    needs.element_section-element_body-returns-in-None-2-goal
+element_section-element_body-returns-in-None-2 it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    rejected it.args.bytes.now count.0 count.1 it.borrow-append_elements.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw (it.in-None-append_elements.is, it.new-segments.ensures.value) at it.append_elements.ensures.exact)
+
+pub element_section-element_body-returns-then-next-len :
+    needs.element_section-element_body-returns-then-next-len-goal
+element_section-element_body-returns-then-next-len it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let next = it.in-Some-append_elements.field-0 in
+    let cursor = it.append_elements.ensures.cursor next it.in-Some-append_elements.is in
+    excess it.args.bytes.now count.0 count.1 next it.borrow-append_elements.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw (it.in-Some-append_elements.is, it.new-segments.ensures.value) at it.append_elements.ensures.exact)
+      (omega only (cursor.1, it.if-next-len.is, it.len-2.ensures.value))
+
+pub element_section-element_body-returns :
+    needs.element_section-element_body-returns-goal
+element_section-element_body-returns it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let consumed = it.in-Some-append_elements.is ∙ ap Some (it.if-next-len.is ∙ it.len-2.ensures.value) in
+    accepted it.args.bytes.now count.0 count.1 it.borrow-append_elements.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw (consumed, it.new-segments.ensures.value) at it.append_elements.ensures.exact)
+
+bounded : (raw : List ℕ) (start end : ℕ) (result : Option (List Segment))
+    → ExactElemSection elements (take (end - start) (drop start raw)) 0 (length (take (end - start) (drop start raw))) result
+    → ExactElemSection elements raw start end result
+bounded raw start end result parsed =
+    let scope = take (end - start) (drop start raw) in
+    rw (raw_suffix scope 0) at parsed
+
+pub element_section-decode_element_section-returns :
+    needs.element_section-decode_element_section-returns-goal
+element_section-decode_element_section-returns it =
+    bounded it.args.bytes.now it.args.start it.args.end it.element_body.result
+      (rw (it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.args.end)
+        at it.element_body.ensures.value)

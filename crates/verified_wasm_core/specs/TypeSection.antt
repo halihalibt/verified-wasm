@@ -1,0 +1,67 @@
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-FuncTypeDef as LiveSig, types-ValType as LiveType
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Syntax use FuncType, ValType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, [], none, some, true, ◌#◌, ◌++◌, ◌∷◌
+from native.List use drop, take
+from Prim.Native.Nat use ◌-◌
+from std.List use map
+from std.Path use ◌≡◌
+
+abbrev pub AppendsSignatures : (Bool → ℕ → List Byte → SpecOption (List FuncType × List Byte))
+    → List ℕ → ℕ → ℕ → ℕ → Bool → List LiveSig → List LiveSig → Option ℕ → Type 0
+AppendsSignatures entries raw start end count floats before after result =
+    let vector_slice = λ (i : ℕ). map (λ b. b # 8) (take (end - i) (drop i raw)) in
+    let vector_view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32
+      | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32
+      | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let entry_view : (LiveSig → FuncType) = λ sig.
+      record { params = map vector_view sig.params; results = map vector_view sig.results } in
+    let parsed : SpecOption (List FuncType × List Byte) = entries floats count (vector_slice start) in
+    let observed : SpecOption (List FuncType × List Byte) = elim result [
+      | None ↦ none
+      | Some next ↦ some (map entry_view after, vector_slice next)
+    ] in
+    observed ≡ elim parsed [
+      | none ↦ none
+      | some (sigs, rest) ↦ some (map entry_view before ++ sigs, rest)
+    ]
+
+-- Section 1 must have no trailing bytes, even after an empty table.
+abbrev pub ExactSignatureTable : (Bool → ℕ → List Byte → SpecOption (List FuncType × List Byte))
+    → List ℕ → ℕ → ℕ → Bool → Option (List LiveSig) → Type 0
+ExactSignatureTable entries raw start end floats result =
+    let vector_slice = λ (i : ℕ). map (λ b. b # 8) (take (end - i) (drop i raw)) in
+    let vector_view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32
+      | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32
+      | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let entry_view : (LiveSig → FuncType) = λ sig.
+      record { params = map vector_view sig.params; results = map vector_view sig.results } in
+    let actual : SpecOption (List FuncType) = elim result [
+      | None ↦ none
+      | Some table ↦ some (map entry_view table)
+    ] in
+    actual ≡ elim (decode_uleb32 (vector_slice start)) [
+      | none ↦ none
+      | some (count, body) ↦ elim (entries floats count body) [
+          | none ↦ none
+          | some (sigs, rest) ↦ elim rest [
+              | [] ↦ some sigs
+              | b ∷ bs ↦ none
+            ]
+        ]
+    ]
+
+abbrev pub ExactTypeSection : (Bool → ℕ → List Byte → SpecOption (List FuncType × List Byte))
+    → List ℕ → ℕ → ℕ → Option (List LiveSig) → Type 0
+ExactTypeSection entries raw start end result = ExactSignatureTable entries raw start end true result

@@ -1,0 +1,178 @@
+-- Four bytes of guest memory: where the machine finds them, and what it loads from them.
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌≤◌, ◌<◌, ◌-◌, ◌*◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.SfiLoads use cut_at, cuts, loads_whole, part
+from Rattle.verified_wasm_core.crate.proofs.SfiPieces use Cut, joined, quiet_split
+from Rattle.verified_wasm_core.crate.proofs.SfiQuiet use Quiet, quiet_bind, quiet_both, quiet_mono, quiet_shows
+from RattleX86Words.Proofs.Bits use bitwise_rules, same_bits
+from RattleX86Words.Proofs.Words use zext_self
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, SandboxRegions, flat_translate, loc_to_accesses, sandbox_allows_access
+from X86.Base.Address use Contents, Contents-read, Loc, Size32Up-wrap
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Base.Size use Size32Up
+from X86.Config.Choice use Choice
+from X86.Config.Config use CpuModel
+from X86.Init use
+    Bool, List, [], Nat, addBits, divNat, eqNat, min, modNat, true, false, inl, refl, ◌#◌, ◌%◌, ◌/◌, ◌&&◌, ◌∷◌, ◌≡◌, ◌<<<◌,
+    ◌==◌, ◌|||◌, !◌, ◌++◌, ◌||◌, ◌+◌ as add_bits
+use X86.Machine.Prog
+from X86.Proofs.Basics use by_cases
+from X86.Sem.Interleave use Prog-parAll
+use X86.Sem.Physical
+from X86.Sem.Physical use Atomicity, Piece
+from X86.State.Translation use Access, Access-isShadow, Access-isUser, AccessKind, Privilege, Translation
+use X86.Std.List
+use X86.Std.BitVec
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+
+or_assoc : {n : Nat} (x y z : Bits n) → (x ||| y) ||| z ≡ x ||| (y ||| z)
+or_assoc x y z = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+or_nothing : {n : Nat} (x : Bits n) → x ||| (0 # n) ≡ x
+or_nothing x = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+nothing_or : {n : Nat} (x : Bits n) → (0 # n) ||| x ≡ x
+nothing_or x = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+abbrev pub user_access : AccessKind → Access
+user_access kind = record { kind = kind; privilege = Privilege.user; width = Size32Up.b64 }
+
+-- Guest memory, as reads and writes may use it.
+abbrev pub guest : SandboxRegions → Nat → Bool
+guest sb x = (sb.mem_base ≤ᵇ x) && (x <ᵇ sb.mem_base + sb.mem_cap)
+
+-- A piece with a byte outside guest memory.
+abbrev pub strays : SandboxRegions → Piece → Bool
+strays sb p = List.any p.loc (λ x. ! (guest sb x))
+
+pub data Moves : AccessKind → Type 0 where
+  reads : Moves AccessKind.read
+  writes : Moves AccessKind.write
+
+module _ (sb : SandboxRegions) (code : List Byte) where
+  finds_byte : {kind : AccessKind} → Moves kind → (la : U64) → guest sb (Bits.toNat la) ≡ true →
+      flat_translate sb (List.length code) la (user_access kind) ≡ Translation.ok (Bits.toNat la)
+  unfolding flat_translate sandbox_allows_access Access-isUser Access-isShadow
+  finds_byte reads la inside = rw inside refl
+  finds_byte writes la inside = rw inside refl
+
+  module _ (mem : Contents) {kind : AccessKind} (moves : Moves kind) where
+    quiet_page : (la : U64) (n : Nat) → guest sb (Bits.toNat la) ≡ true →
+        Quiet sb code mem (Physical.locateInPage la n (user_access kind)) (◌≡ List.range' (Bits.toNat la) n)
+    unfolding Physical.locateInPage Physical.translate Size32Up-wrap Prog.request Prog.bind
+    quiet_page la n inside = (tt, λ t found. rw (found, zext_self, zext_self, finds_byte moves la inside) refl)
+
+    -- An access of four bytes may cross into the next cache line or page.
+    module _ (la : U64) (low : Bits.toNat la + 4 ≤ 2 ^ 47)
+        (inside : (k : Nat) → k < 4 → guest sb (Bits.toNat la + k) ≡ true) where
+      ahead : (k : Nat) → k < 4 → Bits.toNat (add_bits la (Bits.ofNat 64 k)) ≡ Bits.toNat la + k
+      unfolding BitVec.add BitVec.ofNat BitVec.toNat
+      ahead k small = omega only (low, small)
+
+      rest_page : (k : Nat) → k < 4 → (n : Nat) →
+          Quiet sb code mem (Physical.locateInPage (add_bits la (Bits.ofNat 64 k)) n (user_access kind)) (◌≡ List.range' (Bits.toNat la + k) n)
+      rest_page k small n = rw (ahead k small) at (quiet_page (add_bits la (Bits.ofNat 64 k)) n (rw (ahead k small) (inside k small)))
+
+      joins : (k : Nat) → k < 4 → 0 < k → List.range' (Bits.toNat la) k ++ List.range' (Bits.toNat la + k) (4 - k) ≡ List.range' (Bits.toNat la) 4
+      joins (suc zero) _ _ = grind_qf
+      joins (suc (suc zero)) _ _ = grind_qf
+      joins (suc (suc (suc zero))) _ _ = grind_qf
+      joins zero _ some = absurd omega
+      joins (suc (suc (suc (suc _)))) small _ = absurd omega
+
+      starts : guest sb (Bits.toNat la) ≡ true
+      starts = subst (λ x. guest sb x ≡ true) omega (inside 0 omega)
+
+      quiet_lines : Quiet sb code mem (Physical.locateLines la 4 (user_access kind)) (◌≡ List.range' (Bits.toNat la) 4)
+      unfolding Physical.locateLines
+      quiet_lines = by_cases (4 ≤ᵇ (64 - Bits.toNat la % 64)) (λ one. rw one (quiet_page la 4 starts)) λ two.
+          let k = 64 - Bits.toNat la % 64 in
+          let small : k < 4 = grind_qf only two in
+          rw two (quiet_bind sb code mem _ _ (quiet_shows sb code mem _) (elim [
+            | true ↦ λ _. quiet_bind sb code mem _ _ (quiet_page la k starts) λ head is_head.
+                quiet_bind sb code mem _ _ (rest_page k small (4 - k)) λ tail is_tail.
+                  ap (◌++ tail) is_head ∙ ap (List.range' (Bits.toNat la) k ++◌) is_tail ∙ joins k small omega
+            | false ↦ λ _. quiet_page la 4 starts
+          ]))
+
+      paired : (d : Choice) (k : Nat) → k < 4 → 0 < k →
+          Quiet sb code mem
+            (Prog-parAll d [ Physical.locateInPage la k (user_access kind), Physical.locateInPage (add_bits la (Bits.ofNat 64 k)) (4 - k) (user_access kind) ])
+            (λ pages. List.flatten pages ≡ List.range' (Bits.toNat la) 4)
+      paired d k small some =
+          quiet_mono sb code mem _ {R = λ pages. List.flatten pages ≡ List.range' (Bits.toNat la) 4}
+            (quiet_both sb code mem d _ _ (quiet_page la k starts) (rest_page k small (4 - k)))
+            λ pages found. ap List.flatten found.2  ∙ ap (◌++ (found.1 ++ [])) found.3
+              ∙ ap (λ l. List.range' (Bits.toNat la) k ++ (l ++ [])) found.4 ∙ ap (List.range' (Bits.toNat la) k ++◌) (append-nil _) ∙ joins k small some
+
+      -- The two pages of an access that has `k` bytes in the first.
+      two_pages : (d : Choice) (k : Nat) → k < 4 → 0 < k →
+          let later = λ (j : Nat). Physical.locateInPage (add_bits la (Bits.ofNat 64 j)) (min 4096 (4 - j)) (user_access kind) in
+          Quiet sb code mem
+            (Prog-parAll d (Physical.locateInPage la k (user_access kind)
+              ∷ List.map later (List.map (λ x. k + 4096 * x) (List.range ((4 - k - 1) / 4096 + 1)))))
+            (λ pages. List.flatten pages ≡ List.range' (Bits.toNat la) 4)
+      two_pages d zero _ some = absurd omega
+      two_pages d (suc zero) small some = paired d 1 small some
+      two_pages d (suc (suc zero)) small some = paired d 2 small some
+      two_pages d (suc (suc (suc zero))) small some = paired d 3 small some
+      two_pages d (suc (suc (suc (suc _)))) small _ = absurd omega
+
+      pub quiet_locate : Quiet sb code mem (Physical.locate la 4 (user_access kind)) (◌≡ List.range' (Bits.toNat la) 4)
+      unfolding Physical.locate Physical.retried
+      quiet_locate = by_cases (min 4 (4096 - Bits.toNat la % 4096) == 4) (λ one. rw one quiet_lines) λ two.
+          let k = min 4 (4096 - Bits.toNat la % 4096) in
+          let small : k < 4 = grind_qf only two in
+          let some : 0 < k = grind_qf only two in
+          rw two (quiet_bind sb code mem _ _
+            (quiet_bind sb code mem _ _ (two_pages _ k small some) λ first is_first.
+              quiet_bind sb code mem _ _ {R = λ pages. List.flatten pages ≡ List.range' (Bits.toNat la) 4} (quiet_shows sb code mem _) (elim [
+                | true ↦ λ _. two_pages _ k small some
+                | false ↦ λ _. is_first
+              ]))
+            λ pages found. found)
+
+    -- ## What the pieces load
+    module _ (a : Nat) (inside : (k : Nat) → k < 4 → guest sb (a + k) ≡ true) where
+      stays : (loc : Loc) (is_write : Bool) → List.any loc (λ x. ! (guest sb x)) ≡ false → AllAccessesContained sb (loc_to_accesses is_write loc)
+      unfolding loc_to_accesses
+      stays [] _ _ = tt
+      stays (x ∷ loc) w fine = (inl grind_qf, stays loc w grind_qf)
+
+      four : (! (guest sb a) || (! (guest sb (suc a)) || (! (guest sb (suc (suc a))) || (! (guest sb (suc (suc (suc a)))) || false)))) ≡ false
+      four =
+          let at = λ (k x : Nat) (small : k < 4) (same : a + k ≡ x). subst (λ y. guest sb y ≡ true) same (inside k small) in
+          rw (at 0 a omega omega, at 1 (suc a) omega omega, at 2 (suc (suc a)) omega omega, at 3 (suc (suc (suc a))) omega omega) refl
+
+      cut_stays : (one two three : Bool) → List.any (cut_at a one two three) (strays sb) ≡ false
+      unfolding Physical.cut Physical.groups Physical.join
+      cut_stays true true true = grind_qf only four
+      cut_stays true true false = grind_qf only four
+      cut_stays true false true = grind_qf only four
+      cut_stays true false false = grind_qf only four
+      cut_stays false true true = grind_qf only four
+      cut_stays false true false = grind_qf only four
+      cut_stays false false true = grind_qf only four
+      cut_stays false false false = grind_qf only four
+
+      pub pieces_stay : (ps : List Piece) → Cut a ps → List.any ps (strays sb) ≡ false
+      pieces_stay ps (starts, same) = same.1 (strays sb) ∙ ap (λ l. List.any l (strays sb)) (cuts a starts) ∙ cut_stays _ _ _
+
+      quiet_pieces : (ps : List Piece) (start : Bits 32) → List.any ps (strays sb) ≡ false →
+          Quiet sb code mem (Prog.mapM (Physical.loadPiece 32) ps) (λ vs. List.foldl ◌|||◌ start vs ≡ start ||| joined (part mem) ps)
+      unfolding Prog.mapM Physical.loadPiece Prog.request Prog.bind
+      quiet_pieces [] start _ = sym (or_nothing start)
+      quiet_pieces (p ∷ ps) start fine = (stays p.loc false grind_qf, λ v read.
+          quiet_bind sb code mem _ _ (quiet_pieces ps (start ||| (Bits.zext 32 v <<< (8 * p.offset))) grind_qf) λ vs found.
+            found ∙ or_assoc start _ _ ∙ ap (λ w. start ||| ((Bits.zext 32 w <<< (8 * p.offset)) ||| joined (part mem) ps)) read)
+
+      pub quiet_load : (cpu : CpuModel) →
+          Quiet sb code mem (Physical.load cpu Atomicity.ordinary 32 (List.range' a 4)) (◌≡ Contents-read mem 32 (List.range' a 4))
+      unfolding Physical.load Physical.loadPieces
+      quiet_load cpu = quiet_bind sb code mem _ _ (quiet_split sb code mem cpu false a) λ ps cut.
+          quiet_bind sb code mem _ _ (quiet_pieces ps (0 # 32) (pieces_stay ps cut)) λ vs found.
+            found ∙ nothing_or _ ∙ loads_whole mem a ps cut

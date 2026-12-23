@@ -1,0 +1,98 @@
+from RattleGenerated.Prelude use ThisTarget
+mod LocalOne {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.proofs.LocalSplit {𝓁} as LocalSplit
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+use Rattle.verified_wasm_core.crate.proofs.ValueType {𝓁} as ValueType
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.specs.ValueType use SupportedValType
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from RattleGenerated.Prelude use Some
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmLemmas.LocalRuns use copies, local_group_accept, local_runs
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use Bool, List, [], some, ◌#◌, ◌++◌, ◌∷◌
+from native.List use get_elem?, length
+from std.List use append-nil, append_assoc, map, map-append
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+view_agrees : (ty : LiveType) → ValueType.to_spec_valtype ty ≡ LocalSplit.local_view ty
+view_agrees LiveType.I32 = refl
+view_agrees LiveType.I64 = refl
+view_agrees LiveType.F32 = refl
+view_agrees LiveType.F64 = refl
+view_agrees LiveType.V128 = refl
+
+tag_ok : (b : ℕ) (floats : Bool) (ty : LiveType)
+    → b < 256 → SupportedValType b floats (Some ty)
+    → LocalSplit.local_policy floats (b # 8) ≡ some (LocalSplit.local_view ty)
+unfolding LocalSplit.local_policy
+tag_ok b floats ty bounded accepted =
+    let decoded = ValueType.supported_type_exact b floats (Some ty) accepted in
+    rw (toNat-ofNat_of_lt 8 b bounded) (sym decoded ∙ ap some (view_agrees ty))
+
+-- A repetition prefix followed by its accepted type tag consumes exactly one
+-- group, preserving the unparsed byte suffix and the order of the added locals.
+pub local_group_one : (raw : List ℕ) (start end cursor b n : ℕ)
+    (floats : Bool) (ty : LiveType) (before after : List LiveType)
+    → get_elem? raw cursor ≡ some b → b < 256 → cursor < end
+    → UlebPrefix 5 32 raw start end (Some (n, cursor))
+    → SupportedValType b floats (Some ty) → n ≤ 4096 - length before
+    → length after ≡ length before + n
+    → map LocalSplit.local_view after ≡ map LocalSplit.local_view before ++ copies n (LocalSplit.local_view ty)
+    → LocalSplit.GroupExact raw start end 1 floats before after (cursor + 1)
+unfolding local_runs
+local_group_one raw start end cursor b n floats ty before after found byte in_bounds
+    prefix supported fits size pushed =
+    let input = Prefix.bytes_of raw start end in
+    let rest = Prefix.bytes_of raw (cursor + 1) end in
+    let added = copies n (LocalSplit.local_view ty) in
+    let budget = 4096 - length before in
+    let cut = Start.bytes_next raw cursor end b in_bounds found in
+    let decoded : decode_uleb32 input ≡ some (n, b # 8 ∷ rest) =
+        sym prefix ∙ ap (λ tail. some (n, tail)) cut in
+    let group = local_group_accept (LocalSplit.local_policy floats) budget n input (b # 8) rest (LocalSplit.local_view ty)
+        decoded (tag_ok b floats ty byte supported) fits in
+    let remaining : budget - n ≡ 4096 - length after = omega only (size, fits) in
+    (added, pushed, rw (group, append-nil added, remaining) refl)
+
+pub copies_add : (left right : ℕ) (ty : ValType)
+    → copies (left + right) ty ≡ copies left ty ++ copies right ty
+unfolding copies
+copies_add zero right ty =
+    let sum : zero + right ≡ right = omega only in
+    ap (λ count. copies count ty) sum
+copies_add (suc left) right ty =
+    let sum : suc left + right ≡ suc (left + right) = omega only in
+    ap (λ count. copies count ty) sum ∙ ap (λ tail. ty ∷ tail) (copies_add left right ty)
+
+pub project_append : (before suffix after : List LiveType)
+    → after ≡ before ++ suffix
+    → map LocalSplit.local_view after ≡ map LocalSplit.local_view before ++ map LocalSplit.local_view suffix
+project_append before suffix after pushed =
+    ap (map LocalSplit.local_view) pushed ∙ map-append LocalSplit.local_view before suffix
+
+pub repetitions_zero : (ty : LiveType) (out : List LiveType)
+    → map LocalSplit.local_view out ≡ map LocalSplit.local_view out ++ copies 0 (LocalSplit.local_view ty)
+unfolding copies
+repetitions_zero ty out = sym (append-nil (map LocalSplit.local_view out))
+
+pub repetitions_push : (ty : LiveType) (before after : List LiveType)
+    → after ≡ before ++ [ ty ]
+    → map LocalSplit.local_view after ≡ map LocalSplit.local_view before ++ copies 1 (LocalSplit.local_view ty)
+unfolding copies
+repetitions_push ty before after pushed = project_append before [ ty ] after pushed
+
+-- The second call appends to the output of the first call.
+pub repetitions_join : (ty : LiveType) (left right : ℕ) (before middle after : List LiveType)
+    → map LocalSplit.local_view middle ≡ map LocalSplit.local_view before ++ copies left (LocalSplit.local_view ty)
+    → map LocalSplit.local_view after ≡ map LocalSplit.local_view middle ++ copies right (LocalSplit.local_view ty)
+    → map LocalSplit.local_view after ≡ map LocalSplit.local_view before ++ copies (left + right) (LocalSplit.local_view ty)
+repetitions_join ty left right before middle after first second =
+    let ty_view = LocalSplit.local_view ty in
+    second ∙ ap (λ xs. xs ++ copies right ty_view) first ∙
+      append_assoc (map LocalSplit.local_view before) (copies left ty_view) (copies right ty_view) ∙
+      ap (λ xs. map LocalSplit.local_view before ++ xs) (sym (copies_add left right ty_view))

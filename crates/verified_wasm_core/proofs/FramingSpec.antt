@@ -1,0 +1,187 @@
+-- Specification functions mirroring specs/Framing.antt, where the same
+-- definitions are written inline in the anchored predicates.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from VerifiedWasmSpec.Validation use decode_uleb32, decode_uleb_bounded
+from X86.Init use List, Option, [], none, some, ◌#◌, ◌∷◌
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from X86.Base.Bits use Byte
+use X86.Std.BitVec
+use X86.Std.Nat
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+unfoldable pub byte_is : List ℕ → ℕ → ℕ → Bool
+byte_is raw i v = elim (get_elem? raw i) [
+    | none ↦ false
+    | some b ↦ eqb b v
+  ]
+
+unfoldable pub wasm_section_rank : ℕ → ℕ
+wasm_section_rank id =
+    cond (eqb id 12) 10 (cond (eqb id 10) 11 (cond (eqb id 11) 12 id))
+
+unfoldable pub spec_magic_header : List ℕ → Bool
+spec_magic_header raw =
+    cond (byte_is raw 0 0 && byte_is raw 1 0x61 && byte_is raw 2 0x73
+            && byte_is raw 3 0x6D && byte_is raw 4 1 && byte_is raw 5 0
+            && byte_is raw 6 0 && byte_is raw 7 0)
+      (elim (decode_uleb32 (map (λ b. b # 8) (drop 4 (take 8 raw)))) [
+        | none ↦ false
+        | some (version, tail) ↦
+            cond (eqb version 1) (eqb (length tail) 3) false
+      ])
+      false
+
+unfoldable pub spec_leb_bounded_at :
+    ℕ → ℕ → List ℕ → ℕ → Option (ℕ × ℕ)
+spec_leb_bounded_at fuel rem raw pos =
+    elim (decode_uleb_bounded fuel rem (map (λ b. b # 8) (drop pos raw))) [
+      | none ↦ none
+      | some (value, tail) ↦ some (value, length raw - length tail)
+    ]
+
+unfoldable pub spec_next_section :
+    List ℕ → ℕ → Option (ℕ × ℕ × ℕ × ℕ)
+spec_next_section raw pos =
+    elim (get_elem? raw pos) [
+      | none ↦ none
+      | some id ↦
+          elim (decode_uleb32 (map (λ b. b # 8) (drop (pos + 1) raw))) [
+            | none ↦ none
+            | some (size, tail) ↦
+                let start = length raw - length tail in
+                cond (leb size (length tail))
+                  (some (id, start, start + size, start + size))
+                  none
+          ]
+    ]
+
+unfoldable pub spec_section_order : ℕ → ℕ → Option ℕ
+spec_section_order prev cur =
+    elim (decode_uleb32 [ cur # 8 ]) [
+      | none ↦ none
+      | some (id, tail) ↦
+          cond (eqb id 0)
+            (some prev)
+            (cond (leb id 12)
+              (cond (leb (suc (wasm_section_rank prev))
+                              (wasm_section_rank id))
+                (some id)
+                none)
+              none)
+    ]
+
+
+-- ---- Frozen bounded decoder, one step (s1-start-section pattern)
+
+pub not_ble : (a b : ℕ) → b < a → Nat.ble a b ≡ false
+not_ble a b above = go (Nat.ble a b) refl
+  where
+    go : (way : Bool) → Nat.ble a b ≡ way → Nat.ble a b ≡ false
+    go true is = absurd (omega (Nat.le_of_ble a b is, above))
+    go false is = is
+
+pub byte_value : (b : ℕ) → b < 256 → BitVec.toNat (b # 8) ≡ b
+byte_value b small = BitVec.toNat_ofNat 8 b ∙ (grind only small)
+
+pub last_byte : (fuel rem b : ℕ) (more : List Byte) → b < 128 → b < 2 ^ rem
+    → decode_uleb_bounded (suc fuel) rem (b # 8 ∷ more) ≡ some (b, more)
+unfolding decode_uleb_bounded
+last_byte fuel rem b more small fits =
+    let low : b % 128 ≡ b = grind only small in
+    rw (byte_value b (omega only small), low, not_ble 128 b small, Nat.ble_of_le (suc b) (2 ^ rem) fits) refl
+
+pub last_byte_large : (fuel rem b : ℕ) (more : List Byte) → b < 128 → 2 ^ rem ≤ b
+    → decode_uleb_bounded (suc fuel) rem (b # 8 ∷ more) ≡ none
+unfolding decode_uleb_bounded
+last_byte_large fuel rem b more small large =
+    let low : b % 128 ≡ b = grind only small in
+    rw (byte_value b (omega only small), low, not_ble 128 b small, not_ble (suc b) (2 ^ rem) (omega only large)) refl
+
+pub no_room : (fuel rem b : ℕ) (more : List Byte) → 128 ≤ b → b < 256 → rem ≤ 7
+    → decode_uleb_bounded (suc fuel) rem (b # 8 ∷ more) ≡ none
+unfolding decode_uleb_bounded
+no_room fuel rem b more large byte short =
+    rw (byte_value b byte, Nat.ble_of_le 128 b large, Nat.ble_of_le rem 7 short) refl
+
+pub next_byte : (fuel rem b : ℕ) (more : List Byte) → 128 ≤ b → b < 256 → 7 < rem
+    → decode_uleb_bounded (suc fuel) rem (b # 8 ∷ more)
+      ≡ elim (decode_uleb_bounded fuel (rem - 7) more) [
+          | none ↦ none
+          | some (hi, tail) ↦ some (b % 128 + 128 * hi, tail)
+        ]
+unfolding decode_uleb_bounded
+next_byte fuel rem b more large byte room =
+    rw (byte_value b byte, Nat.ble_of_le 128 b large, not_ble rem 7 room) refl
+
+pub no_bytes : (fuel rem : ℕ) → decode_uleb_bounded fuel rem [] ≡ none
+unfolding decode_uleb_bounded
+no_bytes zero rem = refl
+no_bytes (suc fuel) rem = refl
+
+pub no_fuel : (rem : ℕ) (bytes : List Byte) → decode_uleb_bounded 0 rem bytes ≡ none
+unfolding decode_uleb_bounded
+no_fuel rem bytes = refl
+
+-- A lone continuation byte never decodes: the next byte is missing.
+pub cont_alone : (fuel rem b : ℕ) → 128 ≤ b → b < 256
+    → decode_uleb_bounded (suc fuel) rem [ b # 8 ] ≡ none
+cont_alone fuel rem b large byte =
+    let cases : (rem ≤ 7) ⊎ (7 < rem) = omega only in
+    elim cases [
+      | inl short ↦ no_room fuel rem b [] large byte short
+      | inr room ↦ rw (next_byte fuel rem b [] large byte room, no_bytes fuel (rem - 7)) refl
+    ]
+
+-- ---- List helpers
+
+pub drop_here : (raw : List ℕ) (start b : ℕ) → get_elem? raw start ≡ some b
+    → drop start raw ≡ b ∷ drop (suc start) raw
+drop_here [] start b found = absurd (grind only found)
+drop_here (x ∷ raw) zero b found = grind only found
+drop_here (x ∷ raw) (suc start) b found = drop_here raw start b found
+
+pub past : (list : List ℕ) (i : ℕ) → length list ≤ i → get_elem? list i ≡ none
+past [] _ _ = refl
+past (_ ∷ _) zero beyond = absurd (omega only beyond)
+past (_ ∷ list) (suc i) beyond = past list i (omega only beyond)
+
+pub drop_nil : (i : ℕ) → drop {A = ℕ} i [] ≡ []
+drop_nil zero = refl
+drop_nil (suc i) = refl
+
+pub drop_past : (raw : List ℕ) (i : ℕ) → length raw ≤ i → drop i raw ≡ []
+drop_past [] i _ = drop_nil i
+drop_past (_ ∷ _) zero beyond = absurd (omega only beyond)
+drop_past (_ ∷ raw) (suc i) beyond = drop_past raw i (omega only beyond)
+
+pub length_drop : (raw : List ℕ) (i : ℕ) → i ≤ length raw
+    → length (drop i raw) ≡ length raw - i
+length_drop [] zero _ = refl
+length_drop [] (suc i) inside = absurd (omega only inside)
+length_drop (_ ∷ raw) zero _ = omega only
+length_drop (_ ∷ raw) (suc i) inside =
+    let inner : length (drop i raw) ≡ length raw - i = length_drop raw i (omega only inside) in
+    omega only (inner, inside)
+
+pub length_map_byte : (raw : List ℕ) → length (map (λ b. b # 8) raw) ≡ length raw
+length_map_byte [] = refl
+length_map_byte (_ ∷ raw) = ap suc (length_map_byte raw)
+
+pub map_drop_length : (raw : List ℕ) (i : ℕ) → i ≤ length raw
+    → length (map (λ b. b # 8) (drop i raw)) ≡ length raw - i
+map_drop_length raw i inside =
+    let mapped : length (map (λ b. b # 8) (drop i raw)) ≡ length (drop i raw) = length_map_byte (drop i raw) in
+    mapped ∙ length_drop raw i inside
+
+-- The bytes from `pos` on, as frozen-decoder input.
+abbrev pub bytes_from : List ℕ → ℕ → List Byte
+bytes_from raw pos = map (λ b. b # 8) (drop pos raw)
+
+pub bytes_next : (raw : List ℕ) (pos b : ℕ) → get_elem? raw pos ≡ some b
+    → bytes_from raw pos ≡ b # 8 ∷ bytes_from raw (suc pos)
+bytes_next raw pos b found = ap (map (λ x. x # 8)) (drop_here raw pos b found)
+

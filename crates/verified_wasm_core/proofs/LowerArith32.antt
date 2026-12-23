@@ -1,0 +1,115 @@
+-- The concrete encodings and full x86 dispatch for each arithmetic selector.
+from RattleGenerated.Prelude use ThisTarget
+mod LowerArith32 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use suc, zero, ◌-◌, ◌<◌
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix
+from Rattle.verified_wasm_core.crate.proofs.RegBinary use Writes, correct, product32, run
+from Rattle.verified_wasm_core.specs.LowerArith32 use SimulatesI32ArithChunkOnX86Model
+from Rattle.verified_wasm_core.specs.X86Enc use DecodesOnX86ModelAlu32
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as JitFuncState, x86_enc-Reg as Reg, x86_ops-AluOp as Sel
+from VerifiedWasmJitProofs.LogicalOps use flag_cases, lift32
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, as_bytes, decode_add32, decode_sub32, decode_imul32, x86_alu32, x86_imul32
+from VerifiedWasmSpec.Semantics use InstrOutcome, Result, WasmVal, eval_i32_binop, exec_instr
+from VerifiedWasmSpec.Syntax use I32BinOp, Instr, U32
+from VerifiedWasmSpec.X86JitSpec use ProgWp
+use X86.Base.Bits
+from X86.Base.Table use get
+from X86.Init use List, Nat, [], addBits, subBits, mulBits, refl,
+    ◌+◌ as add_bits, ◌-◌ as sub_bits, ◌*◌, ◌++◌, ◌∷◌, ◌≡◌
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use AluOp
+from X86.Syntax.Instr use Instr as MachineOp
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ap, ◌∙◌
+
+writes_add : Writes (x86_alu32 AluOp.add Gpr.rax Gpr.rcx) (lift32 (λ a b. add_bits a b))
+unfolding ProgWp Unfold.all
+writes_add _ _ _ _ _ _ _ done = done _ refl
+
+writes_sub : Writes (x86_alu32 AluOp.sub Gpr.rax Gpr.rcx) (lift32 (λ a b. sub_bits a b))
+unfolding ProgWp Unfold.all
+writes_sub _ _ _ _ _ _ _ done = done _ refl
+
+-- Two-operand IMUL writes the low word of a signed double-width product.
+-- Neither the overflow flags nor any outcome of PF, AF, ZF or SF affects
+-- that word, the untouched registers, the direction bit, or memory.
+writes_mul : Writes (x86_imul32 Gpr.rax Gpr.rcx) (lift32 (λ a b. a * b))
+unfolding ProgWp Unfold.all
+writes_mul _ r next _ _ m Post done =
+    let a = Bits.zext 32 (get r.gpr Gpr.rax) in
+    let b = Bits.zext 32 (get r.gpr Gpr.rcx) in
+    let finish = correct r next m Post (ap (Bits.zext 64) (product32 a b)) done in
+    flag_cases (finish _ refl) (λ _ _ _ _ _ _ _ _. finish _ refl)
+
+abbrev kind : Nat → I32BinOp
+kind op = cond (eqb op 0) I32BinOp.add (cond (eqb op 1) I32BinOp.sub I32BinOp.mul)
+
+abbrev bytes : Nat → List Nat
+bytes op = cond (eqb op 0) [ 0x01, 0xC8 ]
+    (cond (eqb op 1) [ 0x29, 0xC8 ] [ 0x0F, 0xAF, 0xC1 ])
+
+-- Couple the suffix from the mutable code vector to the exact successful
+-- instruction step. Scratch operands beneath x and y remain on the Wasm stack.
+bridge : (op : Nat) (f : U32 → U32 → U32) (ins : MachineOp) →
+    ((a b : U32) → eval_i32_binop (kind op) a b ≡ Result.ok (f a b)) →
+    0 < List.length (as_bytes (bytes op)) → DecodesBoth (as_bytes (bytes op)) ins →
+    Writes ins (lift32 f) → (old new : JitFuncState) →
+    new ≡ record { code = old.code ++ bytes op; traps = old.traps; sp = old.sp - 1 } →
+    SimulatesI32ArithChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+unfolding exec_instr
+bridge op f ins semantics positive dec writes old new built m s fr rest tl x y =
+    let a = Bits.zext 32 x in
+    let b = Bits.zext 32 y in
+    let suffix = ap (λ state. List.drop (List.length old.code) state.code) built
+      ∙ drop_prefix old.code (bytes op) in
+    let next : exec_instr m (Instr.i32_binop (kind op)) rest s
+        (record fr { stack = WasmVal.v32 b ∷ WasmVal.v32 a ∷ tl })
+        ≡ InstrOutcome.Next s (record fr { stack = WasmVal.v32 (f a b) ∷ tl }) rest =
+      rw (semantics a b) refl in
+    rw suffix (f a b, semantics a b, (λ i. (next i, bytes op, built i)),
+      run (as_bytes (bytes op)) ins (lift32 f) positive dec writes x y (Bits.zext 64 (f a b)) refl)
+
+verified : (op : Nat) → op < 3 → (old new : JitFuncState) →
+    new ≡ record { code = old.code ++ bytes op; traps = old.traps; sp = old.sp - 1 } →
+    SimulatesI32ArithChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+unfolding eval_i32_binop
+verified zero _ = bridge 0 (λ a b. add_bits a b) (x86_alu32 AluOp.add Gpr.rax Gpr.rcx)
+    (λ _ _. refl) omega (decode_add32 LowGpr.rax LowGpr.rcx) writes_add
+verified (suc zero) _ = bridge 1 (λ a b. sub_bits a b) (x86_alu32 AluOp.sub Gpr.rax Gpr.rcx)
+    (λ _ _. refl) omega (decode_sub32 LowGpr.rax LowGpr.rcx) writes_sub
+verified (suc (suc zero)) _ = bridge 2 (λ a b. a * b) (x86_imul32 Gpr.rax Gpr.rcx)
+    (λ _ _. refl) omega (decode_imul32 LowGpr.rax LowGpr.rcx) writes_mul
+verified (suc (suc (suc n))) bound = absurd omega
+
+-- Project the precise bytes from the ALU encoder's stream/decode equation.
+emitted : (op : Nat) → op < 2 → (before after : List Nat) →
+    DecodesOnX86ModelAlu32 before after (cond (eqb op 0) Sel.Add Sel.Sub) Reg.Rax Reg.Rcx →
+    after ≡ before ++ bytes op
+emitted zero _ before after proof = λ i. (proof.0 i).0
+emitted (suc zero) _ before after proof = λ i. (proof.0 i).0
+emitted (suc (suc n)) bound _ _ _ = absurd omega
+
+pub lower_arith32-lower_i32_arith-returns-then-op-eq2 :
+    needs.lower_arith32-lower_i32_arith-returns-then-op-eq2-goal
+lower_arith32-lower_i32_arith-returns-then-op-eq2 it =
+    let old = it.args.st.old in
+    rw it.if-op-eq2.is (verified 2 omega old it.args.st.new
+      (it.end-st ∙ λ i. record { code = it.extend_from_bytes.ensures.value i; traps = old.traps; sp = old.sp - 1 }))
+
+pub lower_arith32-lower_i32_arith-returns : needs.lower_arith32-lower_i32_arith-returns-goal
+lower_arith32-lower_i32_arith-returns it =
+    let old = it.args.st.old in
+    let op = it.args.op in
+    let bound : op < 2 = omega only (it.requires.1, it.if-op-eq2.is) in
+    let code = emitted op bound old.code _
+      (rw it.add_or_sub-alu.ensures.value at it.emit_alu32.ensures.value) in
+    verified op it.requires.1 old it.args.st.new
+      (it.end-st ∙ λ i. record { code = code i; traps = old.traps; sp = old.sp - 1 })

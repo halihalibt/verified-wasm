@@ -1,0 +1,106 @@
+//! Ordered section-4 declarations. Limits count table entries here.
+//! The decoder retains the reference byte and never allocates table slots.
+use crate::byte_cursor::read_byte;
+use crate::limits::decode_limits;
+use crate::prefix::uleb_prefix;
+use crate::types::WasmTableType;
+
+ghost { from Rattle.verified_wasm_core.types use types-WasmTableType as Decl };
+ghost { from Rattle.verified_wasm_core.specs.TableSection use AppendsTables, ExactTableSection, TableEntry, MatchesTableExport };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+
+#[total]
+fn valid_ref_type(tag: u8) -> bool
+    ensures { result ≡ cond (eqb tag 112) true (eqb tag 111) }
+{
+    if tag == 0x70 {
+        return true;
+    }
+    tag == 0x6F
+}
+
+// A table has one literal element-type tag and one unshared u32 limits
+// descriptor. The memory engine's page cap has no role in this bound.
+pub fn table_entry(bytes: &[u8], start: usize) -> Option<(WasmTableType, usize)>
+    requires { start ≤ length bytes.now }
+    ensures { TableEntry bytes.now start result }
+    ensures { (d : Decl) (next : ℕ) → result ≡ Some (d, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let form = match read_byte(bytes, start) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    if !valid_ref_type(form.0) {
+        return None;
+    }
+    let entry = match decode_limits(bytes, form.1, 4294967295) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((WasmTableType { tag: form.0, limits: entry.0 }, entry.1))
+}
+
+// Splitting the count bounds the recursion depth even for a short body
+// that starts with u32::MAX. Only complete declarations consume space.
+fn append_tables(bytes: &[u8], start: usize, count: u32, out: &mut Vec<WasmTableType>) -> Option<usize>
+    requires { start ≤ length bytes.now }
+    ensures { AppendsTables bytes.now start count out.old out.new result }
+    ensures { (next : ℕ) → result ≡ Some next → (start ≤ next) × (next ≤ length bytes.now) }
+{
+    if count == 0 {
+        return Some(start);
+    }
+    if count == 1 {
+        let item = match table_entry(bytes, start) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        out.push(item.0);
+        return Some(item.1);
+    }
+    let left = count / 2;
+    let mid = match append_tables(bytes, start, left, out) {
+        Some(next) => next,
+        None => return None,
+    };
+    append_tables(bytes, mid, count - left, out)
+}
+
+fn table_body(bytes: &[u8]) -> Option<Vec<WasmTableType>>
+    ensures { ExactTableSection bytes.now 0 (length bytes.now) result }
+{
+    let count = match uleb_prefix(bytes, 0, bytes.len(), 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let mut tables = Vec::new();
+    let next = match append_tables(bytes, count.1, count.0, &mut tables) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    if next != bytes.len() {
+        return None;
+    }
+    Some(tables)
+}
+
+pub fn decode_table_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<WasmTableType>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactTableSection bytes.now start end result }
+{
+    table_body(&bytes[start..end])
+}
+
+// Only declaration indices are exposed here. Imports and instructions
+// that manipulate table contents remain outside this decoder.
+#[total]
+pub fn table_export(tables: &[WasmTableType], idx: u32) -> bool
+    ensures { MatchesTableExport tables.now idx result }
+{
+    let index = idx as usize;
+    if index >= tables.len() {
+        return false;
+    }
+    true
+}

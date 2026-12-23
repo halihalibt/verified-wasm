@@ -1,0 +1,204 @@
+-- From the six appended bytes to a fetch and the two possible machine steps.
+-- Reuse the LE proof (#42), general stream theorem (#75), branch dispatch
+-- lemmas (#80) and the displacement decoding argument used by #94.
+from RattleGenerated.Prelude use ThisTarget
+mod BranchEnc {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.ExtendCwdProofs {𝓁} as Ext
+use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as Le
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use reaches
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use jump_not_taken, jump_taken
+from Rattle.verified_wasm_core.specs.BranchEnc use DecodesOnX86ModelJcc
+from Rattle.verified_wasm_core.types use x86_enc-CondCode as Code
+from RattleIntegers.Integer use modulo, ℤ
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, as_bytes, decode_ja_rel32, decode_jae_rel32, decode_je_rel32, decode_jne_rel32,
+    universal_decode, vendor_pair_decode, x86_jcc_rel32
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    MemoryAccess, ModelWp, SandboxRegions, X86MachineState, fetch_decode_at_rip
+from X86.Arith.Scalar use Cond-holds
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Config.Config use CpuModel
+from X86.Init use
+    List, [], addBits, eqBits, eqNat, false, refl, some, true, ◌#◌, ◌++◌, ◌+◌ as add_bits, ◌==◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Address use ofBytes_toBytes, zext_self
+from X86.Proofs.Encode.Feed use Parser-feed, bits
+use X86.Proofs.Unfold
+from X86.State.Mode use Mode, Regs-mode
+from X86.State.Regs use Regs
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Operand use Cond
+from std.List use append_assoc
+from std.Path use ap, subst, ◌∙◌
+
+-- Proof abbreviations for the expressions in the concrete stream contract.
+abbrev pub jcc_opcode : Code → ℕ
+jcc_opcode cc = elim cc [
+  | Code.Eq ↦ 0x84 | Code.Ne ↦ 0x85
+  | Code.Below ↦ 0x82 | Code.BelowEq ↦ 0x86
+  | Code.Above ↦ 0x87 | Code.AboveEq ↦ 0x83
+  | Code.Less ↦ 0x8C | Code.LessEq ↦ 0x8E
+  | Code.Greater ↦ 0x8F | Code.GreaterEq ↦ 0x8D
+]
+
+-- This condition is the one the machine applies to the actual flags.
+abbrev pub jcc_test : Code → Cond
+jcc_test cc = elim cc [
+  | Code.Eq ↦ Cond.equal | Code.Ne ↦ Cond.notEqual
+  | Code.Below ↦ Cond.below | Code.BelowEq ↦ Cond.belowOrEqual
+  | Code.Above ↦ Cond.above | Code.AboveEq ↦ Cond.aboveOrEqual
+  | Code.Less ↦ Cond.less | Code.LessEq ↦ Cond.lessOrEqual
+  | Code.Greater ↦ Cond.greater | Code.GreaterEq ↦ Cond.greaterOrEqual
+]
+
+abbrev pub jcc_bytes : Code → ℕ → List ℕ
+jcc_bytes cc value =
+    [ 0x0F, jcc_opcode cc, value % 256, (value / 256) % 256
+    , ((value / 256) / 256) % 256, (((value / 256) / 256) / 256) % 256 ]
+
+abbrev pub jcc_field : ℤ → U32
+jcc_field delta = modulo delta (2 ^ 32) # 32
+
+-- The baseline has lemmas for four conditions. In the remaining six cases
+-- reduce both vendors' decoders with the four displacement bytes symbolic.
+decode_octets : (cc : Code) (a b c d : Byte) →
+    DecodesBoth [ 0x0F # 8, jcc_opcode cc # 8, a, b, c, d ]
+      (x86_jcc_rel32 (jcc_test cc) (Bits.sext 64 (Bits.ofBytes 32 [ a, b, c, d ])))
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_octets Code.Eq a b c d = decode_je_rel32 a b c d
+decode_octets Code.Ne a b c d = decode_jne_rel32 a b c d
+decode_octets Code.Below _ _ _ _ = refl
+decode_octets Code.BelowEq _ _ _ _ = refl
+decode_octets Code.Above a b c d = decode_ja_rel32 a b c d
+decode_octets Code.AboveEq a b c d = decode_jae_rel32 a b c d
+decode_octets Code.Less _ _ _ _ = refl
+decode_octets Code.LessEq _ _ _ _ = refl
+decode_octets Code.Greater _ _ _ _ = refl
+decode_octets Code.GreaterEq _ _ _ _ = refl
+
+-- This version also applies after an independent relocation has supplied
+-- the 32-bit field. The condition opcode is unchanged by that operation.
+pub decode_jcc_field : (cc : Code) (d : U32) →
+    DecodesBoth (0x0F # 8 ∷ jcc_opcode cc # 8 ∷ Bits.toBytes d)
+      (x86_jcc_rel32 (jcc_test cc) (Bits.sext 64 d))
+unfolding Bits.toBytes
+decode_jcc_field cc d =
+    subst (λ word. DecodesBoth (0x0F # 8 ∷ jcc_opcode cc # 8 ∷ Bits.toBytes d)
+        (x86_jcc_rel32 (jcc_test cc) (Bits.sext 64 word)))
+      (ofBytes_toBytes 32 refl 32 d ∙ zext_self 32 d)
+      (decode_octets cc _ _ _ _)
+
+pub decode_jcc_bytes : (cc : Code) (value : ℕ) →
+    DecodesBoth (as_bytes (jcc_bytes cc value))
+      (x86_jcc_rel32 (jcc_test cc) (Bits.sext 64 (value # 32)))
+decode_jcc_bytes cc value =
+    let bytes : as_bytes (jcc_bytes cc value) ≡ 0x0F # 8 ∷ jcc_opcode cc # 8 ∷ Bits.toBytes (value # 32) =
+      ap (λ tail. 0x0F # 8 ∷ jcc_opcode cc # 8 ∷ tail) (Le.le32_is_toBytes value) in
+    rw bytes (decode_jcc_field cc (value # 32))
+
+pub emit_exact : (before after : List ℕ) (cc : Code) (delta : ℤ)
+    → after ≡ before ++ jcc_bytes cc (modulo delta (2 ^ 32))
+    → DecodesOnX86ModelJcc before after cc delta
+emit_exact before after cc delta appended =
+    let value = modulo delta (2 ^ 32) in
+    Ext.emitted before after (jcc_bytes cc value)
+      (x86_jcc_rel32 (jcc_test cc) (Bits.sext 64 (jcc_field delta))) appended
+      (universal_decode _ (decode_jcc_bytes cc value)) omega
+
+pub branch_enc-emit_jcc_rel32-returns : needs.branch_enc-emit_jcc_rel32-returns-goal
+branch_enc-emit_jcc_rel32-returns it =
+    let old = it.args.buf.old in
+    let cc = it.args.cond in
+    let value = modulo it.args.rel32 (2 ^ 32) in
+    emit_exact old it.args.buf.new cc it.args.rel32
+      (rw (it.extend_from_bytes-2.ensures.value, it.to_le_bytes.ensures.value,
+           it.cast_unsigned.ensures.value, it.extend_from_bytes.ensures.value,
+           it.branch_opcode-opcode.ensures.value)
+        (append_assoc old [ 0x0F, jcc_opcode cc ] (Le.le32_bytes value)))
+
+-- An emitted near Jcc consumes exactly six bytes even in the middle of
+-- another image. The condition, signed offset and tail all remain visible.
+pub fetch_jcc : (before after : List ℕ) (cc : Code) (delta : ℤ)
+    → DecodesOnX86ModelJcc before after cc delta
+    → (cpu : CpuModel) (sb : SandboxRegions) (r : Regs) (tail : List Byte)
+    → Bits.toNat r.rip ≡ sb.code_base + List.length (as_bytes before)
+    → fetch_decode_at_rip cpu sb (as_bytes after ++ tail) r
+        ≡ some (x86_jcc_rel32 (jcc_test cc) (Bits.sext 64 (jcc_field delta)), 6)
+fetch_jcc before after cc delta exact cpu sb r tail here = exact.1 cpu sb r tail here
+
+-- Dispatch changes only RIP. In particular every flag and register, the
+-- complete memory and the empty data-access trace are all pinned here.
+abbrev pub OnlyRip : X86MachineState → U64 → X86MachineState → List MemoryAccess → Type 0
+OnlyRip st stop final accesses =
+    (final.regs ≡ record st.regs { rip = stop }) × (final.mem ≡ st.mem) × (accesses ≡ [])
+
+pub jcc_fallthrough : (before after : List ℕ) (cc : Code) (delta : ℤ)
+    → DecodesOnX86ModelJcc before after cc delta
+    → (cpu : CpuModel) (sb : SandboxRegions) (st : X86MachineState) (tail : List Byte)
+    → Bits.toNat st.regs.rip ≡ sb.code_base + List.length (as_bytes before)
+    → Cond-holds st.regs.flags (jcc_test cc) ≡ false
+    → let next = add_bits st.regs.rip (Bits.ofNat 64 6) in
+      (st.regs.rip == next) ≡ false →
+      ModelWp 1 cpu sb (as_bytes after ++ tail) next st (OnlyRip st next)
+unfolding ModelWp
+jcc_fallthrough before after cc delta exact cpu sb st tail here misses distinct =
+    let fetched = fetch_jcc before after cc delta exact cpu sb st.regs tail here in
+    let r = record st.regs { rip = add_bits st.regs.rip (Bits.ofNat 64 6) } in
+    rw (distinct, fetched)
+      (jump_not_taken sb (as_bytes after ++ tail) cpu st.regs r st.mem _
+        (jcc_test cc) (Bits.sext 64 (jcc_field delta)) misses (refl, (refl, refl, refl)))
+
+-- No forward-only restriction. The target equation uses the advanced
+-- instruction pointer and a sign-extended field, also for negative deltas.
+pub jcc_taken : (before after : List ℕ) (cc : Code) (delta : ℤ)
+    → DecodesOnX86ModelJcc before after cc delta
+    → (cpu : CpuModel) (sb : SandboxRegions) (st : X86MachineState) (tail : List Byte) (target : U64)
+    → Bits.toNat st.regs.rip ≡ sb.code_base + List.length (as_bytes before)
+    → Regs-mode st.regs ≡ Mode.long64 → Cond-holds st.regs.flags (jcc_test cc) ≡ true
+    → add_bits (add_bits st.regs.rip (Bits.ofNat 64 6)) (Bits.sext 64 (jcc_field delta)) ≡ target
+    → Bits.toNat target < 2 ^ 47 → (st.regs.rip == target) ≡ false
+    → ModelWp 1 cpu sb (as_bytes after ++ tail) target st (OnlyRip st target)
+unfolding ModelWp Regs-mode
+jcc_taken before after cc delta exact cpu sb st tail target here mode holds linked low distinct =
+    let fetched = fetch_jcc before after cc delta exact cpu sb st.regs tail here in
+    let r = record st.regs { rip = add_bits st.regs.rip (Bits.ofNat 64 6) } in
+    rw (distinct, fetched)
+      (jump_taken sb (as_bytes after ++ tail) cpu st.regs r st.mem _
+        (jcc_test cc) (Bits.sext 64 (jcc_field delta)) target holds mode linked low
+        (refl, (refl, refl, refl)))
+
+-- A near Jcc has a two-byte opcode, so its field is at src + 2. With the
+-- usual rel32 bits from #80 the destination follows from the endpoint
+-- bounds. In particular dst can precede src. No instruction at dst is run.
+pub jcc_to_offset : (before after : List ℕ) (cc : Code) (delta : ℤ)
+    → DecodesOnX86ModelJcc before after cc delta
+    → (cpu : CpuModel) (sb : SandboxRegions) (st : X86MachineState) (tail : List Byte)
+    → (src dst : ℕ) → List.length (as_bytes before) ≡ src
+    → st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + src)
+    → Regs-mode st.regs ≡ Mode.long64 → Cond-holds st.regs.flags (jcc_test cc) ≡ true
+    → jcc_field delta ≡ rel32 (src + 2) dst
+    → src + 6 < 2 ^ 31 → dst < 2 ^ 31
+    → sb.code_base + (src + 6) < 2 ^ 47 → sb.code_base + dst < 2 ^ 47
+    → (src == dst) ≡ false
+    → let target = Bits.ofNat 64 (sb.code_base + dst) in
+      ModelWp 1 cpu sb (as_bytes after ++ tail) target st (OnlyRip st target)
+unfolding bits BitVec.add
+jcc_to_offset before after cc delta exact cpu sb st tail src dst plen start mode holds
+    field hs hd bound low distinct =
+    let target = Bits.ofNat 64 (sb.code_base + dst) in
+    let here : Bits.toNat st.regs.rip ≡ sb.code_base + List.length (as_bytes before) =
+        ap Bits.toNat start ∙ omega only (plen, bound) in
+    let next : add_bits st.regs.rip (Bits.ofNat 64 6) ≡ Bits.ofNat 64 (sb.code_base + ((src + 2) + 4)) =
+        rw start (BitVec.ext _ _ (omega only bound)) in
+    let link : add_bits (add_bits st.regs.rip (Bits.ofNat 64 6)) (Bits.sext 64 (jcc_field delta)) ≡ target =
+        ap (λ ip. add_bits ip (Bits.sext 64 (jcc_field delta))) next
+        ∙ ap (λ d. add_bits (Bits.ofNat 64 (sb.code_base + ((src + 2) + 4))) (Bits.sext 64 d)) field
+        ∙ reaches sb.code_base (src + 2) dst (omega only hs) hd low in
+    let different : (st.regs.rip == target) ≡ false = rw start (grind_qf only (bound, low, distinct)) in
+    jcc_taken before after cc delta exact cpu sb st tail target here mode holds link (omega only low) different

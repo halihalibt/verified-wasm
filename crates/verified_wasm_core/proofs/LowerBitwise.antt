@@ -1,0 +1,104 @@
+-- Fetch and execute the actual register instruction inside any surrounding
+-- image. The side conditions for #80's offset step hold even when there is
+-- no following instruction. Unlike a division, RDX is preserved as well.
+from RattleGenerated.Prelude use ThisTarget
+mod LowerBitwise {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use suc, zero, ◌-◌, ◌<◌
+from Rattle.verified_wasm_core.crate.proofs.RegBinary use Writes, run32
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix
+from Rattle.verified_wasm_core.specs.LowerBitwise use SimulatesI32BitwiseChunkOnX86Model
+from Rattle.verified_wasm_core.specs.X86Enc use DecodesOnX86ModelAlu32
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as JitFuncState, x86_enc-Reg as Reg, x86_ops-AluOp as Sel
+from VerifiedWasmJitProofs.LogicalOps use flag_cases, lift32
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, as_bytes, decode_and32, decode_or32, decode_xor32, x86_alu32
+from VerifiedWasmSpec.Semantics use InstrOutcome, Result, WasmVal, eval_i32_binop, exec_instr
+from VerifiedWasmSpec.Syntax use I32BinOp, Instr, U32
+from VerifiedWasmSpec.X86JitSpec use ProgWp
+use X86.Base.Bits
+from X86.Init use List, Nat, [], refl, ◌&&&◌, ◌|||◌, ◌^^^◌, ◌++◌, ◌∷◌, ◌≡◌
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use AluOp
+from X86.Syntax.Instr use Instr as MachineOp
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ap, ◌∙◌
+
+abbrev Logical : MachineOp → (U32 → U32 → U32) → Type 1
+Logical ins f = Writes ins (lift32 f)
+
+-- AF can be supplied by the CPU model or chosen nondeterministically.
+writes_and : Logical (x86_alu32 AluOp.and Gpr.rax Gpr.rcx) (λ a b. a &&& b)
+unfolding ProgWp Unfold.all
+writes_and _ _ _ _ _ _ _ done = flag_cases (done _ refl) (λ _ _. done _ refl)
+
+writes_or : Logical (x86_alu32 AluOp.or Gpr.rax Gpr.rcx) (λ a b. a ||| b)
+unfolding ProgWp Unfold.all
+writes_or _ _ _ _ _ _ _ done = flag_cases (done _ refl) (λ _ _. done _ refl)
+
+writes_xor : Logical (x86_alu32 AluOp.xor Gpr.rax Gpr.rcx) (λ a b. a ^^^ b)
+unfolding ProgWp Unfold.all
+writes_xor _ _ _ _ _ _ _ done = flag_cases (done _ refl) (λ _ _. done _ refl)
+
+abbrev kind : Nat → I32BinOp
+kind op = cond (eqb op 0) I32BinOp.and (cond (eqb op 1) I32BinOp.or I32BinOp.xor)
+
+abbrev select : Nat → Sel
+select op = cond (eqb op 0) Sel.And (cond (eqb op 1) Sel.Or Sel.Xor)
+
+abbrev bytes : Nat → List Nat
+bytes op = [ cond (eqb op 0) 0x21 (cond (eqb op 1) 0x09 0x31), 0xC8 ]
+
+abbrev placed : JitFuncState → Nat → JitFuncState
+placed old op = record { code = old.code ++ bytes op; traps = old.traps; sp = old.sp - 1 }
+
+-- Project the emitted suffix from the encoder's joint byte/decode observation.
+emitted : (op : Nat) → op < 3 → (before after : List Nat) →
+    DecodesOnX86ModelAlu32 before after (select op) Reg.Rax Reg.Rcx →
+    after ≡ before ++ bytes op
+emitted zero _ before after proof = λ i. (proof.0 i).0
+emitted (suc zero) _ before after proof = λ i. (proof.0 i).0
+emitted (suc (suc zero)) _ before after proof = λ i. (proof.0 i).0
+emitted (suc (suc (suc n))) bound _ _ _ = absurd omega
+
+bridge : (op : Nat) (f : U32 → U32 → U32) (ins : MachineOp) →
+    ((a b : U32) → eval_i32_binop (kind op) a b ≡ Result.ok (f a b)) →
+    0 < List.length (as_bytes (bytes op)) → DecodesBoth (as_bytes (bytes op)) ins → Logical ins f →
+    (old new : JitFuncState) → new ≡ placed old op →
+    SimulatesI32BitwiseChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+unfolding exec_instr
+bridge op f ins semantics positive dec writes old new built m s fr rest tl a b =
+    let suffix = ap (λ state. List.drop (List.length old.code) state.code) built
+      ∙ drop_prefix old.code (bytes op) in
+    let next : exec_instr m (Instr.i32_binop (kind op)) rest s
+        (record fr { stack = WasmVal.v32 b ∷ WasmVal.v32 a ∷ tl })
+        ≡ InstrOutcome.Next s (record fr { stack = WasmVal.v32 (f a b) ∷ tl }) rest =
+      rw (semantics a b) refl in
+    rw suffix (f a b, semantics a b, (λ i. (next i, bytes op, built i)),
+      run32 (as_bytes (bytes op)) ins f positive dec writes a b)
+
+verified : (op : Nat) → op < 3 → (old new : JitFuncState) → new ≡ placed old op →
+    SimulatesI32BitwiseChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+unfolding eval_i32_binop
+verified zero _ = bridge 0 (λ a b. a &&& b) (x86_alu32 AluOp.and Gpr.rax Gpr.rcx)
+    (λ _ _. refl) omega (decode_and32 LowGpr.rax LowGpr.rcx) writes_and
+verified (suc zero) _ = bridge 1 (λ a b. a ||| b) (x86_alu32 AluOp.or Gpr.rax Gpr.rcx)
+    (λ _ _. refl) omega (decode_or32 LowGpr.rax LowGpr.rcx) writes_or
+verified (suc (suc zero)) _ = bridge 2 (λ a b. a ^^^ b) (x86_alu32 AluOp.xor Gpr.rax Gpr.rcx)
+    (λ _ _. refl) omega (decode_xor32 LowGpr.rax LowGpr.rcx) writes_xor
+verified (suc (suc (suc n))) bound = absurd omega
+
+pub lower_bitwise-lower_i32_bitwise-returns : needs.lower_bitwise-lower_i32_bitwise-returns-goal
+lower_bitwise-lower_i32_bitwise-returns it =
+    let op = it.args.op in
+    let old = it.args.st.old in
+    let code = emitted op it.requires.1 old.code _
+      (rw it.logical_alu-alu.ensures.value at it.emit_alu32.ensures.value) in
+    verified op it.requires.1 old it.args.st.new
+      (it.end-st ∙ λ i. record { code = code i; traps = old.traps; sp = old.sp - 1 })

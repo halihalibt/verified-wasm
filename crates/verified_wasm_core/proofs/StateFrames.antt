@@ -1,0 +1,157 @@
+-- The activation that a call opens, and the first one of a run, are in the relation with the frames that the frozen
+-- semantics opens. The second is where the relation starts, so its hypotheses hold for every run of a checked function.
+from RattleGenerated.Prelude use ThisTarget
+mod StateFrames {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.StateForms use HoldsFrom, from_over, to_over
+from Rattle.verified_wasm_core.crate.proofs.StateModel use Slots, arguments, length_is, slot_32, slot_64, take_is
+from Rattle.verified_wasm_core.crate.proofs.StateOps {𝓁} use from_of, holds, holds_from
+from Rattle.verified_wasm_core.specs.InterpState use
+    HasTypes, HoldsOver, HoldsSlots, HoldsState, OpensLocals, SimulatesCall
+from Rattle.verified_wasm_core.types use interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, Frame, Store, WasmVal, default_val, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, ValType, eqValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, pop_one
+from VerifiedWasmSpec.X86JitSpec use val_has_type, vals_match_types
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+use X86.Std.List
+from X86.Init use List, [], none, some, !◌, ◌#◌, ◌++◌, ◌==◌, ◌∷◌
+from native.List use
+    drop, drop-length, drop_left, length, length-append, length-take_of_le, take, take_left, take_of_length-le
+from std.Bool use cond, false, true
+from std.List use map, reverse
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- An activation without operands yet.
+pub no_operands : (xs : List ℕ) → HoldsFrom (length xs) xs []
+no_operands xs = holds_from (length xs) xs [] (omega, rw (drop-length xs) tt)
+
+-- The slots `callers` with no value above them.
+pub only_callers : (xs : List ℕ) → HoldsOver xs xs []
+only_callers xs = to_over xs xs [] (take_of_length-le xs omega) (no_operands xs)
+
+pub room_for : (fr : ActiveFrame) (callers vstack : List ℕ) (f : Frame) (low : List WasmVal) (params : ℕ)
+    → length callers ≡ fr.stack_base → HoldsOver callers vstack (reverse (f.stack ++ low)) → params ≤ length f.stack
+    → (fr.stack_base + params ≤ length vstack) × Slots (drop (length vstack - params) vstack) (reverse (take params f.stack))
+room_for fr callers vstack f low params high held enough =
+    let (_, from) = from_over callers vstack _ held in
+    arguments fr.stack_base vstack f.stack low params enough (from_of _ _ _ (rw high at from))
+
+pub enters : (fr : ActiveFrame) (params total : ℕ) (vstack arena given arena' : List ℕ)
+    → given ≡ arena ++ drop (length vstack - params) vstack → OpensLocals (total - params) given arena'
+    → SimulatesCall fr params total vstack arena (take (length vstack - params) vstack) arena'
+unfolding exec_instr
+enters fr params total vstack arena given arena' given_is opens m idx rest callee ft inst s f callers caller_locals
+    there typed params_is total_is plain high held enough depth =
+    let (_, args) = room_for fr callers vstack f _ params high held.operands enough in
+    let base = length vstack - params in
+    let more = drop base vstack in
+    let args_over : HoldsOver arena given (reverse (take params f.stack)) =
+      rw given_is (to_over arena (arena ++ more) _ (take_left arena more)
+        (holds_from _ _ _ (omega only (length-append arena more), rw (drop_left arena more) args))) in
+    let args_are : reverse (take params f.stack) ≡ List.reverse (List.take (List.length ft.params) f.stack) =
+      ap reverse (sym (take_is params f.stack) ∙ ap (λ n. List.take n f.stack) (params_is ∙ sym (length_is ft.params))) in
+    let locals_hold = opens callee.locals arena (reverse (take params f.stack)) (omega only total_is) plain args_over in
+    let pc = List.length ft.params in
+    let caller : CtrlFrame = record {
+      kind = CtrlKind.func_k (List.length ft.results) f.locals; saved_stack = List.drop pc f.stack; rest_code = rest } in
+    let entered : Frame = record {
+      locals = List.reverse (List.take pc f.stack) ++ List.map default_val callee.locals; stack = []; ctrls = caller ∷ f.ctrls;
+      call_depth = suc f.call_depth } in
+    (entered, rw (depth, there, typed) refl,
+      record {
+        operands = only_callers (take base vstack); locals = rw (sym args_are) locals_hold; globals = held.globals; store = held.store;
+      })
+
+pub state-enter_call-returns : needs.state-enter_call-returns-goal
+state-enter_call-returns it =
+    let vstack = it.args.vstack.old in
+    let base : it.stack_base.result ≡ length vstack - it.args.params = it.stack_base.is ∙ ap (λ n. n - it.args.params) it.len-height.ensures.value in
+    let given : it.borrow-extend_from_copies.new ≡ it.args.locals.old ++ drop (length vstack - it.args.params) vstack =
+      cc only (it.extend_from_copies.ensures.value, it.index.ensures.value, it.deref.ensures.value, base) in
+    rw (it.truncate.ensures.keeps, base)
+      (enters it.args.fr.now it.args.params it.args.total_locals vstack it.args.locals.old it.borrow-extend_from_copies.new
+        it.args.locals.new given (rw (sym it.saturating_sub.ensures.value) it.zero_locals.ensures.opens))
+
+pub state-enter_call-returns-clause-frame : needs.state-enter_call-returns-clause-frame-goal
+state-enter_call-returns-clause-frame it _ =
+    let vstack = it.args.vstack.old in
+    let base : it.stack_base.result ≡ length vstack - it.args.params = it.stack_base.is ∙ ap (λ n. n - it.args.params) it.len-height.ensures.value in
+    let left : length (take (length vstack - it.args.params) vstack) ≡ length vstack - it.args.params = length-take_of_le _ vstack omega in
+    rw (it.truncate.ensures.keeps, base, it.len-locals_base.ensures.value, left) refl
+
+pub state-enter_call-returns-clause-callers : needs.state-enter_call-returns-clause-callers-goal
+state-enter_call-returns-clause-callers it _ =
+    it.truncate.ensures.keeps ∙ ap (λ n. take n it.args.vstack.old) (it.stack_base.is ∙ ap (λ n. n - it.args.params) it.len-height.ensures.value)
+
+-- A refusal means that the operands are too few, which `room_for` excludes for a state of the relation that has them.
+pub state-enter_call-returns-then-height-params : needs.state-enter_call-returns-then-height-params-goal
+state-enter_call-returns-then-height-params it m idx rest callee ft inst s f callers caller_locals there typed params_is total_is plain high held enough depth =
+    let (room, _) = room_for it.args.fr.now callers it.args.vstack.old f _ it.args.params high held.operands enough in
+    absurd (elim it.after-if-height-stack_base-2.branch [
+      | inl way ↦ omega only (way.if-height-stack_base.is, room, it.len-height.ensures.value)
+      | inr way ↦ omega only (way.if-height-stack_base.is, way.if-height-params.is, room, it.len-height.ensures.value)
+    ])
+
+pub state-enter_call-returns-then-height-params-clause-frame : needs.state-enter_call-returns-then-height-params-clause-frame-goal
+state-enter_call-returns-then-height-params-clause-frame it room =
+    absurd (elim it.after-if-height-stack_base-2.branch [
+      | inl way ↦ omega only (way.if-height-stack_base.is, room, it.len-height.ensures.value)
+      | inr way ↦ omega only (way.if-height-stack_base.is, way.if-height-params.is, room, it.len-height.ensures.value)
+    ])
+
+pub state-enter_call-returns-then-height-params-clause-callers : needs.state-enter_call-returns-then-height-params-clause-callers-goal
+state-enter_call-returns-then-height-params-clause-callers it room =
+    absurd (elim it.after-if-height-stack_base-2.branch [
+      | inl way ↦ omega only (way.if-height-stack_base.is, room, it.len-height.ensures.value)
+      | inr way ↦ omega only (way.if-height-stack_base.is, way.if-height-params.is, room, it.len-height.ensures.value)
+    ])
+
+-- `exec_func_metered` starts with the arguments in the arena, lets `zero_locals` add the rest and has no operands. That is
+-- the frame with which the frozen `run_metered` starts, for every instance and arguments that the relation holds of.
+pub first_frame : (args arena : List ℕ) (vals : List WasmVal) (locals : List ValType) (arity : ℕ) (inst : VerifiedInstance) (s : Store)
+    → HoldsSlots args vals → HoldsSlots inst.globals s.globals
+    → s ≡ record s { mem = map (λ b. b # 8) inst.memory; max_pages = cond (inst.max_pages ≤ᵇ 65536) inst.max_pages 65536 }
+    → List.all locals (λ t. ! (t == ValType.v128)) ≡ true → OpensLocals (length locals) args arena
+    → HoldsState [] [] inst [] arena s
+        (record {
+          locals = vals ++ List.map default_val locals; stack = [];
+          ctrls = [ record { kind = CtrlKind.func_k arity []; saved_stack = []; rest_code = InstrSeq.snil } ]; call_depth = zero;
+        })
+unfolding HoldsOver HoldsSlots
+first_frame args arena vals locals arity inst s given globals store plain opens =
+    record { operands = refl; locals = opens locals [] vals refl plain given; globals = globals; store = store }
+
+-- One state in the relation, with its types and an accepted `local.set`. So the hypotheses of `SimulatesStateOp` can be met,
+-- with a caller's slots below, an operand kept below an open block, a global and a page limit past 65536.
+pub hypotheses_can_hold : (any : VerifiedInstance) → (callers caller_locals : List ℕ) × (inst : VerifiedInstance) × (vstack arena : List ℕ) × (C : ValCtx)
+    × (s : Store) × (f : Frame) × (types : List ValType) × (after : StackState)
+    × HoldsState callers caller_locals inst vstack arena s f × HasTypes C types s f × (check_instr C (Instr.local_set 1) (record { poly = false; stack = types }) ≡ some after)
+unfolding HoldsFrom check_instr pop_one vals_match_types val_has_type
+hypotheses_can_hold any =
+    ([ 9 ], [ 8 ],
+      record any { memory = [ 7 ]; max_pages = 70000; globals = [ 5 ] },
+      [ 9, 3, 4 ], [ 8, 1, 2 ],
+      record { types = []; funcs = []; tables = []; mems = []; globals = [ record { val_type = ValType.i64; mutable = true } ];
+        locals = [ ValType.i32, ValType.i64 ]; labels = []; return_ty = none },
+      record { mem = [ 7 # 8 ]; max_pages = 65536; globals = [ WasmVal.v64 (5 # 64) ] },
+      record {
+        locals = [ WasmVal.v32 (1 # 32), WasmVal.v64 (2 # 64) ]; stack = [ WasmVal.v64 (4 # 64) ];
+        ctrls = [
+          record { kind = CtrlKind.block_k 0; saved_stack = [ WasmVal.v32 (3 # 32) ]; rest_code = InstrSeq.snil },
+          record { kind = CtrlKind.func_k 0 []; saved_stack = [ WasmVal.v32 (9 # 32) ]; rest_code = InstrSeq.snil }
+        ];
+        call_depth = 0;
+      },
+      [ ValType.i64 ], record { poly = false; stack = [] },
+      record {
+        operands = to_over [ 9 ] _ _ refl (omega, holds _ _ (slot_32 3 omega, (slot_64 4 omega, tt)));
+        locals = to_over [ 8 ] _ _ refl (omega, holds _ _ (slot_32 1 omega, (slot_64 2 omega, tt)));
+        globals = holds _ _ (slot_64 5 omega, tt);
+        store = refl;
+      },
+      record { stack = refl; locals = refl; globals = refl },
+      refl)

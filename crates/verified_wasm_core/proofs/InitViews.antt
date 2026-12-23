@@ -1,0 +1,33 @@
+-- Definitional views of the projections and continuation fold used in
+-- InitialMemory. Each step runs before the continuation for its suffix.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.verified_wasm_core.types use types-DataSegmentDef as Segment, types-VerifiedModule as VerifiedModule
+from RattleGenerated.Prelude use None, Some
+from VerifiedWasmSpec.Semantics use Result, Trap, write_bytes_at, zero_bytes
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Init use List, if◌then◌else◌, ◌#◌
+use X86.Std.List
+from native.List use length
+from std.List use foldr, map
+
+abbrev pub image_bytes : List ℕ → List Byte
+image_bytes = map (λ b. b # 8)
+
+abbrev pub initial_pages : VerifiedModule → ℕ
+initial_pages m = elim m.memory [ None ↦ 0 | Some lim ↦ lim.min_pages ]
+
+abbrev pub place_live : List Byte → List Segment → Result (List Byte)
+place_live image ds =
+    let step : (Segment → (List Byte → Result (List Byte)) → List Byte → Result (List Byte)) =
+          λ d next mem.
+            if (d.offset + length d.bytes ≤ᵇ List.length mem)
+            then next (write_bytes_at mem d.offset (map (λ b. b # 8) d.bytes))
+            else Result.trap Trap.OutOfBoundsMemory in
+    foldr step (λ mem. Result.ok mem) ds image
+
+abbrev pub initial_image : VerifiedModule → ℕ → Result (List Byte)
+initial_image m cap =
+    if initial_pages m ≤ᵇ cap
+    then place_live (zero_bytes (initial_pages m * 65536)) m.datas
+    else Result.trap Trap.OutOfBoundsMemory

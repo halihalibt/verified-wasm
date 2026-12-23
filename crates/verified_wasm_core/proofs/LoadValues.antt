@@ -1,0 +1,106 @@
+from RattleGenerated.Prelude use ThisTarget
+mod LoadValues {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LeImm
+from RattleX86Words.Proofs.Bits use msb-eq-leb
+from RattleX86Words.Proofs.Signed use toNat-sext
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt, toNat-zext
+from VerifiedWasmSpec.Semantics use WasmVal, decode_load_val
+from VerifiedWasmSpec.Syntax use MemWidth, ValType
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, [], ◌#◌, ◌∷◌
+from X86.Proofs.Encode.Address use ofBytes_toBytes, valueOf, zext_self
+use X86.Std.BitVec
+use X86.Std.List
+from native.Bool use ltb
+from native.Nat use mod-eq_of_lt
+from std.Bool use cond
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Reuse the credited little-endian characterization by length and value.
+bytes_of_value : (width : ℕ) (bytes : List Byte) (value : ℕ)
+    → List.length bytes ≡ width → valueOf bytes ≡ value → value < 2 ^ (8 * width)
+    → bytes ≡ LeImm.bytes_of width value
+bytes_of_value width bytes value size exact small =
+    LeImm.same_bytes bytes (LeImm.bytes_of width value)
+      (size ∙ sym (LeImm.length_of width value))
+      (exact ∙ sym (LeImm.value_of width value ∙ mod-eq_of_lt small))
+
+pub load_i32_u8 : (b : ℕ) → b < 256
+    → decode_load_val ValType.i32 MemWidth.w8_u [ b # 8 ] ≡ WasmVal.v32 (b # 32)
+unfolding decode_load_val
+load_i32_u8 b small =
+    let value : valueOf [ b # 8 ] ≡ b =
+        unfold valueOf in omega only (toNat-ofNat_of_lt 8 b small) in
+    let bytes = bytes_of_value 1 [ b # 8 ] b refl value small in
+    let word = ap (Bits.ofBytes 8) bytes ∙ ofBytes_toBytes 8 refl 8 (b # 8) ∙ zext_self 8 (b # 8) in
+    let fits32 : b < 2 ^ 32 = omega only small in
+    let no_wrap : b % 2 ^ 32 ≡ b = mod-eq_of_lt fits32 in
+    let widened : Bits.zext 32 (b # 8) ≡ (b # 32) =
+        BitVec.ext _ _ (rw (toNat-zext, toNat-ofNat_of_lt 8 b small, no_wrap,
+          toNat-ofNat_of_lt 32 b fits32) refl) in
+    ap WasmVal.v32 (ap (Bits.zext 32) word ∙ widened)
+
+abbrev pub signed16_value : ℕ → ℕ
+signed16_value u = cond (ltb u 32768) u (u + 4294901760)
+
+sext16_value : (u : ℕ) → u < 65536 → Bits.sext 32 (u # 16) ≡ (signed16_value u # 32)
+sext16_value u small =
+    let fits32 : signed16_value u < 2 ^ 32 =
+        unfold signed16_value in grind_qf only small in
+    BitVec.ext _ _ (rw (toNat-sext 32 (u # 16) (omega only), msb-eq-leb (u # 16),
+      toNat-ofNat_of_lt 16 u small, toNat-ofNat_of_lt 32 (signed16_value u) fits32)
+      (unfold signed16_value in grind_qf only small))
+
+pub load_i32_s16 : (lo hi : ℕ) → lo < 256 → hi < 256
+    → decode_load_val ValType.i32 MemWidth.w16_s [ lo # 8, hi # 8 ]
+      ≡ WasmVal.v32 (signed16_value (lo + hi * 256) # 32)
+unfolding decode_load_val
+load_i32_s16 lo hi low high =
+    let u = lo + hi * 256 in
+    let fits16 : u < 2 ^ 16 = omega only (low, high) in
+    let value : valueOf [ lo # 8, hi # 8 ] ≡ u = unfold valueOf in
+        omega only (toNat-ofNat_of_lt 8 lo low, toNat-ofNat_of_lt 8 hi high) in
+    let bytes = bytes_of_value 2 [ lo # 8, hi # 8 ] u refl value fits16 in
+    let word = ap (Bits.ofBytes 16) bytes ∙ ofBytes_toBytes 16 refl 16 (u # 16) ∙ zext_self 16 (u # 16) in
+    ap WasmVal.v32 (ap (Bits.sext 32) word ∙ sext16_value u fits16)
+
+abbrev pub le32_value : ℕ → ℕ → ℕ → ℕ → ℕ
+le32_value b0 b1 b2 b3 = b0 + 256 * b1 + 65536 * b2 + 16777216 * b3
+
+pub load_word32 : (b0 b1 b2 b3 : ℕ)
+    → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256
+    → Bits.ofBytes 32 [ b0 # 8, b1 # 8, b2 # 8, b3 # 8 ] ≡ le32_value b0 b1 b2 b3 # 32
+load_word32 b0 b1 b2 b3 h0 h1 h2 h3 =
+    let source = [ b0 # 8, b1 # 8, b2 # 8, b3 # 8 ] in
+    let u = le32_value b0 b1 b2 b3 in
+    let fits32 : u < 2 ^ 32 = omega only (h0, h1, h2, h3) in
+    let value : valueOf source ≡ u = unfold valueOf in
+        omega only (toNat-ofNat_of_lt 8 b0 h0, toNat-ofNat_of_lt 8 b1 h1,
+          toNat-ofNat_of_lt 8 b2 h2, toNat-ofNat_of_lt 8 b3 h3) in
+    let bytes = bytes_of_value 4 source u refl value fits32 in
+    ap (Bits.ofBytes 32) bytes ∙ ofBytes_toBytes 32 refl 32 (u # 32) ∙ zext_self 32 (u # 32)
+
+abbrev pub le64_value : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+le64_value b0 b1 b2 b3 b4 b5 b6 b7 =
+    b0 + 256 * b1 + 65536 * b2 + 16777216 * b3 + 4294967296 * b4
+      + 1099511627776 * b5 + 281474976710656 * b6 + 72057594037927936 * b7
+
+pub load_i64 : (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ)
+    → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256 → b4 < 256 → b5 < 256 → b6 < 256 → b7 < 256
+    → decode_load_val ValType.i64 MemWidth.w64 [ b0 # 8, b1 # 8, b2 # 8, b3 # 8, b4 # 8, b5 # 8, b6 # 8, b7 # 8 ]
+      ≡ WasmVal.v64 (le64_value b0 b1 b2 b3 b4 b5 b6 b7 # 64)
+unfolding decode_load_val
+load_i64 b0 b1 b2 b3 b4 b5 b6 b7 h0 h1 h2 h3 h4 h5 h6 h7 =
+    let source = [ b0 # 8, b1 # 8, b2 # 8, b3 # 8, b4 # 8, b5 # 8, b6 # 8, b7 # 8 ] in
+    let u = le64_value b0 b1 b2 b3 b4 b5 b6 b7 in
+    let fits64 : u < 2 ^ 64 = omega only (h0, h1, h2, h3, h4, h5, h6, h7) in
+    let value : valueOf source ≡ u = unfold valueOf in
+        omega only (toNat-ofNat_of_lt 8 b0 h0, toNat-ofNat_of_lt 8 b1 h1,
+          toNat-ofNat_of_lt 8 b2 h2, toNat-ofNat_of_lt 8 b3 h3,
+          toNat-ofNat_of_lt 8 b4 h4, toNat-ofNat_of_lt 8 b5 h5,
+          toNat-ofNat_of_lt 8 b6 h6, toNat-ofNat_of_lt 8 b7 h7) in
+    let bytes = bytes_of_value 8 source u refl value fits64 in
+    ap WasmVal.v64 (ap (Bits.ofBytes 64) bytes ∙ ofBytes_toBytes 64 refl 64 (u # 64) ∙ zext_self 64 (u # 64))

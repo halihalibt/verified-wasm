@@ -1,0 +1,88 @@
+-- MemoryInstrTyping: exact typing fibers for memory.size, memory.grow,
+-- mem_load and mem_store in the frozen check_instr. AlignWidthAlgebra
+-- covers width/alignment bounds; nothing upstream says when these arms
+-- accept. Each is exactly its gate (nonempty memory, valid width,
+-- alignment cap) composed with the signature step. Downstream
+-- consumers: the memory load/store and memory.grow validator sockets.
+from VerifiedWasmSpec.Syntax use Instr, MemArg, MemWidth, ValType
+from VerifiedWasmSpec.Validation use
+    StackState, ValCtx, check_instr, max_align_log2, push_list, step_sig, width_valid_for
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Init use [], false, none, refl, some, true, ◌∷◌, ◌≡◌
+use X86.Std.List
+
+-- memory.size pushes i32 exactly when a memory exists.
+pub check_memory_size_some : (ctx : ValCtx) (st : StackState)
+    → List.isEmpty ctx.mems ≡ false
+    → check_instr ctx Instr.memory_size st ≡ some (push_list [ ValType.i32 ] st)
+unfolding check_instr
+check_memory_size_some ctx st h = rw h refl
+
+pub check_memory_size_none : (ctx : ValCtx) (st : StackState)
+    → List.isEmpty ctx.mems ≡ true
+    → check_instr ctx Instr.memory_size st ≡ none
+unfolding check_instr
+check_memory_size_none ctx st h = rw h refl
+
+-- memory.grow is exactly the [i32] -> [i32] step when a memory exists,
+-- and fails outright without one.
+pub check_memory_grow_some : (ctx : ValCtx) (st : StackState)
+    → List.isEmpty ctx.mems ≡ false
+    → check_instr ctx Instr.memory_grow st ≡ step_sig [ ValType.i32 ] [ ValType.i32 ] st
+unfolding check_instr
+check_memory_grow_some ctx st h = rw h refl
+
+pub check_memory_grow_none : (ctx : ValCtx) (st : StackState)
+    → List.isEmpty ctx.mems ≡ true
+    → check_instr ctx Instr.memory_grow st ≡ none
+unfolding check_instr
+check_memory_grow_none ctx st h = rw h refl
+
+-- mem_load accepts exactly under its three gates, as the [i32] -> [ty]
+-- step; each gate failure is a rejection regardless of the stack.
+pub check_mem_load_ok :
+    (ctx : ValCtx) (ty : ValType) (w : MemWidth) (arg : MemArg) (st : StackState)
+    → List.isEmpty ctx.mems ≡ false
+    → width_valid_for ty w ≡ true
+    → (arg.align ≤ᵇ max_align_log2 w) ≡ true
+    → check_instr ctx (Instr.mem_load ty w arg) st ≡ step_sig [ ValType.i32 ] [ ty ] st
+unfolding check_instr
+check_mem_load_ok ctx ty w arg st hmem hwidth halign = rw (hmem, hwidth, halign) refl
+
+pub check_mem_load_bad_width :
+    (ctx : ValCtx) (ty : ValType) (w : MemWidth) (arg : MemArg) (st : StackState)
+    → width_valid_for ty w ≡ false
+    → check_instr ctx (Instr.mem_load ty w arg) st ≡ none
+unfolding check_instr
+check_mem_load_bad_width ctx ty w arg st hwidth =
+    let gate : width_valid_for ty w ≡ false = hwidth in
+    let rejected : check_instr ctx (Instr.mem_load ty w arg) st ≡ none = grind_qf in
+    rejected
+
+pub check_mem_load_no_mem :
+    (ctx : ValCtx) (ty : ValType) (w : MemWidth) (arg : MemArg) (st : StackState)
+    → List.isEmpty ctx.mems ≡ true
+    → check_instr ctx (Instr.mem_load ty w arg) st ≡ none
+unfolding check_instr
+check_mem_load_no_mem ctx ty w arg st hmem = rw hmem refl
+
+-- mem_store accepts exactly under the same gates, as the
+-- [i32, ty] -> [] step (address below value on the operand stack).
+pub check_mem_store_ok :
+    (ctx : ValCtx) (ty : ValType) (w : MemWidth) (arg : MemArg) (st : StackState)
+    → List.isEmpty ctx.mems ≡ false
+    → width_valid_for ty w ≡ true
+    → (arg.align ≤ᵇ max_align_log2 w) ≡ true
+    → check_instr ctx (Instr.mem_store ty w arg) st ≡ step_sig [ ValType.i32, ty ] [] st
+unfolding check_instr
+check_mem_store_ok ctx ty w arg st hmem hwidth halign = rw (hmem, hwidth, halign) refl
+
+pub check_mem_store_bad_align :
+    (ctx : ValCtx) (ty : ValType) (w : MemWidth) (arg : MemArg) (st : StackState)
+    → (arg.align ≤ᵇ max_align_log2 w) ≡ false
+    → check_instr ctx (Instr.mem_store ty w arg) st ≡ none
+unfolding check_instr
+check_mem_store_bad_align ctx ty w arg st halign =
+    let gate : (arg.align ≤ᵇ max_align_log2 w) ≡ false = halign in
+    let rejected : check_instr ctx (Instr.mem_store ty w arg) st ≡ none = grind_qf in
+    rejected

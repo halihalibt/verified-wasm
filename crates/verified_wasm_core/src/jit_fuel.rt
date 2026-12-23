@@ -1,0 +1,22 @@
+//! Meter the next real Wasm instruction, including the zero-fuel path.
+//! RBX points at JitVmCtx. The trap pad overwrites the scratch register RAX.
+use crate::jit_divrem::{TrapPadKind, TrapReloc};
+pub type TrapPatch = TrapReloc;
+
+ghost { from Rattle.verified_wasm_core.specs.FuelStep use SimulatesSpecFuelTickOnX86Model };
+
+/// The borrow from subtracting one distinguishes zero even for high-bit-set counters.
+/// The compact signed byte displacements address the same 64-bit slot in both moves.
+#[total]
+pub fn emit_fuel_tick(buf: &mut Vec<u8>, patches: &mut Vec<TrapPatch>)
+    ensures {
+        SimulatesSpecFuelTickOnX86Model (drop (length buf.old) buf.new)
+          patches.old patches.new buf.old buf.new
+    }
+{
+    // mov rax,[rbx+24], sub rax,1, jb rel32
+    buf.extend_from_bytes(&[0x48, 0x8B, 0x43, 24, 0x48, 0x83, 0xE8, 1, 0x0F, 0x82]);
+    patches.push(TrapReloc { patch_pos: buf.len(), kind: TrapPadKind::OutOfFuel });
+    // The four-byte field is followed by mov [rbx+24],rax.
+    buf.extend_from_bytes(&[0, 0, 0, 0, 0x48, 0x89, 0x43, 24]);
+}

@@ -1,0 +1,63 @@
+//! Type declarations in Section 1. Index use and the local limit belong
+//! to validation of each subsequent function body.
+use crate::prefix::uleb_prefix;
+use crate::type_entry::decode_type_entry;
+use crate::types::FuncTypeDef;
+
+ghost { from VerifiedWasmLemmas.SignatureTable use entries };
+ghost { from Rattle.verified_wasm_core.specs.TypeSection use AppendsSignatures, ExactSignatureTable, ExactTypeSection };
+
+pub type WasmFuncType = FuncTypeDef;
+
+// The outer count may be as large as u32::MAX. Descend at most 32 times
+// on a path, adding a signature only after its complete encoding succeeds.
+fn append_signatures(bytes: &[u8], start: usize, end: usize, count: u32, floats: bool, out: &mut Vec<WasmFuncType>) -> Option<usize>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures exact { AppendsSignatures entries bytes.now start end count floats out.old out.new result }
+    ensures cursor { (next : ℕ) → result ≡ Some next → (start ≤ next) × (next ≤ end) }
+{
+    if count == 0 {
+        return Some(start);
+    }
+    if count == 1 {
+        let item = match decode_type_entry(bytes, start, end, floats) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        out.push(item.0);
+        return Some(item.1);
+    }
+    let left = count / 2;
+    let mid = match append_signatures(bytes, start, end, left, floats, out) {
+        Some(next) => next,
+        None => return None,
+    };
+    append_signatures(bytes, mid, end, count - left, floats, out)
+}
+
+pub fn decode_signature_table(bytes: &[u8], start: usize, end: usize, floats: bool) -> Option<Vec<WasmFuncType>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactSignatureTable entries bytes.now start end floats result }
+{
+    let count = match uleb_prefix(bytes, start, end, 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let mut signatures = Vec::new();
+    let next = match append_signatures(bytes, count.1, end, count.0, floats, &mut signatures) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    if next != end {
+        return None;
+    }
+    Some(signatures)
+}
+
+/// Socket entry point with default floating-point support.
+pub fn decode_type_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<WasmFuncType>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactTypeSection entries bytes.now start end result }
+{
+    decode_signature_table(bytes, start, end, true)
+}

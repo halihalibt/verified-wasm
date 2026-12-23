@@ -1,0 +1,67 @@
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.specs.VmCtx use ValidVmCtxOffset
+from Rattle.verified_wasm_core.types use vmctx-VmCtxField as Field
+from RattleIntegers.Integer use pos
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    as_bytes, disp32_addr, x86_jcc_rel32
+from VerifiedWasmSpec.X86JitSpec use EncodesX86Seq
+use X86.Base.Bits
+from X86.Base.Size use Size
+from X86.Init use List, ◌#◌, ◌++◌, ◌≡◌
+from X86.State.Regs use Gpr, Seg
+from X86.Syntax.General use Move
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Cond, Reg, RegImm, RegMemImm, TwoOperands
+
+abbrev pub frame_le : ℕ → List ℕ
+frame_le fb =
+    [ fb % 256, (fb / 256) % 256, ((fb / 256) / 256) % 256
+    , (((fb / 256) / 256) / 256) % 256 ]
+
+abbrev pub call_depth_guard : List ℕ
+call_depth_guard =
+    [ 0x48, 0x8B, 0x83, 0x20, 0x00, 0x00, 0x00
+    , 0x48, 0x81, 0xF8, 0x40, 0x00, 0x00, 0x00
+    , 0x0F, 0x83, 0x00, 0x00, 0x00, 0x00
+    , 0x48, 0x81, 0xC0, 0x01, 0x00, 0x00, 0x00
+    , 0x48, 0x89, 0x83, 0x20, 0x00, 0x00, 0x00 ]
+
+abbrev pub load_call_depth : Instr
+load_call_depth =
+    Instr.move (Move.mov Size.b64
+      (TwoOperands.reg (Reg.low Gpr.rax)
+        (RegMemImm.mem (disp32_addr Gpr.rbx Seg.ds
+          (Bits.sext 64 (Bits.ofBytes 32
+            [ 0x20 # 8, 0 # 8, 0 # 8, 0 # 8 ]))))))
+
+abbrev pub store_call_depth : Instr
+store_call_depth =
+    Instr.move (Move.mov Size.b64
+      (TwoOperands.mem
+        (disp32_addr Gpr.rbx Seg.ds
+          (Bits.sext 64 (Bits.ofBytes 32
+            [ 0x20 # 8, 0 # 8, 0 # 8, 0 # 8 ])))
+        (RegImm.reg (Reg.low Gpr.rax))))
+
+-- Guard contract: exact emitted bytes, the depth slot is the proved
+-- VmCtx CallDepth slot at displacement 32, the trap branch and the
+-- slot load/store decode on the x86 model, and the bound is checked
+-- before the increment so depth never exceeds 64 on the fallthrough.
+abbrev pub SimulatesCallDepthGuardOnX86Model :
+    ℕ → List ℕ → List ℕ → Type 0
+SimulatesCallDepthGuardOnX86Model frame_bytes before after =
+    (after ≡ before ++ call_depth_guard
+      ++ [ 0x48, 0x81, 0xEE ] ++ frame_le frame_bytes)
+    × ValidVmCtxOffset Field.CallDepth (pos 32)
+    × EncodesX86Seq (as_bytes [ 0x0F, 0x83, 0x00, 0x00, 0x00, 0x00 ])
+        [ x86_jcc_rel32 Cond.aboveOrEqual
+            (Bits.sext 64 (Bits.ofBytes 32
+              [ 0 # 8, 0 # 8, 0 # 8, 0 # 8 ])) ]
+    × EncodesX86Seq
+        (as_bytes [ 0x48, 0x8B, 0x83, 0x20, 0x00, 0x00, 0x00 ])
+        [ load_call_depth ]
+    × EncodesX86Seq
+        (as_bytes [ 0x48, 0x89, 0x83, 0x20, 0x00, 0x00, 0x00 ])
+        [ store_call_depth ]
+    × ((depth : ℕ) → depth < 64 → depth + 1 ≤ 64)
+    × (frame_bytes ≤ 4096)

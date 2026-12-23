@@ -1,0 +1,29 @@
+//! s3-lower-i64-add-sub-mul. RAX holds the lower operand, RCX the top.
+//! The high half of the signed double-width product is discarded.
+use crate::jit_divrem::JitFuncState;
+use crate::x86_enc::Reg;
+use crate::x86_ops::{AluOp, emit_alu64};
+
+ghost { from Rattle.verified_wasm_core.specs.LowerArith64 use SimulatesI64ArithChunkOnX86Model };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum I64ArithOp {
+    Add,
+    Sub,
+    Mul,
+}
+
+#[total]
+pub fn lower_i64_arith(st: &mut JitFuncState, op: I64ArithOp)
+    requires { st.old.sp ≥ 2 }
+    ensures {
+        SimulatesI64ArithChunkOnX86Model op (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    st.sp -= 1;
+    match op {
+        I64ArithOp::Add => return emit_alu64(&mut st.code, AluOp::Add, Reg::Rax, Reg::Rcx),
+        I64ArithOp::Sub => return emit_alu64(&mut st.code, AluOp::Sub, Reg::Rax, Reg::Rcx),
+        I64ArithOp::Mul => return st.code.extend_from_bytes(&[0x48, 0x0F, 0xAF, 0xC1]),
+    }
+}

@@ -1,0 +1,139 @@
+//! Code body local declarations. The trailing instruction bytes are left unread.
+use crate::prefix::uleb_prefix;
+use crate::types::ValType;
+use crate::value_type::supported_type;
+
+ghost { from Rattle.verified_wasm_core.specs.LocalGroups use BoundedLocalsVec, ExactLocalPrefix };
+ghost { from VerifiedWasmLemmas.LocalRuns use copies, local_runs };
+ghost { from VerifiedWasmSpec.Syntax use ValType as FrozenValType };
+ghost { from X86.Init use some, none, Option as SpecOption, ◌#◌ };
+ghost { from X86.Base.Bits use Byte, toNat };
+ghost { from VerifiedWasmSpec.Validation use type_allowed };
+ghost { from std.List use map };
+ghost { from Rattle.verified_wasm_core.types use types-ValType as LocalValType };
+
+pub type WasmValType = ValType;
+
+// Repetition counts are bounded before pushing. Splitting keeps the stack
+// depth logarithmic without reserving memory from an unchecked count.
+fn append_repetitions(ty: WasmValType, count: u32, out: &mut Vec<WasmValType>)
+    requires { length out.old + count ≤ 4096 }
+    ensures { length out.new ≡ length out.old + count }
+    ensures exact {
+        let view : LocalValType → FrozenValType = elim [
+          | LocalValType.I32 ↦ FrozenValType.i32 | LocalValType.I64 ↦ FrozenValType.i64
+          | LocalValType.F32 ↦ FrozenValType.f32 | LocalValType.F64 ↦ FrozenValType.f64
+          | LocalValType.V128 ↦ FrozenValType.v128
+        ] in
+        map view out.new ≡ map view out.old ++ copies count (view ty)
+    }
+{
+    if count == 0 {
+        return;
+    }
+    if count == 1 {
+        out.push(ty);
+        return;
+    }
+    let left = count / 2;
+    append_repetitions(ty, left, out);
+    append_repetitions(ty, count - left, out);
+}
+
+// Split the count in half. The left subtree is parsed first so local types
+// and the first rejected group stay in declaration order.
+fn append_groups(bytes: &[u8], start: usize, end: usize, count: u32, floats: bool, out: &mut Vec<WasmValType>) -> Option<usize>
+    requires { (start ≤ end) × (end ≤ length bytes.now) × (length out.old ≤ 4096) }
+    ensures bounded { length out.new ≤ 4096 }
+    ensures expanded {
+        (next : ℕ) → result ≡ Some next →
+            let view : LocalValType → FrozenValType = elim [
+          | LocalValType.I32 ↦ FrozenValType.i32 | LocalValType.I64 ↦ FrozenValType.i64
+          | LocalValType.F32 ↦ FrozenValType.f32 | LocalValType.F64 ↦ FrozenValType.f64
+          | LocalValType.V128 ↦ FrozenValType.v128
+        ] in
+            let policy : Byte → SpecOption FrozenValType = λ byte.
+          let b = toNat byte in
+          let ty : SpecOption FrozenValType = cond (eqb b 127) (some FrozenValType.i32)
+            (cond (eqb b 126) (some FrozenValType.i64)
+              (cond (eqb b 125) (some FrozenValType.f32)
+                (cond (eqb b 124) (some FrozenValType.f64)
+                  (cond (eqb b 123) (some FrozenValType.v128) none)))) in
+          elim ty [
+            | none ↦ none
+            | some FrozenValType.v128 ↦ none
+            | some t ↦ cond (type_allowed floats t) (some t) none
+          ] in
+            let slice = λ (i : ℕ). map (λ b. b # 8) (take (end - i) (drop i bytes.now)) in
+            (added : List FrozenValType) × (map view out.new ≡ map view out.old ++ added)
+            × (local_runs policy count (4096 - length out.old) (slice start)
+                ≡ some (added, 4096 - length out.new, slice next))
+    }
+    ensures cursor {
+        (next : ℕ) → result ≡ Some next → (start ≤ next) × (next ≤ end) × (start + 2 * count ≤ next)
+    }
+{
+    if count == 0 {
+        return Some(start);
+    }
+    if count == 1 {
+        let repetition = match uleb_prefix(bytes, start, end, 5, 32) {
+            Some(parsed) => parsed,
+            None => return None,
+        };
+        let cursor = repetition.1;
+        if cursor == end {
+            return None;
+        }
+        let ty = match supported_type(bytes[cursor], floats) {
+            Some(ty) => ty,
+            None => return None,
+        };
+        // Even a zero-length run must have a supported type tag.
+        let available = 4096 - out.len();
+        if repetition.0 as usize > available {
+            return None;
+        }
+        append_repetitions(ty, repetition.0, out);
+        return Some(cursor + 1);
+    }
+    let left = count / 2;
+    let middle = match append_groups(bytes, start, end, left, floats, out) {
+        Some(next) => next,
+        None => return None,
+    };
+    append_groups(bytes, middle, end, count - left, floats, out)
+}
+
+/// Decode the bounded local prefix using the validator's float policy.
+pub fn decode_compressed_locals(bytes: &[u8], pos: usize, end: usize, floats: bool) -> Option<(Vec<WasmValType>, usize)>
+    requires { (pos ≤ end) × (end ≤ length bytes.now) }
+    ensures { BoundedLocalsVec bytes.now pos end result }
+    ensures expanded { ExactLocalPrefix local_runs bytes.now pos end floats result }
+    ensures cursor { (locals : List LocalValType) (next : ℕ) → result ≡ Some (locals, next) → (pos < next) × (next ≤ end) }
+{
+    let count = match uleb_prefix(bytes, pos, end, 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    // This is a byte-availability check, not a limit on the number of groups.
+    if count.0 as usize > (end - count.1) / 2 {
+        return None;
+    }
+    let mut locals = Vec::new();
+    let next = match append_groups(bytes, count.1, end, count.0, floats, &mut locals) {
+        Some(next) => next,
+        None => return None,
+    };
+    Some((locals, next))
+}
+
+/// Socket entry point for the default float policy.
+pub fn decode_CompressedLocals(bytes: &[u8], pos: usize, end: usize) -> Option<(Vec<WasmValType>, usize)>
+    requires { (pos ≤ end) × (end ≤ length bytes.now) }
+    ensures { BoundedLocalsVec bytes.now pos end result }
+    ensures expanded { ExactLocalPrefix local_runs bytes.now pos end true result }
+    ensures cursor { (locals : List LocalValType) (next : ℕ) → result ≡ Some (locals, next) → (pos < next) × (next ≤ end) }
+{
+    decode_compressed_locals(bytes, pos, end, true)
+}
