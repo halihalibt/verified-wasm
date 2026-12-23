@@ -227,11 +227,10 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter BranchSem.run 
     BranchSem.jumpIf BranchSem.jumpTo BranchSem.callTo BranchSem.relativeTarget BranchSem.shadowBits
     BranchSem.popReturn BranchSem.pushReturn BranchSem.popAtFault FlagChange.FlagEffect-write FlagChange.write
     Access.locate Access.linearAligned Access.linearAddress Access.checkLass Access.checkAlignment
-    Access.checksAlignment Access.programAccess Access.load Access.loadAs Access.store Access.storeAs
+    Access.programAccess Access.load Access.loadAs Access.store Access.storeAs
     Access.fence Access.baseCheck Segmentation.linear Segmentation.flat Segmentation.checked
     Segmentation.canonicalRange Segmentation.start Segmentation.longModeBase Segmentation.fault
-    Segmentation.canonicalBase Segmentation.wrapsUp Segmentation.canonical Segmentation.lassViolation
-    Segmentation.lastByte loc_to_accesses bytes_to_accesses read_code_loc
+    Segmentation.canonicalBase Segmentation.wrapsUp loc_to_accesses bytes_to_accesses read_code_loc
     flat_translate sandbox_allows_access Stack.popValue Stack.pushValue Stack.stackOffset
     Stack.stackBits Stack.moveStack Stack.setStack Stack.jump Stack.checkTarget Stack.stackSlot
     Registers.gpr Registers.setGpr Registers.setFlags Physical.locate Physical.locateLines
@@ -241,13 +240,7 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter BranchSem.run 
     Sem.usuallyIf Sem.whenShown Sem.unlessShown Sem.shows Sem.showsIf Sem.beforeFault Sem.onFault
     Prog.bind Prog.request Prog.attempt Prog.mapM Prog.forM Prog.shows ModeDefs.Regs-in64BitMode
     ModeDefs.is64Bit ModeDefs.Regs-addressWidth Size-bytes Size32Up-wrap TransDefs.Access-isUser
-    TransDefs.Access-isShadow TransDefs.Access-isFetch get Bits.msb BitVec.toNat Cr4-linearBits
-    ModeDefs.Regs-mode ModeDefs.CodeSize-mode ModeDefs.CodeSize-realMode ModeDefs.CodeSize-v86Mode
-    X86.State.Segment.codeSize X86.State.Segment.readable X86.State.Segment.contains
-    X86.State.Segment.isCode Segmentation.segmented Segmentation.Segment-allows
-    ModeDefs.Regs-inUserMode ModeDefs.Regs-shadowActive ModeDefs.Regs-shadowEnabled
-    ModeDefs.Regs-cetControl ModeDefs.Regs-in8086Mode ModeDefs.Regs-inRealMode ModeDefs.Regs-inV86Mode
-    ModeDefs.Regs-tracking ModeDefs.Regs-ignoresTags ModeDefs.Regs-trapPending
+    TransDefs.Access-isShadow TransDefs.Access-isFetch get Bits.msb BitVec.toNat
 call_steps = tt
 
 pub take_call_r : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (s r : Regs)
@@ -299,12 +292,14 @@ take_call_r sb image cpu s r mem p dst slot valid user_s user_r gpr_same rip_r r
           BitVec.ext _ _ (omega only slot_bound) in
     let pe_is : r.cr0.pe ≡ true = pe_of_long r user_r.long_mode in
     let lma_is : r.efer.lma ≡ true = lma_of_long r user_r.long_mode in
-    unfold call_steps in rw (reached, z, z, user_r.no_shadow) (grind only (valid.scratch_canonical,
-        user_r.long_mode, user_r.user_mode, user_r.df_clear, user_r.no_tf,
-        user_r.no_ac, user_r.no_breakpoints, user_r.no_trap_pending,
-        user_r.no_shadow, user_r.no_tracking, user_r.no_uaie,
+    unfold call_steps in rw (reached, z, z, user_r.long_mode, user_r.user_mode,
+        user_r.no_shadow, user_r.no_tracking, user_r.no_trap_pending, unaligned, no_lass)
+      (grind only (valid.scratch_canonical,
+        user_r.df_clear, user_r.no_tf,
+        user_r.no_ac, user_r.no_breakpoints,
+        user_r.no_uaie,
         user_r.no_ignores_tags, user_r.no_pvi, user_r.has_sse, user_r.no_em,
-        user_r.no_ts, user_r.default_mxcsr, user_s.user_mode, gpr_same, rip_r,
+        user_r.no_ts, user_r.default_mxcsr, gpr_same, rip_r,
         rsp, aligned, starts, ends,
         pc_bound, dst_bound, slot_bound, reached, target_low, slot_low,
         slot_start_low, slot_last_low, no_lass, unaligned, z, zz, stack_down,
