@@ -292,11 +292,11 @@ take_call_r sb image cpu s r mem p dst slot valid user_s user_r gpr_same rip_r r
           BitVec.ext _ _ (omega only slot_bound) in
     let pe_is : r.cr0.pe ≡ true = pe_of_long r user_r.long_mode in
     let lma_is : r.efer.lma ≡ true = lma_of_long r user_r.long_mode in
-    unfold call_steps in rw (reached, z, z, user_r.long_mode, user_r.user_mode,
-        user_r.no_shadow, user_r.no_tracking, user_r.no_trap_pending, unaligned, no_lass)
+    unfold call_steps in rw (user_r.no_shadow, reached, z, z)
       (grind only (valid.scratch_canonical,
-        user_r.df_clear, user_r.no_tf,
-        user_r.no_ac, user_r.no_breakpoints,
+        user_r.long_mode, user_r.user_mode, user_r.df_clear, user_r.no_tf,
+        user_r.no_ac, user_r.no_breakpoints, user_r.no_trap_pending,
+        user_r.no_tracking,
         user_r.no_uaie,
         user_r.no_ignores_tags, user_r.no_pvi, user_r.has_sse, user_r.no_em,
         user_r.no_ts, user_r.default_mxcsr, gpr_same, rip_r,
