@@ -5,7 +5,7 @@
 -- upward clamps to the endpoint the sign selects, exponent below 127 is
 -- under one in magnitude, and otherwise the shifted significand is the
 -- exact truncated magnitude `q` of the contract.
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, inl, inr
 mod SimdConvert {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
@@ -32,31 +32,28 @@ pub simd_float-trunc_sat_lane-returns-then-nan :
 simd_float-trunc_sat_lane-returns-then-nan it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
-      (grind_qf only (it.exponent.is, it.fraction.is, it.if-nan.is))
+      (grind_qf)
 
 pub simd_float-trunc_sat_lane-returns-then-bits-ge2147483648 :
     needs.simd_float-trunc_sat_lane-returns-then-bits-ge2147483648-goal
 simd_float-trunc_sat_lane-returns-then-bits-ge2147483648 it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
-      (grind_qf only (it.exponent.is, it.fraction.is, it.if-nan.is,
-        it.if-exponent-ge158.is, it.if-bits-ge2147483648.is))
+      (grind_qf)
 
 pub simd_float-trunc_sat_lane-returns-then-exponent-ge158 :
     needs.simd_float-trunc_sat_lane-returns-then-exponent-ge158-goal
 simd_float-trunc_sat_lane-returns-then-exponent-ge158 it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
-      (grind_qf only (it.exponent.is, it.fraction.is, it.if-nan.is,
-        it.if-exponent-ge158.is, it.if-bits-ge2147483648.is))
+      (grind_qf)
 
 pub simd_float-trunc_sat_lane-returns-then-exponent-lt127 :
     needs.simd_float-trunc_sat_lane-returns-then-exponent-lt127-goal
 simd_float-trunc_sat_lane-returns-then-exponent-lt127 it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
-      (grind_qf only (it.exponent.is, it.fraction.is, it.if-nan.is,
-        it.if-exponent-ge158.is, it.if-exponent-lt127.is))
+      (grind_qf)
 
 pub simd_float-trunc_sat_lane-returns :
     needs.simd_float-trunc_sat_lane-returns-goal
@@ -64,10 +61,6 @@ simd_float-trunc_sat_lane-returns it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
       (elim it.if-negative.branch [
-        | inl way ↦ grind_qf only (it.exponent.is, it.fraction.is, it.if-nan.is,
-            it.if-exponent-ge158.is, it.if-exponent-lt127.is, it.significand.is,
-            it.magnitude.is, way.if-negative.is, it.ranges.bits)
-        | inr way ↦ grind_qf only (it.exponent.is, it.fraction.is, it.if-nan.is,
-            it.if-exponent-ge158.is, it.if-exponent-lt127.is, it.significand.is,
-            it.magnitude.is, way.if-negative.is, it.ranges.bits)
+        | inl way ↦ grind_qf
+        | inr way ↦ grind_qf
       ])
