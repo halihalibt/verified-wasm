@@ -1,6 +1,5 @@
 from RattleGenerated.Prelude use ThisTarget
 mod DirectCallsWindow {𝓁} ⦃this_target : ThisTarget⦄ where
-
 from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LE
 use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
@@ -54,7 +53,6 @@ from Rattle.verified_wasm_core.crate.proofs.SfiPlaces use user_access
 from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use still_user
 use X86.Sem.Physical
 from X86.Proofs.Bytes use Contents-get_write
-
 from Rattle.verified_wasm_core.crate.proofs.DirectCallsModel {𝓁} use
     apart_from, Apart, SiteValid, build_calls, AllValid, ApartFromAll, PairwiseApart, apply_calls,
     valid_at, apart_from_all_at, apart_at, set_length, write_length, apply_length, get_set_same,
@@ -64,7 +62,6 @@ from Rattle.verified_wasm_core.crate.proofs.DirectCallsBuild {𝓁} use
     apart_from_true, apart_from_inv, build_some, apart_from_all_of_inv, build_inv, reject,
     reject_of_not_valid, reject_of_overlap, get_elem_lt, mapped_get, mapped_size, take_drop,
     length_take, take_all, get_take
-
 pub write_at_get : (bytes bs : List Byte) (p j : ℕ) (b : Byte)
     → get_elem? bs j ≡ some b → p + List.length bs ≤ List.length bytes
     → get_elem? (write_bytes_at bytes p bs) (p + j) ≡ some b
@@ -80,7 +77,6 @@ write_at_get bytes (c ∷ bs) p (suc j) b found room =
         (omega only (room, set_length bytes p c)) in
     let same : p + suc j ≡ suc p + j = omega in
     rw same step
-
 pub outside_window : (s q : Patch) (x : ℕ)
     → Apart s q → s.patch_pos - 1 ≤ x → x < s.patch_pos + 4
     → (x < q.patch_pos) ⊎ (q.patch_pos + 4 ≤ x)
@@ -88,7 +84,6 @@ outside_window s q x apart low high =
     elim apart [
       | inl left ↦ inl (omega only (left, high))
       | inr right ↦ inr (omega only (right, low)) ]
-
 pub apply_window_get : (old offsets : List ℕ) (sites : List Patch)
     (i : ℕ) (s : Patch) (dst : ℕ) (bytes : List Byte)
     → AllValid old offsets sites → PairwiseApart sites
@@ -147,13 +142,11 @@ apply_window_get old offsets (r ∷ tail) (suc i) s dst bytes valid apart found 
             (grind only found) lookup
             (write_length bytes (Bits.toBytes (call_word r.patch_pos rdst)) r.patch_pos ∙ size)
             opcode') ] refl
-
 pub drop_here_byte : (image : List Byte) (start : ℕ) (b : Byte)
     → get_elem? image start ≡ some b → drop start image ≡ b ∷ drop (suc start) image
 drop_here_byte [] start b found = absurd (grind only found)
 drop_here_byte (x ∷ image) zero b found = grind only found
 drop_here_byte (x ∷ image) (suc start) b found = drop_here_byte image start b found
-
 pub list4 : (bs : List Byte) → List.length bs ≡ 4
     → (b0 b1 b2 b3 : Byte) × bs ≡ b0 ∷ b1 ∷ b2 ∷ b3 ∷ []
 list4 [] size = absurd (omega only size)
@@ -162,7 +155,6 @@ list4 (b0 ∷ b1 ∷ []) size = absurd (omega only size)
 list4 (b0 ∷ b1 ∷ b2 ∷ []) size = absurd (omega only size)
 list4 (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) size = (b0, b1, b2, b3, refl)
 list4 (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ rest) size = absurd (omega only size)
-
 pub apply_window_drop : (old offsets : List ℕ) (sites : List Patch)
     (i : ℕ) (s : Patch) (dst : ℕ) (bytes : List Byte)
     → AllValid old offsets sites → PairwiseApart sites
@@ -200,27 +192,21 @@ apply_window_drop old offsets sites i s dst bytes valid apart found lookup size 
         let same : suc (p + 3) ≡ p + 4 = omega in
         drop_here_byte image (p + 3) b3 at3 ∙ ap (λ n. b3 ∷ drop n image) same in
     step0 ∙ ap (λ tail. (232 # 8) ∷ tail) (step1 ∙ ap (λ tail. b0 ∷ tail) (step2 ∙ ap (λ tail. b1 ∷ tail) (step3 ∙ ap (λ tail. b2 ∷ tail) step4))) ∙ ap (λ bs. (232 # 8) ∷ (bs ++ drop (p + 4) image)) (sym word_is)
-
 pub join_length : (xs ys : List Byte) → List.length (xs ++ ys) ≡ List.length xs + List.length ys
 join_length [] ys = omega
 join_length (x ∷ xs) ys = omega only (join_length xs ys)
-
 pub length_eq : {A : Type 0} (xs : List A) → List.length xs ≡ length xs
 length_eq [] = refl
 length_eq (x ∷ xs) = ap suc (length_eq xs)
-
 pub mapped_size_native : (xs : List ℕ) → length (as_bytes xs) ≡ length xs
 mapped_size_native [] = refl
 mapped_size_native (x ∷ xs) = ap suc (mapped_size_native xs)
-
 pub pe_of_long : (r : Regs) → Regs-mode r ≡ Mode.long64 → r.cr0.pe ≡ true
 unfolding ModeDefs.Regs-mode ModeDefs.Regs-inRealMode ModeDefs.Regs-in8086Mode ModeDefs.Regs-inV86Mode ModeDefs.Regs-in64BitMode ModeDefs.is64Bit ModeDefs.CodeSize-realMode X86.State.Segment.codeSize ModeDefs.CodeSize-v86Mode
 pe_of_long r mode = grind only mode
-
 pub lma_of_long : (r : Regs) → Regs-mode r ≡ Mode.long64 → r.efer.lma ≡ true
 unfolding ModeDefs.Regs-mode ModeDefs.Regs-inRealMode ModeDefs.Regs-in8086Mode ModeDefs.Regs-inV86Mode ModeDefs.Regs-in64BitMode ModeDefs.is64Bit ModeDefs.CodeSize-realMode X86.State.Segment.codeSize ModeDefs.CodeSize-v86Mode ModeDefs.CodeSize-mode
 lma_of_long r mode = grind only mode
-
 unfoldable call_steps : Unit {0}
 unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter BranchSem.run BranchSem.taken
     BranchSem.jumpIf BranchSem.jumpTo BranchSem.callTo BranchSem.relativeTarget BranchSem.shadowBits
@@ -248,8 +234,6 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter BranchSem.run 
     X86.Base.Table.const X86.Machine.Memory.initial BitVec.add
     X86.State.Mxcsr.initial Bits.sext Segmentation.lassViolation BitVec.signExtend Segmentation.wrongHalf BitVec.ofInt BitVec.toInt Bits.bit Access.checksAlignment
 call_steps = tt
-
-
 pub take_call_r : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (s r : Regs)
     (mem : Contents) (p dst slot : ℕ)
     → ValidSandbox sb → IsUserState64 s → IsUserState64 r → r.gpr ≡ s.gpr
@@ -317,7 +301,6 @@ take_call_r sb image cpu s r mem p dst slot valid user_s user_r gpr_same rip_r r
         zext_self 64 (Bits.ofNat 64 (sb.code_base + (p + 4))),
         zext_self 64 (Bits.ofNat 64 slot),
         zext_self 64 (Bits.ofNat 64 (slot + 8)), BitVec.mod_pow_below 64 (sb.code_base + dst), BitVec.mod_pow_below 64 slot, BitVec.mod_pow_below 64 (slot + 8), BitVec.mod_pow_below 32 (Bits.toNat (call_word p dst))))
-
 pub take_call : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (st : X86MachineState)
     (p dst slot : ℕ)
     → ValidSandbox sb → IsUserState64 st.regs
@@ -351,7 +334,6 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
       (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }) st.mem p dst slot
       valid user user_next refl refl rsp aligned starts ends
       ppos fits dstin codefits lower upper)
-
 pub accept : (old offsets : List ℕ) (sites : List Patch) (new : List ℕ)
     → AllValid old offsets sites → PairwiseApart sites
     → as_bytes new ≡ apply_calls sites offsets (as_bytes old)
@@ -389,4 +371,3 @@ accept old offsets sites new valid apart image size =
           (omega only (sv.3.2, mapped_size new, size))
           (omega only (fits, mapped_size_native new, mapped_size new))
           sv.3.3 sv.3.4))
-
