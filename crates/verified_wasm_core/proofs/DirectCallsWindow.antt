@@ -244,6 +244,8 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter BranchSem.run 
     ModeDefs.Regs-mode ModeDefs.Regs-inUserMode ModeDefs.CodeSize-realMode
     ModeDefs.CodeSize-v86Mode X86.State.Segment.codeSize ModeDefs.CodeSize-mode
     ModeDefs.Regs-trapPending ModeDefs.Regs-tracking ModeDefs.Regs-ignoresTags
+    ModeDefs.Regs-cetControl ModeDefs.Regs-in8086Mode ModeDefs.Regs-inRealMode
+    ModeDefs.Regs-inV86Mode ModeDefs.Regs-shadowActive ModeDefs.Regs-shadowEnabled
 call_steps = tt
 
 pub take_call_r : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (s r : Regs)
