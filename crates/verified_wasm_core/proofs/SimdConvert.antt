@@ -32,14 +32,14 @@ pub simd_float-trunc_sat_lane-returns-then-nan :
 simd_float-trunc_sat_lane-returns-then-nan it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
-      (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is))
+      (grind_qf only (it.exponent.is, it.fraction.is, it.if-nan.is))
 
 pub simd_float-trunc_sat_lane-returns-then-bits-ge2147483648 :
     needs.simd_float-trunc_sat_lane-returns-then-bits-ge2147483648-goal
 simd_float-trunc_sat_lane-returns-then-bits-ge2147483648 it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
-      (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
+      (grind_qf only (it.exponent.is, it.fraction.is, it.if-nan.is,
         it.if-exponent-ge158.is, it.if-bits-ge2147483648.is))
 
 pub simd_float-trunc_sat_lane-returns-then-exponent-ge158 :
@@ -47,7 +47,7 @@ pub simd_float-trunc_sat_lane-returns-then-exponent-ge158 :
 simd_float-trunc_sat_lane-returns-then-exponent-ge158 it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
-      (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
+      (grind_qf only (it.exponent.is, it.fraction.is, it.if-nan.is,
         it.if-exponent-ge158.is, it.if-bits-ge2147483648.is))
 
 pub simd_float-trunc_sat_lane-returns-then-exponent-lt127 :
@@ -55,23 +55,19 @@ pub simd_float-trunc_sat_lane-returns-then-exponent-lt127 :
 simd_float-trunc_sat_lane-returns-then-exponent-lt127 it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
-      (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
+      (grind_qf only (it.exponent.is, it.fraction.is, it.if-nan.is,
         it.if-exponent-ge158.is, it.if-exponent-lt127.is))
-
-pub simd_float-trunc_sat_lane-returns-then-negative :
-    needs.simd_float-trunc_sat_lane-returns-then-negative-goal
-simd_float-trunc_sat_lane-returns-then-negative it =
-    rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
-        field32_mant it.args.bits it.ranges.bits)
-      (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
-        it.if-exponent-ge158.is, it.if-exponent-lt127.is, it.significand.is,
-        it.magnitude.is, it.negative.is, it.if-negative.is, it.ranges.bits))
 
 pub simd_float-trunc_sat_lane-returns :
     needs.simd_float-trunc_sat_lane-returns-goal
 simd_float-trunc_sat_lane-returns it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
-      (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
-        it.if-exponent-ge158.is, it.if-exponent-lt127.is, it.significand.is,
-        it.magnitude.is, it.negative.is, it.if-negative.is, it.ranges.bits))
+      (elim it.if-negative.branch [
+        | inl way ↦ grind_qf only (it.exponent.is, it.fraction.is, it.if-nan.is,
+            it.if-exponent-ge158.is, it.if-exponent-lt127.is, it.significand.is,
+            it.magnitude.is, way.if-negative.is, it.ranges.bits)
+        | inr way ↦ grind_qf only (it.exponent.is, it.fraction.is, it.if-nan.is,
+            it.if-exponent-ge158.is, it.if-exponent-lt127.is, it.significand.is,
+            it.magnitude.is, way.if-negative.is, it.ranges.bits)
+      ])
