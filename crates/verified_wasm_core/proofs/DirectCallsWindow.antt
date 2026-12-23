@@ -47,6 +47,8 @@ from X86.Base.Size use bytes as Size-bytes
 from X86.State.Mode use Regs-addressWidth, Regs-in64BitMode, is64Bit, Regs-shadowActive, Regs-mode, Mode,
     Regs-shadowEnabled, Regs-cetControl
 from X86.State.Translation use Access-isFetch, Access-isShadow, Access-isUser, AccessKind
+use X86.State.Mode as ModeDefs
+use X86.State.Translation as TransDefs
 from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
 from X86.Proofs.Encode.Address use zext_self
 from Rattle.verified_wasm_core.crate.proofs.SfiPlaces use user_access
@@ -258,11 +260,14 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter
     Physical.join Physical.retried
     Sem.pure Sem.◌>>=◌ Sem.regs Sem.cpu Sem.modifyRegs Sem.lift Sem.detach Sem.when Sem.void
     Sem.attempt Sem.raiseIf Sem.raise Sem.ask Sem.usuallyIf Sem.whenShown Sem.unlessShown
-    Sem.shows Sem.showsIf Sem.beforeFault
+    Sem.shows Sem.showsIf Sem.beforeFault Sem.onFault
     Prog.bind Prog.request Prog.attempt Prog.mapM Prog.forM Prog.shows
-    Regs-in64BitMode is64Bit Regs-addressWidth Size-bytes
-    Regs-shadowActive Regs-mode Regs-shadowEnabled Regs-cetControl
-    Access-isUser Access-isShadow Access-isFetch
+    ModeDefs.Regs-in64BitMode ModeDefs.is64Bit ModeDefs.Regs-addressWidth Size-bytes
+    ModeDefs.Regs-shadowActive ModeDefs.Regs-mode ModeDefs.Regs-shadowEnabled
+    ModeDefs.Regs-cetControl ModeDefs.Regs-inUserMode ModeDefs.Regs-trapPending
+    ModeDefs.Regs-in8086Mode ModeDefs.Regs-inRealMode ModeDefs.Regs-inV86Mode
+    ModeDefs.Regs-tracking ModeDefs.Regs-ignoresTags
+    TransDefs.Access-isUser TransDefs.Access-isShadow TransDefs.Access-isFetch
 take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
     ppos fits dstin codefits lower upper =
     let pc_bound : sb.code_base + (p + 4) < 2 ^ 47 =
@@ -296,12 +301,14 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
         (BitVec.neg (Bits.ofNat 64 8)) ≡ Bits.ofNat 64 slot =
         unfold BitVec.add BitVec.neg BitVec.ofNat BitVec.toNat in
           BitVec.ext _ _ (omega only slot_bound) in
+    let user_next = still_user st.regs (Bits.ofNat 64 (sb.code_base + (p + 4)))
+        st.regs.gpr st.regs.flags refl user in
     let shadow_is : Regs-shadowActive
         (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }) ≡ false =
-        (still_user st.regs (Bits.ofNat 64 (sb.code_base + (p + 4))) st.regs.gpr st.regs.flags refl user).no_shadow in
+        user_next.no_shadow in
     let mode_is : Regs-mode
         (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }) ≡ Mode.long64 =
-        unfold Regs-mode in user.long_mode in
+        user_next.long_mode in
     rw (next, reached, z, z, shadow_is)
       (grind (valid.code_canonical, valid.scratch_canonical, valid.mem_canonical,
         valid.code_mem_disjoint, valid.code_scratch_disjoint, valid.mem_scratch_disjoint,
@@ -309,6 +316,11 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
         user.no_breakpoints, user.no_trap_pending, user.no_shadow, user.no_tracking,
         user.no_uaie, user.no_ignores_tags, user.no_pvi, user.has_sse, user.no_em,
         user.no_ts, user.default_mxcsr,
+        user_next.long_mode, user_next.user_mode, user_next.df_clear, user_next.no_tf,
+        user_next.no_ac, user_next.no_breakpoints, user_next.no_trap_pending,
+        user_next.no_shadow, user_next.no_tracking, user_next.no_uaie,
+        user_next.no_ignores_tags, user_next.no_pvi, user_next.has_sse, user_next.no_em,
+        user_next.no_ts, user_next.default_mxcsr,
         rip, rsp, aligned, starts, ends, ppos, fits, dstin, codefits, lower, upper,
         pc_bound, dst_bound, slot_bound, next, reached, target_low, slot_low,
         slot_start_low, slot_last_low, no_lass, unaligned, z, zz, stack_down,
