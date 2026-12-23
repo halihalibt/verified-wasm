@@ -283,7 +283,7 @@ take_call_r sb image cpu s r mem p dst slot valid user_s user_r gpr_same rip_r r
           BitVec.ext _ _ (omega only slot_bound) in
     let pe_is : r.cr0.pe ≡ true = pe_of_long r user_r.long_mode in
     let lma_is : r.efer.lma ≡ true = lma_of_long r user_r.long_mode in
-    unfold call_steps BitVec.mod_pow_below Bits.zext BitVec.getLsbD in rw (user_r.no_shadow, reached, z, z)
+    unfold call_steps Bits.zext BitVec.getLsbD in rw (user_r.no_shadow, reached, z, z)
       (grind only (valid.scratch_canonical,
         user_r.long_mode, user_r.user_mode, user_r.df_clear, user_r.no_tf,
         user_r.no_ac, user_r.no_breakpoints, user_r.no_trap_pending,
