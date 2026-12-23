@@ -3,10 +3,11 @@
 VerifiedWasm (`verifiedwasm.org`) — Paradigm Swarm Code-Only Relay & Optimization CLI (`./pnp-wasm`).
 
 Subcommands:
+  ./pnp-wasm sync [--target <id>]            Hydrate working tree with latest merged `research/artifacts/*.json` state
   ./pnp-wasm relay [--summary]               Print strict prose-free code-only relay payload (`pnp-code-only-relay-v1`)
   ./pnp-wasm open-bricks [--layer L] [--json] List unlocked 0-PR Layer-2 OPEN_IMPL & Layer-3 OPEN_OPTIMISE targets
   ./pnp-wasm eval-optimise [args...]         Delegate to `./eval-optimise.sh` (`NANOCLIMB_SCORE=<S>`)
-  ./pnp-wasm pack <slug> [--target <id>]     Pack unlocked contributor edits into `research/artifacts/<slug>.json`
+  ./pnp-wasm pack <slug> [--target <id>]     Pack unlocked contributor edits (+ cumulative incumbent state) into `research/artifacts/<slug>.json`
 """
 
 from __future__ import annotations
@@ -40,8 +41,249 @@ def sha256_file(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
+def _load_merged_research_artifacts(repo_root: Path, exclude_slug: str | None = None) -> list[tuple[str, dict[str, Any]]]:
+    """Load merged `research/artifacts/*.json` in chronological merge order from local `HEAD` or `origin/research`."""
+    ordered_rels: list[str] = []
+    seen: set[str] = set()
+    ref_to_use: str | None = None
+    for cand_ref in ("HEAD", "origin/research", "research"):
+        cp_ls = subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", cand_ref, "research/artifacts"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if cp_ls.returncode == 0:
+            found = [
+                ln.strip()
+                for ln in cp_ls.stdout.splitlines()
+                if ln.strip().startswith("research/artifacts/") and ln.strip().endswith(".json")
+            ]
+            if found:
+                ref_to_use = cand_ref
+                break
+
+    if ref_to_use is not None:
+        cp_log = subprocess.run(
+            [
+                "git",
+                "log",
+                "--reverse",
+                "--diff-filter=AM",
+                "--name-only",
+                "--pretty=format:",
+                ref_to_use,
+                "--",
+                "research/artifacts",
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if cp_log.returncode == 0:
+            for raw in cp_log.stdout.splitlines():
+                rel = raw.strip()
+                if rel.startswith("research/artifacts/") and rel.endswith(".json"):
+                    if rel in seen:
+                        ordered_rels.remove(rel)
+                    else:
+                        seen.add(rel)
+                    ordered_rels.append(rel)
+        cp_ls2 = subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", ref_to_use, "research/artifacts"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        present = {
+            ln.strip()
+            for ln in (cp_ls2.stdout.splitlines() if cp_ls2.returncode == 0 else [])
+            if ln.strip().startswith("research/artifacts/") and ln.strip().endswith(".json")
+        }
+        ordered_rels = [r for r in ordered_rels if r in present]
+        for r in sorted(present):
+            if r not in ordered_rels:
+                ordered_rels.append(r)
+
+    results: list[tuple[str, dict[str, Any]]] = []
+    for rel in ordered_rels:
+        slug_name = Path(rel).stem
+        if exclude_slug and slug_name == exclude_slug:
+            continue
+        doc: dict[str, Any] | None = None
+        if ref_to_use is not None:
+            cp_show = subprocess.run(
+                ["git", "show", f"{ref_to_use}:{rel}"],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if cp_show.returncode == 0 and cp_show.stdout.strip():
+                try:
+                    parsed = json.loads(cp_show.stdout)
+                    if isinstance(parsed, dict):
+                        doc = parsed
+                except ValueError:
+                    doc = None
+        if doc is None and (repo_root / rel).is_file():
+            try:
+                parsed = json.loads((repo_root / rel).read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    doc = parsed
+            except ValueError:
+                doc = None
+        if doc is not None and isinstance(doc.get("files"), dict):
+            results.append((slug_name, doc))
+    return results
+
+
+def _incumbent_artifacts_by_target(repo_root: Path, exclude_slug: str | None = None) -> dict[str, tuple[str, dict[str, Any]]]:
+    by_target: dict[str, tuple[str, dict[str, Any]]] = {}
+    for slug_name, doc in _load_merged_research_artifacts(repo_root, exclude_slug=exclude_slug):
+        t_id = doc.get("target")
+        if isinstance(t_id, str) and t_id:
+            by_target[t_id] = (slug_name, doc)
+    return by_target
+
+
+def _merge_bricks_manifest_json(base_txt: str, incumbent_txt: str) -> tuple[str, list[str]]:
+    """Merge `proved_swarm` / `refuted_spec_bug` bricks from `incumbent_txt` into `base_txt` if still `open_bounty`."""
+    try:
+        base_doc = json.loads(base_txt)
+        inc_doc = json.loads(incumbent_txt)
+    except ValueError:
+        return base_txt, []
+    if not isinstance(base_doc, dict) or not isinstance(inc_doc, dict):
+        return base_txt, []
+    base_bricks = base_doc.get("bricks")
+    inc_bricks = inc_doc.get("bricks")
+    if not isinstance(base_bricks, list) or not isinstance(inc_bricks, list):
+        return base_txt, []
+    inc_by_id = {str(b["id"]): b for b in inc_bricks if isinstance(b, dict) and "id" in b}
+    carried_ids: list[str] = []
+    for idx, b_cur in enumerate(base_bricks):
+        if not isinstance(b_cur, dict) or "id" not in b_cur:
+            continue
+        bid = str(b_cur["id"])
+        b_inc = inc_by_id.get(bid)
+        if not b_inc:
+            continue
+        if b_cur.get("status") == "open_bounty" and b_inc.get("status") in ("proved_swarm", "refuted_spec_bug"):
+            base_bricks[idx] = b_inc
+            carried_ids.append(bid)
+    if not carried_ids:
+        return base_txt, []
+    return json.dumps(base_doc, indent=2) + "\n", carried_ids
+
+
+def _merge_lemmas_manifest_and_lib(
+    files_map: dict[str, str],
+    inc_files: dict[str, str],
+) -> list[str]:
+    carried_mods: list[str] = []
+    if "lemmas/manifest.json" in files_map and "lemmas/manifest.json" in inc_files:
+        try:
+            cur_lm = json.loads(files_map["lemmas/manifest.json"])
+            inc_lm = json.loads(inc_files["lemmas/manifest.json"])
+            cur_mods = cur_lm.get("modules")
+            inc_mods = inc_lm.get("modules")
+            if isinstance(cur_mods, list) and isinstance(inc_mods, list):
+                seen_ids = {str(m.get("id")) for m in cur_mods if isinstance(m, dict)}
+                for m_inc in inc_mods:
+                    if isinstance(m_inc, dict) and str(m_inc.get("id")) not in seen_ids:
+                        cur_mods.append(m_inc)
+                        seen_ids.add(str(m_inc.get("id")))
+                        carried_mods.append(str(m_inc.get("id")))
+                if carried_mods:
+                    files_map["lemmas/manifest.json"] = json.dumps(cur_lm, indent=2) + "\n"
+        except ValueError:
+            pass
+    if "lemmas/src/Lib.antt" in files_map and "lemmas/src/Lib.antt" in inc_files:
+        cur_lines = files_map["lemmas/src/Lib.antt"].splitlines()
+        cur_set = {ln.strip() for ln in cur_lines}
+        added_lines = [
+            ln for ln in inc_files["lemmas/src/Lib.antt"].splitlines()
+            if ln.strip().startswith("pub mod ") and ln.strip() not in cur_set
+        ]
+        if added_lines:
+            files_map["lemmas/src/Lib.antt"] = "\n".join(cur_lines + added_lines) + "\n"
+    return carried_mods
+
+
+def _effective_manifest_with_incumbent(repo_root: Path) -> dict[str, Any]:
+    raw_txt = (repo_root / "bricks/manifest.json").read_text(encoding="utf-8")
+    inc_by_target = _incumbent_artifacts_by_target(repo_root)
+    bricks_inc = inc_by_target.get("verified-wasm-bricks-180")
+    if bricks_inc is not None:
+        inc_files = bricks_inc[1].get("files") or {}
+        if isinstance(inc_files.get("bricks/manifest.json"), str):
+            merged_txt, _ = _merge_bricks_manifest_json(raw_txt, inc_files["bricks/manifest.json"])
+            raw_txt = merged_txt
+    return json.loads(raw_txt)
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    inc_by_target = _incumbent_artifacts_by_target(ROOT)
+    if not inc_by_target:
+        print("Workspace already matches latest research baseline (0 merged swarm artifacts on research).")
+        return 0
+
+    if args.target:
+        if args.target not in ENROLLED_TARGETS:
+            print(f"error: unknown target {args.target!r}; expected one of {sorted(ENROLLED_TARGETS)}", file=sys.stderr)
+            return 2
+        order = [args.target]
+    else:
+        order = [
+            "verified-wasm-lemmas",
+            "verified-wasm-def-extensions",
+            "verified-wasm-bricks-180",
+            "wasm-core20-x86-64-universal-9w-v2",
+        ]
+
+    written: list[str] = []
+    applied_slugs: list[str] = []
+    for t_id in order:
+        item = inc_by_target.get(t_id)
+        if not item:
+            continue
+        slug_name, art_doc = item
+        files = art_doc.get("files") or {}
+        if not isinstance(files, dict):
+            continue
+        applied_slugs.append(f"{t_id}:{slug_name}")
+        for rel, content in sorted(files.items()):
+            if not isinstance(rel, str) or not isinstance(content, str) or not _is_packable_contributor_path(rel):
+                continue
+            dest = ROOT / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if rel == "bricks/manifest.json" and dest.is_file():
+                merged_txt, _ = _merge_bricks_manifest_json(dest.read_text(encoding="utf-8"), content)
+                dest.write_text(merged_txt, encoding="utf-8")
+            else:
+                dest.write_text(content, encoding="utf-8")
+            if rel not in written:
+                written.append(rel)
+
+    print(
+        json.dumps(
+            {
+                "synced_incumbents": applied_slugs,
+                "files_updated": len(written),
+                "paths": written,
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
 def build_code_only_relay_payload(repo_root: Path = ROOT) -> dict[str, Any]:
-    manifest = json.loads((repo_root / "bricks/manifest.json").read_text(encoding="utf-8"))
+    manifest = _effective_manifest_with_incumbent(repo_root)
     bench_p = repo_root / "benchmarks/results.json"
     bench = json.loads(bench_p.read_text(encoding="utf-8")) if bench_p.is_file() else {}
     u_cfg = bench.get("universal_ratchet_stage2") or manifest.get("universal_ratchet_stage2") or {}
@@ -404,6 +646,55 @@ def cmd_pack(args: argparse.Namespace) -> int:
                 return 1
             files_map[rel] = fp.read_text(encoding="utf-8")
 
+        carried_files: list[str] = []
+        if not getattr(args, "no_carry_forward", False) and target_id in (
+            "verified-wasm-bricks-180",
+            "verified-wasm-lemmas",
+            "verified-wasm-def-extensions",
+        ):
+            inc_by_target = _incumbent_artifacts_by_target(ROOT, exclude_slug=slug)
+            carry_sources: list[str] = []
+            if target_id == "verified-wasm-bricks-180":
+                carry_sources = ["verified-wasm-lemmas", "verified-wasm-bricks-180"]
+            else:
+                carry_sources = [target_id]
+            for src_t in carry_sources:
+                inc_item = inc_by_target.get(src_t)
+                if not inc_item:
+                    continue
+                inc_slug, inc_doc = inc_item
+                inc_files = inc_doc.get("files") or {}
+                if not isinstance(inc_files, dict):
+                    continue
+                for rel, inc_content in sorted(inc_files.items()):
+                    if not isinstance(rel, str) or not isinstance(inc_content, str):
+                        continue
+                    if not _is_packable_contributor_path(rel):
+                        continue
+                    if rel not in files_map:
+                        files_map[rel] = inc_content
+                        carried_files.append(rel)
+                if src_t == "verified-wasm-bricks-180" and "bricks/manifest.json" in files_map and "bricks/manifest.json" in inc_files:
+                    merged_bm, carried_bricks = _merge_bricks_manifest_json(
+                        files_map["bricks/manifest.json"],
+                        inc_files["bricks/manifest.json"],
+                    )
+                    if carried_bricks:
+                        shared_rt = sorted(
+                            rel for rel in pack_rels
+                            if rel.endswith(".rt") and rel in inc_files and files_map.get(rel) != inc_files.get(rel)
+                        )
+                        if shared_rt:
+                            print(
+                                f"warning: incumbent `{inc_slug}` also modified {shared_rt} for bricks {carried_bricks}; "
+                                "run `./pnp-wasm sync` first if your local `.rt` edits did not start from the synced tree.",
+                                file=sys.stderr,
+                            )
+                        files_map["bricks/manifest.json"] = merged_bm
+                if src_t == "verified-wasm-lemmas":
+                    _merge_lemmas_manifest_and_lib(files_map, inc_files)
+            files_map = dict(sorted(files_map.items()))
+
         artifact = {
             "format": "verified-wasm-v1",
             "target": target_id,
@@ -512,7 +803,7 @@ def cmd_relay(args: argparse.Namespace) -> int:
 def cmd_open_bricks(args: argparse.Namespace) -> int:
     payload = build_code_only_relay_payload(ROOT)
     impl_list = payload["open_impl_sockets_idle"]
-    manifest = json.loads((ROOT / "bricks/manifest.json").read_text(encoding="utf-8"))
+    manifest = _effective_manifest_with_incumbent(ROOT)
     opt_list = [
         {
             "id": b["id"],
@@ -559,6 +850,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="pnp-wasm", description="VerifiedWasm Code-Only Relay & Swarm CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    p_sync = sub.add_parser("sync", help="Hydrate working tree with latest merged research/artifacts/*.json state")
+    p_sync.add_argument("--target", default=None, help="Optional single enrolled target ID to sync")
+
     p_relay = sub.add_parser("relay", help="Emit strict code-only relay JSON (zero predecessor prose)")
     p_relay.add_argument("--summary", action="store_true", help="Compact numeric/hash summary lines")
     p_relay.add_argument("--json", action="store_true", help="Emit full JSON payload (default)")
@@ -577,8 +871,11 @@ def main() -> int:
     p_pack.add_argument("--mode", choices=["impl", "def", "optimise", "refutation", "lemma"], default=None)
     p_pack.add_argument("--target-brick", default=None, help="Optional target brick ID (e.g. s2-i32-add-sub-mul)")
     p_pack.add_argument("--files", nargs="*", default=None, help="Explicit unlocked relative file paths to pack")
+    p_pack.add_argument("--no-carry-forward", action="store_true", help="Do not merge standing accepted research/artifacts state")
 
     args = ap.parse_args()
+    if args.cmd == "sync":
+        return cmd_sync(args)
     if args.cmd == "relay":
         return cmd_relay(args)
     if args.cmd == "open-bricks":

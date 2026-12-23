@@ -198,8 +198,12 @@ def check_repo_consistency(repo_root: Path) -> list[str]:
             for ap_c, at_c, as_c, _, apct_c in allowed_count_tuples
         ):
             errors.append(f"`README.md` counts disagree with `bricks/manifest.json` ({proved} / {total}, {pct_proved}%)")
+        if (
+            "![VerifiedWasm 180-Socket Progress Wafer](assets/readme-wafer.svg)" not in readme_txt
+            and "refs/heads/badges/readme-wafer.svg" not in readme_txt
+        ):
+            errors.append("`README.md` missing required 180-Socket Progress Wafer image (`assets/readme-wafer.svg` or `refs/heads/badges/readme-wafer.svg`)")
         required_readme_snippets = [
-            "![VerifiedWasm 180-Socket Progress Wafer](assets/readme-wafer.svg)",
             "https://github.com/anthropics/rattle",
             "Research Preview Caveat",
             "Rattle Seed Interpreter",
@@ -234,7 +238,7 @@ def check_repo_consistency(repo_root: Path) -> list[str]:
             errors.append(f"`site/index.html` counts disagree with `bricks/manifest.json` ({proved} / {total})")
         for snip in (
             "https://github.com/anthropics/rattle",
-            "Research Preview Caveat",
+            "a research preview: not for production or untrusted code",
             "Config::rattle_seed_core_no_wasmi()",
         ):
             if snip not in idx_txt:
