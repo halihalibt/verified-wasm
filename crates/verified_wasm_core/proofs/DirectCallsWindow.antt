@@ -222,6 +222,10 @@ pub pe_of_long : (r : Regs) → Regs-mode r ≡ Mode.long64 → r.cr0.pe ≡ tru
 unfolding ModeDefs.Regs-mode ModeDefs.Regs-inRealMode ModeDefs.Regs-in8086Mode ModeDefs.Regs-inV86Mode ModeDefs.Regs-in64BitMode ModeDefs.is64Bit ModeDefs.CodeSize-realMode X86.State.Segment.codeSize ModeDefs.CodeSize-v86Mode
 pe_of_long r mode = grind only mode
 
+pub lma_of_long : (r : Regs) → Regs-mode r ≡ Mode.long64 → r.efer.lma ≡ true
+unfolding ModeDefs.Regs-mode ModeDefs.Regs-inRealMode ModeDefs.Regs-in8086Mode ModeDefs.Regs-inV86Mode ModeDefs.Regs-in64BitMode ModeDefs.is64Bit ModeDefs.CodeSize-realMode X86.State.Segment.codeSize ModeDefs.CodeSize-v86Mode ModeDefs.CodeSize-mode
+lma_of_long r mode = grind only mode
+
 
 pub take_call : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (st : X86MachineState)
     (p dst slot : ℕ)
@@ -271,7 +275,7 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter
     Sem.shows Sem.showsIf Sem.beforeFault Sem.onFault
     Prog.bind Prog.request Prog.attempt Prog.mapM Prog.forM Prog.shows
     ModeDefs.Regs-in64BitMode ModeDefs.is64Bit ModeDefs.Regs-addressWidth Size-bytes
-    ModeDefs.Regs-shadowActive ModeDefs.Regs-mode ModeDefs.Regs-shadowEnabled
+    ModeDefs.Regs-shadowActive ModeDefs.Regs-shadowEnabled
     ModeDefs.Regs-cetControl ModeDefs.Regs-inUserMode ModeDefs.Regs-trapPending
     ModeDefs.Regs-in8086Mode ModeDefs.Regs-inRealMode ModeDefs.Regs-inV86Mode
     ModeDefs.Regs-tracking ModeDefs.Regs-ignoresTags
@@ -322,7 +326,11 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
     let pe_next : (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }).cr0.pe
         ≡ true = pe_of_long (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) })
           user_next.long_mode in
-    rw (next, reached, z, z, shadow_is, pe_is)
+    let lma_is : st.regs.efer.lma ≡ true = lma_of_long st.regs user.long_mode in
+    let lma_next : (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) }).efer.lma
+        ≡ true = lma_of_long (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (p + 4)) })
+          user_next.long_mode in
+    rw (next, reached, z, z, shadow_is, pe_is, mode_is)
       (grind only (valid.scratch_canonical,
         user_next.long_mode, user_next.user_mode, user_next.df_clear, user_next.no_tf,
         user_next.no_ac, user_next.no_breakpoints, user_next.no_trap_pending,
@@ -332,7 +340,7 @@ take_call sb image cpu st p dst slot valid user rip rsp aligned starts ends
         rsp, aligned, starts, ends,
         pc_bound, dst_bound, slot_bound, next, reached, target_low, slot_low,
         slot_start_low, slot_last_low, no_lass, unaligned, z, zz, stack_down,
-        shadow_is, mode_is, pe_is, pe_next,
+        shadow_is, mode_is, pe_is, pe_next, lma_is, lma_next, user.long_mode,
         canonical_of_low (Bits.ofNat 64 (sb.code_base + dst)) target_low st.regs,
         canonical_of_low (Bits.ofNat 64 slot) slot_start_low st.regs,
         canonical_of_low (Segmentation.lastByte (Bits.ofNat 64 slot) 8) slot_last_low st.regs,
