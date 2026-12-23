@@ -143,6 +143,7 @@ unfolding ProgWp steps frame_steps
     Physical.locate Physical.locateLines Physical.locateInPage Physical.translate
     Physical.store Physical.storePieces Physical.storePiece Physical.mayRepeat Physical.split
     Physical.tears Physical.tearing Physical.within Physical.Atomicity-isMove
+    Loc-place bytes_to_accesses get set
 push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi next =
     let la = Bits.ofNat 64 (rsp0 - 8) in
     let la_nat : toNat la ≡ rsp0 - 8 =
@@ -212,7 +213,10 @@ push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi nex
         user.long_mode, at_rsp,
         splice_all (Bits.ofNat 64 rsp0)
           (add_bits (Bits.ofNat 64 rsp0) (BitVec.neg (8 # 64))),
-        down_eq)
+        down_eq,
+        append-nil (bytes_to_accesses (Loc-place
+          (List.range' (rsp0 - 8) (bits (Size16Up-size Size16Up.b64) / 8))
+          (get r.gpr src))))
       (tt, next)
 
 -- A slot write leaves every disjoint slot reading as before.
