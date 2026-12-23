@@ -1,0 +1,74 @@
+-- The typing of `call_indirect` in label_arity.rt, for `s1-typecheck-br-table-indirect`. Its contract is in specs/BranchTable.antt.
+from RattleGenerated.Prelude use ThisTarget
+mod CallIndirect {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.BranchLabels use get_map, get_past
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use popped, represents, spec_state, state_is
+from Rattle.verified_wasm_core.specs.BranchTable use HasTypes
+from Rattle.verified_wasm_core.specs.Typecheck use MatchesSpecStepSig, Represents, SameTypes, Steps
+from Rattle.verified_wasm_core.types use
+    typecheck-PolyStack as PolyStack, types-FuncTypeDef as LiveSig, types-ValType as LiveType
+from VerifiedWasmSpec.Syntax use FuncType, Instr, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, step_sig
+use X86.Std.List
+from X86.Init use List, none, some
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use map
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev spec_ty : LiveType → ValType
+spec_ty ty = elim ty [
+  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32
+  | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+]
+
+abbrev spec_sig : LiveSig → FuncType
+spec_sig t = record { params = map spec_ty t.params; results = map spec_ty t.results }
+
+types_of : (types : List LiveSig) (C : ValCtx) → HasTypes types C → C.types ≡ map spec_sig types
+unfolding HasTypes
+types_of types C has = has
+
+-- The frozen rule once the index is off the stack.
+stepped : (sig : LiveSig) (old new : PolyStack) (after : StackState) (r : Bool)
+    → MatchesSpecStepSig old sig.params sig.results new r → Represents new after
+    → step_sig (spec_sig sig).params (spec_sig sig).results (spec_state old) ≡ cond r (some after) none
+unfolding MatchesSpecStepSig Steps SameTypes
+stepped sig old new after r step a = step _ _ _ _ (represents old) a refl refl
+
+pub label_arity-check_call_indirect-returns-then-not-pop_type : needs.label_arity-check_call_indirect-returns-then-not-pop_type-goal
+unfolding check_instr
+label_arity-check_call_indirect-returns-then-not-pop_type it C before after types table b a =
+    elim it.after-if-not-has_table-2.branch [
+      | inl way ↦ rw (table, way.if-not-has_table.is) refl
+      | inr way ↦
+        rw (table, way.if-not-has_table.is, state_is _ before b, popped LiveType.I32 _ _ _ way.pop_type.ensures.popped,
+          way.if-not-pop_type.is) refl
+    ]
+
+pub label_arity-check_call_indirect-returns-then-idx-len : needs.label_arity-check_call_indirect-returns-then-idx-len-goal
+unfolding check_instr
+label_arity-check_call_indirect-returns-then-idx-len it C before after types table b a =
+    let missing : List.get? C.types it.args.type_idx ≡ none =
+      ap (λ l. List.get? l it.args.type_idx) (types_of _ C types)
+        ∙ get_past spec_sig it.args.types.now it.args.type_idx
+            (omega only (it.idx.is, it.len.ensures.value, it.if-idx-len.is)) in
+    rw (table, it.if-not-has_table.is, state_is _ before b, popped LiveType.I32 _ _ _ it.pop_type.ensures.popped,
+      it.if-not-pop_type.is, missing) refl
+
+pub label_arity-check_call_indirect-returns : needs.label_arity-check_call_indirect-returns-goal
+unfolding check_instr
+label_arity-check_call_indirect-returns it C before after types table b a =
+    let sig = it.element-types.value in
+    let found : List.get? C.types it.args.type_idx ≡ some (spec_sig sig) =
+      ap (λ l. List.get? l it.args.type_idx) (types_of _ C types)
+        ∙ get_map spec_sig it.args.types.now it.args.type_idx sig
+            (ap (get_elem? it.args.types.now) (sym it.idx.is) ∙ it.element-types.is) in
+    let step : MatchesSpecStepSig it.borrow-pop_type.new sig.params sig.results it.args.st.new it.stack_step_sig.result =
+      rw (← it.deref.ensures.value, ← it.deref-2.ensures.value) it.stack_step_sig.ensures.value in
+    rw (table, it.if-not-has_table.is, state_is _ before b, popped LiveType.I32 _ _ _ it.pop_type.ensures.popped,
+      it.if-not-pop_type.is, found) (stepped sig _ _ after _ step a)

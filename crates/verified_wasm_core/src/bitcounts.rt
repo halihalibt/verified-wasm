@@ -1,0 +1,49 @@
+//! Leading-zero, trailing-zero, and population counts for both integer widths.
+
+use crate::types::IntUnKind;
+
+ghost { from Rattle.verified_wasm_core.specs.BitCounts use MatchesSpecI32Unop, MatchesSpecI64Unop };
+ghost { from Rattle.verified_wasm_core.types use types-IntUnKind as IntUnKind };
+
+/// Select the counting instruction in Wasm opcode order at either width.
+#[total]
+pub fn bitcount_selector(kind: IntUnKind) -> u8
+    ensures { result < 3 }
+    ensures { kind ≡ IntUnKind.Clz → result ≡ 0 }
+    ensures { kind ≡ IntUnKind.Ctz → result ≡ 1 }
+    ensures { kind ≡ IntUnKind.Popcnt → result ≡ 2 }
+{
+    match kind {
+        IntUnKind::Clz => 0,
+        IntUnKind::Ctz => 1,
+        IntUnKind::Popcnt => 2,
+    }
+}
+
+#[total]
+pub fn i32_unop(op: u8, a: u32) -> u32
+    requires { op < 3 }
+    ensures { MatchesSpecI32Unop op a result }
+{
+    if op == 0 {
+        return a.leading_zeros();
+    }
+    if op == 1 {
+        return a.trailing_zeros();
+    }
+    a.count_ones()
+}
+
+#[total]
+pub fn i64_unop(op: u8, a: u64) -> u64
+    requires { op < 3 }
+    ensures { MatchesSpecI64Unop op a result }
+{
+    if op == 0 {
+        return a.leading_zeros() as u64;
+    }
+    if op == 1 {
+        return a.trailing_zeros() as u64;
+    }
+    a.count_ones() as u64
+}

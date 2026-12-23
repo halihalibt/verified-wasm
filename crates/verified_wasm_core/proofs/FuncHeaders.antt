@@ -1,0 +1,104 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 5: the frozen typing rules of `block`, `loop` and `if`, from what is known
+-- inside them, and the places of a layout at each kind of instruction.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncHeaders {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.FuncBlocks {𝓁} use label_of
+from Rattle.verified_wasm_core.crate.proofs.FuncPlaces {𝓁} use Layout, first_of, turned
+from Rattle.verified_wasm_core.crate.proofs.FuncPlain {𝓁} use Is, view, view_is
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use from_steps, pushed, represents, spec_state, spec_type, state_is
+from Rattle.verified_wasm_core.specs.FuncTyping use ContextIs, Goes, IsInstr, LabelsAre, LaysOutAt, NestsAt, TypesRest
+from Rattle.verified_wasm_core.specs.Typecheck use Represents, SameTypes, Steps
+from Rattle.verified_wasm_core.types use
+    func_check-BlockKind as BlockKind, func_check-OpenBlock as OpenBlock, typecheck-PolyStack as PolyStack,
+    typecheck-ValContext as ValContext, typecheck-WasmInstr as WasmInstr, types-ValType as LiveType, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Syntax use BlockType, Instr, InstrSeq, ValType
+from VerifiedWasmSpec.Validation use
+    StackState, ValCtx, check_instr, check_seq, empty_stack, finish_frame, pop_list, pop_one, push_list, resolve_block_type, step_sig
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use map, map-append, reverse, reverse-append
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- One instruction without a block
+
+pub lays_plain : (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (op : WasmOp) (i : Instr) (rest : InstrSeq) (outer : List InstrSeq) (next : WasmOp)
+    → Is op ins.align ins.float i → IsInstr ins i → Goes body at pc op (InstrSeq.scons i rest) outer → Goes body at (pc + 1) next rest outer
+    → LaysOutAt body at pc ins op
+lays_plain body at pc ins (WasmOp.Block _ _ _) i rest outer next h is here there = absurd (grind only h)
+lays_plain body at pc ins (WasmOp.Loop _ _ _ _) i rest outer next h is here there = absurd (grind only h)
+lays_plain body at pc ins (WasmOp.If _ _ _ _) i rest outer next h is here there = absurd (grind only h)
+lays_plain body at pc ins (WasmOp.ElseJump _) i rest outer next h is here there = absurd (grind only h)
+lays_plain body at pc ins WasmOp.End i rest outer next h is here there = absurd (grind only h)
+lays_plain body at pc ins _ i rest outer next h is here there = (i, rest, outer, next, is, here, there)
+
+pub nests_plain : (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (op : WasmOp) (i : Instr) (rest : InstrSeq) (outer : List InstrSeq)
+    → Is op ins.align ins.float i → IsInstr ins i → at (pc + 1) ≡ (rest, outer) → NestsAt body at pc ins op → at pc ≡ (InstrSeq.scons i rest, outer)
+nests_plain body at pc ins (WasmOp.Block _ _ _) i rest outer h is there nests = absurd (grind only h)
+nests_plain body at pc ins (WasmOp.Loop _ _ _ _) i rest outer h is there nests = absurd (grind only h)
+nests_plain body at pc ins (WasmOp.If _ _ _ _) i rest outer h is there nests = absurd (grind only h)
+nests_plain body at pc ins (WasmOp.ElseJump _) i rest outer h is there nests = absurd (grind only h)
+nests_plain body at pc ins WasmOp.End i rest outer h is there nests = absurd (grind only h)
+nests_plain body at pc ins _ i rest outer h is there nests = nests i rest outer is there
+
+-- ---- Blocks
+
+abbrev pub bare : PolyStack
+bare = record { stack = []; base = 0; poly = false }
+
+abbrev pub block_type : Option LiveType → BlockType
+block_type result = elim result [ none ↦ BlockType.empty | some ty ↦ BlockType.val (view ty) ]
+
+abbrev pub leaves : Option LiveType → List ValType
+leaves result = elim result [ none ↦ [] | some ty ↦ [ view ty ] ]
+
+pub leaves_are : (result : Option LiveType) → SameTypes (elim result [ none ↦ [] | some ty ↦ [ ty ] ]) (leaves result)
+unfolding SameTypes
+leaves_are none = refl
+leaves_are (some ty) = refl
+
+nothing_taken : (s : StackState) → step_sig [] [] s ≡ some s
+unfolding step_sig pop_list push_list
+nothing_taken s = refl
+
+pub leaving : (result : Option LiveType) (old new : PolyStack) → Steps [] (elim result [ none ↦ [] | some ty ↦ [ ty ] ]) old new true
+    → some (push_list (leaves result) (spec_state old)) ≡ some (spec_state new)
+unfolding push_list
+leaving none old new steps = sym (nothing_taken _) ∙ from_steps [] [] old new true steps
+leaving (some ty) old new steps = ap (λ t. some (push_list [ t ] (spec_state old))) (view_is ty) ∙ pushed ty old new steps
+
+pub block_checks : (C : ValCtx) (result : Option LiveType) (inner : InstrSeq) (before after out : StackState)
+    → check_seq (record C { labels = leaves result ∷ C.labels }) inner empty_stack ≡ some out → finish_frame (leaves result) out ≡ true
+    → some (push_list (leaves result) before) ≡ some after → check_instr C (Instr.block (block_type result) inner) before ≡ some after
+unfolding check_instr pop_list push_list resolve_block_type
+block_checks C none inner before after out ran ends back = rw (ran, ends) back
+block_checks C (some ty) inner before after out ran ends back = rw (ran, ends) back
+
+pub loop_checks : (C : ValCtx) (result : Option LiveType) (inner : InstrSeq) (before after out : StackState)
+    → check_seq (record C { labels = [] ∷ C.labels }) inner empty_stack ≡ some out → finish_frame (leaves result) out ≡ true
+    → some (push_list (leaves result) before) ≡ some after → check_instr C (Instr.loop (block_type result) inner) before ≡ some after
+unfolding check_instr pop_list push_list resolve_block_type
+loop_checks C none inner before after out ran ends back = rw (ran, ends) back
+loop_checks C (some ty) inner before after out ran ends back = rw (ran, ends) back
+
+pub if_checks : (C : ValCtx) (result : Option LiveType) (inner second : InstrSeq) (before mid after out out' : StackState) → pop_one ValType.i32 before ≡ some mid
+    → check_seq (record C { labels = leaves result ∷ C.labels }) inner empty_stack ≡ some out → finish_frame (leaves result) out ≡ true
+    → check_seq (record C { labels = leaves result ∷ C.labels }) second empty_stack ≡ some out' → finish_frame (leaves result) out' ≡ true
+    → some (push_list (leaves result) mid) ≡ some after → check_instr C (Instr.if_else (block_type result) inner second) before ≡ some after
+unfolding check_instr pop_list push_list resolve_block_type
+if_checks C none inner second before mid after out out' taken ran ends ran' ends' back = rw (taken, ran, ends, ran', ends') back
+if_checks C (some ty) inner second before mid after out out' taken ran ends ran' ends' back = rw (taken, ran, ends, ran', ends') back
+
+-- The code of a block that was just opened, in a context of the blocks around it.
+pub opened_runs : (ctx : ValContext) (opens : List OpenBlock) (block : OpenBlock) (code : InstrSeq) (C : ValCtx) (labels : List (List ValType)) → (opens ≡ [] → ⊥)
+    → TypesRest ctx (opens ++ [ block ]) 0 bare block.result code → ContextIs ctx C → LabelsAre opens labels → C.return_ty ≡ get_elem? labels 0
+    → (out : StackState) × (check_seq (record C { labels = label_of block ∷ reverse labels }) code empty_stack ≡ some out)
+      × (finish_frame (leaves block.result) out ≡ true)
+opened_runs ctx opens block code C labels some_open typed c ls r =
+    let (out, ran, ends) = typed C (map label_of (opens ++ [ block ])) empty_stack (leaves block.result) c refl
+      (r ∙ ap (λ l. get_elem? l 0) ls ∙ first_of opens block some_open) (represents bare) (leaves_are block.result) in
+    (out, rw ls (ap (λ l. check_seq (record C { labels = l }) code empty_stack) (sym (turned opens block)) ∙ ran), ends)

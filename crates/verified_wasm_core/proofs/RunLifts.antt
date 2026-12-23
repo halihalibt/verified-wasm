@@ -1,0 +1,73 @@
+-- Lifting: an instruction that leaves the control frames alone touches
+-- only the operands that it takes. What lies below them, the control
+-- frames and the depth of the calls go through a step as they are.
+from Rattle.verified_wasm_core.crate.proofs.RunSound use is_plain
+from VerifiedWasmSpec.Semantics use
+    CtrlFrame, Frame, InstrOutcome, Result, Store, Trap, WasmVal, exec_instr, eval_i32_binop, eval_i64_binop, mem_load_bytes, mem_store_bytes, encode_store_val, mem_byte_width
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, MemArg, U32, U64, WasmModule
+use X86.Base.Bits
+use X86.Std.BitVec
+from X86.Init use
+    Bool, List, Nat, Option, [], none, refl, some, true, false, ◌++◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+use X86.Std.Nat
+
+-- The same outcome above the operands `below`.
+abbrev pub above : (below : List WasmVal) (ctrls : List CtrlFrame) (depth : Nat) → InstrOutcome → InstrOutcome
+above below ctrls depth (InstrOutcome.Next s f code) =
+    InstrOutcome.Next s (record { locals = f.locals; stack = f.stack ++ below; ctrls = ctrls; call_depth = depth }) code
+above below ctrls depth (InstrOutcome.Done s vals) = InstrOutcome.Done s vals
+above below ctrls depth (InstrOutcome.Fail s t) = InstrOutcome.Fail s t
+
+abbrev pub Stuck : InstrOutcome → Type 0
+Stuck o = elim o [ InstrOutcome.Fail s t ↦ t ≡ Trap.InvalidModule | _ ↦ ⊥ ]
+
+mod _ (m : WasmModule) (rest : InstrSeq) (s : Store) (locals : List WasmVal) (below : List WasmVal) (cfs0 cfs : List CtrlFrame) (d0 d : Nat) where
+  abbrev Lifts : Instr → List WasmVal → Type 0
+  Lifts ins live =
+      (Stuck (exec_instr m ins rest s (record { locals = locals; stack = live; ctrls = cfs0; call_depth = d0 })) → ⊥)
+      → exec_instr m ins rest s (record { locals = locals; stack = live ++ below; ctrls = cfs; call_depth = d })
+        ≡ above below cfs d (exec_instr m ins rest s (record { locals = locals; stack = live; ctrls = cfs0; call_depth = d0 }))
+
+  pub lifts : (ins : Instr) → is_plain ins ≡ true → (live : List WasmVal) → Lifts ins live
+  unfolding exec_instr
+  lifts Instr.nop k live h = grind h
+  lifts Instr.unreachable k live h = grind h
+  lifts Instr.drop k live h = grind h
+  lifts Instr.select k live h = grind h
+  lifts (Instr.i32_const v) k live h = grind h
+  lifts (Instr.i64_const v) k live h = grind h
+  lifts (Instr.f32_const v) k live h = grind h
+  lifts (Instr.f64_const v) k live h = grind h
+  lifts (Instr.v128_const v) k live h = grind h
+  lifts Instr.i32_eqz k live h = grind h
+  lifts Instr.i64_eqz k live h = grind h
+  lifts Instr.i32_wrap_i64 k live h = grind h
+  lifts Instr.i64_extend_i32_s k live h = grind h
+  lifts Instr.i64_extend_i32_u k live h = grind h
+  lifts Instr.memory_size k live h = grind h
+  lifts Instr.memory_grow k live h = grind h
+  lifts (Instr.i32_unop o) k live h = grind h
+  lifts (Instr.i32_binop o) k live h = grind h
+  lifts (Instr.i32_relop o) k live h = grind h
+  lifts (Instr.i64_unop o) k live h = grind h
+  lifts (Instr.i64_binop o) k live h = grind h
+  lifts (Instr.i64_relop o) k live h = grind h
+  lifts (Instr.f32_binop o) k live h = grind h
+  lifts (Instr.f64_binop o) k live h = grind h
+  lifts (Instr.simd_binop o) k live h = grind h
+  lifts (Instr.local_get i) k live h = grind h
+  lifts (Instr.local_set i) k live h = grind h
+  lifts (Instr.local_tee i) k live h = grind h
+  lifts (Instr.global_get i) k live h = grind h
+  lifts (Instr.global_set i) k live h = grind h
+  lifts (Instr.mem_load t w g) k live h = grind h
+  lifts (Instr.mem_store t w g) k live h = grind h
+  lifts (Instr.block _ _) k live h = grind k
+  lifts (Instr.loop _ _) k live h = grind k
+  lifts (Instr.if_else _ _ _) k live h = grind k
+  lifts (Instr.br _) k live h = grind k
+  lifts (Instr.br_if _) k live h = grind k
+  lifts Instr.return_instr k live h = grind k
+  lifts (Instr.call _) k live h = grind k
+  lifts (Instr.call_indirect _) k live h = grind k

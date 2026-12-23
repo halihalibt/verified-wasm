@@ -1,0 +1,173 @@
+-- What the guarded guest-memory accesses promise, for the runs of their bytes on `x86-model`. These predicates are this
+-- submission's own, under the names that bricks/manifest.json gives. They are not the record `Stage3MemLoad32Socket` of
+-- bricks/sockets, which wants both outcomes at one address: here an access out of bounds leaves for the shared exit.
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as JitFuncState, jit_divrem-TrapPadKind as TrapPadKind, jit_divrem-TrapReloc as TrapReloc
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Result, Store, Trap, WasmVal, eqTrap, exec_instr, mem_load_bytes
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, MemWidth, U32, ValType, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    AccessContained, IsUserState64, SandboxRegions, SimulatesChunkOnModel, X86MachineState, encode_wasm_val64, read_bytes_mem,
+    read_u64_mem, sfi_ea64, val_has_type
+from std.Bool use cond
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte, toNat
+from X86.Base.Table use get
+from X86.Init use
+    Bool, List, Nat, [], addBits, addNat, false, modNat, subNat, true, ◌%◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌==◌, ◌#◌, ◌^◌, ◌≡◌, ◌≤◌, ◌∷◌
+from X86.State.Regs use Gpr
+use X86.Std.List
+from std.Logic use ◌≢◌, ◌⊎◌
+
+-- The run from offset `start` of the image cannot fault, makes no access outside the sandbox and gets to offset `stop`.
+-- At its start RAX and RCX are as given, RBX has the context, whose first two words are the address and the length of the
+-- guest's memory, and that memory holds `guest`. At its end every register but RAX, RDX, RDI and the flags is as it was.
+abbrev pub ReachesFromGuestAccess : (sb : SandboxRegions) (image : List Byte) (start stop : Nat) (guest : List Byte)
+    (rax rcx : Bits 64) (entry : X86MachineState) (After : X86MachineState → Type 0) → Type 0
+ReachesFromGuestAccess sb image start stop guest rax rcx entry After =
+    SimulatesChunkOnModel sb image
+      (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + start))
+        × (get st.regs.gpr Gpr.rax ≡ rax) × (get st.regs.gpr Gpr.rcx ≡ rcx)
+        × (toNat (get st.regs.gpr Gpr.rbx) % 8 ≡ 0) × (sb.scratch_base ≤ toNat (get st.regs.gpr Gpr.rbx))
+        × (toNat (get st.regs.gpr Gpr.rbx) + 80 ≤ sb.scratch_base + sb.scratch_cap)
+        × (read_u64_mem st.mem (toNat (get st.regs.gpr Gpr.rbx)) ≡ Bits.ofNat 64 sb.mem_base)
+        × (read_u64_mem st.mem (toNat (get st.regs.gpr Gpr.rbx) + 8) ≡ Bits.ofNat 64 sb.mem_len)
+        × (List.length guest ≡ sb.mem_len) × (read_bytes_mem st.mem sb.mem_base sb.mem_len ≡ guest))
+      (Bits.ofNat 64 (sb.code_base + stop))
+      (λ final. After final × (IsUserState64 final.regs
+        × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rdx → r ≢ Gpr.rdi → get final.regs.gpr r ≡ get entry.regs.gpr r)))
+
+-- What the frozen interpreter's bounds check asks of the guard. In bounds, it falls through with the 64-bit effective
+-- address in RAX and the memory's address in RDX, and the access at their sum is inside the sandbox. Out of bounds, it is
+-- at the exit. Neither writes to memory.
+abbrev pub FollowsBoundsCheck : (check : Result (List Byte)) (sb : SandboxRegions) (image : List Byte) (start stop exit : Nat)
+    (guest : List Byte) (base offset : U32) (width : Nat) (rcx : Bits 64) (entry : X86MachineState) → Type 0
+FollowsBoundsCheck check sb image start stop exit guest base offset width rcx entry =
+    ((bytes : List Byte) → check ≡ Result.ok bytes
+      → ReachesFromGuestAccess sb image start stop guest (Bits.zext 64 base) rcx entry (λ final.
+          (final.mem ≡ entry.mem) × (get final.regs.gpr Gpr.rax ≡ sfi_ea64 base offset)
+          × (get final.regs.gpr Gpr.rdx ≡ Bits.ofNat 64 sb.mem_base)
+          × ((is_write : Bool) → AccessContained sb (record {
+              addr = toNat (get final.regs.gpr Gpr.rdx + get final.regs.gpr Gpr.rax); width = width; is_write = is_write }))))
+    × ((t : Trap) → check ≡ Result.trap t
+      → ReachesFromGuestAccess sb image start exit guest (Bits.zext 64 base) rcx entry (λ final. final.mem ≡ entry.mem))
+
+-- The guard is appended at `at` with its trap jump. Take any code of that length before the chunk, any code after it and any
+-- place for the exits past the chunk and within 2 GiB, and link the new trap jump. The run of the chunk in that image follows
+-- the frozen interpreter's check of an access of `width` bytes, on every memory and every address.
+abbrev pub SimulatesSfiBoundsGuardOnX86Model : (at offset width : Nat) (chunk : List Nat) (old new : List TrapReloc) → Type 0
+SimulatesSfiBoundsGuardOnX86Model at offset width chunk old new =
+    ((guest : List Byte) (base : U32) (align : Nat) (check : Result (List Byte))
+      → mem_load_bytes guest base (record { align = align; offset = toNat (offset # 32) }) width ≡ check
+      → new ≡ old ++ List.drop (List.length old) new)
+    × ((guest : List Byte) (base : U32) (align : Nat) (rcx : Bits 64)
+        (sb : SandboxRegions) (before after : List Byte) (exits : TrapPadKind → Nat) (entry : X86MachineState)
+      → List.length before ≡ at
+      → ((k : TrapPadKind) → (List.length before + List.length chunk ≤ exits k)
+          × (exits k ≤ List.length (before ++ (as_bytes chunk ++ after))) × (exits k < 2 ^ 31))
+      → FollowsBoundsCheck (mem_load_bytes guest base (record { align = align; offset = toNat (offset # 32) }) width) sb
+          (List.foldl (λ code t. List.take t.patch_pos code
+              ++ (Bits.toBytes (Bits.ofNat 32 (exits t.kind + 2 ^ 32 - (t.patch_pos + 4)))
+              ++ List.drop (t.patch_pos + 4) code))
+            (before ++ (as_bytes chunk ++ after)) (List.drop (List.length old) new))
+          (List.length before) (List.length before + List.length chunk) (exits TrapPadKind.OutOfBounds) guest base (offset # 32)
+          width rcx entry)
+
+-- What one step of the frozen interpreter asks of the run of a whole access. If the step succeeds, the run gets to the end of
+-- the chunk, the guest's memory is the interpreter's, no other byte has changed, and a value that the step pushed on `tl` is
+-- in RAX. If the step traps, the run is at the exit for its trap with memory as it was. Operands of another type than the
+-- instruction's give `InvalidModule`. Validation excludes them, and nothing is said of that one outcome.
+abbrev pub FollowsMemoryOutcome : (outcome : InstrOutcome) (sb : SandboxRegions) (image : List Byte) (start stop : Nat)
+    (exits : TrapPadKind → Nat) (guest : List Byte) (x y : WasmVal) (tl : List WasmVal) (entry : X86MachineState) → Type 0
+FollowsMemoryOutcome outcome sb image start stop exits guest x y tl entry =
+    ((s : Store) (fr : Frame) (rest : InstrSeq) → outcome ≡ InstrOutcome.Next s fr rest
+      → ReachesFromGuestAccess sb image start stop guest (encode_wasm_val64 x) (encode_wasm_val64 y) entry (λ final.
+          (read_bytes_mem final.mem sb.mem_base sb.mem_len ≡ s.mem)
+          × ((a : Nat) → (a < sb.mem_base) ⊎ (sb.mem_base + sb.mem_len ≤ a) → get final.mem a ≡ get entry.mem a)
+          × ((v : WasmVal) → fr.stack ≡ v ∷ tl → get final.regs.gpr Gpr.rax ≡ encode_wasm_val64 v)))
+    × ((s : Store) (t : Trap) → outcome ≡ InstrOutcome.Fail s t → (t == Trap.InvalidModule) ≡ false
+      → ReachesFromGuestAccess sb image start (exits (elim t [
+            | Trap.DivByZero ↦ TrapPadKind.DivByZero | Trap.IntegerOverflow ↦ TrapPadKind.IntOverflow
+            | Trap.OutOfFuel ↦ TrapPadKind.OutOfFuel | Trap.OutOfBoundsMemory ↦ TrapPadKind.OutOfBounds
+            | Trap.CallStackExhausted ↦ TrapPadKind.CallDepth | _ ↦ TrapPadKind.Unreachable
+          ])) guest (encode_wasm_val64 x) (encode_wasm_val64 y) entry (λ final. final.mem ≡ entry.mem))
+
+-- As for the guard, for an instruction whose address `x` is in RAX. `operands` lists its operands from `x` and the value `y`
+-- of type `ty` in RCX. The count of operands changes as the Wasm operand stack does.
+abbrev pub SimulatesMemoryChunkOnX86Model : (ins : Instr) (ty : ValType) (operands : WasmVal → WasmVal → List WasmVal)
+    (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesMemoryChunkOnX86Model ins ty operands chunk old new =
+    ((m : WasmModule) (s s' : Store) (fr fr' : Frame) (rest rest' : InstrSeq) (x y : WasmVal) (tl : List WasmVal)
+      → exec_instr m ins rest s (record fr { stack = operands x y ++ tl }) ≡ InstrOutcome.Next s' fr' rest'
+      → new ≡ record {
+          code = old.code ++ chunk;
+          traps = old.traps ++ List.drop (List.length old.traps) new.traps;
+          sp = old.sp + List.length fr'.stack - List.length (operands x y ++ tl);
+        })
+    × ((m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (x y : WasmVal) (tl : List WasmVal)
+        (sb : SandboxRegions) (before after : List Byte) (exits : TrapPadKind → Nat) (entry : X86MachineState)
+      → List.length before ≡ List.length old.code → val_has_type y ty ≡ true
+      → ((k : TrapPadKind) → (List.length before + List.length chunk ≤ exits k)
+          × (exits k ≤ List.length (before ++ (as_bytes chunk ++ after))) × (exits k < 2 ^ 31))
+      → FollowsMemoryOutcome (exec_instr m ins rest s (record fr { stack = operands x y ++ tl })) sb
+          (List.foldl (λ code t. List.take t.patch_pos code
+              ++ (Bits.toBytes (Bits.ofNat 32 (exits t.kind + 2 ^ 32 - (t.patch_pos + 4)))
+              ++ List.drop (t.patch_pos + 4) code))
+            (before ++ (as_bytes chunk ++ after)) (List.drop (List.length old.traps) new.traps))
+          (List.length before) (List.length before + List.length chunk) exits s.mem x y tl entry)
+
+-- `i32.load`: the address in RAX is replaced by the value.
+abbrev pub SimulatesSfiLoad32ChunkOnX86Model : (offset : Nat) (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesSfiLoad32ChunkOnX86Model offset chunk old new =
+    (align : Nat) → SimulatesMemoryChunkOnX86Model
+      (Instr.mem_load ValType.i32 MemWidth.w32 (record { align = align; offset = toNat (offset # 32) }))
+      ValType.i64 (λ x _. [ x ]) chunk old new
+
+-- `i32.store`: the address in RAX and the value in RCX are both consumed.
+abbrev pub SimulatesSfiStore32ChunkOnX86Model : (offset : Nat) (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesSfiStore32ChunkOnX86Model offset chunk old new =
+    (align : Nat) → SimulatesMemoryChunkOnX86Model
+      (Instr.mem_store ValType.i32 MemWidth.w32 (record { align = align; offset = toNat (offset # 32) }))
+      ValType.i32 (λ x y. [ y, x ]) chunk old new
+
+-- `i32.load8_u`: the address in RAX is replaced by the value.
+abbrev pub SimulatesSfiLoad8UChunkOnX86Model : (offset : Nat) (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesSfiLoad8UChunkOnX86Model offset chunk old new =
+    (align : Nat) → SimulatesMemoryChunkOnX86Model
+      (Instr.mem_load ValType.i32 MemWidth.w8_u (record { align = align; offset = toNat (offset # 32) }))
+      ValType.i64 (λ x _. [ x ]) chunk old new
+
+-- `i32.store8`: the address in RAX and the value in RCX are both consumed.
+abbrev pub SimulatesSfiStore8ChunkOnX86Model : (offset : Nat) (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesSfiStore8ChunkOnX86Model offset chunk old new =
+    (align : Nat) → SimulatesMemoryChunkOnX86Model
+      (Instr.mem_store ValType.i32 MemWidth.w8_u (record { align = align; offset = toNat (offset # 32) }))
+      ValType.i32 (λ x y. [ y, x ]) chunk old new
+
+-- `i64.load`: the address in RAX is replaced by the value.
+abbrev pub SimulatesSfiLoad64ChunkOnX86Model : (offset : Nat) (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesSfiLoad64ChunkOnX86Model offset chunk old new =
+    (align : Nat) → SimulatesMemoryChunkOnX86Model
+      (Instr.mem_load ValType.i64 MemWidth.w64 (record { align = align; offset = toNat (offset # 32) }))
+      ValType.i64 (λ x _. [ x ]) chunk old new
+
+-- `i64.store`: the address in RAX and the value in RCX are both consumed.
+abbrev pub SimulatesSfiStore64ChunkOnX86Model : (offset : Nat) (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesSfiStore64ChunkOnX86Model offset chunk old new =
+    (align : Nat) → SimulatesMemoryChunkOnX86Model
+      (Instr.mem_store ValType.i64 MemWidth.w64 (record { align = align; offset = toNat (offset # 32) }))
+      ValType.i64 (λ x y. [ y, x ]) chunk old new
+
+-- `i32.load16_s/u`: the address in RAX is replaced by the value.
+abbrev pub SimulatesSfiLoad16ChunkOnX86Model : (signed : Bool) (offset : Nat) (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesSfiLoad16ChunkOnX86Model signed offset chunk old new =
+    (align : Nat) → SimulatesMemoryChunkOnX86Model
+      (Instr.mem_load ValType.i32 (cond signed MemWidth.w16_s MemWidth.w16_u) (record { align = align; offset = toNat (offset # 32) }))
+      ValType.i64 (λ x _. [ x ]) chunk old new
+
+-- `i32.store16`: the address in RAX and the value in RCX are both consumed.
+abbrev pub SimulatesSfiStore16ChunkOnX86Model : (offset : Nat) (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesSfiStore16ChunkOnX86Model offset chunk old new =
+    (align : Nat) → SimulatesMemoryChunkOnX86Model
+      (Instr.mem_store ValType.i32 MemWidth.w16_u (record { align = align; offset = toNat (offset # 32) }))
+      ValType.i32 (λ x y. [ y, x ]) chunk old new

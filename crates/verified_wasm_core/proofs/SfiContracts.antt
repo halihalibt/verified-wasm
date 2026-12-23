@@ -1,0 +1,157 @@
+-- The contracts of src/jit_sfi.rt: the emitted bytes, then their runs, then the interpreter's step.
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod SfiContracts {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from VerifiedWasmSpec.Semantics use mem_byte_width
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.SfiFollow {𝓁} use guard_simulates, load_simulates, store_simulates
+from Rattle.verified_wasm_core.crate.proofs.SfiStep {𝓁} use access_code
+from Rattle.verified_wasm_core.crate.proofs.SfiWidths use Access
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as JitFuncState, jit_divrem-TrapPadKind as TrapPadKind, jit_divrem-TrapReloc as TrapReloc
+use X86.Base.Bits
+from X86.Init use Bool, List, Nat, [], eqNat, false, true, refl, ◌#◌, ◌++◌, ◌==◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+from std.Bool use cond
+from std.List use append_assoc
+from std.Path use ap, ◌∙◌
+
+-- Appending in several goes is appending once.
+flat : (a p q r s : List Nat) → (((a ++ p) ++ q) ++ r) ++ s ≡ a ++ (p ++ (q ++ (r ++ s)))
+flat a p q r s = append_assoc ((a ++ p) ++ q) r s ∙ append_assoc (a ++ p) q (r ++ s) ∙ append_assoc a p (q ++ (r ++ s))
+
+with_offset : (a p q r s t : List Nat) →
+    ((((a ++ p) ++ q) ++ r) ++ s) ++ t ≡ a ++ (p ++ (q ++ (r ++ (s ++ t))))
+with_offset a p q r s t = flat (a ++ p) q r s t ∙ append_assoc a p (q ++ (r ++ (s ++ t)))
+
+pub jit_sfi-emit_guard-returns : needs.jit_sfi-emit_guard-returns-goal
+jit_sfi-emit_guard-returns it =
+    rw (it.extend_from_bytes-4.ensures.value, it.extend_from_bytes-3.ensures.value,
+        it.extend_from_bytes-2.ensures.value, it.to_le_bytes.ensures.value,
+        it.extend_from_bytes.ensures.value, it.emit_sfi_addr_offset.ensures.value)
+      (with_offset it.args.buf.old _ _ _ _ _)
+
+drop_prefix : (old more : List Nat) → List.drop (List.length old) (old ++ more) ≡ more
+drop_prefix [] more = refl
+drop_prefix (a ∷ old) more = drop_prefix old more
+
+zero_is : (offset : Nat) → (offset == 0) ≡ true → offset # 32 ≡ 0 # 32
+zero_is offset is = (let none : offset ≡ 0 = grind_qf only is in ap (λ n. n # 32) none)
+
+-- The guard's bytes, then the access's.
+followed_by : (offset width : Nat) (old rest : List Nat) →
+    (old ++ access_code (offset == 0) offset width []) ++ rest ≡ old ++ access_code (offset == 0) offset width rest
+followed_by offset width old rest =
+    append_assoc old (access_code (offset == 0) offset width []) rest
+    ∙ ap (λ l. old ++ l) (append_assoc (cond (offset == 0) [] _) _ rest)
+
+pub jit_sfi-emit_sfi_check-returns : needs.jit_sfi-emit_sfi_check-returns-goal
+jit_sfi-emit_sfi_check-returns it =
+    let offset = it.args.offset in
+    let old = it.args.buf.old in
+    rw (it.emit_guard.ensures.value, drop_prefix old (access_code (offset == 0) offset it.args.width []))
+      (guard_simulates (offset == 0) offset it.args.width (List.length old) (zero_is offset) it.requires
+        it.args.patches.old it.args.patches.new it.emit_guard.ensures.unnamed-2)
+
+assembled : {code : List Nat} {traps : List TrapReloc} {sp : Nat} (new : JitFuncState) →
+    {code' : List Nat} {traps' : List TrapReloc} → new ≡ record { code = code'; traps = traps'; sp = sp } →
+    code' ≡ code → traps' ≡ traps → new ≡ record { code = code; traps = traps; sp = sp }
+assembled {sp} new is c t = is ∙ λ i. record { code = c i; traps = t i; sp = sp }
+
+pub jit_sfi-lower_i32_load-returns : needs.jit_sfi-lower_i32_load-returns-goal
+unfolding mem_byte_width
+jit_sfi-lower_i32_load-returns it align =
+    let offset = it.args.offset in
+    let old = it.args.st.old in
+    load_simulates Access.dword (offset == 0) offset align (zero_is offset) omega old it.args.st.new
+      (assembled it.args.st.new it.end-st
+        (it.extend_from_bytes.ensures.value ∙ ap (λ l. l ++ [ 0x8B, 0x04, 0x02 ]) it.emit_guard.ensures.value
+          ∙ followed_by offset 4 old.code [ 0x8B, 0x04, 0x02 ])
+        it.emit_guard.ensures.unnamed-2)
+
+pub jit_sfi-lower_i32_store-returns : needs.jit_sfi-lower_i32_store-returns-goal
+unfolding mem_byte_width
+jit_sfi-lower_i32_store-returns it align =
+    let offset = it.args.offset in
+    let old = it.args.st.old in
+    store_simulates Access.dword (offset == 0) offset align (zero_is offset) omega old it.args.st.new
+      (assembled it.args.st.new it.end-st
+        (it.extend_from_bytes.ensures.value ∙ ap (λ l. l ++ [ 0x89, 0x0C, 0x02 ]) it.emit_guard.ensures.value
+          ∙ followed_by offset 4 old.code [ 0x89, 0x0C, 0x02 ])
+        it.emit_guard.ensures.unnamed-2)
+
+pub jit_sfi-lower_i32_load8_u-returns : needs.jit_sfi-lower_i32_load8_u-returns-goal
+unfolding mem_byte_width
+jit_sfi-lower_i32_load8_u-returns it align =
+    let offset = it.args.offset in
+    let old = it.args.st.old in
+    load_simulates Access.octet (offset == 0) offset align (zero_is offset) omega old it.args.st.new
+      (assembled it.args.st.new it.end-st
+        (it.extend_from_bytes.ensures.value ∙ ap (λ l. l ++ [ 0x0F, 0xB6, 0x04, 0x02 ]) it.emit_guard.ensures.value
+          ∙ followed_by offset 1 old.code [ 0x0F, 0xB6, 0x04, 0x02 ])
+        it.emit_guard.ensures.unnamed-2)
+
+pub jit_sfi-lower_i32_store8-returns : needs.jit_sfi-lower_i32_store8-returns-goal
+unfolding mem_byte_width
+jit_sfi-lower_i32_store8-returns it align =
+    let offset = it.args.offset in
+    let old = it.args.st.old in
+    store_simulates Access.octet (offset == 0) offset align (zero_is offset) omega old it.args.st.new
+      (assembled it.args.st.new it.end-st
+        (it.extend_from_bytes.ensures.value ∙ ap (λ l. l ++ [ 0x88, 0x0C, 0x02 ]) it.emit_guard.ensures.value
+          ∙ followed_by offset 1 old.code [ 0x88, 0x0C, 0x02 ])
+        it.emit_guard.ensures.unnamed-2)
+
+pub jit_sfi-lower_i64_load-returns : needs.jit_sfi-lower_i64_load-returns-goal
+unfolding mem_byte_width
+jit_sfi-lower_i64_load-returns it align =
+    let offset = it.args.offset in
+    let old = it.args.st.old in
+    load_simulates Access.qword (offset == 0) offset align (zero_is offset) omega old it.args.st.new
+      (assembled it.args.st.new it.end-st
+        (it.extend_from_bytes.ensures.value ∙ ap (λ l. l ++ [ 0x48, 0x8B, 0x04, 0x02 ]) it.emit_guard.ensures.value
+          ∙ followed_by offset 8 old.code [ 0x48, 0x8B, 0x04, 0x02 ])
+        it.emit_guard.ensures.unnamed-2)
+
+pub jit_sfi-lower_i64_store-returns : needs.jit_sfi-lower_i64_store-returns-goal
+unfolding mem_byte_width
+jit_sfi-lower_i64_store-returns it align =
+    let offset = it.args.offset in
+    let old = it.args.st.old in
+    store_simulates Access.qword (offset == 0) offset align (zero_is offset) omega old it.args.st.new
+      (assembled it.args.st.new it.end-st
+        (it.extend_from_bytes.ensures.value ∙ ap (λ l. l ++ [ 0x48, 0x89, 0x0C, 0x02 ]) it.emit_guard.ensures.value
+          ∙ followed_by offset 8 old.code [ 0x48, 0x89, 0x0C, 0x02 ])
+        it.emit_guard.ensures.unnamed-2)
+
+pub jit_sfi-lower_i32_load16-returns : needs.jit_sfi-lower_i32_load16-returns-goal
+unfolding mem_byte_width
+jit_sfi-lower_i32_load16-returns it align =
+    let offset = it.args.offset in
+    let old = it.args.st.old in
+    elim it.if-signed.branch [
+      | inl way ↦ rw (way.if-signed.is)
+          (load_simulates (Access.half true) (offset == 0) offset align (zero_is offset) omega old it.args.st.new
+           (assembled it.args.st.new it.end-st
+             ((rw (way.opcode-is) at it.extend_from_bytes.ensures.value) ∙ ap (λ l. l ++ [ 0x0F, 0xBF, 0x04, 0x02 ]) it.emit_guard.ensures.value
+               ∙ followed_by offset 2 old.code [ 0x0F, 0xBF, 0x04, 0x02 ])
+             it.emit_guard.ensures.unnamed-2))
+      | inr way ↦ rw (way.if-signed.is)
+          (load_simulates (Access.half false) (offset == 0) offset align (zero_is offset) omega old it.args.st.new
+           (assembled it.args.st.new it.end-st
+             ((rw (way.opcode-is) at it.extend_from_bytes.ensures.value) ∙ ap (λ l. l ++ [ 0x0F, 0xB7, 0x04, 0x02 ]) it.emit_guard.ensures.value
+               ∙ followed_by offset 2 old.code [ 0x0F, 0xB7, 0x04, 0x02 ])
+             it.emit_guard.ensures.unnamed-2))
+    ]
+
+pub jit_sfi-lower_i32_store16-returns : needs.jit_sfi-lower_i32_store16-returns-goal
+unfolding mem_byte_width
+jit_sfi-lower_i32_store16-returns it align =
+    let offset = it.args.offset in
+    let old = it.args.st.old in
+    store_simulates (Access.half false) (offset == 0) offset align (zero_is offset) omega old it.args.st.new
+      (assembled it.args.st.new it.end-st
+        (it.extend_from_bytes.ensures.value ∙ ap (λ l. l ++ [ 0x66, 0x89, 0x0C, 0x02 ]) it.emit_guard.ensures.value
+          ∙ followed_by offset 2 old.code [ 0x66, 0x89, 0x0C, 0x02 ])
+        it.emit_guard.ensures.unnamed-2)

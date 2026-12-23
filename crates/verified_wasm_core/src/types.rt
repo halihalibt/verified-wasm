@@ -17,6 +17,7 @@ impl EngineConfig {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[total]
 pub enum ValType {
     I32,
     I64,
@@ -136,6 +137,15 @@ pub enum IntBinKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SignExtKind {
+    I32From8,
+    I32From16,
+    I64From8,
+    I64From16,
+    I64From32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IntUnKind {
     Clz,
     Ctz,
@@ -183,6 +193,64 @@ pub enum MemStoreKind {
     I64Store32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FloatUnKind {
+    F32Ceil,
+    F32Floor,
+    F32Trunc,
+    F32Nearest,
+    F32Sqrt,
+    F64Ceil,
+    F64Floor,
+    F64Trunc,
+    F64Nearest,
+    F64Sqrt,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FloatRelKind {
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+}
+
+impl FloatRelKind {
+    #[total]
+    #[inline]
+    pub fn code(self) -> u8
+        ensures { result < 6 }
+    {
+        match self {
+            FloatRelKind::Eq => 0,
+            FloatRelKind::Ne => 1,
+            FloatRelKind::Lt => 2,
+            FloatRelKind::Gt => 3,
+            FloatRelKind::Le => 4,
+            FloatRelKind::Ge => 5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FloatBinKind {
+    F32Add,
+    F32Sub,
+    F32Mul,
+    F32Div,
+    F32Min,
+    F32Max,
+    F32Rel(FloatRelKind),
+    F64Add,
+    F64Sub,
+    F64Mul,
+    F64Div,
+    F64Min,
+    F64Max,
+    F64Rel(FloatRelKind),
+}
 /// Flat, non-recursive (`Copy`) pre-validated W3C WebAssembly instruction.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WasmOp {
@@ -205,6 +273,7 @@ pub enum WasmOp {
     I32WrapI64,
     I64ExtendI32S,
     I64ExtendI32U,
+    SignExtend(SignExtKind),
     LocalGet(u32),
     LocalSet(u32),
     LocalTee(u32),
@@ -217,21 +286,33 @@ pub enum WasmOp {
     /// Structured block: costs 1 fuel unit on entry.
     Block { arity: u8, base_sp: u32, end_pc: u32 },
     /// Structured loop: costs 1 fuel unit on entry; backedges target `start_pc = pc + 1`.
-    Loop { base_sp: u32, start_pc: u32, end_pc: u32 },
+    Loop { arity: u8, base_sp: u32, start_pc: u32, end_pc: u32 },
     /// Structured conditional: costs 1 fuel unit on entry; jumps to `false_pc` when cond == 0.
     If { arity: u8, base_sp: u32, false_pc: u32, end_pc: u32 },
     /// End of `then` branch inside `if ... else ... end` (0 fuel structural jump to `end_pc`).
     ElseJump { end_pc: u32 },
     /// Structural frame end marker (0 fuel).
     End,
-    /// Unconditional branch to pre-resolved target PC & stack height (1 fuel).
-    Br { target_pc: u32, target_base_sp: u32, arity: u8 },
-    /// Conditional branch to pre-resolved target PC & stack height (1 fuel).
-    BrIf { target_pc: u32, target_base_sp: u32, arity: u8 },
+    /// Branches to a pre-resolved target PC & stack height, always or if the operand is not 0 (1 fuel).
+    Br { depth: u32, target_pc: u32, target_base_sp: u32, arity: u8 },
+    BrIf { depth: u32, target_pc: u32, target_base_sp: u32, arity: u8 },
+    /// Goes to one of `count + 1` labels of `br_targets`. For the JIT, a `Br` to each of them comes next (1 fuel).
+    BrTable { first: u32, count: u32 },
     /// Early function return (1 fuel).
     Return { arity: u8 },
-    /// Direct function call (1 fuel).
     Call { func_idx: u32 },
+    F32Abs,
+    F32Neg,
+    F32Copysign,
+    F64Abs,
+    F64Neg,
+    F64Copysign,
+    FloatUn(FloatUnKind),
+    FloatBin(FloatBinKind),
+    MemoryCopy,
+    MemoryFill,
+    Simd(crate::simd_vec::SimdOp),
+    FloatConvert(crate::word_convert::FloatCast),
 }
 
 #[derive(Clone, Drop)]
@@ -246,6 +327,11 @@ pub struct MemLimits {
     pub max_pages: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
+pub struct WasmTableType {
+    pub tag: u8,
+    pub limits: MemLimits,
+}
 #[derive(Clone, Copy)]
 pub struct GlobalDef {
     pub val_type: ValType,
@@ -284,17 +370,23 @@ pub struct VerifiedFunc {
     pub max_stack: u32,
     pub local_types: Vec<ValType>,
     pub ops: Vec<WasmOp>,
+    pub br_targets: Vec<u32>,
 }
 
 #[derive(Clone, Drop)]
 pub struct VerifiedModule {
+    pub imports: crate::import_context::ImportContext,
     pub config: EngineConfig,
     pub types: Vec<FuncTypeDef>,
     pub funcs: Vec<VerifiedFunc>,
+    pub tables: Vec<WasmTableType>,
+    pub elements: Vec<crate::element_section::WasmElemSeg>,
     pub memory: Option<MemLimits>,
     pub globals: Vec<GlobalDef>,
     pub exports: Vec<ExportDef>,
     pub datas: Vec<DataSegmentDef>,
+    /// Section 8: a function of type `[] -> []` that instantiation runs once.
+    pub start: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -1,0 +1,350 @@
+-- Proofs of the control bricks `s2-ctrl-block-if` and `s2-ctrl-loop-br` (src/callframe.rt), on the model of `ControlModel.antt`.
+--
+-- First come facts on labels, then one lemma for each transition of the frozen semantics:
+-- `block_entered` and `if_entered`, `loop_entered`, `label_left`, `branch_lands` and `branch_fails`.
+-- `ControlGoals.antt` answers the compiler's goals with them.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.ControlModel use
+    Nested, View, arity_at, base_of, bottom, calls_left, frame_of, kind_at, kind_of, labels, locals_after, operands,
+    rest_of, results_of, saved, skip, slid, slot, under_branch
+from Rattle.verified_wasm_core.types use callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl
+from VerifiedWasmSpec.Semantics use
+    CtrlFrame, CtrlKind, Frame, InstrOutcome, StepResult, Store, WasmVal, exec_instr, step, unwind_branch
+from VerifiedWasmSpec.Syntax use BlockType, FuncType, Instr, InstrSeq, U32, WasmModule
+from VerifiedWasmSpec.Validation use resolve_block_type
+from X86.Init use List, Option, eqBits, eqNat, if◌then◌else◌, none, some, ◌!=◌, ◌#◌
+use X86.Std.List
+from Rattle.verified_wasm_core.crate.proofs.ControlLists use
+    bottom_append, bottom_bottom, drop_within, length_bottom, reverse_drop, reverse_push, reverse_take, same_drop,
+    same_length, same_take, take_within
+from native.List use
+    drop, drop_left, get_elem?, length, length-append, length-map, length-reverse, length-take_of_le, map-drop, map-take,
+    take, take-add, take_left
+from std.List use [], append-nil, append_assoc, map, map-append, reverse, reverse-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Labels
+
+-- A label by its fields, so that a proof can go by cases on the kind.
+abbrev pub label : LabelKind → ℕ → ℕ → ℕ → ℕ → RuntimeCtrl
+label k a b t r = record { kind = k; arity = a; results = r; stack_base = b; target_pc = t }
+
+pub nested_tail : (height : ℕ) (c : RuntimeCtrl) (cs : List RuntimeCtrl) → Nested height (c ∷ cs)
+    → Nested c.stack_base cs
+nested_tail height c cs nested = (nested.1 zero c refl, λ i d found. nested.1 (suc i) d found)
+
+pub saved_bottom : (view : View) (n : ℕ) (vals : List WasmVal) (c : RuntimeCtrl) (cs : List RuntimeCtrl)
+    → c.stack_base ≤ n → n ≤ length vals → saved view (bottom n vals) c cs ≡ saved view vals c cs
+saved_bottom view n vals c cs small inside =
+    ap (λ v. operands v cs ++ view.extra (length cs)) (bottom_bottom c.stack_base n vals small inside)
+
+-- Labels only depend on the values below them.
+pub labels_bottom : (view : View) (n : ℕ) (vals : List WasmVal) (cs : List RuntimeCtrl)
+    → Nested n cs → n ≤ length vals → labels view (bottom n vals) cs ≡ labels view vals cs
+labels_bottom view n vals [] _ _ = refl
+labels_bottom view n vals (c ∷ cs) nested inside =
+    let head = saved_bottom view n vals c cs nested.0 inside in
+    let below = nested_tail n c cs nested in
+    let tail = labels_bottom view n vals cs
+      (omega only (below.0, nested.0), below.1) inside in
+    ap (λ s. record { kind = kind_of view (length cs) c; saved_stack = s; rest_code = rest_of view (length cs) c }
+        ∷ labels view (bottom n vals) cs) head
+      ∙ ap (λ ls. record { kind = kind_of view (length cs) c; saved_stack = saved view vals c cs;
+        rest_code = rest_of view (length cs) c } ∷ ls) tail
+
+-- ## Entry of a label
+
+-- The two halves of the stack at entry: the parameters go to the new label, and the rest is saved.
+pub entry_operands : (vals under : List WasmVal) (c : RuntimeCtrl) (cs : List RuntimeCtrl) (p : ℕ)
+    → c.stack_base + p ≡ length vals → base_of cs ≤ c.stack_base
+    → List.take p (operands vals cs ++ under) ≡ operands vals (c ∷ cs) ++ []
+entry_operands vals under c cs p size low =
+    let count : p ≡ length vals - c.stack_base = omega only size in
+    same_take p (operands vals cs ++ under)
+      ∙ take_within p (length vals - base_of cs) vals under (omega only (size, low)) (omega only)
+      ∙ ap (λ i. take i vals) count
+      ∙ sym (append-nil (operands vals (c ∷ cs)))
+
+pub entry_saved : (view : View) (vals : List WasmVal) (c : RuntimeCtrl) (cs : List RuntimeCtrl) (p : ℕ)
+    → c.stack_base + p ≡ length vals → base_of cs ≤ c.stack_base
+    → List.drop p (operands vals cs ++ view.extra (length cs)) ≡ saved view vals c cs
+entry_saved view vals c cs p size low =
+    let count : p ≡ length vals - c.stack_base = omega only size in
+    let room : (length vals - base_of cs) - p ≡ length (bottom c.stack_base vals) - base_of cs =
+      omega only (length_bottom c.stack_base vals (omega only size), size, low) in
+    same_drop p (operands vals cs ++ view.extra (length cs))
+      ∙ drop_within p (length vals - base_of cs) vals (view.extra (length cs)) (omega only (size, low)) (omega only)
+      ∙ ap (λ i. take i (drop p vals) ++ view.extra (length cs)) room
+      ∙ ap (λ i. take (length (bottom c.stack_base vals) - base_of cs) (drop i vals) ++ view.extra (length cs)) count
+
+pub block_entered : (view : View) (m : WasmModule) (bt : BlockType) (ft : FuncType) (vals locals : List WasmVal)
+    (calls : ℕ) (store : Store) (body : InstrSeq) (cs : List RuntimeCtrl) (base pc r : ℕ)
+    → resolve_block_type m.types bt ≡ some ft → base + length ft.params ≡ length vals → base_of cs ≤ base
+    → exec_instr m (Instr.block bt body) (view.code (length cs) pc) store
+        (frame_of view vals (view.extra (length cs)) cs locals calls)
+      ≡ InstrOutcome.Next store
+          (frame_of view vals [] (label LabelKind.Block (length ft.results) base pc r ∷ cs) locals calls) body
+unfolding exec_instr
+block_entered view m bt ft vals locals calls store body cs base pc r resolved size low =
+    let c = label LabelKind.Block (length ft.results) base pc r in
+    let params = List.length ft.params in
+    let count : base + params ≡ length vals = ap (λ n. base + n) (same_length ft.params) ∙ size in
+    rw (resolved, same_length ft.results, entry_operands vals (view.extra (length cs)) c cs params count low,
+      entry_saved view vals c cs params count low) refl
+
+pub if_entered : (view : View) (m : WasmModule) (bt : BlockType) (ft : FuncType) (vals locals : List WasmVal)
+    (calls : ℕ) (store : Store) (cond : U32) (body other : InstrSeq) (cs : List RuntimeCtrl) (base pc r : ℕ)
+    → resolve_block_type m.types bt ≡ some ft → base + length ft.params ≡ length vals → base_of cs ≤ base
+    → exec_instr m (Instr.if_else bt body other) (view.code (length cs) pc) store
+        (record {
+          locals = locals; stack = WasmVal.v32 cond ∷ operands vals cs ++ view.extra (length cs);
+          ctrls = labels view vals cs; call_depth = calls
+        })
+      ≡ InstrOutcome.Next store
+          (frame_of view vals [] (label LabelKind.Block (length ft.results) base pc r ∷ cs) locals calls)
+          (if cond != 0 # 32 then body else other)
+unfolding exec_instr
+if_entered view m bt ft vals locals calls store cond body other cs base pc r resolved size low =
+    let c = label LabelKind.Block (length ft.results) base pc r in
+    let params = List.length ft.params in
+    let count : base + params ≡ length vals = ap (λ n. base + n) (same_length ft.params) ∙ size in
+    rw (resolved, same_length ft.results, entry_operands vals (view.extra (length cs)) c cs params count low,
+      entry_saved view vals c cs params count low) refl
+
+pub loop_entered : (view : View) (m : WasmModule) (bt : BlockType) (ft : FuncType) (vals locals : List WasmVal)
+    (calls : ℕ) (store : Store) (cs : List RuntimeCtrl) (base pc r : ℕ)
+    → resolve_block_type m.types bt ≡ some ft → length ft.results ≡ view.loop_results (length cs)
+    → base + length ft.params ≡ length vals → base_of cs ≤ base
+    → exec_instr m (Instr.loop bt (view.code (length cs) pc)) (view.after_loop (length cs)) store
+        (frame_of view vals (view.extra (length cs)) cs locals calls)
+      ≡ InstrOutcome.Next store
+          (frame_of view vals [] (label LabelKind.Loop (length ft.params) base pc r ∷ cs) locals calls)
+          (view.code (length cs) pc)
+unfolding exec_instr
+loop_entered view m bt ft vals locals calls store cs base pc r resolved results size low =
+    let c = label LabelKind.Loop (length ft.params) base pc r in
+    rw (resolved, same_length ft.params, same_length ft.results, results,
+      entry_operands vals (view.extra (length cs)) c cs (length ft.params) size low,
+      entry_saved view vals c cs (length ft.params) size low) refl
+
+-- ## Normal exit
+
+pub exit_stack : (view : View) (vals under : List WasmVal) (c : RuntimeCtrl) (cs : List RuntimeCtrl) (r : ℕ)
+    → length vals ≡ c.stack_base + r → base_of cs ≤ c.stack_base
+    → List.take r (operands vals (c ∷ cs) ++ under) ++ saved view vals c cs ≡ operands vals cs ++ view.extra (length cs)
+exit_stack view vals under c cs r size low =
+    let more = view.extra (length cs) in
+    let count : length vals - c.stack_base ≡ r = omega only size in
+    let room : length (bottom c.stack_base vals) - base_of cs ≡ c.stack_base - base_of cs =
+      omega only (length_bottom c.stack_base vals (omega only size)) in
+    let whole : r + (c.stack_base - base_of cs) ≡ length vals - base_of cs = omega only (size, low) in
+    let front : List.take r (operands vals (c ∷ cs) ++ under) ≡ take r vals =
+      same_take r (operands vals (c ∷ cs) ++ under)
+        ∙ take_within r (length vals - c.stack_base) vals under (omega only size) (omega only) in
+    let back : operands (bottom c.stack_base vals) cs ≡ take (c.stack_base - base_of cs) (drop r vals) =
+      ap (λ i. take i (bottom c.stack_base vals)) room
+        ∙ ap (λ i. take (c.stack_base - base_of cs) (drop i vals)) count in
+    ap (λ f. f ++ saved view vals c cs) front
+      ∙ ap (λ b. take r vals ++ (b ++ more)) back
+      ∙ sym (append_assoc (take r vals) (take (c.stack_base - base_of cs) (drop r vals)) more)
+      ∙ ap (λ f. f ++ more) (sym (take-add r (c.stack_base - base_of cs) vals))
+      ∙ ap (λ i. take i vals ++ more) whole
+
+pub label_left : (view : View) (m : WasmModule) (vals under locals : List WasmVal) (calls fuel : ℕ) (store : Store)
+    (k : LabelKind) (a b t r : ℕ) (cs : List RuntimeCtrl)
+    → base_of cs ≤ b → length vals ≡ b + results_of view (label k a b t r ∷ cs)
+    → step m fuel store (frame_of view vals under (label k a b t r ∷ cs) locals calls) InstrSeq.snil
+      ≡ StepResult.Running fuel store
+          (frame_of view vals (view.extra (length cs)) cs (locals_after view k (length cs) locals) (calls - calls_left k))
+          (rest_of view (length cs) (label k a b t r))
+unfolding step
+label_left view m vals under locals calls fuel store LabelKind.Block a b t r cs low size =
+    let calls_kept : calls - 0 ≡ calls = omega only in
+    rw (exit_stack view vals under (label LabelKind.Block a b t r) cs a size low, calls_kept) refl
+label_left view m vals under locals calls fuel store LabelKind.Loop a b t r cs low size =
+    let calls_kept : calls - 0 ≡ calls = omega only in
+    rw (exit_stack view vals under (label LabelKind.Loop a b t r) cs (view.loop_results (length cs)) size low, calls_kept) refl
+label_left view m vals under locals calls fuel store LabelKind.Func a b t r cs low size =
+    rw (exit_stack view vals under (label LabelKind.Func a b t r) cs a size low) refl
+
+-- ## Branches
+
+-- `skip` gives the labels from the target on. Each fact about them goes by induction on the depth.
+pub skip_past : (depth : ℕ) (cs rest : List RuntimeCtrl) (k : LabelKind)
+    → (skip depth cs ≡ some rest → rest ≡ drop depth cs)
+    → elim k [ LabelKind.Func ↦ none | _ ↦ skip depth cs ] ≡ some rest → rest ≡ drop depth cs
+skip_past depth cs rest LabelKind.Block further is = further is
+skip_past depth cs rest LabelKind.Loop further is = further is
+skip_past depth cs rest LabelKind.Func _ is = absurd (cc only is)
+
+pub skip_drops : (depth : ℕ) (cs rest : List RuntimeCtrl) → skip depth cs ≡ some rest → rest ≡ drop depth cs
+skip_drops zero cs rest is = cc only is
+skip_drops (suc depth) [] rest is = absurd (cc only is)
+skip_drops (suc depth) (c ∷ cs) rest is = skip_past depth cs rest c.kind (skip_drops depth cs rest) is
+
+pub at_drop : (depth : ℕ) (cs rest : List RuntimeCtrl) (c : RuntimeCtrl) → drop depth cs ≡ c ∷ rest
+    → (get_elem? cs depth ≡ some c) × (length cs - suc depth ≡ length rest)
+at_drop zero [] rest c is = absurd (cc only is)
+at_drop zero (d ∷ cs) rest c is =
+    let sizes : length (d ∷ cs) ≡ length (c ∷ rest) = ap length is in
+    (cc only is, omega only sizes)
+at_drop (suc depth) [] rest c is = absurd (cc only is)
+at_drop (suc depth) (d ∷ cs) rest c is =
+    let (there, sizes) = at_drop depth cs rest c is in (there, omega only sizes)
+
+pub nested_drop : (depth height : ℕ) (cs rest : List RuntimeCtrl) (c : RuntimeCtrl) → Nested height cs
+    → drop depth cs ≡ c ∷ rest
+    → (c.stack_base ≤ base_of cs) × Nested c.stack_base rest
+nested_drop zero height [] rest c _ is = absurd (cc only is)
+nested_drop zero height (d ∷ cs) rest c nested is =
+    let whole : d ∷ cs ≡ c ∷ rest = is in
+    let same : Nested height (c ∷ rest) = subst (Nested height) whole nested in
+    let base : c.stack_base ≡ d.stack_base = ap base_of (sym whole) in
+    (omega only base, nested_tail height c rest same)
+nested_drop (suc depth) height [] rest c _ is = absurd (cc only is)
+nested_drop (suc depth) height (d ∷ cs) rest c nested is =
+    let inner = nested_tail height d cs nested in
+    let (low, tail) = nested_drop depth d.stack_base cs rest c inner is in
+    (omega only (low, inner.0), tail)
+
+pub skip_one : (view : View) (vals stk locals : List WasmVal) (depth : ℕ) (cs rest : List RuntimeCtrl)
+    (k : LabelKind) (a b t r : ℕ)
+    → skip (suc depth) (label k a b t r ∷ cs) ≡ some rest
+    → (skip depth cs ≡ some rest
+      → unwind_branch depth stk (labels view vals cs) locals ≡ unwind_branch 0 stk (labels view vals rest) locals)
+    → unwind_branch (suc depth) stk (labels view vals (label k a b t r ∷ cs)) locals
+      ≡ unwind_branch 0 stk (labels view vals rest) locals
+unfolding unwind_branch
+skip_one view vals stk locals depth cs rest LabelKind.Block a b t r is further = further is
+skip_one view vals stk locals depth cs rest LabelKind.Loop a b t r is further = further is
+skip_one view vals stk locals depth cs rest LabelKind.Func a b t r is further = absurd (cc only is)
+
+pub fail_one : (view : View) (vals stk locals : List WasmVal) (depth : ℕ) (cs : List RuntimeCtrl)
+    (k : LabelKind) (a b t r : ℕ)
+    → skip (suc depth) (label k a b t r ∷ cs) ≡ none
+    → (skip depth cs ≡ none → unwind_branch depth stk (labels view vals cs) locals ≡ none)
+    → unwind_branch (suc depth) stk (labels view vals (label k a b t r ∷ cs)) locals ≡ none
+unfolding unwind_branch
+fail_one view vals stk locals depth cs LabelKind.Block a b t r is further = further is
+fail_one view vals stk locals depth cs LabelKind.Loop a b t r is further = further is
+fail_one view vals stk locals depth cs LabelKind.Func a b t r is further = refl
+
+pub branch_skips : (view : View) (vals stk locals : List WasmVal) (depth : ℕ) (cs rest : List RuntimeCtrl)
+    → skip depth cs ≡ some rest
+    → unwind_branch depth stk (labels view vals cs) locals ≡ unwind_branch 0 stk (labels view vals rest) locals
+branch_skips view vals stk locals zero cs rest is =
+    ap (λ ls. unwind_branch 0 stk (labels view vals ls) locals) (cc only is)
+branch_skips view vals stk locals (suc depth) [] rest is = absurd (cc only is)
+branch_skips view vals stk locals (suc depth) (c ∷ cs) rest is =
+    skip_one view vals stk locals depth cs rest c.kind c.arity c.stack_base c.target_pc c.results is
+      (branch_skips view vals stk locals depth cs rest)
+
+-- No label, or a function's label on the way: both the code and the frozen semantics give up.
+pub branch_fails : (view : View) (vals stk locals : List WasmVal) (depth : ℕ) (cs : List RuntimeCtrl)
+    → (skip depth cs ≡ none) ⊎ (skip depth cs ≡ some []) → unwind_branch depth stk (labels view vals cs) locals ≡ none
+unfolding unwind_branch
+branch_fails view vals stk locals depth cs (inr is) = branch_skips view vals stk locals depth cs [] is
+branch_fails view vals stk locals zero cs (inl is) = absurd (cc only is)
+branch_fails view vals stk locals (suc depth) [] (inl is) = refl
+branch_fails view vals stk locals (suc depth) (c ∷ cs) (inl is) =
+    fail_one view vals stk locals depth cs c.kind c.arity c.stack_base c.target_pc c.results is
+      (λ less. branch_fails view vals stk locals depth cs (inl less))
+
+-- The values after a branch: the label's arguments on the values below it.
+abbrev pub landed : ℕ → ℕ → List WasmVal → List WasmVal
+landed base arity vals = take arity vals ++ bottom base vals
+
+pub length_landed : (base arity : ℕ) (vals : List WasmVal) → base + arity ≤ length vals
+    → length (landed base arity vals) ≡ arity + base
+length_landed base arity vals room =
+    length-append (take arity vals) (bottom base vals)
+      ∙ (omega only (length-take_of_le arity vals (omega only room), length_bottom base vals (omega only room)))
+
+pub bottom_landed : (base arity : ℕ) (vals : List WasmVal) → base + arity ≤ length vals
+    → bottom base (landed base arity vals) ≡ bottom base vals
+bottom_landed base arity vals room =
+    bottom_append base (take arity vals) (bottom base vals) (length_bottom base vals (omega only room))
+
+-- Below the arguments lie the operands of the next label.
+pub operands_landed : (base arity : ℕ) (vals : List WasmVal) (cs : List RuntimeCtrl) → base + arity ≤ length vals
+    → base_of cs ≤ base
+    → operands (landed base arity vals) cs ≡ take arity vals ++ operands (bottom base vals) cs
+operands_landed base arity vals cs room low =
+    let front = take arity vals in
+    let back = bottom base vals in
+    let front_size : length front ≡ arity = length-take_of_le arity vals (omega only room) in
+    let back_size : length back ≡ base = length_bottom base vals (omega only room) in
+    let whole : length (landed base arity vals) - base_of cs ≡ length front + (length back - base_of cs) =
+      omega only (length_landed base arity vals room, front_size, back_size, low) in
+    ap (λ i. take i (front ++ back)) whole
+      ∙ take-add (length front) (length back - base_of cs) (front ++ back)
+      ∙ ap (λ f. f ++ take (length back - base_of cs) (drop (length front) (front ++ back))) (take_left front back)
+      ∙ ap (λ b. front ++ take (length back - base_of cs) b) (drop_left front back)
+
+pub arguments_landed : (base arity : ℕ) (vals : List WasmVal) → base + arity ≤ length vals
+    → take (length (landed base arity vals) - base) (landed base arity vals) ≡ take arity vals
+arguments_landed base arity vals room =
+    let front_size : length (take arity vals) ≡ arity = length-take_of_le arity vals (omega only room) in
+    let count : length (landed base arity vals) - base ≡ length (take arity vals) =
+      omega only (length_landed base arity vals room, front_size) in
+    ap (λ i. take i (landed base arity vals)) count ∙ take_left (take arity vals) (bottom base vals)
+
+pub labels_landed : (view : View) (base arity : ℕ) (vals : List WasmVal) (cs : List RuntimeCtrl)
+    → base + arity ≤ length vals → Nested base cs
+    → labels view (landed base arity vals) cs ≡ labels view vals cs
+labels_landed view base arity vals cs room nested =
+    sym (labels_bottom view base (landed base arity vals) cs nested (omega only (length_landed base arity vals room)))
+      ∙ ap (λ v. labels view v cs) (bottom_landed base arity vals room)
+      ∙ labels_bottom view base vals cs nested (omega only room)
+
+pub under_outer : (view : View) (vals : List WasmVal) (k : LabelKind) (cs : List RuntimeCtrl)
+    → (k ≡ LabelKind.Loop → ⊥) → under_branch view vals k cs ≡ view.extra (length cs)
+under_outer view vals k [] _ = refl
+under_outer view vals LabelKind.Block (c ∷ cs) _ = refl
+under_outer view vals LabelKind.Loop (c ∷ cs) not = absurd (not refl)
+under_outer view vals LabelKind.Func (c ∷ cs) _ = refl
+
+-- The labels after a branch to the first label. Only a loop's label stays.
+abbrev pub remaining : LabelKind → ℕ → ℕ → ℕ → ℕ → List RuntimeCtrl → List RuntimeCtrl
+remaining k a b t r cs = elim k [ LabelKind.Loop ↦ label LabelKind.Loop a b t r ∷ cs | _ ↦ cs ]
+
+pub branch_lands : (view : View) (vals stk locals : List WasmVal) (k : LabelKind) (a b t r : ℕ) (cs : List RuntimeCtrl)
+    → b + a ≤ length vals → Nested b cs → take a stk ≡ take a vals
+    → unwind_branch 0 stk (labels view vals (label k a b t r ∷ cs)) locals
+      ≡ some
+          (locals_after view k (length cs) locals,
+          operands (landed b a vals) (remaining k a b t r cs) ++ under_branch view (landed b a vals) k (remaining k a b t r cs),
+          labels view (landed b a vals) (remaining k a b t r cs), view.code (length cs) t, calls_left k)
+unfolding unwind_branch
+branch_lands view vals stk locals LabelKind.Block a b t r cs room nested same =
+    rw (same_take a stk, same, labels_landed view b a vals cs room nested,
+      under_outer view (landed b a vals) LabelKind.Block cs (λ e. absurd (cc only e)),
+      operands_landed b a vals cs room nested.0,
+      append_assoc (take a vals) (operands (bottom b vals) cs) (view.extra (length cs))) refl
+branch_lands view vals stk locals LabelKind.Func a b t r cs room nested same =
+    rw (same_take a stk, same, labels_landed view b a vals cs room nested,
+      under_outer view (landed b a vals) LabelKind.Func cs (λ e. absurd (cc only e)),
+      operands_landed b a vals cs room nested.0,
+      append_assoc (take a vals) (operands (bottom b vals) cs) (view.extra (length cs))) refl
+branch_lands view vals stk locals LabelKind.Loop a b t r cs room nested same =
+    rw (same_take a stk, same, labels_landed view b a vals cs room nested, arguments_landed b a vals room,
+      bottom_landed b a vals room) refl
+
+pub landed_slots : (vals : List WasmVal) (stack : List ℕ) (base arity : ℕ)
+    → map some (reverse stack) ≡ map slot vals → length vals ≡ length stack → base + arity ≤ length vals
+    → map some (reverse (slid base arity stack)) ≡ map slot (landed base arity vals)
+landed_slots vals stack base arity same sizes room =
+    let top = drop (length stack - arity) stack in
+    let low = take base stack in
+    let front : map some (reverse top) ≡ map slot (take arity vals) =
+      ap (map some) (reverse_drop arity stack (omega only (room, sizes)))
+        ∙ map-take some arity (reverse stack) ∙ ap (take arity) same ∙ sym (map-take slot arity vals) in
+    let back : map some (reverse low) ≡ map slot (bottom base vals) =
+      ap (map some) (reverse_take base stack (omega only (room, sizes)))
+        ∙ map-drop some (length stack - base) (reverse stack) ∙ ap (drop (length stack - base)) same
+        ∙ ap (λ i. drop i (map slot vals)) (omega only sizes)
+        ∙ sym (map-drop slot (length vals - base) vals) in
+    ap (map some) (reverse-append low top) ∙ map-append some (reverse top) (reverse low)
+      ∙ ap (λ f. f ++ map some (reverse low)) front ∙ ap (λ b. map slot (take arity vals) ++ b) back
+      ∙ sym (map-append slot (take arity vals) (bottom base vals))

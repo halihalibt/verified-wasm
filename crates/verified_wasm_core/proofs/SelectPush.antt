@@ -1,0 +1,133 @@
+-- Continue either arm directly into the scratch store and ADD RSI,8.
+-- The old register depth is a compiler counter. In the actual guest
+-- layout reverse(tail) acquires exactly one slot at its high end.
+from RattleGenerated.Prelude use ThisTarget
+mod SelectPush {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.ConstMov {𝓁} use push_bytes
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Runs, regs_at
+from Rattle.verified_wasm_core.crate.proofs.SelectBranch use branches, choice, selecting
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use other, same
+from Rattle.verified_wasm_core.crate.proofs.VStack {𝓁} use Pushed, push
+from Rattle.verified_wasm_core.specs.LowerSelect use StoresChoice
+from VerifiedWasmJitProofs.LoweringProofs use model_wp_mono, prove_chunk_sim_via_wp
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use WasmVal
+from VerifiedWasmSpec.Syntax use U32
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, HasSlotVals, IsUserState64, MemoryAccess, ModelWp, RegTable, SandboxRegions,
+    ValidSandbox, X86MachineState, encode_wasm_val64, read_u64_mem
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, refl, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from X86.Proofs.Encode.Feed use length_append
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr
+use X86.Std.List
+from std.List use append_assoc, reverse, reverse-cons
+from std.Logic use ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub chunk : List Nat
+chunk = selecting ++ push_bytes
+
+abbrev head : List Byte
+head = as_bytes selecting
+
+module _ (sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState)
+    (start : Nat) (tl : List WasmVal) (out : WasmVal) where
+  abbrev addr : Nat
+  addr = start + 8 * List.length (reverse tl)
+
+  abbrev tail : List Byte
+  tail = as_bytes push_bytes ++ after
+
+  abbrev image : List Byte
+  image = before ++ (head ++ tail)
+
+  abbrev stop : Nat
+  stop = List.length before + List.length chunk
+
+  abbrev post : X86MachineState → List MemoryAccess → Type 0
+  post final acc = AllAccessesContained sb acc ×
+      (IsUserState64 final.regs
+        × (get final.regs.gpr Gpr.rax ≡ encode_wasm_val64 out)
+        × (get final.regs.gpr Gpr.rsi ≡ Bits.ofNat 64 (addr + 8))
+        × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rsi → get final.regs.gpr r ≡ get entry.regs.gpr r)
+        × (read_u64_mem final.mem addr ≡ encode_wasm_val64 out)
+        × HasSlotVals final.mem start (reverse (out ∷ tl))
+        × ((p : Nat) → (p < addr) ⊎ (addr + 8 ≤ p) → get final.mem p ≡ get entry.mem p))
+
+  finish : (ready : X86MachineState) →
+      get ready.regs.gpr Gpr.rax ≡ encode_wasm_val64 out →
+      ((r : Gpr) → r ≢ Gpr.rax → get ready.regs.gpr r ≡ get entry.regs.gpr r) →
+      ready.mem ≡ entry.mem → HasSlotVals ready.mem start (reverse tl) →
+      (final : X86MachineState) (acc : List MemoryAccess) → Pushed sb ready addr final acc → post final acc
+  finish ready ax others mem prior final acc (safe, _, usr, regs, _, read, outside, slots) =
+      let ptr = Bits.ofNat 64 (addr + 8) in
+      let g = ready.regs.gpr in
+      let result = ap (λ gs. get gs Gpr.rax) regs ∙ other g Gpr.rsi Gpr.rax ptr (λ e. absurd cc) ∙ ax in
+      let advanced = ap (λ gs. get gs Gpr.rsi) regs ∙ same g Gpr.rsi ptr in
+      (safe, (usr, result, advanced,
+        (λ r ra rs. ap (λ gs. get gs r) regs ∙ other g Gpr.rsi r ptr rs ∙ others r ra),
+        read ∙ ax, rw (reverse-cons out tl) (slots start (reverse tl) out refl ax prior),
+        λ p apart. outside p apart ∙ ap (λ m. get m p) mem))
+
+  module _ (cpu : CpuModel) (st : X86MachineState) (valid : ValidSandbox sb)
+      (fits : List.length image ≤ sb.code_len) (usr : IsUserState64 st.regs) where
+    abbrev context : Frame
+    context = record {
+      cpu = cpu; sb = sb; code = image; body = head; after = tail; r = st.regs; m = st.mem;
+      start = List.length before; size = 11; stop = stop; Q = post;
+      near = omega only (valid.code_canonical, fits); held = drop_in before (head ++ tail);
+      room = omega; inside = omega only (length_append before (head ++ tail), length_append head tail,
+        length_append (as_bytes push_bytes) after); mode = usr.long_mode;
+    }
+
+    store : st ≡ entry → sb.scratch_base ≤ start → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+        addr % 8 ≡ 0 → toNat (get st.regs.gpr Gpr.rsi) ≡ addr → HasSlotVals st.mem start (reverse tl) →
+        (g : RegTable) (flags : Flags) → flags.df ≡ st.regs.flags.df →
+        get g Gpr.rax ≡ encode_wasm_val64 out →
+        ((r : Gpr) → r ≢ Gpr.rax → get g r ≡ get st.regs.gpr r) →
+        Runs context 2 (regs_at context 11 g flags)
+    store eq lo hi aligned ptr prior g flags df ax other_regs =
+        let ready : X86MachineState = record { regs = regs_at context 11 g flags; mem = st.mem } in
+        let live : IsUserState64 ready.regs = still_user st.regs _ g flags df usr in
+        let join = append_assoc before head tail in
+        let count = length_append before head in
+        let end_pos : List.length before + List.length head + 14 ≡ stop = omega in
+        let no_offset : addr + 0 ≡ addr = omega in
+        let kept = other_regs Gpr.rsi (λ e. absurd cc) in
+        let stored : ModelWp 2 cpu sb image (Bits.ofNat 64 (sb.code_base + stop)) ready (Pushed sb ready addr) =
+          let part = push 0 sb (before ++ head) after cpu ready addr valid (rw join fits) live
+            (rw count refl) (omega only lo) (omega only hi) (rw no_offset aligned)
+            (omega only (ptr, ap toNat kept)) in
+          rw (join, count, end_pos, no_offset) at part in
+        model_wp_mono 2 ready (finish ready ax
+          (λ r ra. other_regs r ra ∙ ap (λ s. get s.regs.gpr r) eq) (ap (λ s. s.mem) eq) prior) stored
+
+    start_run : (x y : WasmVal) (c : U32) → out ≡ choice x y c → st ≡ entry →
+        st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+        get st.regs.gpr Gpr.rax ≡ encode_wasm_val64 x → get st.regs.gpr Gpr.rdx ≡ encode_wasm_val64 y →
+        get st.regs.gpr Gpr.rcx ≡ Bits.zext 64 c →
+        sb.scratch_base ≤ start → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+        addr % 8 ≡ 0 → toNat (get st.regs.gpr Gpr.rsi) ≡ addr → HasSlotVals st.mem start (reverse tl) →
+        (k : Nat) × ModelWp k cpu sb image (Bits.ofNat 64 (sb.code_base + stop)) st post
+    start_run x y c selected eq rip ax dx cx lo hi aligned ptr prior =
+        let (k, run) = branches context refl omega st.regs.gpr st.regs.flags x y c ax dx cx
+          (λ g flags df result kept. store eq lo hi aligned ptr prior g flags df
+            (result ∙ ap encode_wasm_val64 (sym selected)) kept) in
+        let here : Bits.ofNat 64 (sb.code_base + (List.length before + 0)) ≡ st.regs.rip =
+          ap (λ n. Bits.ofNat 64 (sb.code_base + n)) omega ∙ sym rip in
+        (k, subst (λ ip. ModelWp k cpu sb image (Bits.ofNat 64 (sb.code_base + stop))
+          (record { regs = record st.regs { rip = ip }; mem = st.mem }) post) here run)
+
+pub simulate : (tl : List WasmVal) (x y : WasmVal) (c : U32) → StoresChoice chunk tl x y c (choice x y c)
+simulate tl x y c sb before after entry start =
+    prove_chunk_sim_via_wp λ cpu st valid fits usr (eq, rip, ax, dx, cx, lo, hi, aligned, ptr, prior).
+      start_run sb before after entry start tl (choice x y c) cpu st valid fits usr x y c
+        refl eq rip ax dx cx lo hi aligned ptr prior

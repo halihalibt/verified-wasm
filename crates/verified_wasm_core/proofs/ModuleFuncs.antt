@@ -1,0 +1,157 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 12: one function of a module.
+from RattleGenerated.Prelude use ThisTarget
+mod ModuleFuncs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.BodyTree {𝓁} use Kept, build, read_body, read_tokens, settle_token, size_of_map, tree_read
+from Rattle.verified_wasm_core.crate.proofs.FuncPlain {𝓁} use view
+from Rattle.core.specs.Traits.Clone use all_equal, same
+from Rattle.verified_wasm_core.specs.FuncTyping use ContextIs, Goes, IsSettled, LaysOut, TypesBody, TypesFunc
+from Rattle.verified_wasm_core.specs.InstrDecode use DecodesToSpecInstrSeq, IsToken
+from Rattle.verified_wasm_core.specs.Typecheck use SameTypes
+from Rattle.verified_wasm_core.types use
+    local_groups-WasmCodeBody as Entry, typecheck-ValContext as ValContext, typecheck-WasmInstr as WasmInstr, types-FuncTypeDef as FuncTypeDef,
+    types-ValType as LiveType,
+    types-VerifiedFunc as VerifiedFunc, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Syntax use FuncType, Instr, InstrSeq, ValType, eqValType
+from VerifiedWasmSpec.Validation use TypedInstrs, ValCtx
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, !◌, ◌==◌, ◌++◌, ◌∷◌
+from native.List use drop, get_elem?, length, length-append, length-drop, take
+from std.Bool use Bool, cond, false, true
+from std.List use map, map-append
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub sig_view : FuncTypeDef → FuncType
+sig_view sig = record { params = map view sig.params; results = map view sig.results }
+
+further : {A : Type 0} (n : ℕ) (xs : List A) (i : ℕ) → get_elem? (drop n xs) i ≡ get_elem? xs (n + i)
+further zero xs i = ap (get_elem? xs) (none_more i)
+  where
+    none_more : (i : ℕ) → i ≡ 0 + i
+    none_more i = omega only
+further (suc n) [] i = refl
+further (suc n) (x ∷ xs) i = further n xs i ∙ ap (get_elem? (x ∷ xs)) (one_more n i)
+  where
+    one_more : (n i : ℕ) → suc (n + i) ≡ suc n + i
+    one_more n i = omega only
+
+no_vector : (xs : List LiveType) → ((i : ℕ) (ty : LiveType) → get_elem? xs i ≡ some ty → elim ty [ LiveType.V128 ↦ false | _ ↦ true ] ≡ true)
+    → List.all (map view xs) (λ t. ! (t == ValType.v128)) ≡ true
+unfolding List.all eqValType
+no_vector [] scalar = refl
+no_vector (ty ∷ xs) scalar = rw (one ty (scalar 0 ty refl)) (no_vector xs (λ i ty' found. scalar (suc i) ty' found))
+  where
+    one : (ty : LiveType) → elim ty [ LiveType.V128 ↦ false | _ ↦ true ] ≡ true → (! (view ty == ValType.v128)) ≡ true
+    one LiveType.I32 _ = refl
+    one LiveType.I64 _ = refl
+    one LiveType.F32 _ = refl
+    one LiveType.F64 _ = refl
+    one LiveType.V128 bad = absurd (cc only bad)
+
+-- An accepted body, in a context with the locals of the function.
+typed_func : (ctx : ValContext) (extra : List LiveType) (raw : List ℕ) (idx : ℕ) (func : VerifiedFunc) (sig : FuncTypeDef) (old body : List WasmInstr)
+    → get_elem? ctx.funcs idx ≡ some func.type_idx → get_elem? ctx.types func.type_idx ≡ some sig → map (λ ins. ins.op) body ≡ func.ops
+    → func.num_params ≡ length sig.params → func.num_results ≡ length sig.results → func.total_locals ≡ length sig.params + length extra
+    → ((i : ℕ) (ty : LiveType) → get_elem? extra i ≡ some ty → elim ty [ LiveType.V128 ↦ false | _ ↦ true ] ≡ true) → TypesBody build (record ctx { locals = sig.params ++ extra }) body sig.results true
+    → DecodesToSpecInstrSeq read_tokens raw 0 (length raw) (some (old, length raw)) ⊎ (old ≡ []) → Kept (map sig_view ctx.types) old body
+    → TypesFunc read_body ctx extra raw idx func
+unfolding SameTypes
+typed_func ctx extra raw idx func sig old body entry type ops params results total no_vectors typed decoded kept core scalar =
+    let (at, op, code, laid, goes, checks, built) = typed refl in
+    (sig, sig_view sig, map view extra, body, at, op, code, rw (entry, type) refl,
+      rw (ops, params, results, total, no_vector extra no_vectors) refl,
+      tree_read (map sig_view ctx.types) raw old body at op code decoded kept goes built, laid, goes,
+      λ C c. checks (record C { locals = map view sig.params ++ map view extra }) (map view sig.results)
+        (rw (ap (λ p. p.1) c.0, ap (λ p. p.2) c.0, map-append view sig.params extra) refl, c.1) refl)
+
+pub validator-check_func-returns : needs.validator-check_func-returns-goal
+validator-check_func-returns it good idx entry raw decoded =
+    let ctx = it.args.ctx.old in
+    let func : VerifiedFunc = record it.args.func.old { ops = it.borrow-join.new } in
+    let sig = it.element-value.value in
+    let n = length sig.params in
+    let extra = it.args.declared.now in
+    let same_idx = it.if-type_idx-type_idx.is in
+    let type : get_elem? ctx.types func.type_idx ≡ some sig = cc only (same_idx, it.ti.is, it.element-value.is, it.deref-4.ensures.value) in
+    let second : it.element-value-2.value ≡ sig = cc only (it.element-value-2.is, it.element-value.is, it.deref-4.ensures.value, it.deref-else-num_params-num_params.ensures.value) in
+    let third : it.element-value-3.value ≡ sig = cc only (it.element-value-3.is, it.element-value.is, it.deref-4.ensures.value, it.deref-5.ensures.value) in
+    let fourth : it.element-value-4.value ≡ sig = cc only (it.element-value-4.is, it.element-value.is, it.deref-4.ensures.value, it.deref-8.ensures.value) in
+    let (ps, ps_are, first_locals) = it.extend_from_slice.ensures.value in
+    let (es, es_are, all_locals) = it.extend_from_slice-2.ensures.value in
+    let params_copied : ps ≡ sig.params = all_equal same it.deref-6.result.now ps ps_are ∙ it.deref-6.ensures.value ∙ ap (λ s. s.params) third in
+    let count : it.len-num_params.result ≡ n = it.len-num_params.ensures.value in
+    let extra_copied : es ≡ extra = all_equal same extra es es_are in
+    let locals_are : it.borrow-extend_from_slice-2.new ≡ sig.params ++ extra =
+      all_locals ∙ rw (first_locals, it.truncate.ensures.keeps, params_copied, extra_copied) refl in
+    let ops_are : map (λ ins. ins.op) it.borrow-join-2.new ≡ func.ops =
+      it.join.ensures.value it.if-not-join.is (omega only) (sym it.with_capacity-ops.ensures.value) in
+    let total : func.total_locals ≡ length sig.params + length extra =
+      omega only (it.if-total_locals-num_params.is, it.if-total_locals-len.is, it.len-else-total_locals-num_params.ensures.value, count) in
+    rw it.end-func (typed_func ctx extra raw idx func sig it.args.body.old it.borrow-join-2.new (rw same_idx entry) type ops_are
+      (it.if-num_params-num_params.is ∙ count)
+      (it.if-num_results-len.is ∙ it.len-else-num_params-num_params.ensures.value ∙ ap (λ s. length s.results) second) total (λ i ty found. it.all_scalar-else-total_locals-len.ensures.unnamed-2 it.if-not-all_scalar-else-total_locals-len.is i ty (omega only) found)
+      (rw (good, it.deref-7.ensures.value, it.deref-9.ensures.value, fourth, locals_are) at it.check_func_body.ensures.value)
+      decoded ((it.join.ensures.unnamed-2 it.if-not-join.is).0, rw it.deref-2.ensures.value at (it.join.ensures.unnamed-3 it.if-not-join.is)))
+
+-- ---- All functions
+
+same_ctx : (ctx ctx' : ValContext) (locals : List LiveType) (raw : List ℕ) (idx : ℕ) (func : VerifiedFunc) → record ctx { locals = [] } ≡ record ctx' { locals = [] }
+    → TypesFunc read_body ctx locals raw idx func → TypesFunc read_body ctx' locals raw idx func
+same_ctx ctx ctx' locals raw idx func is typed = subst (λ (c : ValContext). TypesFunc read_body c locals raw idx func) is typed
+
+last_one : {A : Type 0} (xs : List A) (y z : A) (k : ℕ) → get_elem? (xs ++ [ y ]) k ≡ some z → (get_elem? xs k ≡ some z) ⊎ ((k ≡ length xs) × (y ≡ z))
+last_one [] y z zero is = inr (refl, cc only is)
+last_one [] y z (suc k) is = absurd (cc only is)
+last_one (x ∷ xs) y z zero is = inl is
+last_one (x ∷ xs) y z (suc k) is = elim (last_one xs y z k is) [ inl h ↦ inl h | inr (k_is, same) ↦ inr (ap suc k_is, same) ]
+
+-- An entry of the code section, as the frozen reader gives it.
+abbrev pub row_view : Entry → List ValType × ℕ × ℕ
+row_view row = (map view row.locals, row.expr_start, row.end)
+
+-- The bytes of the instructions of the code entry `row`.
+abbrev pub window : List ℕ → Entry → List ℕ
+window section row = drop row.expr_start (take row.end section)
+
+pub validator-validate_funcs-returns : needs.validator-validate_funcs-returns-goal
+validator-validate_funcs-returns it finished good first idx_is (at_is, near) before =
+    let ctx = it.args.ctx.old in
+    let mid = it.borrow-check_func-3.new in
+    let old = it.args.funcs.old in
+    let vf = it.borrow-check_func.new in
+    let codes = it.args.codes.now in
+    let section = it.args.section.now in
+    let entry = it.element-codes.value in
+    let kept : record mid { locals = [] } ≡ record ctx { locals = [] } = it.check_func.ensures.unnamed-2 in
+    let place : first + length (old ++ [ vf ]) ≡ it.args.idx + 1 = omega only (idx_is, length-append old [ vf ]) in
+    let bytes_are : it.index-expr.result.now ≡ window section entry = it.index-expr.ensures.value in
+    let decoded : DecodesToSpecInstrSeq read_tokens (window section entry) 0 (length (window section entry))
+            (some (it.match-decode_instr_seq.body, length (window section entry))) ⊎ (it.match-decode_instr_seq.body ≡ []) =
+      elim it.match-decode_instr_seq.branch [
+        | inl way ↦ inl (from_decoder it.index-expr.result.now (window section entry) it.len-3.result it.match-decode_instr_seq.body way.in-Some.field-0
+            bytes_are it.len-3.ensures.value way.body-is (rw way.in-Some.is at it.decode_instr_seq.ensures.value))
+        | inr way ↦ inr (way.body-is ∙ way.new-body.ensures.value)
+      ] in
+    let now : TypesFunc read_body ctx entry.locals (window section entry) it.args.idx vf = rw it.deref-7.ensures.value at it.check_func.ensures.value it.if-not-check_func.is it.args.idx
+      (cc only (it.element-value.is, it.deref-tidx.ensures.value)) (window section entry) decoded in
+    let inside : it.args.at < length codes = rw it.len.ensures.value at it.if-at-len.is in
+    let (typed, count, all_rows, kept') = it.validate_funcs.ensures.value finished good first (rw it.push.ensures.value (sym place))
+      (rw it.push.ensures.value (omega only (at_is, length-append old [ vf ])), omega only inside)
+      (λ k func row found row_is. elim (last_one old vf func k (rw it.push.ensures.value at found)) [
+        | inl h ↦ same_ctx ctx mid row.locals (window section row) (first + k) func (sym kept) (before k func row h row_is)
+        | inr (k_is, same) ↦
+          let row_same : entry ≡ row = cc only (it.element-codes.is, row_is, k_is, at_is) in
+          rw (sym same, sym row_same) (same_ctx ctx mid entry.locals (window section entry) (first + k) vf (sym kept) (rw (ap (λ n. first + n) k_is ∙ sym idx_is) now))
+        ]) in
+    (λ k func row found row_is. same_ctx mid ctx row.locals (window section row) (first + k) func kept (typed k func row found row_is),
+      count ∙ ap (λ (c : ValContext). length c.funcs) kept, all_rows, kept' ∙ kept)
+  where
+    from_decoder : (raw raw' : List ℕ) (n : ℕ) (body : List WasmInstr) (read : List WasmInstr × ℕ) → raw ≡ raw' → n ≡ length raw → body ≡ read.0
+        → DecodesToSpecInstrSeq read_tokens raw 0 n (some read) → DecodesToSpecInstrSeq read_tokens raw' 0 (length raw') (some (body, length raw'))
+    from_decoder raw raw' n body read same n_is body_is (tokens, is, stands) =
+      let is' : (read_tokens (length raw') (take (length raw') raw') 0, length body, length raw') ≡ (some tokens, length tokens, length raw') =
+        cc only (is, same, n_is, body_is) in
+      (tokens, is', rw (sym body_is) at stands)

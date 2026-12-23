@@ -1,0 +1,51 @@
+//! Variable-count group 2 operations used by both integer widths.
+//! The CL count is implicit. Register-direct mode also admits RSP and RBP
+//! without a SIB byte or displacement.
+use crate::x86_enc::{REX_W, X86Reg, modrm_checked};
+
+ghost { from Rattle.verified_wasm_core.types use x86_shift-X86ShiftKind as Kind };
+ghost { from Rattle.verified_wasm_core.specs.X86Shift use DecodesOnX86ModelShift };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum X86ShiftKind {
+    Rol,
+    Ror,
+    Shl,
+    Shr,
+    Sar,
+}
+
+impl X86ShiftKind {
+    // The reg field selects the operation, not a second register.
+    #[total]
+    pub fn extension(self) -> u8
+        ensures {
+            (result ≡ elim self [
+                | Kind.Rol ↦ 0 | Kind.Ror ↦ 1 | Kind.Shl ↦ 4 | Kind.Shr ↦ 5 | Kind.Sar ↦ 7
+            ]) × (result < 8)
+        }
+    {
+        match self {
+            X86ShiftKind::Rol => 0,
+            X86ShiftKind::Ror => 1,
+            X86ShiftKind::Shl => 4,
+            X86ShiftKind::Shr => 5,
+            X86ShiftKind::Sar => 7,
+        }
+    }
+}
+
+/// Append one D3 /digit instruction. Only 64-bit operands need REX.W.
+#[total]
+pub fn emit_shift_cl(buf: &mut Vec<u8>, is_64: bool, kind: X86ShiftKind, dst: X86Reg)
+    ensures { DecodesOnX86ModelShift buf.old buf.new is_64 kind dst }
+{
+    let sub = kind.extension();
+    let d = dst.code();
+    let m = modrm_checked(3, sub, d);
+    if is_64 {
+        buf.extend_from_bytes(&[REX_W, 0xD3, m]);
+    } else {
+        buf.extend_from_bytes(&[0xD3, m]);
+    }
+}

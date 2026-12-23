@@ -1,0 +1,234 @@
+-- Width-generic bridge between the x86-model divider and the W3C quotient and remainder.
+-- Its plan is that of Rattle's own compiler proof of division (backend/x86, Lemmas/Quotient.antt, Apache-2.0).
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLemmas.Integers use extent
+from RattleX86Words.Conversions use from_Int
+from RattleX86Words.Proofs.Bits use msb-eq-leb
+from RattleX86Words.Proofs.Signed use
+    natAbs-toInt, ofInt-negOfNat, ofInt-ofNat, sext-eq-ofInt, toInt-ofInt, toNat-sshiftRight,
+    toNat_magnitude, zext-ofInt
+from RattleX86Words.Proofs.Words use
+    eq-ofNat, toNat-append, toNat-zero, zext-ofNat_of_lt, toNat-udiv, toNat-umod, toNat-zext_wider,
+    zext-ofNat
+from VerifiedWasmSpec.Semantics use abs_twos_comp
+from X86.Arith.Scalar use Sign-extend, Sign-magnitude, Sign-negative, Sign-overflows, negateIf
+from X86.Base.Bits use Bits, msb, ofInt, ofNat, sext, sshiftRight, toInt, toNat, zext
+from X86.Init use
+    Bool, Nat, divBits, eqBits, eqBool, eqNat, false, inl, inr, modBits, refl, true, ◌!=◌, ◌==◌, ◌≡◌, ◌⊎◌, ◌||◌, ◌+++◌
+from X86.Std.Nat use beq_self
+from X86.Std.BitVec use append, toNat_lt, udiv, umod
+use X86.Std.Int
+from X86.Std.Int use natAbs, negOfNat
+from X86.Syntax.General use Sign
+from native.Bits use two-pow-pos
+from native.Bool use leb
+from native.Nat use div-eq_of_lt, div-le_self, div-lt_self, mul-le-mul_left, pow-add, two-pow-succ
+from std.Bool use cond
+from std.Path use ap, ap₂, subst, sym, ◌∙◌
+
+abbrev pub wide : Nat → Nat
+wide n = 2 * n + 1
+
+pub abs_is : {n : Nat} (x : Bits n) → abs_twos_comp x ≡ natAbs (toInt x)
+unfolding abs_twos_comp
+abs_is x = sym (natAbs-toInt x)
+
+next_square : (q : Nat) → q * suc q + suc q ≡ suc q * suc q
+next_square q = grind_qf
+
+-- The numbers behind `sign_filled`: `p` is half the range of a word and `v` the word.
+filled_value : (p v : Nat) (s : Bool) → s ≡ leb p v → v < p + p → 0 < p →
+    let d = cond s (p + p - 1) 0 * (p + p) + v in
+    (leb (p * (p + p)) d ≡ s)
+    × (cond s ((p + p) * (p + p) - d) d ≡ cond s (p + p - v) v)
+filled_value p v true is small some =
+    let high : p ≤ v = grind_qf in
+    let split : (p + p - 1) * (p + p) + (p + p) ≡ (p + p) * (p + p) =
+      subst (λ d. (p + p - 1) * d + d ≡ d * d) omega (next_square (p + p - 1)) in
+    let less : p * (p + p) ≤ (p + p - 1) * (p + p) + v = omega in
+    (grind_qf only less, omega only (split, small))
+filled_value p v false is small some =
+    let low : v < p = grind_qf in
+    let none : 0 * (p + p) + v ≡ v = omega in
+    let once : p * 1 ≤ p * (p + p) = mul-le-mul_left p omega in
+    let less : v < p * (p + p) = omega in
+    (rw none (grind_qf only less), none)
+
+-- CDQ and CQO fill the upper half with copies of the sign, which keeps the value.
+pub sign_filled : (m : Nat) (a : Bits (suc m)) →
+    let d = append (sshiftRight a (suc m)) a in
+    (msb d ≡ msb a) × (natAbs (toInt d) ≡ natAbs (toInt a))
+sign_filled m a =
+    let n = suc m in
+    let hi = sshiftRight a n in
+    let d = append hi a in
+    let small = toNat_lt a in
+    let gone : toNat a / 2 ^ n ≡ 0 = div-eq_of_lt small in
+    let gone' : (2 ^ n - 1 - toNat a) / 2 ^ n ≡ 0 = div-eq_of_lt (omega (two-pow-pos n)) in
+    let twice : 2 ^ n ≡ 2 ^ m + 2 ^ m = two-pow-succ m in
+    let upper : toNat hi ≡ cond (msb a) (2 ^ m + 2 ^ m - 1) 0 =
+      toNat-sshiftRight a n ∙ rw (gone, gone', twice) (ap (λ k. cond (msb a) k 0) omega) in
+    let whole : toNat d ≡ cond (msb a) (2 ^ m + 2 ^ m - 1) 0 * (2 ^ m + 2 ^ m) + toNat a =
+      toNat-append hi a ∙ rw (upper, twice) refl in
+    let square : 2 ^ (n + n) ≡ (2 ^ m + 2 ^ m) * (2 ^ m + 2 ^ m) = pow-add 2 n n ∙ rw twice refl in
+    let half : 2 ^ (n + n - 1) ≡ 2 ^ m * (2 ^ m + 2 ^ m) =
+      ap (2 ^◌) omega ∙ pow-add 2 m n ∙ rw twice refl in
+    let both = filled_value (2 ^ m) (toNat a) (msb a) (msb-eq-leb a ∙ ap (λ k. leb (2 ^ k) (toNat a)) omega) (rw (← twice) small) (two-pow-pos m) in
+    let top : msb d ≡ msb a = msb-eq-leb d ∙ rw (half, whole) both.0 in
+    (top, natAbs-toInt d
+      ∙ rw (top, square, whole) (both.1 ∙ ap (λ r. cond (msb a) (r - toNat a) (toNat a)) (sym twice))
+      ∙ sym (natAbs-toInt a))
+
+pub cut : (n w k : Nat) (s : Bool) → n ≤ w → zext n (negateIf s (ofNat w k)) ≡ negateIf s (ofNat n k)
+unfolding negateIf
+cut n w k false l = zext-ofNat n w k l
+cut n w k true l =
+    ap (zext n) (sym (ofInt-negOfNat w k)) ∙ zext-ofInt n w (negOfNat k) l ∙ ofInt-negOfNat n k
+
+-- The integer that a sign and a magnitude stand for.
+abbrev pub value : Bool → Nat → Int.Int
+value false k = Int.ofNat k
+value true k = negOfNat k
+
+pub negateIf_value : (n k : Nat) (s : Bool) → negateIf s (ofNat n k) ≡ ofInt n (value s k)
+unfolding negateIf
+negateIf_value n k false = sym (ofInt-ofNat n k)
+negateIf_value n k true = sym (ofInt-negOfNat n k)
+
+value_extent : (p k : Nat) (s : Bool) → 0 < p → (k < p) ⊎ ((s ≡ true) × (k ≤ p)) →
+    extent (from_Int (value s k)) < p
+value_extent p zero s some small = grind_qf
+value_extent p (suc k) s some small = grind_qf
+
+same : {n : Nat} {x y : Bits n} → x ≡ y → (x != y) ≡ false
+same {n} {x} {y} e = rw (e, beq_self (toNat y)) refl
+
+-- The model tests the quotient by cutting it to the word and extending it back.
+pub fits : (m w k : Nat) (s : Bool) → suc m ≤ w → (k < 2 ^ m) ⊎ ((s ≡ true) × (k ≤ 2 ^ m)) →
+    Sign-overflows Sign.signed (suc m) (negateIf s (ofNat w k)) ≡ false
+unfolding Sign-overflows Sign-extend
+fits m w k s l small =
+    let i = value s k in
+    let there : toInt (ofInt (suc m) i) ≡ i =
+      toInt-ofInt (suc m) i omega (subst (λ e. extent (from_Int i) < 2 ^ e) omega
+        (value_extent (2 ^ m) k s (two-pow-pos m) small)) in
+    let back : sext w (zext (suc m) (negateIf s (ofNat w k))) ≡ negateIf s (ofNat w k) =
+      rw (negateIf_value w k s, zext-ofInt (suc m) w i l, sext-eq-ofInt w (ofInt (suc m) i), there) refl in
+    same back
+
+-- The two results of the model's divider at one width, and its test for #DE.
+module _ (sg : Sign) (n : Nat) (hi lo b : Bits n) where
+  abbrev dividend : Bits (n + n)
+  dividend = hi +++ lo
+
+  abbrev pub quotient : Bits (wide n)
+  quotient =
+      negateIf (Sign-negative dividend sg != Sign-negative b sg)
+        (udiv (Sign-magnitude sg (wide n) dividend) (Sign-magnitude sg (wide n) b))
+
+  abbrev pub remainder : Bits (wide n)
+  remainder =
+      negateIf (Sign-negative dividend sg)
+        (umod (Sign-magnitude sg (wide n) dividend) (Sign-magnitude sg (wide n) b))
+
+  abbrev pub faults : Bool
+  faults = toNat b == 0 || Sign-overflows sg n quotient
+
+signed_magnitude : {n : Nat} (w : Nat) (x : Bits n) → n ≤ w →
+    toNat (Sign-magnitude Sign.signed w x) ≡ natAbs (toInt x)
+unfolding Sign-magnitude Sign-extend Sign-negative negateIf
+signed_magnitude w x l = toNat_magnitude w x l
+
+leb_true : {p v : Nat} → true ≡ leb p v → p ≤ v
+leb_true h = grind_qf
+
+leb_false : {p v : Nat} → false ≡ leb p v → v < p
+leb_false h = grind_qf
+
+smaller : (p x y : Nat) → 0 < p → x ≤ p → 0 < y → (y ≡ 1 → x < p) → x / y < p
+smaller p x zero some le pos one = omega
+smaller p x (suc zero) some le pos one = omega (div-le_self x 1, one refl)
+smaller p zero (suc (suc k)) some le pos one = omega (div-le_self 0 (suc (suc k)))
+smaller p (suc x) (suc (suc k)) some le pos one = omega (div-lt_self {n = suc x} {k = suc (suc k)} omega omega)
+
+-- A quotient of magnitudes leaves the signed range only at INT_MIN / -1.
+quotient_small : (p a b : Nat) (sa sb : Bool) →
+    a < p + p → b < p + p → 0 < b →
+    sa ≡ leb p a → sb ≡ leb p b →
+    (a ≡ p → b ≡ p + p - 1 → ⊥) →
+    let q = cond sa (p + p - a) a / cond sb (p + p - b) b in
+    (q < p) ⊎ (((sa != sb) ≡ true) × (q ≤ p))
+quotient_small p a b true false la lb some ha hb safe =
+    inr (refl, omega (div-le_self (p + p - a) b, leb_true ha))
+quotient_small p a b false true la lb some ha hb safe =
+    inr (refl, omega (div-le_self a (p + p - b), leb_false ha))
+quotient_small p a b false false la lb some ha hb safe =
+    inl (omega (div-le_self a b, leb_false ha))
+quotient_small p a b true true la lb some ha hb safe =
+    inl (smaller p (p + p - a) (p + p - b) omega (omega (leb_true ha)) omega
+      λ one. omega (leb_true ha, λ (h : a ≡ p). safe h omega))
+
+nonzero : (k : Nat) → 0 < k → (k == 0) ≡ false
+nonzero zero h = absurd omega
+nonzero (suc k) h = grind_qf
+
+-- What `idiv` leaves for a sign-extended dividend, in the terms of the W3C operators.
+pub signed_division : (m : Nat) (a b : Bits (suc m)) →
+    0 < toNat b →
+    (toNat a ≡ 2 ^ m → toNat b ≡ 2 ^ suc m - 1 → ⊥) →
+    let n = suc m in
+    let hi = sshiftRight a n in
+    (faults Sign.signed n hi a b ≡ false)
+    × (zext n (quotient Sign.signed n hi a b)
+      ≡ negateIf (msb a != msb b) (ofNat n (abs_twos_comp a / abs_twos_comp b)))
+    × (zext n (remainder Sign.signed n hi a b)
+      ≡ negateIf (msb a) (ofNat n (abs_twos_comp a % abs_twos_comp b)))
+unfolding negateIf Sign-negative
+signed_division m a b some safe =
+    let top = λ (x : Bits (suc m)). msb-eq-leb x ∙ ap (λ k. leb (2 ^ k) (toNat x)) omega in
+    let n = suc m in
+    let filled = sign_filled m a in
+    let hi = sshiftRight a n in
+    let d = append hi a in
+    let da : toNat (Sign-magnitude Sign.signed (wide n) d) ≡ abs_twos_comp a =
+      signed_magnitude (wide n) d omega ∙ filled.1 ∙ sym (abs_is a) in
+    let db : toNat (Sign-magnitude Sign.signed (wide n) b) ≡ abs_twos_comp b =
+      signed_magnitude (wide n) b omega ∙ sym (abs_is b) in
+    let q = abs_twos_comp a / abs_twos_comp b in
+    let r = abs_twos_comp a % abs_twos_comp b in
+    let s = msb a != msb b in
+    let qe : quotient Sign.signed n hi a b ≡ negateIf s (ofNat (wide n) q) =
+      ap₂ negateIf (ap (◌!= msb b) filled.0) (eq-ofNat _ q (toNat-udiv _ _ ∙ rw (da, db) refl)) in
+    let re : remainder Sign.signed n hi a b ≡ negateIf (msb a) (ofNat (wide n) r) =
+      ap₂ negateIf filled.0 (eq-ofNat _ r (toNat-umod _ _ ∙ rw (da, db) refl)) in
+    let small : (q < 2 ^ m) ⊎ ((s ≡ true) × (q ≤ 2 ^ m)) = 
+      rw (abs_is a, abs_is b, natAbs-toInt a, natAbs-toInt b, two-pow-succ m)
+        (quotient_small (2 ^ m) (toNat a) (toNat b) (msb a) (msb b) (omega (toNat_lt a, two-pow-succ m))
+          (omega (toNat_lt b, two-pow-succ m)) some (top a) (top b)
+          λ x y. safe x (omega (y, two-pow-succ m))) in
+    (rw qe (ap₂ ◌||◌ (nonzero (toNat b) some) (fits m (wide n) q s omega small)),
+      rw qe (cut n (wide n) q s omega), rw re (cut n (wide n) r (msb a) omega))
+
+zero-mul-add : (k v : Nat) → 0 * k + v ≡ v
+zero-mul-add k v = omega
+
+-- What `div` leaves under a cleared upper half.
+pub unsigned_division : (n : Nat) (a b : Bits n) → 0 < toNat b →
+    let hi = ofNat n 0 in
+    (faults Sign.unsigned n hi a b ≡ false)
+    × (zext n (quotient Sign.unsigned n hi a b) ≡ udiv a b)
+    × (zext n (remainder Sign.unsigned n hi a b) ≡ umod a b)
+unfolding Sign-magnitude Sign-extend Sign-negative negateIf Sign-overflows udiv umod
+unsigned_division n a b some =
+    let w = wide n in
+    let hi = ofNat n 0 in
+    let whole : toNat (append hi a) ≡ toNat a = toNat-append hi a ∙ rw (toNat-zero n) (zero-mul-add (2 ^ n) (toNat a)) in
+    let da : toNat (zext w (append hi a)) ≡ toNat a = toNat-zext_wider w (append hi a) omega ∙ whole in
+    let db : toNat (zext w b) ≡ toNat b = toNat-zext_wider w b omega in
+    let q = toNat a / toNat b in
+    let r = toNat a % toNat b in
+    let qe : quotient Sign.unsigned n hi a b ≡ ofNat w q = eq-ofNat _ q (toNat-udiv _ _ ∙ rw (da, db) refl) in
+    let re : remainder Sign.unsigned n hi a b ≡ ofNat w r = eq-ofNat _ r (toNat-umod _ _ ∙ rw (da, db) refl) in
+    let back : zext w (zext n (ofNat w q)) ≡ ofNat w q =
+      rw (zext-ofNat n w q omega) (zext-ofNat_of_lt w n q (omega (toNat_lt a, div-le_self (toNat a) (toNat b)))) in
+    (rw qe (ap₂ ◌||◌ (nonzero (toNat b) some) (same back)), rw qe (zext-ofNat n w q omega), rw re (zext-ofNat n w r omega))

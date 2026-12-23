@@ -1,0 +1,235 @@
+-- Each constructor has an independent parser. Recover an absolute byte
+-- cursor from the complete tail returned by each bounded LEB reader.
+from RattleGenerated.Prelude use ThisTarget
+mod ImportDescriptor {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.ValueType {𝓁} as ValueType
+from Rattle.verified_wasm_core.crate.proofs.TypeViews {𝓁} use vector_view
+from Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} use past
+from Rattle.verified_wasm_core.crate.proofs.TableEntry {𝓁} use position, project
+from Rattle.verified_wasm_core.crate.proofs.ImportViews {𝓁} use to_limits
+from Rattle.verified_wasm_core.specs.ImportSection use ExactImportDesc
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix, ValidSpecLimits
+from Rattle.verified_wasm_core.specs.TableSection use TableEntry
+from Rattle.verified_wasm_core.specs.ValueType use MatchesSpecValType
+from Rattle.verified_wasm_core.types use
+    import_section-ImportDesc as Desc, types-ValType as LiveType, types-MemLimits as Bounds, types-WasmTableType as Tab
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmLemmas.ImportVectors use
+    suffix, function_desc, table, table_desc, bounds, memory_desc, value_type, global_desc, payload, descriptor, descriptor_after_tag
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use Bool, List, false, none, some, true
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+no_index : (raw : List ℕ) (p : ℕ) → UlebPrefix 5 32 raw p (length raw) None
+    → ExactImportDesc function_desc raw p None
+no_index raw p failed =
+    let bad : decode_uleb32 (suffix raw p) ≡ none = sym failed in
+    rw bad refl
+
+got_index : (raw : List ℕ) (p index next : ℕ)
+    → UlebPrefix 5 32 raw p (length raw) (Some (index, next)) → next ≤ length raw
+    → ExactImportDesc function_desc raw p (Some (Desc.Func index, next))
+got_index raw p index next parsed inside =
+    let hit : decode_uleb32 (suffix raw p) ≡ some (index, suffix raw next) = sym parsed in
+    rw (hit, position raw next inside) refl
+
+pub import_section-function_import-returns-in-None-clause-exact :
+    needs.import_section-function_import-returns-in-None-clause-exact-goal
+import_section-function_import-returns-in-None-clause-exact it =
+    no_index it.args.bytes.now it.args.start
+      (rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+
+pub import_section-function_import-returns-clause-exact :
+    needs.import_section-function_import-returns-clause-exact-goal
+import_section-function_import-returns-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (Prefix.tuple_view item) in
+    let cursor = it.uleb_prefix.ensures.cursor item.0 item.1 eq in
+    got_index it.args.bytes.now it.args.start item.0 item.1
+      (rw (eq, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at cursor.1)
+
+no_table : (raw : List ℕ) (p : ℕ) → TableEntry raw p None
+    → ExactImportDesc table_desc raw p None
+no_table raw p failed =
+    let bad : table raw p ≡ none = sym failed in
+    rw bad refl
+
+got_table : (raw : List ℕ) (p : ℕ) (tab : Tab) (next : ℕ)
+    → TableEntry raw p (Some (tab, next))
+    → ExactImportDesc table_desc raw p (Some (Desc.Table tab, next))
+got_table raw p tab next parsed =
+    let hit : table raw p ≡ some (project tab, next) = sym parsed in
+    rw hit refl
+
+table_pair : (pair : Tab × ℕ) → pair ≡ (pair.0, pair.1)
+table_pair (tab, next) = refl
+
+pub import_section-table_import-returns-in-None-clause-exact :
+    needs.import_section-table_import-returns-in-None-clause-exact-goal
+import_section-table_import-returns-in-None-clause-exact it =
+    no_table it.args.bytes.now it.args.start (rw it.in-None.is at it.table_entry.ensures.value)
+
+pub import_section-table_import-returns-clause-exact :
+    needs.import_section-table_import-returns-clause-exact-goal
+import_section-table_import-returns-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (table_pair item) in
+    got_table it.args.bytes.now it.args.start item.0 item.1 (rw eq at it.table_entry.ensures.value)
+
+no_memory : (raw : List ℕ) (p : ℕ) → ValidSpecLimits raw p 65536 None
+    → ExactImportDesc memory_desc raw p None
+no_memory raw p failed =
+    let bad : bounds 65536 raw p ≡ none = sym failed in
+    rw bad refl
+
+got_memory : (raw : List ℕ) (p : ℕ) (lim : Bounds) (next : ℕ)
+    → ValidSpecLimits raw p 65536 (Some (lim, next)) → next ≤ length raw
+    → ExactImportDesc memory_desc raw p (Some (Desc.Mem lim, next))
+got_memory raw p lim next parsed inside =
+    let hit : bounds 65536 raw p ≡ some (to_limits lim, suffix raw next) = sym parsed in
+    rw (hit, position raw next inside) refl
+
+limits_pair : (pair : Bounds × ℕ) → pair ≡ (pair.0, pair.1)
+limits_pair (lim, next) = refl
+
+pub import_section-memory_import-returns-in-None-clause-exact :
+    needs.import_section-memory_import-returns-in-None-clause-exact-goal
+import_section-memory_import-returns-in-None-clause-exact it =
+    no_memory it.args.bytes.now it.args.start (rw it.in-None.is at it.decode_limits.ensures.value)
+
+pub import_section-memory_import-returns-clause-exact :
+    needs.import_section-memory_import-returns-clause-exact-goal
+import_section-memory_import-returns-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (limits_pair item) in
+    let cursor = it.decode_limits.ensures.cursor item.0 item.1 eq in
+    got_memory it.args.bytes.now it.args.start item.0 item.1
+      (rw eq at it.decode_limits.ensures.value) cursor.1
+
+view_agrees : (ty : LiveType) → ValueType.to_spec_valtype ty ≡ vector_view ty
+view_agrees LiveType.I32 = refl
+view_agrees LiveType.I64 = refl
+view_agrees LiveType.F32 = refl
+view_agrees LiveType.F64 = refl
+view_agrees LiveType.V128 = refl
+
+classify : (b : ℕ) (ty : LiveType) → MatchesSpecValType b (Some ty)
+    → value_type b ≡ some (vector_view ty)
+classify b ty parsed =
+    sym (ValueType.decoded_type_exact b (Some ty) parsed) ∙ ap some (view_agrees ty)
+
+bad_type : (raw : List ℕ) (p b : ℕ)
+    → get_elem? raw p ≡ some b → MatchesSpecValType b None
+    → ExactImportDesc global_desc raw p None
+bad_type raw p b found bad =
+    let invalid : value_type b ≡ none = sym (ValueType.decoded_type_exact b None bad) in
+    rw (found, invalid) refl
+
+missing_flag : (raw : List ℕ) (p b : ℕ) (ty : LiveType)
+    → get_elem? raw p ≡ some b → MatchesSpecValType b (Some ty)
+    → length raw ≤ p + 1 → ExactImportDesc global_desc raw p None
+missing_flag raw p b ty found parsed missing =
+    rw (found, classify b ty parsed, past raw (p + 1) missing) refl
+
+bad_flag : (raw : List ℕ) (p b flag : ℕ) (ty : LiveType)
+    → get_elem? raw p ≡ some b → MatchesSpecValType b (Some ty)
+    → get_elem? raw (p + 1) ≡ some flag → 1 < flag → ExactImportDesc global_desc raw p None
+bad_flag raw p b flag ty found parsed read large =
+    let invalid : leb flag 1 ≡ false = grind_qf only large in
+    rw (found, classify b ty parsed, read, invalid) refl
+
+good_flag : (raw : List ℕ) (p b flag : ℕ) (ty : LiveType)
+    → get_elem? raw p ≡ some b → MatchesSpecValType b (Some ty)
+    → get_elem? raw (p + 1) ≡ some flag → flag ≤ 1
+    → ExactImportDesc global_desc raw p (Some (Desc.Global ty (eqb flag 1), p + 2))
+good_flag raw p b flag ty found parsed read small =
+    let valid : leb flag 1 ≡ true = grind_qf only small in
+    rw (found, classify b ty parsed, read, valid) refl
+
+pub import_section-global_import-returns-then-start-len-clause-exact :
+    needs.import_section-global_import-returns-then-start-len-clause-exact-goal
+import_section-global_import-returns-then-start-len-clause-exact it =
+    rw (past it.args.bytes.now it.args.start (omega only (it.if-start-len.is, it.len.ensures.value))) refl
+
+pub import_section-global_import-returns-in-None-clause-exact :
+    needs.import_section-global_import-returns-in-None-clause-exact-goal
+import_section-global_import-returns-in-None-clause-exact it =
+    bad_type it.args.bytes.now it.args.start it.element-bytes.value
+      it.element-bytes.is (rw it.in-None.is at it.decode_valtype.ensures.value)
+
+pub import_section-global_import-returns-then-pos-len-clause-exact :
+    needs.import_section-global_import-returns-then-pos-len-clause-exact-goal
+import_section-global_import-returns-then-pos-len-clause-exact it =
+    missing_flag it.args.bytes.now it.args.start it.element-bytes.value it.in-Some.field-0
+      it.element-bytes.is (rw it.in-Some.is at it.decode_valtype.ensures.value)
+      (omega only (it.pos.is, it.if-pos-len.is, it.len-2.ensures.value))
+
+pub import_section-global_import-returns-then-flag-gt1-clause-exact :
+    needs.import_section-global_import-returns-then-flag-gt1-clause-exact-goal
+import_section-global_import-returns-then-flag-gt1-clause-exact it =
+    bad_flag it.args.bytes.now it.args.start it.element-bytes.value it.element-bytes-2.value
+      it.in-Some.field-0 it.element-bytes.is (rw it.in-Some.is at it.decode_valtype.ensures.value)
+      (rw it.pos.is at it.element-bytes-2.is) (omega only it.if-flag-gt1.is)
+
+pub import_section-global_import-returns-clause-exact :
+    needs.import_section-global_import-returns-clause-exact-goal
+import_section-global_import-returns-clause-exact it =
+    good_flag it.args.bytes.now it.args.start it.element-bytes.value it.element-bytes-2.value
+      it.in-Some.field-0 it.element-bytes.is (rw it.in-Some.is at it.decode_valtype.ensures.value)
+      (rw it.pos.is at it.element-bytes-2.is) (omega only it.if-flag-gt1.is)
+
+tagged : (raw : List ℕ) (p tag : ℕ) (out : Option (Desc × ℕ))
+    → get_elem? raw p ≡ some tag
+    → ExactImportDesc (payload tag) raw (p + 1) out
+    → ExactImportDesc descriptor raw p out
+tagged raw p tag out found parsed =
+    parsed ∙ sym (descriptor_after_tag raw p tag (p + 1) found refl)
+
+unknown : (raw : List ℕ) (p tag : ℕ) → get_elem? raw p ≡ some tag
+    → eqb tag 0 ≡ false → eqb tag 1 ≡ false → eqb tag 2 ≡ false → eqb tag 3 ≡ false
+    → ExactImportDesc descriptor raw p None
+unknown raw p tag found a b c d =
+    tagged raw p tag None found (rw (a, b, c, d) refl)
+
+pub import_section-import_desc-returns-then-start-len-clause-exact :
+    needs.import_section-import_desc-returns-then-start-len-clause-exact-goal
+import_section-import_desc-returns-then-start-len-clause-exact it =
+    rw (past it.args.bytes.now it.args.start (omega only (it.if-start-len.is, it.len.ensures.value))) refl
+
+pub import_section-import_desc-returns-then-tag-eq0-clause-exact :
+    needs.import_section-import_desc-returns-then-tag-eq0-clause-exact-goal
+import_section-import_desc-returns-then-tag-eq0-clause-exact it =
+    tagged it.args.bytes.now it.args.start 0 it.function_import.result
+      (it.element-bytes.is ∙ ap some it.if-tag-eq0.is) it.function_import.ensures.exact
+
+pub import_section-import_desc-returns-then-tag-eq1-clause-exact :
+    needs.import_section-import_desc-returns-then-tag-eq1-clause-exact-goal
+import_section-import_desc-returns-then-tag-eq1-clause-exact it =
+    tagged it.args.bytes.now it.args.start 1 it.table_import.result
+      (it.element-bytes.is ∙ ap some it.if-tag-eq1.is) it.table_import.ensures.exact
+
+pub import_section-import_desc-returns-then-tag-eq2-clause-exact :
+    needs.import_section-import_desc-returns-then-tag-eq2-clause-exact-goal
+import_section-import_desc-returns-then-tag-eq2-clause-exact it =
+    tagged it.args.bytes.now it.args.start 2 it.memory_import.result
+      (it.element-bytes.is ∙ ap some it.if-tag-eq2.is) it.memory_import.ensures.exact
+
+pub import_section-import_desc-returns-then-tag-eq3-clause-exact :
+    needs.import_section-import_desc-returns-then-tag-eq3-clause-exact-goal
+import_section-import_desc-returns-then-tag-eq3-clause-exact it =
+    tagged it.args.bytes.now it.args.start 3 it.global_import.result
+      (it.element-bytes.is ∙ ap some it.if-tag-eq3.is) it.global_import.ensures.exact
+
+pub import_section-import_desc-returns-clause-exact :
+    needs.import_section-import_desc-returns-clause-exact-goal
+import_section-import_desc-returns-clause-exact it =
+    unknown it.args.bytes.now it.args.start it.element-bytes.value it.element-bytes.is
+      (grind_qf only it.if-tag-eq0.is) (grind_qf only it.if-tag-eq1.is)
+      (grind_qf only it.if-tag-eq2.is) (grind_qf only it.if-tag-eq3.is)

@@ -1,17 +1,17 @@
 //! Stage 1 Bricks `s1-byte-cursor` .. `s1-leb128-s64`:
-//! Verified Canonical W3C LEB128 Binary Decoders (`u32`, `s32`, `u64`, `s64`).
+//! Bounded W3C LEB128 binary decoders (`u32`, `s32`, `u64`, `s64`).
 //! Strictly rejects overlong byte sequences (>5 bytes for 32-bit, >10 bytes for 64-bit)
 //! and unused high/sign bits on the terminal byte per W3C WebAssembly Core 2.0 §5.2.2.
 
 use crate::types::DecodeErr;
+use crate::wide_leb::decode_u64_leb;
 
 ghost { from Rattle.verified_wasm_core.specs.Contracts use Uleb32TerminalValid };
 
 pub fn read_u8(bytes: &[u8], pos: usize) -> Result<(u8, usize), DecodeErr> {
-    if pos < bytes.len() {
-        Ok((bytes[pos], pos + 1))
-    } else {
-        Err(DecodeErr::UnexpectedEof)
+    match crate::byte_cursor::read_byte(bytes, pos) {
+        Some(pair) => Ok(pair),
+        None => Err(DecodeErr::UnexpectedEof),
     }
 }
 
@@ -106,51 +106,19 @@ pub fn decode_s32_leb128(bytes: &[u8], mut pos: usize) -> Result<(i32, usize), D
     Err(DecodeErr::OverlongLeb128)
 }
 
-pub fn decode_u64_leb128(bytes: &[u8], mut pos: usize) -> Result<(u64, usize), DecodeErr> {
-    let mut acc: u64 = 0;
-    let mut idx: u32 = 0;
-    while idx < 10 {
-        let (b, next_pos) = read_u8(bytes, pos)?;
-        pos = next_pos;
-        if idx == 9 {
-            if b >= 0x02 {
-                return Err(DecodeErr::OverlongLeb128);
-            }
-            acc |= ((b & 0x01) as u64).wrapping_shl(63);
-            return Ok((acc, pos));
-        }
-        acc |= ((b & 0x7F) as u64).wrapping_shl(idx * 7);
-        if (b & 0x80) == 0 {
-            return Ok((acc, pos));
-        }
-        idx += 1;
+pub fn decode_u64_leb128(bytes: &[u8], pos: usize) -> Result<(u64, usize), DecodeErr> {
+    if pos > bytes.len() {
+        return Err(DecodeErr::UnexpectedEof);
     }
-    Err(DecodeErr::OverlongLeb128)
+    match decode_u64_leb(bytes, pos) {
+        Some(pair) => Ok(pair),
+        None => {
+            if bytes.len() - pos < 10 {
+                return Err(DecodeErr::UnexpectedEof);
+            }
+            Err(DecodeErr::OverlongLeb128)
+        }
+    }
 }
 
-pub fn decode_s64_leb128(bytes: &[u8], mut pos: usize) -> Result<(i64, usize), DecodeErr> {
-    let mut acc: u64 = 0;
-    let mut idx: u32 = 0;
-    while idx < 10 {
-        let (b, next_pos) = read_u8(bytes, pos)?;
-        pos = next_pos;
-        if idx == 9 {
-            if b != 0x00 && b != 0x7F {
-                return Err(DecodeErr::OverlongLeb128);
-            }
-            acc |= ((b & 0x01) as u64).wrapping_shl(63);
-            return Ok((acc.cast_signed(), pos));
-        }
-        let shift = idx * 7;
-        acc |= ((b & 0x7F) as u64).wrapping_shl(shift);
-        if (b & 0x80) == 0 {
-            let next_shift = shift + 7;
-            if next_shift < 64 && (b & 0x40) != 0 {
-                acc |= (!0u64).wrapping_shl(next_shift);
-            }
-            return Ok((acc.cast_signed(), pos));
-        }
-        idx += 1;
-    }
-    Err(DecodeErr::OverlongLeb128)
-}
+pub use crate::decoder::decode_s64_leb128;

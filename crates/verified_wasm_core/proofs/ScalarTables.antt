@@ -1,0 +1,49 @@
+-- Fixed scalar opcodes and ASTs for the low eight vector registers.
+-- For each operand width require the CPU feature specified by map 0F.
+from Rattle.verified_wasm_core.types use jit_float-SseOp as Kind
+use X86.Base.Bits
+from X86.Config.Feature use Feature, sse, sse2
+from X86.Init use Bool, List, Nat, [], addNat, mulNat, ◌+◌, ◌*◌, ◌∷◌
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Scalar, ScalarSource, VecMem
+from X86.Syntax.Simd use CompareKind, FloatOp, IeeePrecision, Precision, SimdFloat
+from native.Bool use eqb
+from std.Bool use cond
+
+abbrev pub select_sse : Nat → Kind
+select_sse op =
+    cond (eqb op 0x58) Kind.Add
+      (cond (eqb op 0x5C) Kind.Sub
+        (cond (eqb op 0x59) Kind.Mul
+          (cond (eqb op 0x5E) Kind.Div Kind.Compare)))
+
+abbrev pub binary_byte : Kind → Nat
+binary_byte kind = elim kind [
+    | Kind.Add ↦ 0x58 | Kind.Sub ↦ 0x5C | Kind.Mul ↦ 0x59
+    | Kind.Div ↦ 0x5E | Kind.Compare ↦ 0x2E
+  ]
+
+abbrev pub scalar_bytes : Bool → Nat → Nat → List Nat
+scalar_bytes wide b m =
+    cond (eqb b 0x2E)
+      (cond wide [ 0x66, 0x0F, 0x2E, m ] [ 0x0F, 0x2E, m ])
+      (cond wide [ 0xF2, 0x0F, b, m ] [ 0xF3, 0x0F, b, m ])
+
+abbrev pub packet : Bool → Kind → Nat → Nat → List Nat
+packet wide kind d s = scalar_bytes wide (binary_byte kind) (0xC0 + 8 * d + s)
+
+abbrev pub wanted : Bool → Kind → Nat → Nat → Instr
+wanted wide kind d s =
+    let dst = Bits.ofNat 5 d in
+    let src = VecMem.reg (Bits.ofNat 5 s) in
+    let arith : FloatOp → SimdFloat = λ op.
+        SimdFloat.scalar op (cond wide IeeePrecision.double IeeePrecision.single) (Scalar.legacy dst src) in
+    Instr.simdFloat (elim kind [
+      | Kind.Add ↦ arith FloatOp.add | Kind.Sub ↦ arith FloatOp.sub
+      | Kind.Mul ↦ arith FloatOp.mul | Kind.Div ↦ arith FloatOp.div
+      | Kind.Compare ↦ SimdFloat.comis CompareKind.quiet
+          (cond wide Precision.double Precision.single) dst (ScalarSource.legacy src)
+    ])
+
+abbrev pub feature : Bool → Feature
+feature wide = cond wide sse2 sse

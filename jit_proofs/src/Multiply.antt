@@ -1,0 +1,81 @@
+-- IMUL computes a signed double-width product. WebAssembly multiplication
+-- keeps just the low word. Sign extension preserves the residue of each
+-- operand modulo 2^w, so the two results agree even on signed overflow.
+from VerifiedWasmJitProofs.LogicalOps use WritesRax, flag_cases, socket32, socket64
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    LowGpr, as_bytes, decode_imul32, decode_imul64, universal_decode, x86_imul32, x86_imul64
+from VerifiedWasmSockets.Sockets use Stage3RegAlu32Socket, Stage3RegAlu64Socket
+from VerifiedWasmSpec.Semantics use eval_i32_binop, eval_i64_binop
+from VerifiedWasmSpec.Syntax use I32BinOp, I64BinOp, U32, U64
+from VerifiedWasmSpec.X86JitSpec use ProgWp
+use X86.Base.Bits
+from X86.Base.Table use get, set
+from X86.Init use
+    Nat, [], modNat, mulBits, mulNat, refl, ◌%◌, ◌*◌, ◌^◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Address use zext_self
+from X86.Proofs.Encode.Feed use bits
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.BitVec
+from native.Nat use mul-mod
+from std.Path use ap, ◌∙◌
+
+-- Reduce the operands before the multiplication. The width-specific
+-- arguments below cover sign extension and truncation of the wide result.
+low_product :
+    (w : Nat) (a b : Bits.Bits w)
+    → ((x : Bits.Bits w) → Bits.toNat (Bits.sext (2 * w) x) % 2 ^ w ≡ Bits.toNat x)
+    → ((p : Nat) → Bits.toNat (Bits.slice (Bits.ofNat (2 * w) p) 0 w) ≡ p % 2 ^ w)
+    → Bits.slice (Bits.sext (2 * w) a * Bits.sext (2 * w) b) 0 w ≡ a * b
+unfolding bits BitVec.mul
+low_product w a b residue truncate =
+    let x = Bits.toNat (Bits.sext (2 * w) a) in
+    let y = Bits.toNat (Bits.sext (2 * w) b) in
+    BitVec.ext _ _ (truncate (x * y) ∙ mul-mod x y (2 ^ w)
+      ∙ (λ i. residue a i * residue b i % 2 ^ w))
+
+product32 : (a b : U32) → Bits.slice (Bits.sext 64 a * Bits.sext 64 b) 0 32 ≡ a * b
+unfolding bits Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt
+product32 a b = low_product 32 a b
+    (λ x. grind_qf only (BitVec.toNat_lt x))
+    (λ p. omega)
+
+product64 : (a b : U64) → Bits.slice (Bits.sext 128 a * Bits.sext 128 b) 0 64 ≡ a * b
+unfolding bits Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt
+product64 a b = low_product 64 a b
+    (λ x. grind_qf only (BitVec.toNat_lt x))
+    (λ p. omega)
+
+-- PF, AF, ZF and SF are undefined after IMUL. The register postcondition
+-- holds for the chip-specific flags and for all four independent choices.
+pub i32_mul : Stage3RegAlu32Socket I32BinOp.mul
+unfolding ProgWp Unfold.all eval_i32_binop
+i32_mul =
+    socket32 I32BinOp.mul (λ a b. a * b) (as_bytes [ 0x0F, 0xAF, 0xC1 ])
+      (x86_imul32 Gpr.rax Gpr.rcx)
+      (λ _ _. refl) omega (universal_decode _ (decode_imul32 LowGpr.rax LowGpr.rcx))
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let lo = product32 (Bits.zext 32 x) (Bits.zext 32 y) in
+        let eq = ap (Bits.zext 64) lo in
+        flag_cases (done _ refl (ap (set r.gpr Gpr.rax) eq))
+          (λ _ _ _ _ _ _ _ _. done _ refl (ap (set r.gpr Gpr.rax) eq)))
+
+pub i64_mul_writes_rax : WritesRax (x86_imul64 Gpr.rax Gpr.rcx) (λ a b. a * b)
+unfolding ProgWp Unfold.all
+i64_mul_writes_rax _ r _ _ _ _ _ done =
+    let x = get r.gpr Gpr.rax in
+    let y = get r.gpr Gpr.rcx in
+    let lo = product64 (Bits.zext 64 x) (Bits.zext 64 y) in
+    let eq = ap (Bits.zext 64) lo
+      ∙ (λ i. zext_self 64 (zext_self 64 x i * zext_self 64 y i) i) in
+    flag_cases (done _ refl (ap (set r.gpr Gpr.rax) eq))
+      (λ _ _ _ _ _ _ _ _. done _ refl (ap (set r.gpr Gpr.rax) eq))
+
+pub i64_mul : Stage3RegAlu64Socket I64BinOp.mul
+unfolding Unfold.all eval_i64_binop
+i64_mul =
+    socket64 I64BinOp.mul (λ a b. a * b) (as_bytes [ 0x48, 0x0F, 0xAF, 0xC1 ])
+      (x86_imul64 Gpr.rax Gpr.rcx)
+      (λ _ _. refl) omega (universal_decode _ (decode_imul64 LowGpr.rax LowGpr.rcx)) i64_mul_writes_rax

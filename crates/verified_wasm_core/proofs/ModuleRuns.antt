@@ -1,0 +1,69 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 15: the contracts of the validator and of the interpreter fit together.
+-- A module that the live validator accepts runs on the live interpreter as the frozen `run_metered` runs the frozen module
+-- that it stands for, and the frozen validation accepts that one. Nothing is left to assume about the validator's output.
+from RattleGenerated.Prelude use ThisTarget
+mod ModuleRuns {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.FuncPlain {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.ModuleFuncs {𝓁} use sig_view
+from Rattle.verified_wasm_core.crate.proofs.ModuleSound {𝓁} use get_map, length_map
+from Rattle.verified_wasm_core.specs.FuncTyping use TypesModule
+from Rattle.verified_wasm_core.specs.InterpRun use HoldsStore, MatchesSpecRunMetered, ReceiptIs
+from Rattle.verified_wasm_core.specs.RunTyping use GlobalsTyped, SameTypes
+from Rattle.verified_wasm_core.types use
+    interp-VerifiedInstance as VerifiedInstance, types-ExecReceipt as ExecReceipt, types-FloatBinKind as FloatBinKind, types-FuncTypeDef as FuncTypeDef,
+    types-ValType as LiveType, types-VerifiedFunc as VerifiedFunc, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Semantics use ExecOutcome, Store, run_metered
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, InstrSeq, ValType, WasmModule, eqValType
+from VerifiedWasmSpec.Validation use validate_module
+from VerifiedWasmSpec.X86JitSpec use decode_wasm_val64
+use X86.Std.List
+from X86.Init use List, Option, [], false, none, some, true, !◌, ◌==◌, ◌#◌, ◌∷◌
+from native.List use get_elem?, length
+from std.List use map, zip_with
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+body_at : (bodies : List FuncBody) (funcs : List VerifiedFunc) (idx : ℕ) (func : VerifiedFunc)
+    → map (λ func. func.type_idx) bodies ≡ map (λ func. func.type_idx) funcs → get_elem? funcs idx ≡ some func
+    → (body : FuncBody) × (List.get? bodies idx ≡ some body) × (body.type_idx ≡ func.type_idx)
+unfolding List.get?
+body_at [] [] idx func same found = absurd (cc only found)
+body_at [] (f ∷ funcs) idx func same found = absurd (cc only same)
+body_at (b ∷ bodies) [] idx func same found = absurd (cc only found)
+body_at (b ∷ bodies) (f ∷ funcs) zero func same found = (b, refl, cc only (same, found))
+body_at (b ∷ bodies) (f ∷ funcs) (suc idx) func same found = body_at bodies funcs idx func (cc only same) found
+
+same_view : (types : List LiveType) → SameTypes types (map view types)
+unfolding SameTypes
+same_view types = refl
+
+pub accepted_module_runs : (fuel : ℕ) (inst inst' : VerifiedInstance) (idx : ℕ) (args : List ℕ) (receipt : ExecReceipt) (func : VerifiedFunc) (sig : FuncTypeDef)
+    (read_functions : List FuncType → List ℕ → Option (List (List ValType × InstrSeq))) (raw : List ℕ)
+    → TypesModule read_functions raw inst.module → MatchesSpecRunMetered fuel inst idx args inst' receipt → inst.module.imports.items ≡ []
+    → ((idx pc : ℕ) (func : VerifiedFunc) (op : WasmOp) → get_elem? inst.module.funcs idx ≡ some func → get_elem? func.ops pc ≡ some op
+        → elim op [
+          | WasmOp.SignExtend _ ↦ false | WasmOp.F32Abs ↦ false | WasmOp.F32Neg ↦ false | WasmOp.F64Abs ↦ false | WasmOp.F64Neg ↦ false
+          | WasmOp.FloatUn _ ↦ false | WasmOp.FloatConvert _ ↦ false | WasmOp.MemoryCopy ↦ false | WasmOp.MemoryFill ↦ false | WasmOp.Simd _ ↦ false | WasmOp.BrTable _ _ ↦ false
+          | WasmOp.FloatBin kind ↦ elim kind [ FloatBinKind.F32Rel _ ↦ false | FloatBinKind.F64Rel _ ↦ false | _ ↦ true ]
+          | _ ↦ true
+          ] ≡ true)
+    → ((idx i : ℕ) (func : VerifiedFunc) (ty : LiveType) → get_elem? inst.module.funcs idx ≡ some func → get_elem? func.local_types i ≡ some ty
+        → elim ty [ LiveType.V128 ↦ false | _ ↦ true ] ≡ true)
+    → get_elem? inst.module.funcs idx ≡ some func → get_elem? inst.module.types func.type_idx ≡ some sig
+    → List.all (map view sig.params) (λ ty. ! (ty == ValType.v128)) ≡ true → length args ≡ length sig.params
+    → (m : WasmModule) × (validate_module m ≡ true) × (m.types ≡ map sig_view inst.module.types)
+      × (read_functions m.types raw ≡ some (map (λ func. (func.locals, func.body)) m.funcs))
+      × ((s : Store) (out : ExecOutcome) → HoldsStore inst s → GlobalsTyped m s
+          → run_metered fuel m idx (zip_with (λ ty arg. decode_wasm_val64 ty (arg # 64)) (map view sig.params) args) s ≡ out
+          → HoldsStore inst' out.store × ReceiptIs fuel receipt out)
+accepted_module_runs fuel inst inst' idx args receipt func sig read_functions raw typed runs no_imports core scalar there type plain count =
+    let (m, at, valid, lowers, reads, same) = typed no_imports core scalar in
+    let types_are : m.types ≡ map sig_view inst.module.types = ap (λ p. p.0.0) same in
+    let idxs : map (λ func. func.type_idx) m.funcs ≡ map (λ func. func.type_idx) inst.module.funcs = ap (λ p. p.3) same in
+    let (body, found, idx_is) = body_at m.funcs inst.module.funcs idx func idxs there in
+    let type_is : List.get? m.types body.type_idx ≡ some (sig_view sig) = rw (types_are, idx_is) (get_map sig_view inst.module.types func.type_idx sig type) in
+    (m, valid, types_are, reads, λ s out store globals run.
+      runs m at body (sig_view sig) func sig s out no_imports valid lowers found type_is there type (same_view sig.params) (same_view sig.results) plain
+        (count ∙ sym (length_map view sig.params)) store globals run)

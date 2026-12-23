@@ -1,0 +1,247 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 2: the instructions of `func_check.rt` that leave the control flow alone.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncPlain {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.FuncStack {𝓁} use maybe, no_no, none_some
+from Rattle.verified_wasm_core.crate.proofs.Typecheck {𝓁} use accepted, same_type
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use
+    from_steps, hypotheses_hold, popped, pushed, represents, spec_state, spec_type, state_is, to_steps
+from Rattle.verified_wasm_core.specs.ControlRun use IsFloatInstr
+from Rattle.verified_wasm_core.specs.FuncTyping use ContextIs, IsInstr, PopsAny, Selects
+from Rattle.verified_wasm_core.specs.InterpState use IsStateInstr
+from Rattle.verified_wasm_core.specs.Typecheck use IsAluLocalInstr, IsMemInstr, Represents, SameTypes, Steps
+from Rattle.verified_wasm_core.types use
+    typecheck-PolyStack as PolyStack, typecheck-ValContext as ValContext, types-FloatBinKind as FloatBinKind,
+    types-GlobalDef as GlobalDef, types-MemLoadKind as MemLoadKind, types-MemStoreKind as MemStoreKind, types-ValType as LiveType, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Syntax use FloatBinOp, GlobalType, Instr, ValType, eqValType
+from VerifiedWasmSpec.Validation use
+    StackState, ValCtx, check_instr, check_select, poly_stack, pop_any, pop_one, push_list, step_sig
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌==◌, ◌∷◌
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- `select`
+
+from_pops : (old new : PolyStack) (found : Option LiveType) → PopsAny old new found → pop_any (spec_state old) ≡ some (maybe found, spec_state new)
+from_pops old new none pops = pops _ _ (represents old) (represents new)
+from_pops old new (some LiveType.I32) pops = pops _ _ (represents old) (represents new)
+from_pops old new (some LiveType.I64) pops = pops _ _ (represents old) (represents new)
+from_pops old new (some LiveType.F32) pops = pops _ _ (represents old) (represents new)
+from_pops old new (some LiveType.F64) pops = pops _ _ (represents old) (represents new)
+from_pops old new (some LiveType.V128) pops = pops _ _ (represents old) (represents new)
+
+-- What `check_select` leaves on `s`, by the types of its operands.
+abbrev chosen : (second first : Option ValType) → StackState → Option StackState
+chosen none none s = some s
+chosen none (some a) s = some (push_list [ a ] s)
+chosen (some b) none s = some (push_list [ b ] s)
+chosen (some b) (some a) s = cond (a == b) (some (push_list [ a ] s)) none
+
+select_is : (s s1 s2 s3 : StackState) (second first : Option ValType) → pop_one ValType.i32 s ≡ some s1 → pop_any s1 ≡ some (second, s2)
+    → pop_any s2 ≡ some (first, s3) → check_select s ≡ chosen second first s3
+unfolding check_select
+select_is s s1 s2 s3 none none p q r = rw (p, q, r) refl
+select_is s s1 s2 s3 none (some _) p q r = rw (p, q, r) refl
+select_is s s1 s2 s3 (some _) none p q r = rw (p, q, r) refl
+select_is s s1 s2 s3 (some _) (some _) p q r = rw (p, q, r) refl
+
+pub func_check-select-returns : needs.func_check-select-returns-goal
+func_check-select-returns it _ before after b a =
+    let first = it.in-Some-pop_any.field-0 in
+    let second = it.in-Some.field-0 in
+    let last = it.borrow-pop_any-2.new in
+    let is : check_select (spec_state it.args.st.old) ≡ chosen (maybe second) (maybe first) (spec_state last) =
+      select_is _ _ _ _ (maybe second) (maybe first) (accepted _ _ _ (popped LiveType.I32 _ _ _ it.pop_type.ensures.popped) it.if-not-pop_type.is)
+        (from_pops _ _ second (it.pop_any-second.ensures.value second it.in-Some.is))
+        (from_pops _ _ first (it.pop_any-first.ensures.value first it.in-Some-pop_any.is)) in
+    rw (state_is _ _ b, state_is _ _ a) (is ∙ elim it.match.branch [
+      | inl one ↦ elim one.match-in-Some.branch [
+        | inl two ↦
+          rw (one.in-Some-2.is, two.in-Some-3.is, same_type it.this-call _ _ _ two.eq.ensures.value, two.if-not-eq.is) (pushed _ _ _ two.push_type.ensures.pushed)
+        | inr two ↦ rw (one.in-Some-2.is, two.in-None-2.is) (pushed _ _ _ two.push_type-in-None.ensures.pushed)
+        ]
+      | inr one ↦ elim one.match-in-None.branch [
+        | inl two ↦ rw (one.in-None-3.is, two.in-Some-4.is) (pushed _ _ _ two.push_type-in-Some.ensures.pushed)
+        | inr two ↦ rw (one.in-None-3.is, two.in-None-4.is, two.end-st) refl
+        ]
+    ])
+
+-- ---- Which instruction an operation is
+
+-- The body of `IsInstr` for the parts of the live instruction.
+abbrev pub Is : WasmOp → ℕ → Bool → Instr → Type 0
+Is op align float i =
+    (some i ≡ elim op [
+      | WasmOp.Br depth _ _ _ ↦ some (Instr.br depth) | WasmOp.BrIf depth _ _ _ ↦ some (Instr.br_if depth)
+      | WasmOp.Return _ ↦ some Instr.return_instr | WasmOp.Call idx ↦ some (Instr.call idx) | _ ↦ none
+    ])
+    ⊎ (IsStateInstr op (some i) ⊎ (IsAluLocalInstr op (some i) ⊎ (IsMemInstr op align float (some i) ⊎ IsFloatInstr op (some i))))
+
+alu_is : (op : WasmOp) (align : ℕ) (float : Bool) (i j : Instr) → IsAluLocalInstr op (some j) → Is op align float i → i ≡ j
+alu_is op align float i j l h = grind only (l, h)
+
+mem_is : (op : WasmOp) (align : ℕ) (float : Bool) (i j : Instr) → IsMemInstr op align float (some j) → Is op align float i → i ≡ j
+mem_is op align float i j l h = grind only (l, h)
+
+-- An operation with a table entry is that instruction.
+listed : (entry : Option Instr) (C : ValCtx) (before after : StackState) → elim entry [ none ↦ none | some i ↦ check_instr C i before ] ≡ some after
+    → (i : Instr) × (entry ≡ some i)
+listed none C before after is = absurd (none_some is)
+listed (some i) C before after is = (i, refl)
+
+-- ---- Floats
+
+two_same : (ty : LiveType) (st st' : PolyStack) → Steps [ ty, ty ] [ ty ] st st' true
+    → step_sig [ spec_type ty, spec_type ty ] [ spec_type ty ] (spec_state st) ≡ some (spec_state st')
+two_same ty st st' steps = from_steps [ ty, ty ] [ ty ] st st' true steps
+
+float_ty : FloatBinKind → Option LiveType
+float_ty (FloatBinKind.F32Rel _) = none
+float_ty (FloatBinKind.F64Rel _) = none
+float_ty FloatBinKind.F32Add = some LiveType.F32
+float_ty FloatBinKind.F32Sub = some LiveType.F32
+float_ty FloatBinKind.F32Mul = some LiveType.F32
+float_ty FloatBinKind.F32Div = some LiveType.F32
+float_ty FloatBinKind.F32Min = some LiveType.F32
+float_ty FloatBinKind.F32Max = some LiveType.F32
+float_ty _ = some LiveType.F64
+
+float_steps : (kind : FloatBinKind) (ty : LiveType) (C : ValCtx) (st st' : PolyStack) (i : Instr) → float_ty kind ≡ some ty → IsFloatInstr (WasmOp.FloatBin kind) (some i)
+    → Steps [ ty, ty ] [ ty ] st st' true → check_instr C i (spec_state st) ≡ some (spec_state st')
+unfolding check_instr float_ty
+float_steps kind LiveType.F32 C st st' i t h steps = grind only (t, h, two_same LiveType.F32 st st' steps)
+float_steps kind LiveType.F64 C st st' i t h steps = grind only (t, h, two_same LiveType.F64 st st' steps)
+float_steps kind _ C st st' i t h steps = absurd (grind only t)
+
+float_is : (kind : FloatBinKind) (ty : LiveType) → float_ty kind ≡ some ty → (i : Instr) × IsFloatInstr (WasmOp.FloatBin kind) (some i)
+unfolding float_ty
+float_is (FloatBinKind.F32Rel _) ty is = absurd (none_some is)
+float_is (FloatBinKind.F64Rel _) ty is = absurd (none_some is)
+float_is FloatBinKind.F32Add ty is = (_, refl)
+float_is FloatBinKind.F32Sub ty is = (_, refl)
+float_is FloatBinKind.F32Mul ty is = (_, refl)
+float_is FloatBinKind.F32Div ty is = (_, refl)
+float_is FloatBinKind.F32Min ty is = (_, refl)
+float_is FloatBinKind.F32Max ty is = (_, refl)
+float_is FloatBinKind.F64Add ty is = (_, refl)
+float_is FloatBinKind.F64Sub ty is = (_, refl)
+float_is FloatBinKind.F64Mul ty is = (_, refl)
+float_is FloatBinKind.F64Div ty is = (_, refl)
+float_is FloatBinKind.F64Min ty is = (_, refl)
+float_is FloatBinKind.F64Max ty is = (_, refl)
+
+pub func_check-check_float-returns : needs.func_check-check_float-returns-goal
+unfolding float_ty
+func_check-check_float-returns it good =
+    let ty = it.match-kind.ty in
+    let is : float_ty it.args.kind ≡ some ty = elim it.match-kind.branch [
+      | inl one ↦ rw one.ty-is (grind only one.in-F32Add.is)
+      | inr one ↦ rw one.ty-is (grind only one.in-F64Add.is)
+    ] in
+    let (i, h) = float_is it.args.kind ty is in
+    (i, h, λ C before after b a. rw (state_is _ _ b, state_is _ _ a) (float_steps it.args.kind ty C _ _ i is h (it.same_type.ensures.value good)))
+
+-- ---- Globals
+
+abbrev pub view : LiveType → ValType
+view = elim [
+  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+  | LiveType.V128 ↦ ValType.v128
+]
+
+pub view_is : (ty : LiveType) → view ty ≡ spec_type ty
+view_is LiveType.I32 = refl
+view_is LiveType.I64 = refl
+view_is LiveType.F32 = refl
+view_is LiveType.F64 = refl
+view_is LiveType.V128 = refl
+
+abbrev global_view : GlobalDef → GlobalType
+global_view g = record { val_type = view g.val_type; mutable = g.mutable }
+
+global_type : (globals : List GlobalDef) (i : ℕ) (g : GlobalDef) → get_elem? globals i ≡ some g
+    → List.get? (map global_view globals) i
+      ≡ some (record { val_type = spec_type g.val_type; mutable = g.mutable })
+unfolding List.get?
+global_type [] i g found = absurd (cc only found)
+global_type (x ∷ _) zero g found =
+    let same : x ≡ g = cc only found in
+    rw (same, view_is g.val_type) refl
+global_type (_ ∷ globals) (suc i) g found = global_type globals i g found
+
+locals_are : (ctx : ValContext) (C : ValCtx) → ContextIs ctx C → SameTypes ctx.locals C.locals
+unfolding SameTypes
+locals_are ctx C c = ap (λ p. p.0) c.0
+
+-- ---- `check_plain`
+
+pub func_check-check_plain-returns : needs.func_check-check_plain-returns-goal
+unfolding check_instr
+func_check-check_plain-returns it good =
+    let ctx = it.args.ctx.now in
+    let ins = it.args.ins.now in
+    let old = it.args.st.old in
+    let new = it.args.st.new in
+    elim it.match-op.branch [
+      | inl one ↦ (Instr.nop, rw one.in-Nop.is (inr (inl refl)), λ C before after c b a. rw (state_is _ _ b, state_is _ _ a, one.end-st) refl)
+      | inr (inl one) ↦ (Instr.unreachable, rw one.in-Unreachable.is (inr (inl refl)),
+          λ C before after c b a. ap some (sym (one.cut_off.ensures.value after a)))
+      | inr (inr (inl one)) ↦ (Instr.drop, rw one.in-Drop.is (inr (inl refl)),
+          λ C before after c b a. rw (state_is _ _ b, state_is _ _ a)
+            (dropped one.pop_any.result old new one.pop_any.ensures.value (sym one.is_some.ensures.value ∙ sym one.value-is ∙ good)))
+      | inr (inr (inr (inl one))) ↦ (Instr.select, rw one.in-Select.is (inr (inl refl)),
+          λ C before after c b a. one.select.ensures.value (sym one.value-is ∙ good) before after b a)
+      | inr (inr (inr (inr (inl one)))) ↦ (Instr.global_get one.in-GlobalGet.field-0, rw one.in-GlobalGet.is (inr (inl refl)),
+          λ C before after c b a.
+            let found = global_type ctx.globals one.in-GlobalGet.field-0 one.element-value.value
+              (cc only (one.i.is, one.element-value.is, one.deref.ensures.value)) in
+            rw (state_is _ _ b, state_is _ _ a, ap (λ p. p.2) c.0, found) (pushed _ _ _ one.push_type.ensures.pushed))
+      | inr (inr (inr (inr (inr (inl one))))) ↦ elim one.after-if-i-len.branch [
+          | inr two ↦ absurd (no_no (sym good ∙ one.value-is ∙ two.value-is))
+          | inl two ↦ (Instr.global_set one.in-GlobalSet.field-0, rw one.in-GlobalSet.is (inr (inl refl)),
+            λ C before after c b a.
+              let found = global_type ctx.globals one.in-GlobalSet.field-0 two.element-value-2.value
+                (cc only (one.i.is, two.element-value-2.is, two.deref-then-mutable.ensures.value)) in
+              let same : two.element-value.value ≡ two.element-value-2.value =
+                cc only (two.element-value.is, two.element-value-2.is, two.deref-then-mutable.ensures.value, two.deref-then-i-len.ensures.value) in
+              rw (state_is _ _ b, state_is _ _ a, ap (λ p. p.2) c.0, found, ap (λ g. g.mutable) (sym same) ∙ two.if-mutable.is)
+                (accepted _ _ _ (popped _ _ _ _ two.pop_type.ensures.popped) two.if-pop_type.is))
+        ]
+      | inr (inr (inr (inr (inr (inr (inl one)))))) ↦
+        let (i, h, is) = one.check_float.ensures.value (sym one.value-is ∙ good) in
+        (i, rw one.in-FloatBin.is (inr (inr (inr (inr h)))), λ C before after c b a. is C before after b a)
+      | inr (inr (inr (inr (inr (inr (inr (inl one))))))) ↦
+        (Instr.f32_binop FloatBinOp.copysign, rw one.in-F32Copysign.is (inr (inr (inr (inr refl)))),
+          λ C before after c b a. rw (state_is _ _ b, state_is _ _ a)
+            (two_same LiveType.F32 old new (one.same_type.ensures.value (sym one.value-is ∙ good))))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl one)))))))) ↦
+        (Instr.f64_binop FloatBinOp.copysign, rw one.in-F64Copysign.is (inr (inr (inr (inr refl)))),
+          λ C before after c b a. rw (state_is _ _ b, state_is _ _ a)
+            (two_same LiveType.F64 old new (one.same_type-in-F64Copysign.ensures.value (sym one.value-is ∙ good))))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl one))))))))) ↦
+        let (C, before, after, alu, mem, _, mems, b, a, _, m) = hypotheses_hold ctx ins old new in
+        let ok : one.check_mem_instr.result ≡ true = sym one.value-is ∙ good in
+        let (i, is) = listed mem C before after (one.check_mem_instr.ensures.value C before after mem mems b a m
+          ∙ ap (λ r. cond r (some after) none) ok) in
+        (i, inr (inr (inr (inl (sym is ∙ m)))), λ C before after c b a.
+          one.check_mem_instr.ensures.value C before after (some i) (ap (λ p. p.1) c.0) b a (sym is ∙ m) ∙ ap (λ r. cond r (some after) none) ok)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr one))))))))) ↦
+        let (C, before, after, alu, mem, same, _, b, a, m, _) = hypotheses_hold ctx ins old new in
+        let ok : one.check_alu_or_local.result ≡ true = sym one.value-is ∙ good in
+        let (i, is) = listed alu C before after (one.check_alu_or_local.ensures.value C before after alu same b a m
+          ∙ ap (λ r. cond r (some after) none) ok) in
+        (i, inr (inr (inl (sym is ∙ m))), λ C before after c b a.
+          one.check_alu_or_local.ensures.value C before after (some i) (locals_are ctx C c) b a (sym is ∙ m) ∙ ap (λ r. cond r (some after) none) ok)
+    ]
+  where
+    dropped : (found : Option (Option LiveType)) (old new : PolyStack) → ((x : Option LiveType) → found ≡ some x → PopsAny old new x)
+        → elim found [ some _ ↦ true | none ↦ false ] ≡ true
+        → elim (pop_any (spec_state old)) [ none ↦ none | some p ↦ some p.1 ] ≡ some (spec_state new)
+    dropped none old new pops is = absurd (no_no (sym is))
+    dropped (some x) old new pops _ = rw (from_pops old new x (pops x refl)) refl

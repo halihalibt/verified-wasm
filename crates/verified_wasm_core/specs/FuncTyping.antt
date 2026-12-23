@@ -1,0 +1,317 @@
+-- The typing rule for a whole function body: brick `s1-typecheck-control-calls`.
+--
+-- The checker reads the flat code that the engine runs, and the frozen `check_seq` reads a tree of instructions. `at` says
+-- which tree a flat code stands for: for each place, the instructions that are left in the innermost block there, and what is
+-- left after each block around it. `LaysOut` says that `at` is such a layout, with every header naming the places
+-- where the run goes on. `TypesBody` is the contract of the checker: a body that it accepts has a layout, and the tree
+-- at its first place has the frozen type.
+--
+-- `Nests` is the part of a layout that defines `at` from the last place to the first. Every flat code has an `at` with it, so
+-- it assumes nothing. `Sound` is what the checker knows at a place, for the rest of the code there and after each
+-- open block.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.verified_wasm_core.specs.ControlRun use IsFloatInstr, LowersModule
+from Rattle.verified_wasm_core.specs.InterpState use IsStateInstr
+from Rattle.verified_wasm_core.specs.Typecheck use IsAluLocalInstr, IsMemInstr, Represents, SameTypes
+from Rattle.verified_wasm_core.types use
+    func_check-BlockKind as BlockKind, func_check-OpenBlock as OpenBlock, typecheck-PolyStack as PolyStack,
+    typecheck-ValContext as ValContext, typecheck-WasmInstr as WasmInstr, types-ExportKind as ExportKind, types-FloatBinKind as FloatBinKind,
+    types-FuncTypeDef as FuncTypeDef, types-ValType as LiveType, types-VerifiedFunc as VerifiedFunc, types-VerifiedModule as VerifiedModule,
+    types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Bool, cond, false, true, ◌≡◌, ◌⊎◌
+from VerifiedWasmSpec.Syntax use
+    BlockType, DataSegment, Export, ExportDesc, FuncType, GlobalType, Instr, InstrSeq, MemType, TableType, ValType, WasmModule, eqValType
+from VerifiedWasmSpec.Validation use StackState, TypedInstrs, ValCtx, check_instr, check_select, check_seq, finish_frame, pop_any, validate_module
+from X86.Init use List, Option, [], none, some, !◌, ◌==◌, ◌#◌, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.List use drop, get_elem?, length
+from std.List use map, reverse
+from std.Logic use inl, inr
+
+-- `C` is a frozen context for the live one: the same locals, globals and functions, and a memory if there is one. Its labels
+-- and its return type are free.
+abbrev pub ContextIs : ValContext → ValCtx → Type 0
+ContextIs ctx C =
+    ((let found : List ValType × Bool × List GlobalType = (C.locals, List.isEmpty C.mems, C.globals) in found)
+        ≡ (map (λ ty. elim ty [
+            | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+            | LiveType.V128 ↦ ValType.v128
+          ]) ctx.locals, cond ctx.has_mem false true,
+          map (λ g. record { mutable = g.mutable; val_type = elim g.val_type [
+            | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+            | LiveType.V128 ↦ ValType.v128
+          ] }) ctx.globals))
+    × ((idx ti : ℕ) (sig : FuncTypeDef) → get_elem? ctx.funcs idx ≡ some ti → get_elem? ctx.types ti ≡ some sig
+        → (let found : Option FuncType = List.get? C.funcs idx in found)
+          ≡ some (record {
+            params = map (λ ty. elim ty [
+              | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+              | LiveType.V128 ↦ ValType.v128
+            ]) sig.params;
+            results = map (λ ty. elim ty [
+              | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+              | LiveType.V128 ↦ ValType.v128
+            ]) sig.results
+          }))
+
+-- The live instruction is `i`, which opens no block. A branch to the label of the function is a `return`.
+abbrev pub IsInstr : WasmInstr → Instr → Type 0
+IsInstr ins i =
+    (some i ≡ elim ins.op [
+      | WasmOp.Br depth _ _ _ ↦ some (Instr.br depth) | WasmOp.BrIf depth _ _ _ ↦ some (Instr.br_if depth)
+      | WasmOp.Return _ ↦ some Instr.return_instr | WasmOp.Call idx ↦ some (Instr.call idx) | _ ↦ none
+    ])
+    ⊎ (IsStateInstr ins.op (some i) ⊎ (IsAluLocalInstr ins.op (some i)
+      ⊎ (IsMemInstr ins.op ins.align ins.float (some i) ⊎ IsFloatInstr ins.op (some i))))
+
+-- `bt` is the type of a block that takes nothing and leaves what the live instruction says.
+abbrev pub IsBlockOf : WasmInstr → BlockType → Type 0
+IsBlockOf ins bt =
+    bt ≡ elim ins.block [
+      | none ↦ BlockType.empty
+      | some ty ↦ BlockType.val (elim ty [
+          | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+          | LiveType.V128 ↦ ValType.v128
+        ])
+    ]
+
+-- The place `pc` of the body has the operation `op`. `code` is left there in the innermost block, and `rests` after the
+-- blocks around it, the innermost one first.
+abbrev pub Goes : (body : List WasmInstr) (at : ℕ → InstrSeq × List InstrSeq) (pc : ℕ) → WasmOp → InstrSeq → List InstrSeq → Type 0
+Goes body at pc op code rests =
+    (let here : Option WasmOp × (InstrSeq × List InstrSeq) = (elim (get_elem? body pc) [ some ins ↦ some ins.op | none ↦ none ], at pc) in here)
+    ≡ (some op, (code, rests))
+
+-- One place of a layout. A header is a block, a loop or an `if`, with the tree inside and the rest behind its marker.
+abbrev pub LaysOutAt : (body : List WasmInstr) (at : ℕ → InstrSeq × List InstrSeq) (pc : ℕ) → WasmInstr → WasmOp → Type 0
+LaysOutAt body at pc ins (WasmOp.Block arity base mark) =
+    (bt : BlockType) × (inner : InstrSeq) × (rest : InstrSeq) × (outer : List InstrSeq) × (first : WasmOp) × (after : WasmOp)
+    × IsBlockOf ins bt × Goes body at pc (WasmOp.Block (elim ins.block [ none ↦ 0 | some _ ↦ 1 ]) base mark) (InstrSeq.scons (Instr.block bt inner) rest) outer
+    × Goes body at (pc + 1) first inner (rest ∷ outer) × Goes body at mark WasmOp.End InstrSeq.snil (rest ∷ outer)
+    × Goes body at (mark + 1) after rest outer
+LaysOutAt body at pc ins (WasmOp.Loop arity base start mark) =
+    (bt : BlockType) × (inner : InstrSeq) × (rest : InstrSeq) × (outer : List InstrSeq) × (first : WasmOp) × (after : WasmOp)
+    × IsBlockOf ins bt × Goes body at pc (WasmOp.Loop (elim ins.block [ none ↦ 0 | some _ ↦ 1 ]) base start mark) (InstrSeq.scons (Instr.loop bt inner) rest) outer
+    × Goes body at (pc + 1) first inner (rest ∷ outer) × Goes body at mark WasmOp.End InstrSeq.snil (rest ∷ outer)
+    × Goes body at (mark + 1) after rest outer
+LaysOutAt body at pc ins (WasmOp.If arity base other mark) =
+    (bt : BlockType) × (inner : InstrSeq) × (second : InstrSeq) × (rest : InstrSeq) × (outer : List InstrSeq)
+    × (first : WasmOp) × (start : WasmOp) × (after : WasmOp)
+    × IsBlockOf ins bt × Goes body at pc (WasmOp.If (elim ins.block [ none ↦ 0 | some _ ↦ 1 ]) base other mark) (InstrSeq.scons (Instr.if_else bt inner second) rest) outer
+    × Goes body at (pc + 1) first inner (rest ∷ outer) × Goes body at other start second (rest ∷ outer)
+    × Goes body at mark WasmOp.End InstrSeq.snil (rest ∷ outer) × Goes body at (mark + 1) after rest outer
+LaysOutAt body at pc ins (WasmOp.ElseJump mark) =
+    (rests : List InstrSeq) × Goes body at pc (WasmOp.ElseJump mark) InstrSeq.snil rests × Goes body at mark WasmOp.End InstrSeq.snil rests
+LaysOutAt body at pc ins WasmOp.End =
+    (rests : List InstrSeq) × Goes body at pc WasmOp.End InstrSeq.snil rests
+    × ((rest : InstrSeq) (outer : List InstrSeq) → rests ≡ rest ∷ outer → (next : WasmOp) × Goes body at (pc + 1) next rest outer)
+LaysOutAt body at pc ins op =
+    (i : Instr) × (rest : InstrSeq) × (outer : List InstrSeq) × (next : WasmOp)
+    × IsInstr ins i × Goes body at pc op (InstrSeq.scons i rest) outer × Goes body at (pc + 1) next rest outer
+
+-- `at` is a layout of the whole body.
+abbrev pub LaysOut : (body : List WasmInstr) (at : ℕ → InstrSeq × List InstrSeq) → Type 0
+LaysOut body at = (pc : ℕ) (ins : WasmInstr) → get_elem? body pc ≡ some ins → LaysOutAt body at pc ins ins.op
+
+-- What a place has, given what the places after it have.
+abbrev pub NestsAt : (body : List WasmInstr) (at : ℕ → InstrSeq × List InstrSeq) (pc : ℕ) → WasmInstr → WasmOp → Type 0
+NestsAt body at pc ins (WasmOp.Block arity base mark) =
+    (bt : BlockType) (inner rest : InstrSeq) (outer : List InstrSeq) → IsBlockOf ins bt → at (pc + 1) ≡ (inner, rest ∷ outer)
+    → at pc ≡ (InstrSeq.scons (Instr.block bt inner) rest, outer)
+NestsAt body at pc ins (WasmOp.Loop arity base start mark) =
+    (bt : BlockType) (inner rest : InstrSeq) (outer : List InstrSeq) → IsBlockOf ins bt → at (pc + 1) ≡ (inner, rest ∷ outer)
+    → at pc ≡ (InstrSeq.scons (Instr.loop bt inner) rest, outer)
+NestsAt body at pc ins (WasmOp.If arity base other mark) =
+    (bt : BlockType) (inner second rest : InstrSeq) (outer rests : List InstrSeq) (start : WasmOp) → IsBlockOf ins bt → pc + 1 ≤ other
+    → at (pc + 1) ≡ (inner, rest ∷ outer) → Goes body at other start second rests
+    → at pc ≡ (InstrSeq.scons (Instr.if_else bt inner second) rest, outer)
+NestsAt body at pc ins (WasmOp.ElseJump mark) =
+    (code : InstrSeq) (rests : List InstrSeq) → at (pc + 1) ≡ (code, rests) → at pc ≡ (InstrSeq.snil, rests)
+NestsAt body at pc ins WasmOp.End =
+    at pc ≡ elim (get_elem? body (pc + 1)) [ none ↦ (InstrSeq.snil, []) | some _ ↦ (InstrSeq.snil, (at (pc + 1)).0 ∷ (at (pc + 1)).1) ]
+NestsAt body at pc ins op =
+    (i : Instr) (rest : InstrSeq) (outer : List InstrSeq) → IsInstr ins i → at (pc + 1) ≡ (rest, outer) → at pc ≡ (InstrSeq.scons i rest, outer)
+
+abbrev pub Nests : (body : List WasmInstr) (at : ℕ → InstrSeq × List InstrSeq) → Type 0
+Nests body at = (pc : ℕ) (ins : WasmInstr) → get_elem? body pc ≡ some ins → NestsAt body at pc ins ins.op
+
+-- What the branches to these blocks take along, the outermost block first.
+abbrev pub LabelsAre : List OpenBlock → List (List ValType) → Type 0
+LabelsAre opens labels =
+    let view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    labels ≡ map (λ block. elim block.kind [ BlockKind.Loop ↦ [] | _ ↦ elim block.result [ none ↦ [] | some ty ↦ [ view ty ] ] ]) opens
+
+-- The code `code` of the open block number `i`, from the innermost one, passes on the operands `st` and leaves `result`.
+abbrev pub TypesRest : ValContext → (opens : List OpenBlock) (i : ℕ) → PolyStack → (result : Option LiveType) → InstrSeq → Type 0
+TypesRest ctx opens i st result code =
+    (C : ValCtx) (labels : List (List ValType)) (before : StackState) (types : List ValType)
+    → ContextIs ctx C → LabelsAre opens labels → C.return_ty ≡ get_elem? labels 0 → Represents st before
+    → SameTypes (elim result [ none ↦ [] | some ty ↦ [ ty ] ]) types
+    → (out : StackState) × (check_seq (record C { labels = drop i (reverse labels) }) code before ≡ some out) × (finish_frame types out ≡ true)
+
+-- The open block number `i` is `block`. `code` is left in it, and `rests` after the blocks around it. Its marker is where its
+-- header says, with the rest of the block around it behind, and so is its second branch, if that is still to come.
+abbrev pub Fits : ValContext → (body : List WasmInstr) (at : ℕ → InstrSeq × List InstrSeq) (opens : List OpenBlock) (i : ℕ) → OpenBlock → InstrSeq → List InstrSeq → Type 0
+Fits ctx body at opens i block code rests =
+    TypesRest ctx opens i block.st block.result code
+    × (elim block.kind [ BlockKind.Func ↦ true | _ ↦ false ] ≡ false
+        → (rest : InstrSeq) × (outer : List InstrSeq) × (after : WasmOp)
+          × ((let left : InstrSeq × List InstrSeq = (InstrSeq.snil, rests) in left) ≡ (InstrSeq.snil, rest ∷ outer))
+          × Goes body at block.end_pc WasmOp.End InstrSeq.snil rests × Goes body at (block.end_pc + 1) after rest outer)
+    × (elim block.kind [ BlockKind.Then ↦ true | _ ↦ false ] ≡ true
+        → (second : InstrSeq) × (start : WasmOp) × Goes body at block.false_pc start second rests
+          × TypesRest ctx opens i (record { stack = []; base = 0; poly = false }) block.result second)
+
+-- From the place `pc` on, the body is laid out and typed, with these blocks open.
+abbrev pub Sound : ValContext → (body : List WasmInstr) (at : ℕ → InstrSeq × List InstrSeq) (pc : ℕ) → List OpenBlock → Type 0
+Sound ctx body at pc opens =
+    (op : WasmOp) × (code : InstrSeq) × (rests : List InstrSeq) × Goes body at pc op code rests
+    × ((let counts : ℕ × List InstrSeq = (length opens, rests) in counts) ≡ (suc (length rests), rests))
+    × ((i : ℕ) (block : OpenBlock) (outer : List OpenBlock) (own : InstrSeq) (after : List InstrSeq)
+        → drop i (reverse opens) ≡ block ∷ outer → drop i (code ∷ rests) ≡ own ∷ after → Fits ctx body at opens i block own after)
+    × ((p : ℕ) (ins : WasmInstr) → pc ≤ p → get_elem? body p ≡ some ins → LaysOutAt body at p ins ins.op)
+
+-- The frozen `pop_any` on the operands: `found` is the type of the operand, if it is known.
+abbrev pub PopsAny : PolyStack → PolyStack → (found : Option LiveType) → Type 0
+PopsAny old new found =
+    (before after : StackState) → Represents old before → Represents new after
+    → pop_any before ≡ some (elim found [
+      | none ↦ none
+      | some ty ↦ some (elim ty [
+          | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+          | LiveType.V128 ↦ ValType.v128
+        ])
+      ], after)
+
+-- The frozen `check_select` on the operands.
+abbrev pub Selects : PolyStack → PolyStack → Type 0
+Selects old new = (before after : StackState) → Represents old before → Represents new after → check_select before ≡ some after
+
+-- The live instruction stands for the token, where a token is a frozen instruction or the opcode of a marker, 5 for `else` and
+-- 11 for `end`. A header has nothing inside yet, and its block type is in the short form.
+abbrev pub IsSettled : WasmInstr → Instr ⊎ ℕ → Type 0
+IsSettled ins (inr mark) =
+    (let closes : Option (Instr ⊎ ℕ) = elim ins.op [ WasmOp.ElseJump _ ↦ some (inr 5) | WasmOp.End ↦ some (inr 11) | _ ↦ none ] in closes)
+    ≡ some (inr mark)
+IsSettled ins (inl i) =
+    IsInstr ins i ⊎ ((bt : BlockType) × IsBlockOf ins bt × (some i ≡ elim ins.op [
+      | WasmOp.Block _ _ _ ↦ some (Instr.block bt InstrSeq.snil) | WasmOp.Loop _ _ _ _ ↦ some (Instr.loop bt InstrSeq.snil)
+      | WasmOp.If _ _ _ _ ↦ some (Instr.if_else bt InstrSeq.snil InstrSeq.snil) | _ ↦ none
+    ]))
+
+-- The contract of the checker. An accepted body has a layout, and its tree has the frozen type in every context that
+-- the live one stands for. It is the tree that `build`, the nested grammar of the binary format, makes from the tokens of the
+-- body, where `end` closes the function and nothing is left behind it. `fuel` is any bound on their number.
+abbrev pub TypesBody : (ℕ → List (Instr ⊎ ℕ) → Option ((InstrSeq × ℕ) × List (Instr ⊎ ℕ)))
+    → ValContext → List WasmInstr → (ret : List LiveType) → Bool → Type 0
+TypesBody build ctx body ret result =
+    result ≡ true
+    → (at : ℕ → InstrSeq × List InstrSeq) × (op : WasmOp) × (code : InstrSeq) × LaysOut body at × Goes body at 0 op code []
+      × ((C : ValCtx) (types : List ValType) → ContextIs ctx C → SameTypes ret types
+          → TypedInstrs (record C { labels = [ types ]; return_ty = some types }) code [] types)
+      × ((tokens : List (Instr ⊎ ℕ)) (fuel : ℕ) → length tokens ≡ length body → length body ≤ fuel
+          → ((k : ℕ) (ins : WasmInstr) (token : Instr ⊎ ℕ) → get_elem? body k ≡ some ins → get_elem? tokens k ≡ some token → IsSettled ins token)
+          → (let made : Option ((InstrSeq × ℕ) × List (Instr ⊎ ℕ)) = build fuel tokens in made) ≡ some ((code, 11), []))
+
+-- The function number `idx` of a module, with `func` for its flat code: if the frozen instruction set has its operations and
+-- none of its locals is a v128, then the flat code is laid out by `at`, and the tree has the type `ft` of the function. It is
+-- the tree that `read_body`, the nested grammar of the binary format, reads from the bytes `raw` of the function, and its
+-- locals are the ones that the code entry `declared`. `C` is any frozen context for the types, functions, globals and memory
+-- of the module.
+abbrev pub TypesFunc : (List FuncType → List ℕ → Option InstrSeq) → ValContext → (declared : List LiveType) → (raw : List ℕ) → (idx : ℕ)
+    → VerifiedFunc → Type 0
+TypesFunc read_body ctx declared raw idx func =
+    ((pc : ℕ) (op : WasmOp) → get_elem? func.ops pc ≡ some op
+        → elim op [
+          | WasmOp.SignExtend _ ↦ false | WasmOp.F32Abs ↦ false | WasmOp.F32Neg ↦ false | WasmOp.F64Abs ↦ false | WasmOp.F64Neg ↦ false
+          | WasmOp.FloatUn _ ↦ false | WasmOp.FloatConvert _ ↦ false | WasmOp.MemoryCopy ↦ false | WasmOp.MemoryFill ↦ false | WasmOp.Simd _ ↦ false | WasmOp.BrTable _ _ ↦ false
+          | WasmOp.FloatBin kind ↦ elim kind [ FloatBinKind.F32Rel _ ↦ false | FloatBinKind.F64Rel _ ↦ false | _ ↦ true ]
+          | _ ↦ true
+          ] ≡ true)
+    → ((i : ℕ) (ty : LiveType) → get_elem? func.local_types i ≡ some ty → elim ty [ LiveType.V128 ↦ false | _ ↦ true ] ≡ true)
+    → (sig : FuncTypeDef) × (ft : FuncType) × (locals : List ValType)
+      × (body : List WasmInstr) × (at : ℕ → InstrSeq × List InstrSeq) × (op : WasmOp) × (code : InstrSeq)
+      × ((let found : (Option ℕ × Option FuncTypeDef) × (FuncType × List ValType) =
+            ((get_elem? ctx.funcs idx, get_elem? ctx.types func.type_idx), (ft, locals)) in found)
+          ≡ ((some func.type_idx, some sig),
+              (record {
+                  params = map (λ ty. elim ty [
+                    | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                    | LiveType.V128 ↦ ValType.v128
+                  ]) sig.params;
+                  results = map (λ ty. elim ty [
+                    | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                    | LiveType.V128 ↦ ValType.v128
+                  ]) sig.results
+                },
+                map (λ ty. elim ty [
+                  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                  | LiveType.V128 ↦ ValType.v128
+                ]) declared)))
+      × ((let found : (List WasmOp × (ℕ × ℕ × ℕ)) × Bool =
+            ((map (λ ins. ins.op) body, (func.num_params, func.num_results, func.total_locals)), List.all locals (λ t. ! (t == ValType.v128))) in
+            found)
+          ≡ ((func.ops, (length sig.params, length sig.results, length sig.params + length declared)), true))
+      × ((let read : Option InstrSeq = read_body (map (λ sig. record {
+                params = map (λ ty. elim ty [
+                  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                  | LiveType.V128 ↦ ValType.v128
+                ]) sig.params;
+                results = map (λ ty. elim ty [
+                  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                  | LiveType.V128 ↦ ValType.v128
+                ]) sig.results
+              }) ctx.types) raw in read) ≡ some code)
+      × LaysOut body at × Goes body at 0 op code []
+      × ((C : ValCtx) → ContextIs (record ctx { locals = [] }) (record C { locals = [] })
+          → TypedInstrs (record C { locals = ft.params ++ locals; labels = [ ft.results ]; return_ty = some ft.results }) code [] ft.results)
+
+-- A module that the live validator accepts, without imports, with operations that the frozen instruction set has, and without
+-- a v128 among the locals. It is the flat form of a frozen module `m` that the frozen validation accepts: `at` gives the
+-- tree that is left at each place, as the interpreter's contract wants it. The functions of `m` are the ones that `read_functions`
+-- reads from the bytes `raw` of the module, with their locals and their code.
+abbrev pub TypesModule : (List FuncType → List ℕ → Option (List (List ValType × InstrSeq))) → (raw : List ℕ) → VerifiedModule → Type 0
+TypesModule read_functions raw vm =
+    vm.imports.items ≡ []
+    → ((idx pc : ℕ) (func : VerifiedFunc) (op : WasmOp) → get_elem? vm.funcs idx ≡ some func → get_elem? func.ops pc ≡ some op
+        → elim op [
+          | WasmOp.SignExtend _ ↦ false | WasmOp.F32Abs ↦ false | WasmOp.F32Neg ↦ false | WasmOp.F64Abs ↦ false | WasmOp.F64Neg ↦ false
+          | WasmOp.FloatUn _ ↦ false | WasmOp.FloatConvert _ ↦ false | WasmOp.MemoryCopy ↦ false | WasmOp.MemoryFill ↦ false | WasmOp.Simd _ ↦ false | WasmOp.BrTable _ _ ↦ false
+          | WasmOp.FloatBin kind ↦ elim kind [ FloatBinKind.F32Rel _ ↦ false | FloatBinKind.F64Rel _ ↦ false | _ ↦ true ]
+          | _ ↦ true
+          ] ≡ true)
+    → ((idx i : ℕ) (func : VerifiedFunc) (ty : LiveType) → get_elem? vm.funcs idx ≡ some func → get_elem? func.local_types i ≡ some ty
+        → elim ty [ LiveType.V128 ↦ false | _ ↦ true ] ≡ true)
+    → (m : WasmModule) × (at : _)
+      × (validate_module m ≡ true) × LowersModule m vm.funcs at
+      × ((let read : Option (List (List ValType × InstrSeq)) = read_functions m.types raw in read) ≡ some (map (λ func. (func.locals, func.body)) m.funcs))
+      × ((let found : (List FuncType × List GlobalType) × (List MemType × List TableType) × (List Export × List DataSegment) × List ℕ =
+            ((m.types, m.globals), (m.mems, m.tables), (m.exports, m.datas), map (λ func. func.type_idx) m.funcs) in found)
+          ≡ ((map (λ sig. record {
+                params = map (λ ty. elim ty [
+                  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                  | LiveType.V128 ↦ ValType.v128
+                ]) sig.params;
+                results = map (λ ty. elim ty [
+                  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                  | LiveType.V128 ↦ ValType.v128
+                ]) sig.results
+              }) vm.types,
+              map (λ g. record { val_type = elim g.val_type [
+                | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                | LiveType.V128 ↦ ValType.v128
+              ]; mutable = g.mutable }) vm.globals),
+            (elim vm.memory [ none ↦ [] | some lim ↦ [ record { limits = record { min = lim.min_pages; max = lim.max_pages } } ] ],
+              map (λ t. record { limits = record { min = t.limits.min_pages; max = t.limits.max_pages } }) vm.tables),
+            (map (λ e. record {
+                name = map (λ b. b # 8) e.name;
+                desc = elim e.kind [
+                  | ExportKind.Func ↦ ExportDesc.func e.index | ExportKind.Table ↦ ExportDesc.table e.index
+                  | ExportKind.Mem ↦ ExportDesc.mem e.index | ExportKind.Global ↦ ExportDesc.global e.index
+                ]
+              }) vm.exports,
+              map (λ d. record { offset = d.offset; init = map (λ b. b # 8) d.bytes }) vm.datas),
+            map (λ func. func.type_idx) vm.funcs))

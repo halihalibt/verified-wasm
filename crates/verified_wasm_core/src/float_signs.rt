@@ -1,0 +1,48 @@
+//! WebAssembly float sign operations never canonicalize NaNs.
+ghost { from Rattle.verified_wasm_core.specs.FloatSigns use MatchesIeee754F32Copysign, MatchesIeee754F64Copysign };
+ghost { from X86.Base.Bits use toNat };
+ghost { from X86.Init use ◌#◌, ◌&&&◌, ◌^^^◌ };
+
+// These are bit operations. They preserve every exponent and payload bit.
+#[total]
+pub fn f32_abs_bits(a: u32) -> u32
+    ensures { result ≡ toNat ((a # 32) &&& (0x7FFFFFFF # 32)) }
+{
+    a & 0x7FFF_FFFF
+}
+
+#[total]
+pub fn f32_neg_bits(a: u32) -> u32
+    ensures { result ≡ toNat ((a # 32) ^^^ (0x80000000 # 32)) }
+{
+    a ^ 0x8000_0000
+}
+
+#[total]
+pub fn f32_copysign_bits(a: u32, b: u32) -> u32
+    ensures { MatchesIeee754F32Copysign a b result }
+{
+    (a & 0x7FFF_FFFF) | (b & 0x8000_0000)
+}
+
+// These are bit operations. They preserve every exponent and payload bit.
+#[total]
+pub fn f64_abs_bits(a: u64) -> u64
+    ensures { result ≡ toNat ((a # 64) &&& (0x7FFFFFFFFFFFFFFF # 64)) }
+{
+    a & 0x7FFF_FFFF_FFFF_FFFF
+}
+
+#[total]
+pub fn f64_neg_bits(a: u64) -> u64
+    ensures { result ≡ toNat ((a # 64) ^^^ (0x8000000000000000 # 64)) }
+{
+    a ^ 0x8000_0000_0000_0000
+}
+
+#[total]
+pub fn f64_copysign_bits(a: u64, b: u64) -> u64
+    ensures { MatchesIeee754F64Copysign a b result }
+{
+    (a & 0x7FFF_FFFF_FFFF_FFFF) | (b & 0x8000_0000_0000_0000)
+}

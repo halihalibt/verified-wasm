@@ -1,0 +1,128 @@
+-- Generated obligations for select and the three metered instructions.
+from RattleGenerated.Prelude use ThisTarget
+mod LowerSelect {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌+◌, ◌-◌
+from Rattle.verified_wasm_core.crate.proofs.ConstMov {𝓁} use push_bytes
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.DropStep {𝓁} use discard
+from Rattle.verified_wasm_core.crate.proofs.FuelGoals {𝓁} use exact_outputs
+from Rattle.verified_wasm_core.crate.proofs.FuelRun {𝓁} use both
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix
+from Rattle.verified_wasm_core.crate.proofs.ParametricTick {𝓁} use debit, dropped, failure, fuel, jump, trapped
+from Rattle.verified_wasm_core.crate.proofs.SelectBranch use choice, selecting
+from Rattle.verified_wasm_core.crate.proofs.SelectPush {𝓁} use chunk, simulate
+from Rattle.verified_wasm_core.specs.LowerCompare use ComparisonTick
+from Rattle.verified_wasm_core.specs.LowerSelect use SimulatesWasmChunkOnX86Model
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as JitFuncState, jit_divrem-TrapPadKind as Pad, jit_divrem-TrapReloc as Patch
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmLemmas.ValClassifyAlgebra use decode_encode_val64
+from VerifiedWasmSpec.Semantics use InstrOutcome, WasmVal, exec_instr, step
+from VerifiedWasmSpec.Syntax use Instr, U32, ValType
+from VerifiedWasmSpec.X86JitSpec use decode_wasm_val64, encode_wasm_val64, val_has_type
+from X86.Init use List, Nat, [], eqBits, inl, inr, refl, true, ◌#◌, ◌!=◌, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Basics use by_cases
+from X86.Proofs.Encode.Feed use length_append
+use X86.Std.List
+from std.List use append_assoc
+from std.Logic use ◌≢◌
+from std.Path use ap, ◌∙◌
+
+abbrev test : List Nat
+test = [ 0x85, 0xC9 ]
+
+abbrev branch : List Nat
+branch = [ 0x0F, 0x85, 3, 0, 0, 0 ]
+
+abbrev copy : List Nat
+copy = [ 0x48, 0x89, 0xD0 ]
+
+abbrev placed : JitFuncState → JitFuncState
+placed old = record { code = old.code ++ chunk; traps = old.traps; sp = old.sp - 3 }
+
+assembled : (old new : JitFuncState) {a b d out : List Nat} →
+    new ≡ record { code = out; traps = old.traps; sp = old.sp - 3 } →
+    a ≡ old.code ++ test → b ≡ a ++ branch → d ≡ b ++ copy → out ≡ d ++ push_bytes →
+    new ≡ placed old
+assembled old new {a} {b} {d} {out} whole first second third last =
+    let flat : out ≡ old.code ++ chunk =
+      rw (last, third, second, first, append_assoc ((old.code ++ test) ++ branch) copy push_bytes,
+          append_assoc (old.code ++ test) branch (copy ++ push_bytes),
+          append_assoc old.code test (branch ++ (copy ++ push_bytes))) refl in
+    whole ∙ λ i. record { code = flat i; traps = old.traps; sp = old.sp - 3 }
+
+-- A single 64-bit slot is lossless at every scalar type. The frozen
+-- v128 model exposes only a low word, so the converse excludes v128.
+typed : (x y : WasmVal) (c : U32) (t : ValType) →
+    val_has_type x t ≡ true → val_has_type y t ≡ true →
+    let out = choice x y c in
+    (val_has_type out t ≡ true)
+    × (t ≢ ValType.v128 → decode_wasm_val64 t (encode_wasm_val64 out) ≡ out)
+typed x y c t hx hy =
+    let ok : val_has_type (choice x y c) t ≡ true =
+      by_cases (c != 0 # 32) (λ nonzero. rw nonzero hx) (λ zero. rw zero hy) in
+    (ok, λ scalar. elim (decode_encode_val64 (choice x y c) t ok) [
+      | inl exact ↦ exact
+      | inr vector ↦ absurd (scalar vector) ])
+
+charged : ComparisonTick chunk
+charged sb before pops after trap beyond inside near entry =
+    both sb before (pops ++ (as_bytes chunk ++ after))
+      (rel32 (List.length before + 10) trap) entry trap beyond inside near refl
+
+verified : (old new : JitFuncState) → new ≡ placed old →
+    SimulatesWasmChunkOnX86Model Instr.select (List.drop (List.length old.code) new.code) old new
+unfolding exec_instr step
+verified old new built m s f rest tl x y c =
+    let suffix = ap (λ state. List.drop (List.length old.code) state.code) built
+      ∙ drop_prefix old.code chunk in
+    let out = choice x y c in
+    let action : exec_instr m Instr.select rest s (record f { stack = WasmVal.v32 c ∷ y ∷ x ∷ tl })
+        ≡ InstrOutcome.Next s (record f { stack = out ∷ tl }) rest = refl in
+    rw suffix (out, (λ i. (action i, chunk, built i)), typed x y c, (refl, λ _. refl),
+      charged, simulate tl x y c)
+
+pub jit_fuel-lower_select-returns : needs.jit_fuel-lower_select-returns-goal
+jit_fuel-lower_select-returns it =
+    verified it.args.st.old it.args.st.new
+      (assembled it.args.st.old it.args.st.new it.end-st it.extend_from_bytes.ensures.value
+        (λ i. (it.emit_jcc_rel32.ensures.value.0 i).0) (λ i. (it.emit_mov64.ensures.value.0 i).0)
+        it.append_scratch_push.ensures.value)
+
+pub jit_fuel-lower_nop-returns : needs.jit_fuel-lower_nop-returns-goal
+unfolding exec_instr
+jit_fuel-lower_nop-returns it =
+    ((λ _ _ _ _. refl), it.emit_fuel_tick.ensures.value)
+
+pub jit_fuel-lower_drop-returns : needs.jit_fuel-lower_drop-returns-goal
+jit_fuel-lower_drop-returns it =
+    let old = it.args.code.old in
+    dropped old it.args.code.new it.args.traps.old it.args.traps.new λ m s f rest.
+      let tick = exact_outputs old _ _ it.args.traps.old _
+        it.emit_fuel_tick.ensures.value m s f Instr.drop rest in
+      (rw (it.extend_from_bytes.ensures.value, tick.0) (append_assoc old fuel discard), tick.1)
+
+jump_bytes : (old : List Nat) → ((old ++ fuel) ++ [ 0xE9 ]) ++ [ 0, 0, 0, 0 ] ≡ old ++ (fuel ++ jump)
+jump_bytes old =
+    rw (append_assoc (old ++ fuel) [ 0xE9 ] [ 0, 0, 0, 0 ]) (append_assoc old fuel jump)
+
+jump_patches : (old : List Nat) (prev : List Patch) →
+    (prev ++ [ debit (List.length old) ]) ++ [ record {
+        patch_pos = List.length ((old ++ fuel) ++ [ 0xE9 ]); kind = Pad.Unreachable } ]
+    ≡ prev ++ [ debit (List.length old), failure (List.length old) ]
+jump_patches old prev =
+    let pos : List.length ((old ++ fuel) ++ [ 0xE9 ]) ≡ List.length old + 19 =
+      omega only (length_append (old ++ fuel) [ 0xE9 ], length_append old fuel) in
+    rw pos (append_assoc prev [ debit (List.length old) ] [ failure (List.length old) ])
+
+pub jit_fuel-lower_unreachable-returns : needs.jit_fuel-lower_unreachable-returns-goal
+jit_fuel-lower_unreachable-returns it =
+    let old = it.args.code.old in
+    let prev = it.args.traps.old in
+    trapped old it.args.code.new prev it.args.traps.new λ m s f rest.
+      let tick = exact_outputs old _ _ prev _ it.emit_fuel_tick.ensures.value m s f Instr.unreachable rest in
+      (rw (it.extend_from_bytes-2.ensures.value, it.extend_from_bytes.ensures.value, tick.0) (jump_bytes old),
+       rw (it.push.ensures.value, it.len.ensures.value, it.extend_from_bytes.ensures.value, tick.0, tick.1)
+          (jump_patches old prev))

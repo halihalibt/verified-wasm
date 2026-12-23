@@ -1,0 +1,81 @@
+-- SeqCheckCompose: composition algebra for the frozen sequence typechecker.
+-- Downstream consumers: s1-typecheck-control-calls, s1-ctrl-label-stack and
+-- the s2-ctrl-block-if / s2-ctrl-loop-br socket proofs all validate a block,
+-- loop, if or function body by running check_seq over concatenated
+-- instruction sequences; these lemmas let them split such a check at any
+-- sequence boundary (and propagate failure) instead of re-inducting over
+-- InstrSeq inside every socket proof. StackPolyAlgebra covers pop/push
+-- algebra only; nothing upstream composes check_seq itself.
+from VerifiedWasmLemmas.InstrSeqAppend use append_seq
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, ValType
+from VerifiedWasmSpec.Validation use
+    StackState, TypedInstrs, ValCtx, check_instr, check_seq, empty_stack, push_list
+from X86.Init use List, Option, none, refl, some, ◌≡◌
+
+-- Continue a sequence check from an intermediate result: failure of the
+-- prefix short-circuits, success feeds the exact state into the suffix.
+-- (Same abbrev trick as StackPolyAlgebra.continue_pop.)
+abbrev continue_check : Option StackState → ValCtx → InstrSeq → Option StackState
+continue_check r ctx ys = elim r [ none ↦ none | some mid ↦ check_seq ctx ys mid ]
+
+-- Main homomorphism: checking a concatenated sequence is exactly checking
+-- the prefix and continuing with the suffix from the resulting state.
+-- Induction on the prefix; each step splits on check_instr like
+-- StackPolyAlgebra.pop_list_append splits on pop_one.
+pub check_seq_append : (ctx : ValCtx) (xs ys : InstrSeq) (st : StackState)
+    → check_seq ctx (append_seq xs ys) st ≡ continue_check (check_seq ctx xs st) ctx ys
+unfolding append_seq check_seq
+check_seq_append ctx InstrSeq.snil ys st = refl
+check_seq_append ctx (InstrSeq.scons ins rest) ys st =
+    split (check_instr ctx ins st) (check_seq_append ctx rest ys)
+  where
+    split : (r : Option StackState)
+        → ((mid : StackState)
+            → check_seq ctx (append_seq rest ys) mid
+              ≡ continue_check (check_seq ctx rest mid) ctx ys)
+        → (elim r [ none ↦ none | some mid ↦ check_seq ctx (append_seq rest ys) mid ])
+          ≡ continue_check (elim r [ none ↦ none | some mid ↦ check_seq ctx rest mid ]) ctx ys
+    split none _ = refl
+    split (some mid) ih = ih mid
+
+-- Failure propagation: if the prefix fails to typecheck, the whole
+-- concatenation fails, whatever the suffix is.
+pub check_seq_append_none : (ctx : ValCtx) (xs ys : InstrSeq) (st : StackState)
+    → check_seq ctx xs st ≡ none
+    → check_seq ctx (append_seq xs ys) st ≡ none
+check_seq_append_none ctx xs ys st h = rw (check_seq_append ctx xs ys st, h) refl
+
+-- Exact-state composition: if the prefix checks to a known intermediate
+-- state, checking the concatenation is checking the suffix from there.
+-- This is the form block/loop/if body proofs consume.
+pub check_seq_append_some : (ctx : ValCtx) (xs ys : InstrSeq) (st mid : StackState)
+    → check_seq ctx xs st ≡ some mid
+    → check_seq ctx (append_seq xs ys) st ≡ check_seq ctx ys mid
+check_seq_append_some ctx xs ys st mid h = rw (check_seq_append ctx xs ys st, h) refl
+
+-- Singleton sequences check exactly like the single instruction.
+-- Auxiliary (not in manifest exports).
+pub check_seq_singleton : (ctx : ValCtx) (ins : Instr) (st : StackState)
+    → check_seq ctx (InstrSeq.scons ins InstrSeq.snil) st ≡ check_instr ctx ins st
+unfolding check_seq
+check_seq_singleton ctx ins st = split (check_instr ctx ins st)
+  where
+    split : (r : Option StackState)
+        → (elim r [ none ↦ none | some mid ↦ check_seq ctx InstrSeq.snil mid ]) ≡ r
+    split none = refl
+    split (some mid) = refl
+
+-- TypedInstrs composition at an exact intermediate stack. NOTE: the naive
+-- TypedInstrs ctx xs t1 t2 → TypedInstrs ctx ys t2 t3 form is FALSE in
+-- general (finish_frame accepts a polymorphic stack, e.g. xs = unreachable
+-- then ys = drop;drop checks after xs but not from push_list t2
+-- empty_stack), so the prefix must land on the exact pushed state.
+pub typed_instrs_append_exact : (ctx : ValCtx) (xs ys : InstrSeq) (t1 t2 t3 : List ValType)
+    → check_seq ctx xs (push_list t1 empty_stack) ≡ some (push_list t2 empty_stack)
+    → TypedInstrs ctx ys t2 t3
+    → TypedInstrs ctx (append_seq xs ys) t1 t3
+typed_instrs_append_exact ctx xs ys t1 t2 t3 hprefix htyped =
+    rw
+      (check_seq_append_some ctx xs ys (push_list t1 empty_stack) (push_list t2 empty_stack)
+        hprefix)
+      htyped

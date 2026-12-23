@@ -1,0 +1,22 @@
+-- List identities used in the bulk transfer proof, from #158.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, [], false, true, ◌#◌, ◌∷◌, ◌++◌
+use X86.Std.List
+from native.List use drop, get_elem?, length, take
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub map_take : (f : ℕ → Byte) (xs : List ℕ) (n : ℕ) → List.take n (List.map f xs) ≡ List.map f (take n xs)
+map_take f [] _ = grind
+map_take f (_ ∷ _) zero = grind
+map_take f (_ ∷ rest) (suc n) = grind only (map_take f rest n)
+
+pub map_drop : (f : ℕ → Byte) (xs : List ℕ) (n : ℕ) → List.drop n (List.map f xs) ≡ List.map f (drop n xs)
+map_drop f [] _ = grind
+map_drop f (_ ∷ _) zero = grind
+map_drop f (_ ∷ rest) (suc n) = grind only (map_drop f rest n)
+
+pub drop_add : {A : Type 0} (xs : List A) (i k : ℕ) → drop k (drop i xs) ≡ drop (i + k) xs
+drop_add [] _ _ = grind
+drop_add (_ ∷ _) zero _ = grind
+drop_add (_ ∷ rest) (suc i) k = grind only (drop_add rest i k)

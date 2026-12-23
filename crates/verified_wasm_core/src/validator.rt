@@ -1,19 +1,38 @@
 //! Stage 1 Bricks `s1-polymorphic-stack` .. `s1-config-floats-gate`:
-//! Verified W3C Polymorphic Operand-Stack & Structured Control-Flow Bytecode Validator.
+//! Operand-stack and control-flow validation for the supported Wasm subset.
 //! Implements W3C WebAssembly Core 2.0 Appendix A.3 validation with stack polymorphism
 //! after `unreachable`, `br`, and `return`, while resolving structured branches into `Vec<WasmOp>`.
 
-use crate::decoder::{RawModule, decode_raw_module, decode_valtype};
-use crate::leb128::{
-    decode_s32_leb128, decode_s64_leb128, decode_u32_leb128, read_u32_le, read_u64_le, read_u8,
+use crate::decoder::{code_entries, decode_i32_immediate, decode_s64_leb128, RawModule, decode_raw_module, enabled_valtype};
+use crate::leb128::{decode_u32_leb128, read_u8};
+use crate::memarg::decode_memarg;
+use crate::local_groups::WasmCodeBody;
+use crate::label_arity::{ValContext as BranchContext, check_br_table, label_type, resolve_label_arity, set_label, type_call_indirect};
+use crate::block_type::{block_type_error, decode_blocktype};
+use crate::typecheck::{
+    PolyStack, ValContext, WasmInstr, check_alu_or_local, check_mem_instr, load_shape, stack_step_sig, store_shape,
 };
+use crate::simd_validate::{check_parametric, check_simd};
+use crate::func_check::check_func_body;
+use crate::instr_decode::{decode_instr, decode_instr_seq};
+use crate::module_check::{all_scalar, exports_fit, has_extra, join, limits_fit};
 use crate::types::{
-    DecodeErr, EngineConfig, ExportKind, FuncTypeDef, GlobalDef, IntBinKind, IntRelKind,
-    IntUnKind, MemLoadKind, MemStoreKind, ValType, VerifiedFunc, VerifiedModule, WasmOp,
+    DecodeErr, EngineConfig, ExportKind, FuncTypeDef, GlobalDef, SignExtKind, ValType, VerifiedFunc, VerifiedModule, WasmOp, WasmTableType,
 };
 
+ghost { from native.List use drop, get_elem?, length, take };
+ghost { from Rattle.verified_wasm_core.specs.FuncTyping use TypesFunc, TypesModule };
+ghost { from Rattle.verified_wasm_core.types use types-VerifiedFunc as VerifiedFunc };
+ghost { from X86.Init use List, [], some, ◌⊎◌ };
+ghost { from Rattle.verified_wasm_core.specs.InstrDecode use DecodesToSpecInstrSeq };
+ghost { from Rattle.verified_wasm_core.types use local_groups-WasmCodeBody as WasmCodeBody };
+ghost { from VerifiedWasmLemmas.InstrEncoding use read_tokens };
+ghost { from VerifiedWasmLemmas.CodeBodies use read_functions };
+ghost { from VerifiedWasmLemmas.InstrNesting use read_body };
+ghost { from Rattle.verified_wasm_core.types use types-FuncTypeDef as FuncTypeDef };
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CtrlKind {
+pub enum CtrlKind {
     Func,
     Block,
     Loop,
@@ -21,18 +40,20 @@ enum CtrlKind {
 }
 
 #[derive(Drop)]
-struct CtrlEntry {
-    kind: CtrlKind,
-    result_ty: Option<ValType>,
+pub struct CtrlEntry {
+    pub kind: CtrlKind,
+    pub result_ty: Option<ValType>,
     height: usize,
     unreachable: bool,
     header_pc: usize,
-    else_jump_pc: Option<usize>,
+    /// The number of the header in the list of operations. It is not `header_pc` if plain instructions are left out there.
+    header: usize,
+    else_jump: Option<usize>,
     else_seen: bool,
     fwd_patches: Vec<usize>,
 }
 
-fn pop_expect(
+pub fn pop_expect(
     stack: &mut Vec<Option<ValType>>,
     ctrls: &[CtrlEntry],
     expected: Option<ValType>,
@@ -68,29 +89,84 @@ fn sat_u32(n: usize) -> Result<u32, DecodeErr> {
     }
 }
 
-fn push_ty(
+pub fn push_ty(
     stack: &mut Vec<Option<ValType>>,
     ty: Option<ValType>,
     max_stack: &mut u32,
 ) -> Result<(), DecodeErr> {
     stack.push(ty);
-    let len_u32 = sat_u32(stack.len())?;
+    note_height(stack.len(), max_stack)
+}
+
+fn note_height(height: usize, max_stack: &mut u32) -> Result<(), DecodeErr> {
+    let len_u32 = sat_u32(height)?;
     if len_u32 > *max_stack {
         *max_stack = len_u32;
     }
     Ok(())
 }
 
+/// Makes `st` show the innermost frame. Every arm that changes `ctrls` has to call this.
+fn enter_frame(st: &mut PolyStack, ctrls: &[CtrlEntry]) -> Result<(), DecodeErr> {
+    if ctrls.is_empty() {
+        return Err(DecodeErr::ControlMismatch);
+    }
+    let top = &ctrls[ctrls.len() - 1];
+    st.base = top.height;
+    st.poly = top.unreachable;
+    Ok(())
+}
+
+/// The error for an instruction that `check_alu_or_local` or `check_mem_instr` refused.
+fn refusal(ctx: &ValContext, ins: &WasmInstr, st: &PolyStack) -> DecodeErr {
+    let (known, max_align) = match ins.op {
+        WasmOp::LocalGet(i) | WasmOp::LocalSet(i) | WasmOp::LocalTee(i) => ((i as usize) < ctx.locals.len(), 0),
+        WasmOp::MemLoad { kind, .. } => (ctx.has_mem, load_shape(kind).1),
+        WasmOp::MemStore { kind, .. } => (ctx.has_mem, store_shape(kind).1),
+        WasmOp::MemorySize | WasmOp::MemoryGrow => (ctx.has_mem, 0),
+        _ => (true, 0),
+    };
+    if !known {
+        return DecodeErr::UnknownIndex;
+    }
+    if ins.align > max_align {
+        return DecodeErr::AlignmentInvalid;
+    }
+    if st.stack.len() <= st.base { DecodeErr::StackUnderflow } else { DecodeErr::TypeMismatch }
+}
+
 fn peek_label_arity(
     stack: &mut Vec<Option<ValType>>,
     ctrls: &[CtrlEntry],
     expected: Option<ValType>,
+    typed: bool,
 ) -> Result<(), DecodeErr> {
     if let Some(t) = expected {
         let popped = pop_expect(stack, ctrls, Some(t))?;
-        stack.push(popped);
+        stack.push(if typed { popped } else { None });
     }
     Ok(())
+}
+
+// The branch at `at` to the label `depth`, which has to exist. The target of a forward one is patched in at its `end`.
+fn branch_to(ctrls: &mut [CtrlEntry], depth: u32, at: usize, is_cond: bool) -> Result<WasmOp, DecodeErr> {
+    if depth as usize >= ctrls.len() {
+        return Err(DecodeErr::UnknownIndex);
+    }
+    let idx = ctrls.len() - 1 - depth as usize;
+    let arity = if label_type(&ctrls[idx]).is_some() { 1 } else { 0 };
+    let target_base_sp = sat_u32(ctrls[idx].height)?;
+    let mut target_pc = 0;
+    if ctrls[idx].kind == CtrlKind::Loop {
+        target_pc = sat_u32(ctrls[idx].header_pc)?.checked_add(1).ok_or(DecodeErr::TooManyLocals)?;
+    } else {
+        ctrls[idx].fwd_patches.push(at);
+    }
+    Ok(if is_cond {
+        WasmOp::BrIf { depth, target_pc, target_base_sp, arity }
+    } else {
+        WasmOp::Br { depth, target_pc, target_base_sp, arity }
+    })
 }
 
 fn mark_unreachable(stack: &mut Vec<Option<ValType>>, ctrls: &mut [CtrlEntry]) -> Result<(), DecodeErr> {
@@ -104,25 +180,15 @@ fn mark_unreachable(stack: &mut Vec<Option<ValType>>, ctrls: &mut [CtrlEntry]) -
     Ok(())
 }
 
-fn decode_block_result(
-    bytes: &[u8],
-    pos: usize,
-    types: &[FuncTypeDef],
-    cfg: EngineConfig,
-) -> Result<(Option<ValType>, usize), DecodeErr> {
-    let (b, p1) = read_u8(bytes, pos)?;
-    if b == 0x40 {
-        return Ok((None, p1));
+/// The result of a block. `named` says that the type is the one with the number `idx`, and `ty` is the result otherwise.
+fn block_result(named: u8, idx: u32, ty: Option<ValType>, types: &[FuncTypeDef], cfg: EngineConfig) -> Result<Option<ValType>, DecodeErr> {
+    if named == 0 {
+        return match ty {
+            Some(ty) => Ok(Some(enabled_valtype(ty, cfg)?)),
+            None => Ok(None),
+        };
     }
-    if b == 0x7F || b == 0x7E || b == 0x7D || b == 0x7C || b == 0x7B {
-        let vt = decode_valtype(b, cfg)?;
-        return Ok((Some(vt), p1));
-    }
-    let (sidx, p2) = decode_s32_leb128(bytes, pos)?;
-    if sidx < 0 {
-        return Err(DecodeErr::InvalidTypeByte);
-    }
-    let tidx = sidx as usize;
+    let tidx = idx as usize;
     if tidx >= types.len() {
         return Err(DecodeErr::UnknownIndex);
     }
@@ -130,40 +196,143 @@ fn decode_block_result(
     if !ft.params.is_empty() || ft.results.len() > 1 {
         return Err(DecodeErr::UnverifiedStubSocket(135));
     }
-    let res = if ft.results.is_empty() {
-        None
-    } else {
-        Some(ft.results[0])
-    };
-    Ok((res, p2))
+    Ok(if ft.results.is_empty() { None } else { Some(ft.results[0]) })
 }
 
-fn decode_memarg(
+/// The operation for an opcode that `decode_instr` refuses: one outside the frozen set, or the error for it.
+fn other_op(bytes: &[u8], pos: usize, op_byte: u8, types: &[FuncTypeDef], has_mem: bool, cfg: EngineConfig) -> Result<WasmOp, DecodeErr> {
+    match op_byte {
+        0x02..=0x04 => {
+            if pos > bytes.len() {
+                return Err(DecodeErr::UnexpectedEof);
+            }
+            match decode_blocktype(bytes, pos) {
+                Some(_) => (),
+                None => return Err(block_type_error(bytes, pos)),
+            }
+        }
+        0x0C | 0x0D | 0x10 | 0x20..=0x24 => { decode_u32_leb128(bytes, pos)?; }
+        0x28..=0x3E => {
+            let float = op_byte == 0x2A || op_byte == 0x2B || op_byte == 0x38 || op_byte == 0x39;
+            if float && !cfg.wasm_floats_enabled {
+                return Err(DecodeErr::FloatsDisabled);
+            }
+            decode_checked_memarg(bytes, pos, 3, has_mem)?;
+        }
+        0x3F | 0x40 => {
+            read_u8(bytes, pos)?;
+            return Err(DecodeErr::UnknownIndex);
+        }
+        0x41 => { decode_i32_immediate(bytes, pos)?; }
+        0x42 => { decode_s64_leb128(bytes, pos)?; }
+        0x43 | 0x44 => return Err(if cfg.wasm_floats_enabled { DecodeErr::UnexpectedEof } else { DecodeErr::FloatsDisabled }),
+        0x5B..=0x66 | 0x8B..=0xA6 => return Ok(crate::float_validate::float_op(op_byte)),
+        0xC0 => return Ok(WasmOp::SignExtend(SignExtKind::I32From8)),
+        0xC1 => return Ok(WasmOp::SignExtend(SignExtKind::I32From16)),
+        0xC2 => return Ok(WasmOp::SignExtend(SignExtKind::I64From8)),
+        0xC3 => return Ok(WasmOp::SignExtend(SignExtKind::I64From16)),
+        0xC4 => return Ok(WasmOp::SignExtend(SignExtKind::I64From32)),
+        0xD0..=0xD2 => return Err(DecodeErr::UnverifiedStubSocket(104)),
+        _ => (),
+    }
+    Err(DecodeErr::InvalidTypeByte)
+}
+
+pub fn decode_checked_memarg(
     bytes: &[u8],
     pos: usize,
     max_align_log2: u32,
     has_mem: bool,
-) -> Result<(u32, usize), DecodeErr> {
+) -> Result<(u32, u32, usize), DecodeErr> {
     if !has_mem {
         return Err(DecodeErr::UnknownIndex);
     }
+    if pos > bytes.len() {
+        return Err(DecodeErr::UnexpectedEof);
+    }
+    if let Some((arg, next)) = decode_memarg(bytes, pos, max_align_log2) {
+        return Ok((arg.align, arg.offset, next));
+    }
+    // Recover the existing error code after rejection, in validation order.
     let (align, p1) = decode_u32_leb128(bytes, pos)?;
     if align > max_align_log2 {
         return Err(DecodeErr::AlignmentInvalid);
     }
-    let (offset, p2) = decode_u32_leb128(bytes, p1)?;
-    Ok((offset, p2))
+    decode_u32_leb128(bytes, p1)?;
+    Err(DecodeErr::AlignmentInvalid)
 }
 
+// These flags span the module because calls can carry raw payloads between functions.
+#[derive(Clone, Copy)]
+struct Deferred {
+    bulk: bool,
+    call_indirect: bool,
+    float_memory: bool,
+    float_numeric: bool,
+}
+
+/// Goes over the plain instructions of `body` from the place `at` on, up to the first one that needs the open blocks. Only the
+/// height of the operands is followed. `base` is where those of the innermost block begin. The result is the place of that
+/// instruction, the height before it, and the largest height on the way or `most`.
+fn skip_plain(
+    body: &[WasmInstr], at: usize, base: usize, height: usize, most: usize, floats: bool, deferred: &mut Deferred,
+) -> Result<(usize, usize, usize), DecodeErr> {
+    let mut height = height;
+    let mut most = most;
+    let mut at = at;
+    while at < body.len() {
+        let (pops, pushes) = match body[at].op {
+            WasmOp::LocalGet(_) | WasmOp::I32Const(_) | WasmOp::I64Const(_) | WasmOp::GlobalGet(_) | WasmOp::MemorySize => (0, 1),
+            WasmOp::I32Bin(_) | WasmOp::I64Bin(_) | WasmOp::I32Rel(_) | WasmOp::I64Rel(_) => (2, 1),
+            WasmOp::LocalSet(_) | WasmOp::GlobalSet(_) | WasmOp::Drop => (1, 0),
+            WasmOp::LocalTee(_) | WasmOp::I32Eqz | WasmOp::I64Eqz | WasmOp::I32Un(_) | WasmOp::I64Un(_) | WasmOp::I32WrapI64
+            | WasmOp::I64ExtendI32S | WasmOp::I64ExtendI32U | WasmOp::MemoryGrow => (1, 1),
+            WasmOp::Select => (3, 1),
+            WasmOp::Nop => (0, 0),
+            WasmOp::MemLoad { .. } | WasmOp::MemStore { .. } => {
+                if body[at].float {
+                    if !floats {
+                        return Err(DecodeErr::FloatsDisabled);
+                    }
+                    deferred.float_memory = true;
+                }
+                if let WasmOp::MemLoad { .. } = body[at].op { (1, 1) } else { (2, 0) }
+            }
+            WasmOp::F32Const(_) | WasmOp::F64Const(_) if floats => (0, 1),
+            WasmOp::F32Copysign | WasmOp::F64Copysign if floats => (2, 1),
+            WasmOp::FloatBin(_) if floats => {
+                deferred.float_numeric = true;
+                (2, 1)
+            }
+            _ => break,
+        };
+        height = (if height < base.wrapping_add(pops) { base } else { height.wrapping_sub(pops) }).wrapping_add(pushes);
+        if height > most {
+            most = height;
+        }
+        at += 1;
+    }
+    Ok((at, height, most))
+}
+
+/// Finds the operations of a function, with the operand heights and the targets of its branches. With `typed` it types the
+/// function on the way, and names what is wrong with it. Without, `body` has the whole function, the result has only the
+/// operations that `join` puts in place, and a function that is not well typed may pass.
 fn validate_one_func(
     func_type_idx: u32,
     extra_locals: &[ValType],
     expr: &[u8],
+    body: &[WasmInstr],
     types: &[FuncTypeDef],
     func_type_indices: &[u32],
+    tables: &[WasmTableType],
     has_mem: bool,
     globals: &[GlobalDef],
+    declared_data: Option<u32>,
+    deferred: &mut Deferred,
+    labels: &mut Vec<Vec<ValType>>,
     cfg: EngineConfig,
+    typed: bool,
 ) -> Result<VerifiedFunc, DecodeErr> {
     let tidx_usize = func_type_idx as usize;
     if tidx_usize >= types.len() {
@@ -173,11 +342,7 @@ fn validate_one_func(
     if sig.results.len() > 1 {
         return Err(DecodeErr::UnverifiedStubSocket(135));
     }
-    let func_res = if sig.results.is_empty() {
-        None
-    } else {
-        Some(sig.results[0])
-    };
+    let func_res = if sig.results.is_empty() { None } else { Some(sig.results[0]) };
 
     let mut local_types = Vec::new();
     let mut i: usize = 0;
@@ -194,84 +359,220 @@ fn validate_one_func(
         return Err(DecodeErr::TooManyLocals);
     }
 
-    let mut stack: Vec<Option<ValType>> = Vec::new();
+    let ctx = ValContext { locals: local_types, has_mem, types: Vec::new(), funcs: Vec::new(), globals: Vec::new() };
+    let mut st = PolyStack { stack: Vec::new(), base: 0, poly: false };
     let mut max_stack: u32 = 0;
-    let mut ops: Vec<WasmOp> = Vec::new();
+    let mut ops: Vec<WasmOp> = Vec::with_capacity(if typed { expr.len() / 2 } else { 16 });
+    // The number of instructions so far that are not in `ops`. With those in `ops` it is at most the length of `body`, so the sums
+    // below do not wrap.
+    let mut left_out: usize = 0;
+    let mut br_targets: Vec<u32> = Vec::new();
     let mut ctrls: Vec<CtrlEntry> = Vec::new();
+    set_label(labels, ctrls.len(), func_res)?;
     ctrls.push(CtrlEntry {
         kind: CtrlKind::Func,
         result_ty: func_res,
         height: 0,
         unreachable: false,
         header_pc: 0,
-        else_jump_pc: None,
+        header: 0,
+        else_jump: None,
         else_seen: false,
         fwd_patches: Vec::new(),
     });
 
+    let whole = body.len() != 0;
     let mut pos: usize = 0;
     while !ctrls.is_empty() {
-        let (op_byte, p1) = read_u8(expr, pos)?;
-        pos = p1;
-
-        match op_byte {
-            0x00 => {
-                ops.push(WasmOp::Unreachable);
-                mark_unreachable(&mut stack, &mut ctrls)?;
+        if !typed {
+            let (at, height, most) = skip_plain(
+                body, ops.len().wrapping_add(left_out), st.base, st.stack.len(), max_stack as usize, cfg.wasm_floats_enabled, deferred,
+            )?;
+            left_out = at.wrapping_sub(ops.len());
+            max_stack = sat_u32(most)?;
+            st.stack.truncate(height);
+            while st.stack.len() < height {
+                st.stack.push(None);
             }
-            0x01 => {
+        }
+        // A body in the frozen instruction set is already decoded. Any other one is read here, step by step.
+        let ins = if whole {
+            let at = ops.len().wrapping_add(left_out);
+            if at >= body.len() {
+                return Err(DecodeErr::UnexpectedEof);
+            }
+            body[at]
+        } else {
+            match if pos <= expr.len() { decode_instr(expr, pos) } else { None } {
+                Some(read) => {
+                    pos = read.1;
+                    read.0
+                }
+                None => {
+                    let (op_byte, p1) = read_u8(expr, pos)?;
+                    pos = p1;
+                    match op_byte {
+                        0x0E => {
+                            let (count, np) = decode_u32_leb128(expr, pos)?;
+                            pos = np;
+                            let first = br_targets.len();
+                            let mut left = count as u64 + 1;
+                            while left > 0 {
+                                let (l, np) = decode_u32_leb128(expr, pos)?;
+                                pos = np;
+                                if l as usize >= ctrls.len() {
+                                    return Err(DecodeErr::UnknownIndex);
+                                }
+                                br_targets.push(l);
+                                left -= 1;
+                            }
+                            if br_targets.len() <= first {
+                                return Err(DecodeErr::ControlMismatch);
+                            }
+                            let last = br_targets.len() - 1;
+                            if !check_br_table(&BranchContext { frames: &ctrls }, &br_targets[first..last], br_targets[last], &mut st) {
+                                let empty = st.stack.len() <= st.base;
+                                return Err(if empty { DecodeErr::StackUnderflow } else { DecodeErr::TypeMismatch });
+                            }
+                            ops.push(WasmOp::BrTable { first: sat_u32(first)?, count });
+                            for &label in &br_targets[first..] {
+                                let op = branch_to(&mut ctrls, label, ops.len(), false)?;
+                                ops.push(op);
+                            }
+                            mark_unreachable(&mut st.stack, &mut ctrls)?;
+                            enter_frame(&mut st, &ctrls)?;
+                            continue;
+                        }
+                        0x11 => {
+                            let (type_idx, np) = decode_u32_leb128(expr, pos)?;
+                            let (table_idx, np) = decode_u32_leb128(expr, np)?;
+                            pos = np;
+                            type_call_indirect(types, tables, type_idx, table_idx, &mut st)?;
+                            note_height(st.stack.len(), &mut max_stack)?;
+                            // The module is refused at the end. Until then this stands for an operation outside the frozen set.
+                            deferred.call_indirect = true;
+                            ops.push(WasmOp::MemoryFill);
+                            continue;
+                        }
+                        0xA8..=0xAB | 0xAE..=0xBF => {
+                            if !cfg.wasm_floats_enabled {
+                                return Err(DecodeErr::FloatsDisabled);
+                            }
+                            let (op, sig) = crate::float_validate::conversion_sig(op_byte);
+                            let _ = pop_expect(&mut st.stack, &ctrls, Some(sig.input))?;
+                            push_ty(&mut st.stack, Some(sig.output), &mut max_stack)?;
+                            deferred.float_numeric = true;
+                            ops.push(op);
+                            continue;
+                        }
+                        0xFC => {
+                            let (sub, end) = crate::decoder::decode_bulk_reference(expr, pos, declared_data, has_mem, cfg)?;
+                            pos = end;
+                            if sub <= 7 {
+                                let (op, sig) = crate::float_validate::trunc_sig(sub as u8, true);
+                                let _ = pop_expect(&mut st.stack, &ctrls, Some(sig.input))?;
+                                push_ty(&mut st.stack, Some(sig.output), &mut max_stack)?;
+                                deferred.float_numeric = true;
+                                ops.push(op);
+                                continue;
+                            }
+                            if sub != 9 {
+                                let _ = pop_expect(&mut st.stack, &ctrls, Some(ValType::I32))?;
+                                let _ = pop_expect(&mut st.stack, &ctrls, Some(ValType::I32))?;
+                                let _ = pop_expect(&mut st.stack, &ctrls, Some(ValType::I32))?;
+                            }
+                            match sub {
+                                10 => ops.push(WasmOp::MemoryCopy),
+                                11 => ops.push(WasmOp::MemoryFill),
+                                _ => {
+                                    // The module is refused at the end. Until then this stands for an operation outside the frozen set.
+                                    deferred.bulk = true;
+                                    ops.push(WasmOp::MemoryFill);
+                                }
+                            }
+                            continue;
+                        }
+                        0xFD => {
+                            let at = (expr, pos);
+                            pos = check_simd(at, has_mem, cfg, &mut st.stack, &ctrls, &mut max_stack, &mut ops)?;
+                            continue;
+                        }
+                        _ => (),
+                    }
+                    WasmInstr { op: other_op(expr, pos, op_byte, types, has_mem, cfg)?, align: 0, float: false, block: None }
+                }
+            }
+        };
+        // Every instruction that is left after this is typed by a proved checker, in the frame that `st` shows.
+        let typed = match ins.op {
+            WasmOp::Unreachable => {
+                if typed { ops.push(WasmOp::Unreachable); } else { left_out = left_out.wrapping_add(1); }
+                mark_unreachable(&mut st.stack, &mut ctrls)?;
+                enter_frame(&mut st, &ctrls)?;
+                continue;
+            }
+            WasmOp::Nop => {
                 ops.push(WasmOp::Nop);
+                continue;
             }
-            0x02 => {
-                let (res_ty, np) = decode_block_result(expr, pos, types, cfg)?;
-                pos = np;
-                let h = stack.len();
-                let hpc = ops.len();
+            WasmOp::Block { arity, base_sp, .. } => {
+                let res_ty = block_result(arity, base_sp, ins.block, types, cfg)?;
+                let h = st.stack.len();
+                let header = ops.len();
                 let arity = if res_ty.is_some() { 1 } else { 0 };
                 ops.push(WasmOp::Block {
                     arity,
                     base_sp: sat_u32(h)?,
                     end_pc: 0,
                 });
+                set_label(labels, ctrls.len(), res_ty)?;
                 ctrls.push(CtrlEntry {
                     kind: CtrlKind::Block,
                     result_ty: res_ty,
                     height: h,
                     unreachable: false,
-                    header_pc: hpc,
-                    else_jump_pc: None,
+                    header_pc: header.wrapping_add(left_out),
+                    header,
+                    else_jump: None,
                     else_seen: false,
                     fwd_patches: Vec::new(),
                 });
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
-            0x03 => {
-                let (res_ty, np) = decode_block_result(expr, pos, types, cfg)?;
-                pos = np;
-                let h = stack.len();
-                let hpc = ops.len();
-                let start_pc = sat_u32(hpc)?.checked_add(1).ok_or(DecodeErr::TooManyLocals)?;
+            WasmOp::Loop { arity, base_sp, .. } => {
+                let res_ty = block_result(arity, base_sp, ins.block, types, cfg)?;
+                let h = st.stack.len();
+                let header = ops.len();
+                let header_pc = header.wrapping_add(left_out);
+                let start_pc = sat_u32(header_pc)?.checked_add(1).ok_or(DecodeErr::TooManyLocals)?;
                 ops.push(WasmOp::Loop {
+                    arity: if res_ty.is_some() { 1 } else { 0 },
                     base_sp: sat_u32(h)?,
                     start_pc,
                     end_pc: 0,
                 });
+                // A branch to a loop supplies its entry parameters, empty here.
+                set_label(labels, ctrls.len(), None)?;
                 ctrls.push(CtrlEntry {
                     kind: CtrlKind::Loop,
                     result_ty: res_ty,
                     height: h,
                     unreachable: false,
-                    header_pc: hpc,
-                    else_jump_pc: None,
+                    header_pc,
+                    header,
+                    else_jump: None,
                     else_seen: false,
                     fwd_patches: Vec::new(),
                 });
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
-            0x04 => {
-                let (res_ty, np) = decode_block_result(expr, pos, types, cfg)?;
-                pos = np;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                let h = stack.len();
-                let hpc = ops.len();
+            WasmOp::If { arity, base_sp, .. } => {
+                let res_ty = block_result(arity, base_sp, ins.block, types, cfg)?;
+                let _ = pop_expect(&mut st.stack, &ctrls, Some(ValType::I32))?;
+                let h = st.stack.len();
+                let header = ops.len();
                 let arity = if res_ty.is_some() { 1 } else { 0 };
                 ops.push(WasmOp::If {
                     arity,
@@ -279,93 +580,76 @@ fn validate_one_func(
                     false_pc: 0,
                     end_pc: 0,
                 });
+                set_label(labels, ctrls.len(), res_ty)?;
                 ctrls.push(CtrlEntry {
                     kind: CtrlKind::If,
                     result_ty: res_ty,
                     height: h,
                     unreachable: false,
-                    header_pc: hpc,
-                    else_jump_pc: None,
+                    header_pc: header.wrapping_add(left_out),
+                    header,
+                    else_jump: None,
                     else_seen: false,
                     fwd_patches: Vec::new(),
                 });
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
-            0x05 => {
+            WasmOp::ElseJump { .. } => {
                 let top_idx = ctrls.len() - 1;
                 if ctrls[top_idx].kind != CtrlKind::If || ctrls[top_idx].else_seen {
                     return Err(DecodeErr::ControlMismatch);
                 }
                 let expected = ctrls[top_idx].result_ty;
                 if let Some(t) = expected {
-                    let _ = pop_expect(&mut stack, &ctrls, Some(t))?;
+                    let _ = pop_expect(&mut st.stack, &ctrls, Some(t))?;
                 }
-                if stack.len() != ctrls[top_idx].height {
+                if st.stack.len() != ctrls[top_idx].height {
                     return Err(DecodeErr::TypeMismatch);
                 }
-                let ej_pc = ops.len();
+                let else_jump = ops.len();
                 ops.push(WasmOp::ElseJump { end_pc: 0 });
-                let false_target = sat_u32(ops.len())?;
-                let hpc = ctrls[top_idx].header_pc;
-                if hpc >= ops.len() { return Err(DecodeErr::ControlMismatch); }
-                if let WasmOp::If {
-                    arity,
-                    base_sp,
-                    end_pc,
-                    ..
-                } = ops[hpc]
-                {
-                    ops[hpc] = WasmOp::If {
-                        arity,
-                        base_sp,
-                        false_pc: false_target,
-                        end_pc,
-                    };
+                let false_target = sat_u32(ops.len().wrapping_add(left_out))?;
+                let header = ctrls[top_idx].header;
+                if header >= ops.len() { return Err(DecodeErr::ControlMismatch); }
+                if let WasmOp::If { arity, base_sp, end_pc, .. } = ops[header] {
+                    ops[header] = WasmOp::If { arity, base_sp, false_pc: false_target, end_pc };
                 }
-                ctrls[top_idx].else_jump_pc = Some(ej_pc);
+                ctrls[top_idx].else_jump = Some(else_jump);
                 ctrls[top_idx].else_seen = true;
                 ctrls[top_idx].unreachable = false;
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
-            0x0B => {
+            WasmOp::End => {
                 let top_idx = ctrls.len() - 1;
                 let expected = ctrls[top_idx].result_ty;
                 if ctrls[top_idx].kind == CtrlKind::If && !ctrls[top_idx].else_seen && expected.is_some() {
                     return Err(DecodeErr::TypeMismatch);
                 }
                 if let Some(t) = expected {
-                    let _ = pop_expect(&mut stack, &ctrls, Some(t))?;
+                    let _ = pop_expect(&mut st.stack, &ctrls, Some(t))?;
                 }
-                if stack.len() != ctrls[top_idx].height {
+                if st.stack.len() != ctrls[top_idx].height {
                     return Err(DecodeErr::TypeMismatch);
                 }
                 let Some(frame) = ctrls.pop() else {
                     return Err(DecodeErr::ControlMismatch);
                 };
-                let end_pc = ops.len();
-                let end_pc_u32 = sat_u32(end_pc)?;
-                ops.push(WasmOp::End);
-                let after_end = sat_u32(ops.len())?;
-                if frame.header_pc >= ops.len() { return Err(DecodeErr::ControlMismatch); }
+                let end_pc_u32 = sat_u32(ops.len().wrapping_add(left_out))?;
+                if typed { ops.push(WasmOp::End); } else { left_out = left_out.wrapping_add(1); }
+                let after_end = sat_u32(ops.len().wrapping_add(left_out))?;
+                if frame.header >= ops.len() && frame.kind != CtrlKind::Func { return Err(DecodeErr::ControlMismatch); }
 
                 match frame.kind {
                     CtrlKind::Block => {
-                        if let WasmOp::Block { arity, base_sp, .. } = ops[frame.header_pc] {
-                            ops[frame.header_pc] = WasmOp::Block {
-                                arity,
-                                base_sp,
-                                end_pc: end_pc_u32,
-                            };
+                        if let WasmOp::Block { arity, base_sp, .. } = ops[frame.header] {
+                            ops[frame.header] = WasmOp::Block { arity, base_sp, end_pc: end_pc_u32 };
                         }
                     }
                     CtrlKind::Loop => {
-                        if let WasmOp::Loop {
-                            base_sp, start_pc, ..
-                        } = ops[frame.header_pc]
-                        {
-                            ops[frame.header_pc] = WasmOp::Loop {
-                                base_sp,
-                                start_pc,
-                                end_pc: end_pc_u32,
-                            };
+                        if let WasmOp::Loop { arity, base_sp, start_pc, .. } = ops[frame.header] {
+                            ops[frame.header] = WasmOp::Loop { arity, base_sp, start_pc, end_pc: end_pc_u32 };
                         }
                     }
                     CtrlKind::If => {
@@ -374,21 +658,21 @@ fn validate_one_func(
                             base_sp,
                             false_pc,
                             ..
-                        } = ops[frame.header_pc]
+                        } = ops[frame.header]
                         {
                             let fp = if frame.else_seen {
                                 false_pc
                             } else {
                                 end_pc_u32
                             };
-                            ops[frame.header_pc] = WasmOp::If {
+                            ops[frame.header] = WasmOp::If {
                                 arity,
                                 base_sp,
                                 false_pc: fp,
                                 end_pc: end_pc_u32,
                             };
                         }
-                        if let Some(ej) = frame.else_jump_pc {
+                        if let Some(ej) = frame.else_jump {
                             if ej < ops.len() {
                                 ops[ej] = WasmOp::ElseJump {
                                     end_pc: end_pc_u32,
@@ -404,114 +688,62 @@ fn validate_one_func(
                 // Patch all forward `Br`/`BrIf` instructions targeting this frame
                 let mut pi: usize = 0;
                 while pi < frame.fwd_patches.len() {
-                    let bpc = frame.fwd_patches[pi];
-                    if bpc >= ops.len() { return Err(DecodeErr::ControlMismatch); }
-                    match ops[bpc] {
-                        WasmOp::Br {
-                            target_base_sp,
-                            arity,
-                            ..
-                        } => {
-                            ops[bpc] = WasmOp::Br {
-                                target_pc: after_end,
-                                target_base_sp,
-                                arity,
-                            };
+                    let at = frame.fwd_patches[pi];
+                    if at >= ops.len() { return Err(DecodeErr::ControlMismatch); }
+                    match ops[at] {
+                        WasmOp::Br { depth, target_base_sp, arity, .. } => {
+                            ops[at] = WasmOp::Br { depth, target_pc: after_end, target_base_sp, arity };
                         }
-                        WasmOp::BrIf {
-                            target_base_sp,
-                            arity,
-                            ..
-                        } => {
-                            ops[bpc] = WasmOp::BrIf {
-                                target_pc: after_end,
-                                target_base_sp,
-                                arity,
-                            };
+                        WasmOp::BrIf { depth, target_base_sp, arity, .. } => {
+                            ops[at] = WasmOp::BrIf { depth, target_pc: after_end, target_base_sp, arity };
                         }
                         _ => {}
                     }
                     pi += 1;
                 }
 
-                if let Some(t) = frame.result_ty {
-                    if !ctrls.is_empty() {
-                        push_ty(&mut stack, Some(t), &mut max_stack)?;
+                if !ctrls.is_empty() {
+                    if let Some(t) = frame.result_ty {
+                        push_ty(&mut st.stack, if typed { Some(t) } else { None }, &mut max_stack)?;
                     }
+                    enter_frame(&mut st, &ctrls)?;
                 }
+                continue;
             }
-            0x0C | 0x0D => {
-                let is_cond = op_byte == 0x0D;
-                let (depth, np) = decode_u32_leb128(expr, pos)?;
-                pos = np;
+            WasmOp::Br { depth, .. } | WasmOp::BrIf { depth, .. } => {
+                let is_cond = if let WasmOp::BrIf { .. } = ins.op { true } else { false };
                 if is_cond {
-                    let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
+                    let _ = pop_expect(&mut st.stack, &ctrls, Some(ValType::I32))?;
                 }
-                let d_usize = depth as usize;
-                if d_usize >= ctrls.len() {
+                let active = ctrls.len();
+                if active > labels.len() {
+                    return Err(DecodeErr::ControlMismatch);
+                }
+                let Some(row) = resolve_label_arity(&labels[0..active], depth) else {
                     return Err(DecodeErr::UnknownIndex);
-                }
-                let target_idx = ctrls.len() - 1 - d_usize;
-                let is_loop = ctrls[target_idx].kind == CtrlKind::Loop;
-                let is_func = ctrls[target_idx].kind == CtrlKind::Func;
-                let label_ty = if is_loop {
-                    None
-                } else {
-                    ctrls[target_idx].result_ty
                 };
-                peek_label_arity(&mut stack, &ctrls, label_ty)?;
-                let arity = if label_ty.is_some() { 1 } else { 0 };
-                let target_base_sp = sat_u32(ctrls[target_idx].height)?;
-
-                if is_func && !is_cond {
-                    ops.push(WasmOp::Return { arity });
-                    mark_unreachable(&mut stack, &mut ctrls)?;
-                } else if is_loop {
-                    let loop_start = sat_u32(ctrls[target_idx].header_pc)?.checked_add(1).ok_or(DecodeErr::TooManyLocals)?;
-                    if is_cond {
-                        ops.push(WasmOp::BrIf {
-                            target_pc: loop_start,
-                            target_base_sp,
-                            arity: 0,
-                        });
-                    } else {
-                        ops.push(WasmOp::Br {
-                            target_pc: loop_start,
-                            target_base_sp,
-                            arity: 0,
-                        });
-                        mark_unreachable(&mut stack, &mut ctrls)?;
-                    }
-                } else {
-                    let bpc = ops.len();
-                    if is_cond {
-                        ops.push(WasmOp::BrIf {
-                            target_pc: 0,
-                            target_base_sp,
-                            arity,
-                        });
-                        ctrls[target_idx].fwd_patches.push(bpc);
-                    } else {
-                        ops.push(WasmOp::Br {
-                            target_pc: 0,
-                            target_base_sp,
-                            arity,
-                        });
-                        ctrls[target_idx].fwd_patches.push(bpc);
-                        mark_unreachable(&mut stack, &mut ctrls)?;
-                    }
+                if depth as usize >= active {
+                    return Err(DecodeErr::ControlMismatch);
                 }
+                let label_ty = if row.is_empty() { None } else { Some(row[0]) };
+                peek_label_arity(&mut st.stack, &ctrls, label_ty, typed)?;
+                let op = branch_to(&mut ctrls, depth, ops.len(), is_cond)?;
+                ops.push(op);
+                if !is_cond {
+                    mark_unreachable(&mut st.stack, &mut ctrls)?;
+                }
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
-            0x0E => return Err(DecodeErr::UnverifiedStubSocket(136)),
-            0x0F => {
-                peek_label_arity(&mut stack, &ctrls, func_res)?;
+            WasmOp::Return { .. } => {
+                peek_label_arity(&mut st.stack, &ctrls, func_res, typed)?;
                 let arity = if func_res.is_some() { 1 } else { 0 };
                 ops.push(WasmOp::Return { arity });
-                mark_unreachable(&mut stack, &mut ctrls)?;
+                mark_unreachable(&mut st.stack, &mut ctrls)?;
+                enter_frame(&mut st, &ctrls)?;
+                continue;
             }
-            0x10 => {
-                let (callee_idx, np) = decode_u32_leb128(expr, pos)?;
-                pos = np;
+            WasmOp::Call { func_idx: callee_idx } => {
                 let c_usize = callee_idx as usize;
                 if c_usize >= func_type_indices.len() {
                     return Err(DecodeErr::UnknownIndex);
@@ -521,343 +753,104 @@ fn validate_one_func(
                     return Err(DecodeErr::UnknownIndex);
                 }
                 let csig = &types[callee_tidx];
-                // Pop params in reverse order
-                let mut k = csig.params.len();
-                while k > 0 {
-                    k -= 1;
-                    if k >= csig.params.len() { return Err(DecodeErr::TypeMismatch); }
-                    let _ = pop_expect(&mut stack, &ctrls, Some(csig.params[k]))?;
+                if !typed {
+                    for _ in 0..csig.params.len() {
+                        let _ = pop_expect(&mut st.stack, &ctrls, None)?;
+                    }
+                    for _ in 0..csig.results.len() {
+                        push_ty(&mut st.stack, None, &mut max_stack)?;
+                    }
+                    left_out = left_out.wrapping_add(1);
+                    continue;
+                }
+                // Check the live frame. Failed pops keep a mismatched
+                // operand on top, while a depleted frame has no operand.
+                if !stack_step_sig(&mut st, &csig.params, &csig.results) {
+                    if st.stack.len() <= st.base {
+                        return Err(DecodeErr::StackUnderflow);
+                    }
+                    return Err(DecodeErr::TypeMismatch);
                 }
                 if !csig.results.is_empty() {
-                    push_ty(&mut stack, Some(csig.results[0]), &mut max_stack)?;
+                    note_height(st.stack.len(), &mut max_stack)?;
                 }
                 ops.push(WasmOp::Call {
                     func_idx: callee_idx,
                 });
+                continue;
             }
-            0x11 => return Err(DecodeErr::UnverifiedStubSocket(236)),
-            0x1A => {
-                let _ = pop_expect(&mut stack, &ctrls, None)?;
-                ops.push(WasmOp::Drop);
+            WasmOp::Drop | WasmOp::Select => {
+                let op = check_parametric(if let WasmOp::Select = ins.op { true } else { false }, &mut st.stack, &ctrls, &mut max_stack)?;
+                ops.push(op);
+                continue;
             }
-            0x1B => {
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                let t2 = pop_expect(&mut stack, &ctrls, None)?;
-                let t1 = pop_expect(&mut stack, &ctrls, t2)?;
-                let res = match (t1, t2) {
-                    (Some(a), Some(b)) if a == b => Some(a),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
-                    _ => return Err(DecodeErr::TypeMismatch),
-                };
-                push_ty(&mut stack, res, &mut max_stack)?;
-                ops.push(WasmOp::Select);
-            }
-            0x20 => {
-                let (lidx, np) = decode_u32_leb128(expr, pos)?;
-                pos = np;
-                let lu = lidx as usize;
-                if lu >= local_types.len() {
-                    return Err(DecodeErr::UnknownIndex);
-                }
-                push_ty(&mut stack, Some(local_types[lu]), &mut max_stack)?;
-                ops.push(WasmOp::LocalGet(lidx));
-            }
-            0x21 => {
-                let (lidx, np) = decode_u32_leb128(expr, pos)?;
-                pos = np;
-                let lu = lidx as usize;
-                if lu >= local_types.len() {
-                    return Err(DecodeErr::UnknownIndex);
-                }
-                let _ = pop_expect(&mut stack, &ctrls, Some(local_types[lu]))?;
-                ops.push(WasmOp::LocalSet(lidx));
-            }
-            0x22 => {
-                let (lidx, np) = decode_u32_leb128(expr, pos)?;
-                pos = np;
-                let lu = lidx as usize;
-                if lu >= local_types.len() {
-                    return Err(DecodeErr::UnknownIndex);
-                }
-                let lty = local_types[lu];
-                let _ = pop_expect(&mut stack, &ctrls, Some(lty))?;
-                push_ty(&mut stack, Some(lty), &mut max_stack)?;
-                ops.push(WasmOp::LocalTee(lidx));
-            }
-            0x23 => {
-                let (gidx, np) = decode_u32_leb128(expr, pos)?;
-                pos = np;
+            WasmOp::GlobalGet(gidx) => {
                 let gu = gidx as usize;
                 if gu >= globals.len() {
                     return Err(DecodeErr::UnknownIndex);
                 }
-                push_ty(&mut stack, Some(globals[gu].val_type), &mut max_stack)?;
+                push_ty(&mut st.stack, Some(globals[gu].val_type), &mut max_stack)?;
                 ops.push(WasmOp::GlobalGet(gidx));
+                continue;
             }
-            0x24 => {
-                let (gidx, np) = decode_u32_leb128(expr, pos)?;
-                pos = np;
+            WasmOp::GlobalSet(gidx) => {
                 let gu = gidx as usize;
                 if gu >= globals.len() || !globals[gu].mutable {
                     return Err(DecodeErr::TypeMismatch);
                 }
-                let _ = pop_expect(&mut stack, &ctrls, Some(globals[gu].val_type))?;
+                let _ = pop_expect(&mut st.stack, &ctrls, Some(globals[gu].val_type))?;
                 ops.push(WasmOp::GlobalSet(gidx));
+                continue;
             }
-            0x28..=0x35 => {
-                let (kind, res_ty, max_align) = match op_byte {
-                    0x28 => (MemLoadKind::I32Load, ValType::I32, 2),
-                    0x29 => (MemLoadKind::I64Load, ValType::I64, 3),
-                    0x2A | 0x2B => {
-                        if !cfg.wasm_floats_enabled {
-                            return Err(DecodeErr::FloatsDisabled);
-                        }
-                        return Err(DecodeErr::UnverifiedStubSocket(224));
-                    }
-                    0x2C => (MemLoadKind::I32Load8S, ValType::I32, 0),
-                    0x2D => (MemLoadKind::I32Load8U, ValType::I32, 0),
-                    0x2E => (MemLoadKind::I32Load16S, ValType::I32, 1),
-                    0x2F => (MemLoadKind::I32Load16U, ValType::I32, 1),
-                    0x30 => (MemLoadKind::I64Load8S, ValType::I64, 0),
-                    0x31 => (MemLoadKind::I64Load8U, ValType::I64, 0),
-                    0x32 => (MemLoadKind::I64Load16S, ValType::I64, 1),
-                    0x33 => (MemLoadKind::I64Load16U, ValType::I64, 1),
-                    0x34 => (MemLoadKind::I64Load32S, ValType::I64, 2),
-                    _ => (MemLoadKind::I64Load32U, ValType::I64, 2),
+            WasmOp::SignExtend(kind) => {
+                let ty = match kind {
+                    SignExtKind::I32From8 | SignExtKind::I32From16 => ValType::I32,
+                    _ => ValType::I64,
                 };
-                let (offset, np) = decode_memarg(expr, pos, max_align, has_mem)?;
-                pos = np;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(res_ty), &mut max_stack)?;
-                ops.push(WasmOp::MemLoad { kind, offset });
+                let _ = pop_expect(&mut st.stack, &ctrls, Some(ty))?;
+                push_ty(&mut st.stack, Some(ty), &mut max_stack)?;
+                ops.push(ins.op);
+                continue;
             }
-            0x36..=0x3E => {
-                let (kind, val_ty, max_align) = match op_byte {
-                    0x36 => (MemStoreKind::I32Store, ValType::I32, 2),
-                    0x37 => (MemStoreKind::I64Store, ValType::I64, 3),
-                    0x38 | 0x39 => {
-                        if !cfg.wasm_floats_enabled {
-                            return Err(DecodeErr::FloatsDisabled);
-                        }
-                        return Err(DecodeErr::UnverifiedStubSocket(224));
-                    }
-                    0x3A => (MemStoreKind::I32Store8, ValType::I32, 0),
-                    0x3B => (MemStoreKind::I32Store16, ValType::I32, 1),
-                    0x3C => (MemStoreKind::I64Store8, ValType::I64, 0),
-                    0x3D => (MemStoreKind::I64Store16, ValType::I64, 1),
-                    _ => (MemStoreKind::I64Store32, ValType::I64, 2),
-                };
-                let (offset, np) = decode_memarg(expr, pos, max_align, has_mem)?;
-                pos = np;
-                let _ = pop_expect(&mut stack, &ctrls, Some(val_ty))?;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                ops.push(WasmOp::MemStore { kind, offset });
-            }
-            0x3F => {
-                let (mem_zero, np) = read_u8(expr, pos)?;
-                pos = np;
-                if mem_zero != 0x00 || !has_mem {
-                    return Err(DecodeErr::UnknownIndex);
-                }
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::MemorySize);
-            }
-            0x40 => {
-                let (mem_zero, np) = read_u8(expr, pos)?;
-                pos = np;
-                if mem_zero != 0x00 || !has_mem {
-                    return Err(DecodeErr::UnknownIndex);
-                }
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::MemoryGrow);
-            }
-            0x41 => {
-                let (v, np) = decode_s32_leb128(expr, pos)?;
-                pos = np;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I32Const(v.cast_unsigned()));
-            }
-            0x42 => {
-                let (v, np) = decode_s64_leb128(expr, pos)?;
-                pos = np;
-                push_ty(&mut stack, Some(ValType::I64), &mut max_stack)?;
-                ops.push(WasmOp::I64Const(v.cast_unsigned()));
-            }
-            0x43 => {
+            WasmOp::F32Abs | WasmOp::F32Neg | WasmOp::F32Copysign | WasmOp::F64Abs | WasmOp::F64Neg | WasmOp::F64Copysign
+            | WasmOp::FloatUn(_) | WasmOp::FloatBin(_) => {
                 if !cfg.wasm_floats_enabled {
                     return Err(DecodeErr::FloatsDisabled);
                 }
-                let (v, np) = read_u32_le(expr, pos)?;
-                pos = np;
-                push_ty(&mut stack, Some(ValType::F32), &mut max_stack)?;
-                ops.push(WasmOp::F32Const(v));
-            }
-            0x44 => {
-                if !cfg.wasm_floats_enabled {
-                    return Err(DecodeErr::FloatsDisabled);
+                let sig = crate::float_validate::float_sig(ins.op);
+                if sig.binary {
+                    let _ = pop_expect(&mut st.stack, &ctrls, Some(sig.input))?;
                 }
-                let (v, np) = read_u64_le(expr, pos)?;
-                pos = np;
-                push_ty(&mut stack, Some(ValType::F64), &mut max_stack)?;
-                ops.push(WasmOp::F64Const(v));
-            }
-            0x45 => {
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I32Eqz);
-            }
-            0x46..=0x4F => {
-                let kind = match op_byte {
-                    0x46 => IntRelKind::Eq,
-                    0x47 => IntRelKind::Ne,
-                    0x48 => IntRelKind::LtS,
-                    0x49 => IntRelKind::LtU,
-                    0x4A => IntRelKind::GtS,
-                    0x4B => IntRelKind::GtU,
-                    0x4C => IntRelKind::LeS,
-                    0x4D => IntRelKind::LeU,
-                    0x4E => IntRelKind::GeS,
-                    _ => IntRelKind::GeU,
-                };
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I32Rel(kind));
-            }
-            0x50 => {
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I64Eqz);
-            }
-            0x51..=0x5A => {
-                let kind = match op_byte {
-                    0x51 => IntRelKind::Eq,
-                    0x52 => IntRelKind::Ne,
-                    0x53 => IntRelKind::LtS,
-                    0x54 => IntRelKind::LtU,
-                    0x55 => IntRelKind::GtS,
-                    0x56 => IntRelKind::GtU,
-                    0x57 => IntRelKind::LeS,
-                    0x58 => IntRelKind::LeU,
-                    0x59 => IntRelKind::GeS,
-                    _ => IntRelKind::GeU,
-                };
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I64Rel(kind));
-            }
-            0x5B..=0x66 | 0x8B..=0xA6 | 0xA8..=0xAB | 0xAE..=0xBF => {
-                if !cfg.wasm_floats_enabled {
-                    return Err(DecodeErr::FloatsDisabled);
+                let _ = pop_expect(&mut st.stack, &ctrls, Some(sig.input))?;
+                push_ty(&mut st.stack, Some(sig.output), &mut max_stack)?;
+                match ins.op {
+                    WasmOp::FloatUn(_) | WasmOp::FloatBin(_) => { deferred.float_numeric = true; }
+                    _ => {}
                 }
-                return Err(DecodeErr::UnverifiedStubSocket(225));
+                ops.push(ins.op);
+                continue;
             }
-            0x67..=0x69 => {
-                let kind = match op_byte {
-                    0x67 => IntUnKind::Clz,
-                    0x68 => IntUnKind::Ctz,
-                    _ => IntUnKind::Popcnt,
-                };
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I32Un(kind));
-            }
-            0x6A..=0x78 => {
-                let kind = match op_byte {
-                    0x6A => IntBinKind::Add,
-                    0x6B => IntBinKind::Sub,
-                    0x6C => IntBinKind::Mul,
-                    0x6D => IntBinKind::DivS,
-                    0x6E => IntBinKind::DivU,
-                    0x6F => IntBinKind::RemS,
-                    0x70 => IntBinKind::RemU,
-                    0x71 => IntBinKind::And,
-                    0x72 => IntBinKind::Or,
-                    0x73 => IntBinKind::Xor,
-                    0x74 => IntBinKind::Shl,
-                    0x75 => IntBinKind::ShrS,
-                    0x76 => IntBinKind::ShrU,
-                    0x77 => IntBinKind::Rotl,
-                    _ => IntBinKind::Rotr,
-                };
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I32Bin(kind));
-            }
-            0x79..=0x7B => {
-                let kind = match op_byte {
-                    0x79 => IntUnKind::Clz,
-                    0x7A => IntUnKind::Ctz,
-                    _ => IntUnKind::Popcnt,
-                };
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                push_ty(&mut stack, Some(ValType::I64), &mut max_stack)?;
-                ops.push(WasmOp::I64Un(kind));
-            }
-            0x7C..=0x8A => {
-                let kind = match op_byte {
-                    0x7C => IntBinKind::Add,
-                    0x7D => IntBinKind::Sub,
-                    0x7E => IntBinKind::Mul,
-                    0x7F => IntBinKind::DivS,
-                    0x80 => IntBinKind::DivU,
-                    0x81 => IntBinKind::RemS,
-                    0x82 => IntBinKind::RemU,
-                    0x83 => IntBinKind::And,
-                    0x84 => IntBinKind::Or,
-                    0x85 => IntBinKind::Xor,
-                    0x86 => IntBinKind::Shl,
-                    0x87 => IntBinKind::ShrS,
-                    0x88 => IntBinKind::ShrU,
-                    0x89 => IntBinKind::Rotl,
-                    _ => IntBinKind::Rotr,
-                };
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                push_ty(&mut stack, Some(ValType::I64), &mut max_stack)?;
-                ops.push(WasmOp::I64Bin(kind));
-            }
-            0xA7 => {
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I64))?;
-                push_ty(&mut stack, Some(ValType::I32), &mut max_stack)?;
-                ops.push(WasmOp::I32WrapI64);
-            }
-            0xAC => {
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I64), &mut max_stack)?;
-                ops.push(WasmOp::I64ExtendI32S);
-            }
-            0xAD => {
-                let _ = pop_expect(&mut stack, &ctrls, Some(ValType::I32))?;
-                push_ty(&mut stack, Some(ValType::I64), &mut max_stack)?;
-                ops.push(WasmOp::I64ExtendI32U);
-            }
-            0xC0..=0xC4 => return Err(DecodeErr::UnverifiedStubSocket(220)),
-            0xD0..=0xD2 => return Err(DecodeErr::UnverifiedStubSocket(104)),
-            0xFC => {
-                let (fc_sub, _) = decode_u32_leb128(expr, pos)?;
-                if fc_sub <= 7 {
+            WasmOp::F32Const(_) | WasmOp::F64Const(_) if !cfg.wasm_floats_enabled => return Err(DecodeErr::FloatsDisabled),
+            WasmOp::MemLoad { .. } | WasmOp::MemStore { .. } => {
+                if ins.float {
                     if !cfg.wasm_floats_enabled {
                         return Err(DecodeErr::FloatsDisabled);
                     }
-                    return Err(DecodeErr::UnverifiedStubSocket(225));
+                    deferred.float_memory = true;
                 }
-                if fc_sub <= 17 {
-                    return Err(DecodeErr::UnverifiedStubSocket(111));
-                }
-                return Err(DecodeErr::InvalidTypeByte);
+                check_mem_instr(&ctx, &ins, &mut st)
             }
-            0xFD => return Err(DecodeErr::UnverifiedStubSocket(401)),
-            _ => return Err(DecodeErr::InvalidTypeByte),
+            WasmOp::MemorySize | WasmOp::MemoryGrow => check_mem_instr(&ctx, &ins, &mut st),
+            _ => check_alu_or_local(&ctx, &ins, &mut st),
+        };
+        if !typed {
+            return Err(refusal(&ctx, &ins, &st));
         }
+        note_height(st.stack.len(), &mut max_stack)?;
+        ops.push(ins.op);
     }
 
-    if pos != expr.len() {
+    if (if whole { ops.len().wrapping_add(left_out) != body.len() } else { pos != expr.len() }) {
         return Err(DecodeErr::ControlMismatch);
     }
 
@@ -865,77 +858,214 @@ fn validate_one_func(
         type_idx: func_type_idx,
         num_params: sat_u32(sig.params.len())?,
         num_extra_locals: sat_u32(extra_locals.len())?,
-        total_locals: sat_u32(local_types.len())?,
+        total_locals: sat_u32(ctx.locals.len())?,
         num_results: (sig.results.len() & 1) as u8,
         max_stack: max_stack.checked_add(4).ok_or(DecodeErr::TooManyLocals)?,
-        local_types,
+        local_types: ctx.locals,
         ops,
+        br_targets,
     })
+}
+
+/// W3C Core 2.0 §3.4.7: the start function `func_idx` exists and has type `[] -> []`.
+pub fn start_func_is_void(func_types: &[u32], defs: &[FuncTypeDef], func_idx: u32) -> bool
+    ensures exists {
+        result ≡ true → (ti : ℕ) × (def : FuncTypeDef)
+          × (get_elem? func_types.now func_idx ≡ Some ti) × (get_elem? defs.now ti ≡ Some def)
+          × (def.params ≡ []) × (def.results ≡ [])
+    }
+    ensures accepted {
+        (ti : ℕ) (def : FuncTypeDef)
+          → get_elem? func_types.now func_idx ≡ Some ti → get_elem? defs.now ti ≡ Some def
+          → def.params ≡ [] → def.results ≡ [] → result ≡ true
+    }
+{
+    let fi = func_idx as usize;
+    if fi >= func_types.len() {
+        return false;
+    }
+    let ti = func_types[fi] as usize;
+    if ti >= defs.len() {
+        return false;
+    }
+    let def = &defs[ti];
+    def.params.len() == 0 && def.results.len() == 0
+}
+
+/// Types a function again, this time from the code that the engine gets, with a checker that is proved. A function with
+/// operations or locals that the proved checker does not have passes as it is.
+fn check_func(ctx: &mut ValContext, func: &mut VerifiedFunc, type_idx: u32, declared: &[ValType], body: &mut Vec<WasmInstr>) -> bool
+    ensures {
+        result ≡ true → (idx : ℕ) → get_elem? ctx.old.funcs idx ≡ some type_idx
+          → (raw : List ℕ) → DecodesToSpecInstrSeq read_tokens raw 0 (length raw) (some (body.old, length raw)) ⊎ (body.old ≡ [])
+          → TypesFunc read_body ctx.old declared.now raw idx func.new
+    }
+    ensures { record ctx.new { locals = [] } ≡ record ctx.old { locals = [] } }
+{
+    if !all_scalar(&func.local_types, 0) {
+        return true;
+    }
+    if body.len() == 0 {
+        return has_extra(&func.ops, 0);
+    }
+    let mut ops = Vec::with_capacity(body.len());
+    if !join(&ctx.types, &func.ops, 0, 0, body, &mut ops) {
+        return false;
+    }
+    func.ops = ops;
+    let ti = type_idx as usize;
+    if func.type_idx != type_idx || ti >= ctx.types.len() {
+        return false;
+    }
+    let num_params = ctx.types[ti].params.len();
+    if func.num_params as usize != num_params || func.num_results as usize != ctx.types[ti].results.len()
+        || (func.total_locals as usize) < num_params || func.total_locals as usize - num_params != declared.len() || !all_scalar(declared, 0)
+    {
+        return false;
+    }
+    ctx.locals.truncate(0);
+    ctx.locals.extend_from_slice(&ctx.types[ti].params);
+    ctx.locals.extend_from_slice(declared);
+    check_func_body(ctx, body, &ctx.types[ti].results)
+}
+
+fn scalar_params(types: &[FuncTypeDef], idx: u32) -> bool {
+    (idx as usize) < types.len() && all_scalar(&types[idx as usize].params, 0)
+}
+
+/// What is wrong with a function that did not pass.
+#[inline(never)]
+fn refused(
+    ctx: &ValContext, expr: &[u8], type_idx: u32, declared: &[ValType], tables: &[WasmTableType], declared_data: Option<u32>,
+    deferred: &mut Deferred, labels: &mut Vec<Vec<ValType>>, cfg: EngineConfig,
+) -> DecodeErr {
+    let body = match decode_instr_seq(expr, 0, expr.len()) {
+        Some(read) => read.0,
+        None => Vec::new(),
+    };
+    match validate_one_func(
+        type_idx, declared, expr, &body, &ctx.types, &ctx.funcs, tables, ctx.has_mem, &ctx.globals, declared_data, deferred, labels, cfg, true,
+    ) {
+        Ok(_) => DecodeErr::ControlMismatch,
+        Err(err) => err,
+    }
+}
+
+/// Decodes and types the functions from the code number `at` on. `idx` is the number of the next one in the whole module, where
+/// the imports come first.
+fn validate_funcs(
+    codes: &[WasmCodeBody], section: &[u8], at: usize, idx: usize, tables: &[WasmTableType], declared_data: Option<u32>, cfg: EngineConfig,
+    deferred: &mut Deferred, labels: &mut Vec<Vec<ValType>>, ctx: &mut ValContext, funcs: &mut Vec<VerifiedFunc>,
+) -> Result<(), DecodeErr>
+    ensures {
+        (done : _) → result ≡ Ok done → (first : ℕ) → idx ≡ first + length funcs.old → (at ≡ length funcs.old) × (at ≤ length codes.now)
+          → ((k : ℕ) (func : VerifiedFunc) (row : WasmCodeBody) → get_elem? funcs.old k ≡ some func → get_elem? codes.now k ≡ some row
+              → TypesFunc read_body ctx.old row.locals (drop row.expr_start (take row.end section.now)) (first + k) func)
+          → ((k : ℕ) (func : VerifiedFunc) (row : WasmCodeBody) → get_elem? funcs.new k ≡ some func → get_elem? codes.now k ≡ some row
+              → TypesFunc read_body ctx.old row.locals (drop row.expr_start (take row.end section.now)) (first + k) func)
+            × (first + length funcs.new ≡ length ctx.old.funcs) × (length funcs.new ≡ length codes.now)
+            × (record ctx.new { locals = [] } ≡ record ctx.old { locals = [] })
+    }
+{
+    if at >= codes.len() {
+        return if idx == ctx.funcs.len() { Ok(()) } else { Err(DecodeErr::CodeCountMismatch) };
+    }
+    if idx >= ctx.funcs.len() {
+        return Err(DecodeErr::CodeCountMismatch);
+    }
+    let tidx = ctx.funcs[idx];
+    let row = &codes[at];
+    if row.expr_start > row.end || row.end > section.len() {
+        return Err(DecodeErr::UnexpectedEof);
+    }
+    let expr = &section[row.expr_start..row.end];
+    let mut body = match decode_instr_seq(expr, 0, expr.len()) {
+        Some(read) => read.0,
+        None => Vec::new(),
+    };
+    // The proved checker types a whole body without vectors, so that the pass before it does not have to.
+    let typed = body.len() == 0 || !all_scalar(&row.locals, 0) || !scalar_params(&ctx.types, tidx);
+    let mut vf = match validate_one_func(
+        tidx, &row.locals, expr, &body, &ctx.types, &ctx.funcs, tables, ctx.has_mem, &ctx.globals, declared_data, deferred, labels, cfg, typed,
+    ) {
+        Ok(vf) => vf,
+        Err(err) => return Err(if typed { err } else { refused(ctx, expr, tidx, &row.locals, tables, declared_data, deferred, labels, cfg) }),
+    };
+    if !check_func(ctx, &mut vf, tidx, &row.locals, &mut body) {
+        return Err(refused(ctx, expr, tidx, &row.locals, tables, declared_data, deferred, labels, cfg));
+    }
+    funcs.push(vf);
+    validate_funcs(codes, section, at + 1, idx + 1, tables, declared_data, cfg, deferred, labels, ctx, funcs)
 }
 
 pub fn decode_and_validate_module(
     bytes: &[u8],
     cfg: EngineConfig,
-) -> Result<VerifiedModule, DecodeErr> {
+) -> Result<VerifiedModule, DecodeErr>
+    ensures { (vm : _) → result ≡ Ok vm → TypesModule (read_functions cfg.wasm_floats_enabled) bytes.now vm }
+{
     let raw: RawModule = decode_raw_module(bytes, cfg)?;
-
     // Validate all export target indices per W3C Core §3.2.10
-    let mut ei: usize = 0;
-    while ei < raw.exports.len() {
-        let exp = &raw.exports[ei];
-        let idx = exp.index as usize;
-        match exp.kind {
-            ExportKind::Func => {
-                if idx >= raw.func_type_indices.len() {
-                    return Err(DecodeErr::UnknownIndex);
-                }
-            }
-            ExportKind::Mem => {
-                if raw.memory.is_none() || idx != 0 {
-                    return Err(DecodeErr::UnknownIndex);
-                }
-            }
-            ExportKind::Global => {
-                if idx >= raw.globals.len() {
-                    return Err(DecodeErr::UnknownIndex);
-                }
-            }
-            ExportKind::Table => return Err(DecodeErr::UnverifiedStubSocket(104)),
-        }
-        ei += 1;
+    if !exports_fit(&raw.exports, 0, raw.func_type_indices.len(), &raw.tables, raw.memory.is_some(), raw.globals.len()) {
+        return Err(DecodeErr::UnknownIndex);
     }
-
-    // Active data segments require a defined memory
+    if !limits_fit(raw.memory) {
+        return Err(DecodeErr::MemoryLimitInvalid);
+    }
     if !raw.datas.is_empty() && raw.memory.is_none() {
         return Err(DecodeErr::UnknownIndex);
     }
-
-    let has_mem = raw.memory.is_some();
-    let mut funcs = Vec::new();
-    let mut fi: usize = 0;
-    while fi < raw.codes.len() && fi < raw.func_type_indices.len() {
-        let tidx = raw.func_type_indices[fi];
-        let vf = validate_one_func(
-            tidx,
-            &raw.codes[fi].locals,
-            raw.codes[fi].expr_bytes,
-            &raw.types,
-            &raw.func_type_indices,
-            has_mem,
-            &raw.globals,
-            cfg,
-        )?;
-        funcs.push(vf);
-        fi += 1;
+    if let Some(func_idx) = raw.start {
+        if !start_func_is_void(&raw.func_type_indices, &raw.types, func_idx) {
+            return Err(DecodeErr::TypeMismatch);
+        }
     }
+    let has_mem = raw.memory.is_some();
+    let mut ctx = ValContext {
+        locals: Vec::new(), has_mem, types: raw.types, funcs: raw.func_type_indices, globals: raw.globals,
+    };
+    let mut deferred = Deferred { bulk: raw.passive_data, call_indirect: false, float_memory: false, float_numeric: false };
+    let mut funcs = Vec::new();
+    let mut labels = Vec::new();
+    let first = raw.imports.functions;
+    if raw.imports.items.is_empty() && first != 0 {
+        return Err(DecodeErr::CodeCountMismatch);
+    }
+    let mut codes = raw.codes;
+    let mut section = raw.code_section;
+    if !raw.rejected_code {
+        // The same entries again, from the function whose contract says where they are in `bytes`.
+        let Some((rows, start, end)) = code_entries(bytes, cfg.wasm_floats_enabled) else { return Err(DecodeErr::SectionOrderOrBounds) };
+        codes = rows;
+        section = &bytes[start..end];
+    }
+    validate_funcs(&codes, section, 0, first, &raw.tables, raw.declared_data, cfg, &mut deferred, &mut labels, &mut ctx, &mut funcs)?;
 
+    if raw.rejected_code { return Err(DecodeErr::SectionOrderOrBounds); }
+    // No passive vector or omitted bulk instruction can enter the engine.
+    if deferred.bulk {
+        return Err(DecodeErr::UnverifiedStubSocket(111));
+    }
+    // The whole module is typed, but nothing looks up a table's function yet.
+    if deferred.call_indirect {
+        return Err(DecodeErr::UnverifiedStubSocket(236));
+    }
+    // Keep raw float transport (including sign edits) and scalar computation separate
+    // until the full float decoder is proved. Check types and indices before fallback.
+    if deferred.float_memory && deferred.float_numeric {
+        return Err(DecodeErr::UnverifiedStubSocket(224));
+    }
     Ok(VerifiedModule {
+        imports: raw.imports,
         config: cfg,
-        types: raw.types,
+        types: ctx.types,
         funcs,
+        tables: raw.tables,
+        elements: raw.elements,
         memory: raw.memory,
-        globals: raw.globals,
+        globals: ctx.globals,
         exports: raw.exports,
         datas: raw.datas,
+        start: raw.start,
     })
 }

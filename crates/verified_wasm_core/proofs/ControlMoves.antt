@@ -1,0 +1,95 @@
+-- What the helpers of src/callframe.rt do to the two stacks: `skip_labels` walks over labels, and `slide_down` moves values.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from Rattle.verified_wasm_core.crate.proofs.Control use label
+from Rattle.verified_wasm_core.crate.proofs.ControlLists use reverse_push, reverse_take
+from Rattle.verified_wasm_core.crate.proofs.ControlModel use skip, slid
+from Rattle.verified_wasm_core.types use callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl
+from X86.Init use List, Option, none, some
+from native.List use
+    drop, get_elem?, length, length-append, length-drop, length-take_of_le, take, take-append-drop, take_left,
+    take_of_length-le
+from std.List use [], append_assoc, reverse, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## The last item of a list
+
+pub last_apart : {A : Type 0} (xs ys : List A) (x : A) → get_elem? xs (length xs - 1) ≡ some x
+    → ys ≡ take (length xs - 1) xs → reverse xs ≡ x ∷ reverse ys
+last_apart [] ys x found _ = absurd (grind only found)
+last_apart (h ∷ t) ys x found rest =
+    let xs = h ∷ t in
+    let size : length xs ≤ length xs - 1 + 1 = omega only in
+    let whole : xs ≡ ys ++ [ x ] =
+      sym (take_of_length-le xs size) ∙ take_next xs (length xs - 1) found ∙ ap (λ l. l ++ [ x ]) (sym rest) in
+    ap reverse whole ∙ reverse_push ys x
+
+pub nothing_left : {A : Type 0} (xs : List A) → length xs ≡ 0 → xs ≡ []
+nothing_left [] _ = refl
+nothing_left (_ ∷ xs) none_left = absurd (omega only none_left)
+
+pub rest_apart : {A : Type 0} (xs ys back : List A) (x : A) → reverse xs ≡ x ∷ back → length (reverse xs) ≡ length xs
+    → ys ≡ take (length xs - 1) xs → reverse ys ≡ back
+rest_apart xs ys back x is size rest =
+    let some_left : length xs ≡ suc (length back) = sym size ∙ ap length is in
+    let one : length xs - (length xs - 1) ≡ 1 = omega only some_left in
+    ap reverse rest ∙ reverse_take (length xs - 1) xs (omega only)
+      ∙ ap (λ n. drop n (reverse xs)) one ∙ ap (drop 1) is
+
+-- ## `skip_labels`
+
+abbrev pub Passes : LabelKind → Type 0
+Passes k = (k ≡ LabelKind.Block) ⊎ (k ≡ LabelKind.Loop)
+
+pub skip_step : (left : ℕ) (c : RuntimeCtrl) (cs : List RuntimeCtrl) → Passes c.kind
+    → skip (suc left) (c ∷ cs) ≡ skip left cs
+skip_step left c cs (inl is) = ap (λ k. elim k [ LabelKind.Func ↦ none | _ ↦ skip left cs ]) is
+skip_step left c cs (inr is) = ap (λ k. elim k [ LabelKind.Func ↦ none | _ ↦ skip left cs ]) is
+
+pub skip_stops : (left : ℕ) (c : RuntimeCtrl) (cs : List RuntimeCtrl) → c.kind ≡ LabelKind.Func
+    → skip (suc left) (c ∷ cs) ≡ none
+skip_stops left c cs is = ap (λ k. elim k [ LabelKind.Func ↦ none | _ ↦ skip left cs ]) is
+
+pub sum_next : (a b : ℕ) → suc a + b ≡ suc (a + b)
+sum_next a b = omega only
+
+-- Two walks after one another.
+pub skip_kind : (a b : ℕ) (cs : List RuntimeCtrl) (k : LabelKind)
+    → skip (a + b) cs ≡ elim (skip a cs) [ none ↦ none | some mid ↦ skip b mid ]
+    → elim k [ LabelKind.Func ↦ none | _ ↦ skip (a + b) cs ]
+      ≡ elim (elim k as (λ _. Option (List RuntimeCtrl)) [ LabelKind.Func ↦ none | _ ↦ skip a cs ]) [ none ↦ none | some mid ↦ skip b mid ]
+skip_kind a b cs LabelKind.Block further = further
+skip_kind a b cs LabelKind.Loop further = further
+skip_kind a b cs LabelKind.Func _ = refl
+
+pub skip_twice : (a b : ℕ) (cs : List RuntimeCtrl)
+    → skip (a + b) cs ≡ elim (skip a cs) [ none ↦ none | some mid ↦ skip b mid ]
+skip_twice zero b cs = ap (λ n. skip n cs) (omega only)
+skip_twice (suc a) b [] = ap (λ n. skip n []) (sum_next a b)
+skip_twice (suc a) b (c ∷ cs) =
+    ap (λ n. skip n (c ∷ cs)) (sum_next a b) ∙ skip_kind a b cs c.kind (skip_twice a b cs)
+
+-- ## `slide_down`
+
+pub moved_down : (base from arity : ℕ) (old : List ℕ) → from ≡ length old - arity → base + arity ≤ length old
+    → take (base + arity) (take base old ++ (take arity (drop from old) ++ drop (base + arity) old)) ≡ slid base arity old
+moved_down base from arity old is room =
+    let front : length (take base old) ≡ base = length-take_of_le base old (omega only room) in
+    let size : length (drop from old) ≤ arity = omega only (length-drop from old, is) in
+    let full : length (drop from old) ≡ arity = omega only (length-drop from old, is, room) in
+    let whole : take arity (drop from old) ≡ drop from old = take_of_length-le (drop from old) size in
+    let rest = drop (base + arity) old in
+    let count : base + arity ≡ length (take base old ++ drop from old) =
+      sym (length-append (take base old) (drop from old) ∙ omega only (front, full)) in
+    ap (λ t. take (base + arity) (take base old ++ (t ++ rest))) whole
+      ∙ ap (take (base + arity)) (sym (append_assoc (take base old) (drop from old) rest))
+      ∙ ap (λ n. take n ((take base old ++ drop from old) ++ rest)) count
+      ∙ take_left (take base old ++ drop from old) rest
+      ∙ ap (λ n. take base old ++ drop n old) is
+
+-- When the arguments are already in place, `slide_down` leaves the stack alone.
+pub slid_same : (base arity : ℕ) (stack : List ℕ) → base + arity ≡ length stack → slid base arity stack ≡ stack
+slid_same base arity stack full =
+    let place : length stack - arity ≡ base = omega only full in
+    ap (λ n. take base stack ++ drop n stack) place ∙ take-append-drop base stack

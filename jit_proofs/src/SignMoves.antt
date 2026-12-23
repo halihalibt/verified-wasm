@@ -1,0 +1,127 @@
+-- Sign extension at the top of the Wasm operand stack. These statements
+-- cover the native register operation between the slot load and store.
+from VerifiedWasmJitProofs.LoweringProofs use prove_chunk_sim_via_wp, single_instr_at_code_base_wp
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    as_bytes, DecodesBoth, universal_decode, vendor_pair_decode
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use DecodesX86, SandboxRegions, SimulatesChunkOnModel, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get, set
+from X86.Base.Size use Size16Up, Size32Down
+from X86.Config.Config use CpuModel
+from X86.Proofs.Encode.Feed use Parser-feed
+from X86.Syntax.General use Move, Sign
+from X86.Syntax.Operand use Reg, RegMem
+from X86.Init use List, [], ◌∷◌, addNat, refl, ◌+◌, ◌<◌, ◌≡◌
+from X86.Insn.Instr use dispatch
+from X86.Machine.Prog use Prog
+from X86.Proofs.Encode.Address use zext_self
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.List
+from X86.Syntax.Instr use Instr
+from std.Path use ap
+
+-- The whole register table is specified, including RSI and the frame and
+-- sandbox registers. Memory and arithmetic flags must be unchanged.
+abbrev pub SignExtends : List Byte → (U64 → U64) → Type 0
+SignExtends bytes convert =
+    (sb : SandboxRegions) (initial : X86MachineState) →
+    SimulatesChunkOnModel sb bytes
+      (λ st. (st.regs.rip ≡ Bits.ofNat 64 sb.code_base) × (st ≡ initial))
+      (Bits.ofNat 64 (sb.code_base + List.length bytes))
+      (λ final. (final.regs.gpr ≡ set initial.regs.gpr Gpr.rax (convert (get initial.regs.gpr Gpr.rax)))
+        × (final.regs.flags ≡ initial.regs.flags) × (final.mem ≡ initial.mem))
+
+simulate_extend :
+    (bytes : List Byte) (ins : Instr) (convert : U64 → U64)
+    → 0 < List.length bytes
+    → ((cpu : CpuModel) → DecodesX86 cpu bytes ins)
+    → ((cpu : CpuModel) (r : Regs) (next : U64) →
+        (t : Regs) × (dispatch ins (record { cpu = cpu; start = r })
+          (record r { rip = next }) ≡ Prog.ret (tt, t))
+        × (t.rip ≡ next)
+        × (t.gpr ≡ set r.gpr Gpr.rax (convert (get r.gpr Gpr.rax)))
+        × (t.flags ≡ r.flags))
+    → SignExtends bytes convert
+simulate_extend bytes ins convert positive decode run sb initial =
+    prove_chunk_sim_via_wp λ cpu st valid fits _ (rip, same).
+      let (t, executed, stop, registers, flags) =
+        run cpu st.regs (Bits.ofNat 64 (sb.code_base + List.length bytes)) in
+      (1, single_instr_at_code_base_wp {sb = sb} {bytes = bytes} {ins = ins}
+        cpu st _ valid fits positive rip (decode cpu) t executed stop
+        (tt, rw (← same) (registers, flags, refl)))
+
+abbrev movsx : Size16Up → Size32Down → Instr
+movsx dst src =
+    Instr.move (Move.extend Sign.signed dst Gpr.rax src (RegMem.reg (Reg.low Gpr.rax)))
+
+-- A write to EAX zeroes the high 32 bits of RAX.
+decode_i32_extend8_s : DecodesBoth (as_bytes [ 0x0F, 0xBE, 0xC0 ]) (movsx Size16Up.b32 Size32Down.b8)
+unfolding Unfold.all vendor_pair_decode Parser-feed
+decode_i32_extend8_s = refl
+
+pub i32_extend8_s : SignExtends (as_bytes [ 0x0F, 0xBE, 0xC0 ])
+    (λ x. Bits.zext 64 (Bits.sext 32 (Bits.zext 8 x)))
+unfolding Unfold.all
+i32_extend8_s =
+    simulate_extend _ (movsx Size16Up.b32 Size32Down.b8)
+      (λ x. Bits.zext 64 (Bits.sext 32 (Bits.zext 8 x))) omega
+      (universal_decode _ decode_i32_extend8_s)
+      (λ _ _ _. (_, refl, refl, refl, refl))
+
+decode_i32_extend16_s : DecodesBoth (as_bytes [ 0x0F, 0xBF, 0xC0 ]) (movsx Size16Up.b32 Size32Down.b16)
+unfolding Unfold.all vendor_pair_decode Parser-feed
+decode_i32_extend16_s = refl
+
+pub i32_extend16_s : SignExtends (as_bytes [ 0x0F, 0xBF, 0xC0 ])
+    (λ x. Bits.zext 64 (Bits.sext 32 (Bits.zext 16 x)))
+unfolding Unfold.all
+i32_extend16_s =
+    simulate_extend _ (movsx Size16Up.b32 Size32Down.b16)
+      (λ x. Bits.zext 64 (Bits.sext 32 (Bits.zext 16 x))) omega
+      (universal_decode _ decode_i32_extend16_s)
+      (λ _ _ _. (_, refl, refl, refl, refl))
+
+decode_i64_extend8_s : DecodesBoth (as_bytes [ 0x48, 0x0F, 0xBE, 0xC0 ]) (movsx Size16Up.b64 Size32Down.b8)
+unfolding Unfold.all vendor_pair_decode Parser-feed
+decode_i64_extend8_s = refl
+
+pub i64_extend8_s : SignExtends (as_bytes [ 0x48, 0x0F, 0xBE, 0xC0 ])
+    (λ x. Bits.sext 64 (Bits.zext 8 x))
+unfolding Unfold.all
+i64_extend8_s =
+    simulate_extend _ (movsx Size16Up.b64 Size32Down.b8)
+      (λ x. Bits.sext 64 (Bits.zext 8 x)) omega
+      (universal_decode _ decode_i64_extend8_s)
+      (λ _ r _. (_, refl, refl,
+        ap (set r.gpr Gpr.rax) (zext_self 64 (Bits.sext 64 (Bits.zext 8 (get r.gpr Gpr.rax)))), refl))
+
+decode_i64_extend16_s : DecodesBoth (as_bytes [ 0x48, 0x0F, 0xBF, 0xC0 ]) (movsx Size16Up.b64 Size32Down.b16)
+unfolding Unfold.all vendor_pair_decode Parser-feed
+decode_i64_extend16_s = refl
+
+pub i64_extend16_s : SignExtends (as_bytes [ 0x48, 0x0F, 0xBF, 0xC0 ])
+    (λ x. Bits.sext 64 (Bits.zext 16 x))
+unfolding Unfold.all
+i64_extend16_s =
+    simulate_extend _ (movsx Size16Up.b64 Size32Down.b16)
+      (λ x. Bits.sext 64 (Bits.zext 16 x)) omega
+      (universal_decode _ decode_i64_extend16_s)
+      (λ _ r _. (_, refl, refl,
+        ap (set r.gpr Gpr.rax) (zext_self 64 (Bits.sext 64 (Bits.zext 16 (get r.gpr Gpr.rax)))), refl))
+
+decode_i64_extend32_s : DecodesBoth (as_bytes [ 0x48, 0x63, 0xC0 ]) (movsx Size16Up.b64 Size32Down.b32)
+unfolding Unfold.all vendor_pair_decode Parser-feed
+decode_i64_extend32_s = refl
+
+pub i64_extend32_s : SignExtends (as_bytes [ 0x48, 0x63, 0xC0 ])
+    (λ x. Bits.sext 64 (Bits.zext 32 x))
+unfolding Unfold.all
+i64_extend32_s =
+    simulate_extend _ (movsx Size16Up.b64 Size32Down.b32)
+      (λ x. Bits.sext 64 (Bits.zext 32 x)) omega
+      (universal_decode _ decode_i64_extend32_s)
+      (λ _ r _. (_, refl, refl,
+        ap (set r.gpr Gpr.rax) (zext_self 64 (Bits.sext 64 (Bits.zext 32 (get r.gpr Gpr.rax)))), refl))

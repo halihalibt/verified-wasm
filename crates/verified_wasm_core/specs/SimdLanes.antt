@@ -1,0 +1,134 @@
+-- Fixed-width SIMD on lanes. An array lists its lanes from the lowest. The frozen syntax has eight SIMD operations,
+-- and the predicates for those use `eval_simd_binop` on the whole 128-bit value. Every other operation is stated lane
+-- by lane with the frozen scalar operation that the W3C text uses for it, after the widening that the text prescribes.
+-- Each predicate fixes the number of lanes and all bits of each one.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from RattleIntegers.Integer use ℤ
+from RattleLemmas.Widths use of_ℤ, w16, w32, w64
+from VerifiedWasmSpec.Semantics use
+    Result, Trap, WasmVal, decode_load_val, eval_f32_binop, eval_f64_binop, eval_i32_binop, eval_i32_relop,
+    eval_i64_binop, eval_simd_binop, mem_load_bytes
+from VerifiedWasmSpec.Syntax use FloatBinOp, I32BinOp, I32RelOp, I64BinOp, MemWidth, SimdOp, V128, ValType
+from X86.Arith.Lanes use saturateSigned, saturateUnsigned
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Init use List, ◌#◌
+use X86.Std.List
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use map
+from std.Path use ◌≡◌
+
+-- A load of 16 bytes: the bytes themselves, and the frozen value that they stand for.
+abbrev pub MatchesSpecMemLoad128 : List ℕ → ℕ → ℕ → Actual (List ℕ) TrapCode → Type 0
+MatchesSpecMemLoad128 raw base offset (Ok bs) =
+    (mem_load_bytes (map (λ b. b # 8) raw) (base # 32) (record { align = 0; offset = offset }) 16
+        ≡ Result.ok (map (λ b. b # 8) bs)) ×
+      ((width : MemWidth) → elim (mem_load_bytes (map (λ b. b # 8) raw) (base # 32)
+            (record { align = 0; offset = offset }) 16) [
+          | Result.ok loaded ↦ Result.ok (decode_load_val ValType.v128 width loaded)
+          | Result.trap t ↦ Result.trap t
+        ] ≡ Result.ok (WasmVal.vv128 (Bits.ofList 128 (map (λ z. z # 8) bs))))
+MatchesSpecMemLoad128 raw base offset (Err e) =
+    (let actual : TrapCode × Result (List Byte) =
+      (e, mem_load_bytes (map (λ b. b # 8) raw) (base # 32) (record { align = 0; offset = offset }) 16) in
+      actual) ≡ (TrapCode.OutOfBoundsMemory, Result.trap Trap.OutOfBoundsMemory)
+
+-- 0 to 4 are not, and, andnot, or and xor. The frozen syntax has and, or and xor.
+abbrev pub MatchesSpecSimdBitwise : ℕ → List ℕ → List ℕ → List ℕ → Type 0
+MatchesSpecSimdBitwise op a b out =
+    let x = Bits.ofList 128 (map (λ z. z # 8) a) in let y = Bits.ofList 128 (map (λ z. z # 8) b) in
+    let flip = λ (v : V128). eval_simd_binop SimdOp.v128_xor v (Bits.allOnes 128) in
+    cond (eqb op 0) (flip x)
+      (cond (eqb op 1) (eval_simd_binop SimdOp.v128_and x y)
+        (cond (eqb op 2) (eval_simd_binop SimdOp.v128_and x (flip y))
+          (cond (eqb op 3) (eval_simd_binop SimdOp.v128_or x y) (eval_simd_binop SimdOp.v128_xor x y))))
+    ≡ Bits.ofList 128 (map (λ z. z # 8) out)
+
+abbrev pub MatchesSpecSimdI32x4Add : List ℕ → List ℕ → List ℕ → Type 0
+MatchesSpecSimdI32x4Add a b out =
+    eval_simd_binop SimdOp.i32x4_add (Bits.ofList 128 (map (λ z. z # 32) a)) (Bits.ofList 128 (map (λ z. z # 32) b))
+    ≡ Bits.ofList 128 (map (λ z. z # 32) out)
+
+abbrev pub MatchesSpecSimdI64x2Add : List ℕ → List ℕ → List ℕ → Type 0
+MatchesSpecSimdI64x2Add a b out =
+    eval_simd_binop SimdOp.i64x2_add (Bits.ofList 128 (map (λ z. z # 64) a)) (Bits.ofList 128 (map (λ z. z # 64) b))
+    ≡ Bits.ofList 128 (map (λ z. z # 64) out)
+
+-- An index is in range when the frozen unsigned comparison with 16 says so. Any other index selects zero.
+abbrev pub MatchesW3CI8x16Swizzle : List ℕ → List ℕ → List ℕ → Type 0
+MatchesW3CI8x16Swizzle a idx out =
+    map (λ i. cond (eqb (Bits.toNat (eval_i32_relop I32RelOp.lt_u (Bits.zext 32 (List.getD idx i 0 # 8)) (16 # 32))) 1)
+          (List.getD a (List.getD idx i 0) 0 # 8) (0 # 8)) (List.range 16)
+    ≡ map (λ z. z # 8) out
+
+-- The lanes as frozen values, with one of them replaced.
+abbrev pub LaneUpdated : List ℕ → ℕ → ℕ → List ℕ → Type 0
+LaneUpdated v lane x out =
+    map (λ i. WasmVal.v32 (cond (eqb i lane) x (List.getD v i 0) # 32)) (List.range 4) ≡ map (λ z. WasmVal.v32 (z # 32)) out
+
+abbrev pub MatchesW3CI8x16AddSatU : List ℕ → List ℕ → List ℕ → Type 0
+MatchesW3CI8x16AddSatU a b out =
+    map (λ i. elim (eval_i32_binop I32BinOp.add (Bits.zext 32 (List.getD a i 0 # 8)) (Bits.zext 32 (List.getD b i 0 # 8))) [
+          | Result.ok s ↦ Result.ok (saturateUnsigned 8 (Bits.toInt s))
+          | Result.trap t ↦ Result.trap t
+        ]) (List.range 16)
+    ≡ map (λ z. Result.ok (z # 8)) out
+
+abbrev pub MatchesW3CI8x16Bitmask : List ℕ → ℕ → Type 0
+MatchesW3CI8x16Bitmask a out = Bits.ofList 32 (map (λ i. Bits.zext 1 (eval_i32_relop I32RelOp.lt_s (Bits.sext 32 (List.getD a i 0 # 8)) (0 # 32))) (List.range 16)) ≡ out # 32
+
+abbrev pub MatchesW3CI8x16Shl : List ℕ → ℕ → List ℕ → Type 0
+MatchesW3CI8x16Shl a k out =
+    map (λ i. elim (eval_i32_binop I32BinOp.shl (Bits.zext 32 (List.getD a i 0 # 8)) (k # 32)) [
+          | Result.ok v ↦ Result.ok (Bits.zext 8 v)
+          | Result.trap t ↦ Result.trap t
+        ]) (List.range 16)
+    ≡ map (λ z. Result.ok (z # 8)) out
+
+abbrev pub MatchesW3CI16x8AddSatS : List ℤ → List ℤ → List ℤ → Type 0
+MatchesW3CI16x8AddSatS a b out =
+    map (λ i. elim (eval_i32_binop I32BinOp.add
+            (Bits.sext 32 (of_ℤ w16 (List.getD a i (ℤ.pos 0)) # 16)) (Bits.sext 32 (of_ℤ w16 (List.getD b i (ℤ.pos 0)) # 16))) [
+          | Result.ok s ↦ Result.ok (saturateSigned 16 (Bits.toInt s))
+          | Result.trap t ↦ Result.trap t
+        ]) (List.range 8)
+    ≡ map (λ z. Result.ok (of_ℤ w16 z # 16)) out
+
+abbrev pub MatchesW3CI16x8ShrU : List ℕ → ℕ → List ℕ → Type 0
+MatchesW3CI16x8ShrU a k out =
+    map (λ i. eval_i32_binop I32BinOp.shr_u (Bits.zext 32 (List.getD a i 0 # 16)) (k # 32)) (List.range 8)
+    ≡ map (λ z. Result.ok (Bits.zext 32 (z # 16))) out
+
+abbrev pub MatchesW3CI16x8ExtaddPairwiseU : List ℕ → List ℕ → Type 0
+MatchesW3CI16x8ExtaddPairwiseU a out =
+    map (λ i. eval_i32_binop I32BinOp.add (Bits.zext 32 (List.getD a (2 * i) 0 # 8)) (Bits.zext 32 (List.getD a (2 * i + 1) 0 # 8)))
+      (List.range 8)
+    ≡ map (λ z. Result.ok (Bits.zext 32 (z # 16))) out
+
+abbrev pub MatchesW3CI32x4Shl : List ℕ → ℕ → List ℕ → Type 0
+MatchesW3CI32x4Shl a k out =
+    map (λ i. eval_i32_binop I32BinOp.shl (List.getD a i 0 # 32) (k # 32)) (List.range 4) ≡ map (λ z. Result.ok (z # 32)) out
+
+-- Lanes 0 to 3 of the operands are the low half.
+abbrev pub MatchesW3CI32x4ExtmulLowU : List ℕ → List ℕ → List ℕ → Type 0
+MatchesW3CI32x4ExtmulLowU a b out =
+    map (λ i. eval_i32_binop I32BinOp.mul (Bits.zext 32 (List.getD a i 0 # 16)) (Bits.zext 32 (List.getD b i 0 # 16))) (List.range 4)
+    ≡ map (λ z. Result.ok (z # 32)) out
+
+abbrev pub MatchesW3CI64x2ExtmulLowS : List ℤ → List ℤ → List ℤ → Type 0
+MatchesW3CI64x2ExtmulLowS a b out =
+    map (λ i. eval_i64_binop I64BinOp.mul
+          (Bits.sext 64 (of_ℤ w32 (List.getD a i (ℤ.pos 0)) # 32)) (Bits.sext 64 (of_ℤ w32 (List.getD b i (ℤ.pos 0)) # 32))) (List.range 2)
+    ≡ map (λ z. Result.ok (of_ℤ w64 z # 64)) out
+
+-- The frozen scalar addition canonicalizes every NaN.
+abbrev pub AllLanesCanonicalNanF32 : List ℕ → List ℕ → List ℕ → Type 0
+AllLanesCanonicalNanF32 a b out =
+    map (λ i. eval_f32_binop FloatBinOp.add (List.getD a i 0 # 32) (List.getD b i 0 # 32)) (List.range 4) ≡ map (λ z. z # 32) out
+
+abbrev pub AllLanesCanonicalNanF64 : List ℕ → List ℕ → List ℕ → Type 0
+AllLanesCanonicalNanF64 a b out =
+    map (λ i. eval_f64_binop FloatBinOp.add (List.getD a i 0 # 64) (List.getD b i 0 # 64)) (List.range 2) ≡ map (λ z. z # 64) out

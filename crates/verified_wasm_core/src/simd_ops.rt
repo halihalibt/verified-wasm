@@ -1,0 +1,348 @@
+//! The lane operations of fixed-width SIMD that have no functional contract yet. The differential oracle covers them.
+//! `interp` runs the operations with a contract from `simd_lanes`, `simd_small` and `simd_float`.
+use crate::float_signs::{f32_abs_bits, f32_neg_bits, f64_abs_bits, f64_neg_bits};
+use crate::interp::{eval_float_bin, eval_float_un};
+use crate::simd_vec::*;
+use crate::state::low32;
+use crate::types::{FloatBinKind, FloatRelKind, FloatUnKind};
+
+pub fn shuffle(a: Vec128, b: Vec128, picks: Vec128) -> Vec128 {
+    let mut v = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < 16 {
+        let from = (lane(picks, 8, i) % 32) as u32;
+        let x = if from < 16 { lane(a, 8, from) } else { lane(b, 8, from - 16) };
+        v = place(v, 8, i, x);
+        i += 1;
+    }
+    v
+}
+
+pub fn bitselect(a: Vec128, b: Vec128, c: Vec128) -> Vec128 {
+    Vec128 { lo: (a.lo & c.lo) | (b.lo & (c.lo ^ u64::MAX)), hi: (a.hi & c.hi) | (b.hi & (c.hi ^ u64::MAX)) }
+}
+
+/// The lane width of the integer operations 96 to 223, which come in blocks of 32.
+fn block_bits(op: u16) -> u32 {
+    match op / 32 {
+        3 => 8,
+        4 => 16,
+        5 => 32,
+        _ => 64,
+    }
+}
+
+/// Lanes of twice the width from the low or the high half of `v`.
+pub fn widen(v: Vec128, bits: u32, high: bool, with_sign: bool) -> Vec128 {
+    let narrow = bits / 2;
+    let count = lanes(bits);
+    let first = if high { count } else { 0 };
+    let mut out = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < count {
+        let x = lane(v, narrow, first.wrapping_add(i));
+        let x = if with_sign { signed(x, narrow).cast_unsigned() } else { x };
+        out = place(out, bits, i, x);
+        i += 1;
+    }
+    out
+}
+
+fn clamp(x: i64, low: i64, high: i64) -> u64 {
+    if x < low {
+        return low.cast_unsigned();
+    }
+    if x > high { high.cast_unsigned() } else { x.cast_unsigned() }
+}
+
+/// Saturation of `x` to `bits` bits, at most 32.
+fn saturate(x: i64, bits: u32, to_signed: bool) -> u64 {
+    if to_signed {
+        let top = mask(bits.wrapping_sub(1)).cast_signed();
+        clamp(x, 0i64.wrapping_sub(top).wrapping_sub(1), top)
+    } else {
+        clamp(x, 0, mask(bits).cast_signed())
+    }
+}
+
+fn narrow(a: Vec128, b: Vec128, bits: u32, to_signed: bool) -> Vec128 {
+    let wide = bits.wrapping_mul(2);
+    let count = lanes(wide);
+    let mut out = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < count {
+        out = place(out, bits, i, saturate(signed(lane(a, wide, i), wide), bits, to_signed));
+        out = place(out, bits, count.wrapping_add(i), saturate(signed(lane(b, wide, i), wide), bits, to_signed));
+        i += 1;
+    }
+    out
+}
+
+/// One lane of `op` in block-relative numbering. The saturating operations and `avgr_u` have at most 16 bits.
+fn lane_binary(kind: u16, bits: u32, x: u64, y: u64) -> u64 {
+    let sx = signed(x, bits);
+    let sy = signed(y, bits);
+    match kind {
+        2 => saturate((sx.wrapping_mul(sy).wrapping_add(0x4000)).wrapping_shr(15), bits, true),
+        14 => x.wrapping_add(y),
+        15 => saturate(sx.wrapping_add(sy), bits, true),
+        16 => saturate(x.wrapping_add(y).cast_signed(), bits, false),
+        17 => x.wrapping_sub(y),
+        18 => saturate(sx.wrapping_sub(sy), bits, true),
+        19 => saturate(x.cast_signed().wrapping_sub(y.cast_signed()), bits, false),
+        21 => x.wrapping_mul(y),
+        22 => if sx < sy { x } else { y },
+        23 => if x < y { x } else { y },
+        24 => if sx > sy { x } else { y },
+        25 => if x > y { x } else { y },
+        _ => x.wrapping_add(y).wrapping_add(1).wrapping_shr(1),
+    }
+}
+
+/// `eq`, `ne`, and then `lt`, `gt`, `le`, `ge`, each signed and unsigned.
+fn lane_compare(code: u16, bits: u32, x: u64, y: u64) -> bool {
+    let sx = signed(x, bits);
+    let sy = signed(y, bits);
+    match code {
+        0 => x == y,
+        1 => x != y,
+        2 => sx < sy,
+        3 => x < y,
+        4 => sx > sy,
+        5 => x > y,
+        6 => sx <= sy,
+        7 => x <= y,
+        8 => sx >= sy,
+        _ => x >= y,
+    }
+}
+
+fn compare(code: u16, bits: u32, a: Vec128, b: Vec128) -> Vec128 {
+    let mut out = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < lanes(bits) {
+        if lane_compare(code, bits, lane(a, bits, i), lane(b, bits, i)) {
+            out = place(out, bits, i, u64::MAX);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn dot(a: Vec128, b: Vec128) -> Vec128 {
+    let mut out = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < 4 {
+        let p = signed(lane(a, 16, 2 * i), 16).wrapping_mul(signed(lane(b, 16, 2 * i), 16));
+        let q = signed(lane(a, 16, 2 * i + 1), 16).wrapping_mul(signed(lane(b, 16, 2 * i + 1), 16));
+        out = place(out, 32, i, p.wrapping_add(q).cast_unsigned());
+        i += 1;
+    }
+    out
+}
+
+fn float_binary(op: u16, a: Vec128, b: Vec128) -> Vec128 {
+    let wide = (op >= 71 && op <= 76) || op >= 236;
+    let bits: u32 = if wide { 64 } else { 32 };
+    let mut out = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < lanes(bits) {
+        out = place(out, bits, i, float_lane(op, wide, lane(a, bits, i), lane(b, bits, i)));
+        i += 1;
+    }
+    out
+}
+
+fn rel(wide: bool, kind: FloatRelKind, x: u64, y: u64) -> bool {
+    eval_float_bin(if wide { FloatBinKind::F64Rel(kind) } else { FloatBinKind::F32Rel(kind) }, x, y) != 0
+}
+
+fn float_lane(op: u16, wide: bool, x: u64, y: u64) -> u64 {
+    if op <= 76 {
+        let kind = match op.wrapping_sub(65) % 6 {
+            0 => FloatRelKind::Eq,
+            1 => FloatRelKind::Ne,
+            2 => FloatRelKind::Lt,
+            3 => FloatRelKind::Gt,
+            4 => FloatRelKind::Le,
+            _ => FloatRelKind::Ge,
+        };
+        return if rel(wide, kind, x, y) { u64::MAX } else { 0 };
+    }
+    let kind = match op {
+        229 => FloatBinKind::F32Sub,
+        230 => FloatBinKind::F32Mul,
+        231 => FloatBinKind::F32Div,
+        232 => FloatBinKind::F32Min,
+        233 => FloatBinKind::F32Max,
+        241 => FloatBinKind::F64Sub,
+        242 => FloatBinKind::F64Mul,
+        243 => FloatBinKind::F64Div,
+        244 => FloatBinKind::F64Min,
+        245 => FloatBinKind::F64Max,
+        // The pseudo-minimum and maximum return one operand as it is.
+        234 | 246 => return if rel(wide, FloatRelKind::Lt, y, x) { y } else { x },
+        _ => return if rel(wide, FloatRelKind::Lt, x, y) { y } else { x },
+    };
+    eval_float_bin(kind, x, y)
+}
+
+pub fn binary(op: u16, a: Vec128, b: Vec128) -> Vec128 {
+    if (op >= 65 && op <= 76) || op >= 224 {
+        return float_binary(op, a, b);
+    }
+    if op < 65 {
+        let bits = 8u32.wrapping_shl((op.wrapping_sub(35) / 10) as u32);
+        return compare(op.wrapping_sub(35) % 10, bits, a, b);
+    }
+    let bits = block_bits(op);
+    let kind = op % 32;
+    if op >= 214 && op <= 219 {
+        let code = if op < 216 { op - 214 } else { (op - 215) * 2 };
+        return compare(code, bits, a, b);
+    }
+    if op == 186 {
+        return dot(a, b);
+    }
+    if kind == 5 || kind == 6 {
+        return narrow(a, b, bits, kind == 5);
+    }
+    let (a, b, kind) = if kind >= 28 {
+        let high = kind % 2 == 1;
+        (widen(a, bits, high, kind < 30), widen(b, bits, high, kind < 30), 21)
+    } else {
+        (a, b, kind)
+    };
+    let mut out = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < lanes(bits) {
+        out = place(out, bits, i, lane_binary(kind, bits, lane(a, bits, i), lane(b, bits, i)));
+        i += 1;
+    }
+    out
+}
+
+fn float_unary_lane(op: u16, x: u64) -> u64 {
+    let kind = match op {
+        224 => return f32_abs_bits(low32(x)) as u64,
+        225 => return f32_neg_bits(low32(x)) as u64,
+        236 => return f64_abs_bits(x),
+        237 => return f64_neg_bits(x),
+        103 => FloatUnKind::F32Ceil,
+        104 => FloatUnKind::F32Floor,
+        105 => FloatUnKind::F32Trunc,
+        106 => FloatUnKind::F32Nearest,
+        227 => FloatUnKind::F32Sqrt,
+        116 => FloatUnKind::F64Ceil,
+        117 => FloatUnKind::F64Floor,
+        122 => FloatUnKind::F64Trunc,
+        148 => FloatUnKind::F64Nearest,
+        _ => FloatUnKind::F64Sqrt,
+    };
+    eval_float_un(kind, x)
+}
+
+fn int_unary_lane(kind: u16, bits: u32, x: u64) -> u64 {
+    match kind {
+        0 => if signed(x, bits) < 0 { 0u64.wrapping_sub(x) } else { x },
+        1 => 0u64.wrapping_sub(x),
+        _ => crate::bitcounts::i32_unop(2, low32(x)) as u64,
+    }
+}
+
+pub fn unary(op: u16, a: Vec128) -> Vec128 {
+    let kind = op % 32;
+    if op >= 124 && op <= 127 {
+        let bits: u32 = if op < 126 { 16 } else { 32 };
+        return add_pairs(a, bits, op % 2 == 0);
+    }
+    if op >= 128 && op < 224 && kind >= 7 && kind <= 10 {
+        return widen(a, block_bits(op), kind % 2 == 0, kind < 9);
+    }
+    let float = op >= 224 || op == 148 || op == 122 || (op >= 103 && op <= 117);
+    let bits: u32 = match op {
+        103..=106 | 224..=227 => 32,
+        116 | 117 | 122 | 148 | 236..=239 => 64,
+        _ => block_bits(op),
+    };
+    let mut out = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < lanes(bits) {
+        let x = lane(a, bits, i);
+        let y = if float { float_unary_lane(op, x) } else { int_unary_lane(kind, bits, x) };
+        out = place(out, bits, i, y);
+        i += 1;
+    }
+    out
+}
+
+fn add_pairs(a: Vec128, bits: u32, with_sign: bool) -> Vec128 {
+    let low = widen(a, bits, false, with_sign);
+    let high = widen(a, bits, true, with_sign);
+    let half = lanes(bits) / 2;
+    let mut out = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < half {
+        out = place(out, bits, i, lane(low, bits, 2 * i).wrapping_add(lane(low, bits, 2 * i + 1)));
+        out = place(out, bits, half + i, lane(high, bits, 2 * i).wrapping_add(lane(high, bits, 2 * i + 1)));
+        i += 1;
+    }
+    out
+}
+
+/// `any_true`, `all_true` and `bitmask`.
+pub fn test(op: u16, a: Vec128) -> u32 {
+    if op == 83 {
+        return if (a.lo | a.hi) != 0 { 1 } else { 0 };
+    }
+    let bits = block_bits(op);
+    let mut all: u32 = 1;
+    let mut signs: u32 = 0;
+    let mut i: u32 = 0;
+    while i < lanes(bits) {
+        let x = lane(a, bits, i);
+        if x == 0 {
+            all = 0;
+        }
+        if signed(x, bits) < 0 {
+            signs |= 1u32.wrapping_shl(i);
+        }
+        i += 1;
+    }
+    if op % 32 == 3 { all } else { signs }
+}
+
+pub fn shift(op: u16, a: Vec128, count: u32) -> Vec128 {
+    let bits = block_bits(op);
+    let k = count & bits.wrapping_sub(1);
+    let mut out = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < lanes(bits) {
+        let x = lane(a, bits, i);
+        let y = match op % 32 {
+            11 => x.wrapping_shl(k),
+            12 => signed(x, bits).wrapping_shr(k).cast_unsigned(),
+            _ => x.wrapping_shr(k),
+        };
+        out = place(out, bits, i, y);
+        i += 1;
+    }
+    out
+}
+
+/// The lane width of the splats 15 to 20, and of the lane accesses 21 to 34.
+pub fn scalar_bits(op: u16) -> u32 {
+    match op {
+        15 | 21 | 22 | 23 => 8,
+        16 | 24 | 25 | 26 => 16,
+        17 | 19 | 27 | 28 | 31 | 32 => 32,
+        _ => 64,
+    }
+}
+
+/// The scalar on the stack for a lane: `i8x16` and `i16x8` lanes are extended to an `i32`.
+pub fn extract(op: u16, a: Vec128, index: u8) -> u64 {
+    let bits = scalar_bits(op);
+    let x = lane(a, bits, index as u32);
+    if op == 21 || op == 24 { signed(x, bits).cast_unsigned() & 0xFFFF_FFFF } else { x }
+}

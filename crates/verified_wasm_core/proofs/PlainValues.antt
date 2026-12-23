@@ -1,0 +1,222 @@
+-- From what an operator does to numbers to what the frozen instruction does to a state: the contract `Computes` of
+-- `specs/InterpPlain.antt` for an instruction that takes no, one or two operands and leaves one value.
+from RattleGenerated.Prelude use ThisTarget
+mod PlainValues {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.StateChecks use impossible, injected, plain, pop_one_is
+from Rattle.verified_wasm_core.crate.proofs.StateModel use
+    Slots, Typed, injected_slot, is_32, narrow, slot, slot_32, slot_64, typed_cons, typed_split
+from Rattle.verified_wasm_core.crate.proofs.StateOps {𝓁} use holds, one, slots_of
+from Rattle.verified_wasm_core.specs.ControlRun use IsPlain
+from Rattle.verified_wasm_core.specs.InterpPlain use Applies, Computes, TrapIs
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode, types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from RattleX86Words.Proofs.Words use ofNat-toNat, toNat-ofNat_of_lt
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, Trap, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, ValType, WasmModule, eqValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, pop_list, pop_one, push_list, step_sig
+from VerifiedWasmSpec.X86JitSpec use encode_wasm_val64, val_has_type, vals_match_types
+from X86.Base.Bits use toNat
+use X86.Std.BitVec
+from X86.Std.BitVec use toNat_lt
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌#◌, ◌++◌, ◌∷◌
+from std.Bool use false, true
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The value of the type `t` with the bits `x`, and the numbers that are the bits of such a value.
+abbrev pub val : ValType → ℕ → WasmVal
+val ValType.i32 x = WasmVal.v32 (x # 32)
+val ValType.i64 x = WasmVal.v64 (x # 64)
+val ValType.f32 x = WasmVal.vf32 (x # 32)
+val ValType.f64 x = WasmVal.vf64 (x # 64)
+val ValType.v128 x = WasmVal.vv128 (x # 128)
+
+abbrev pub Fits : ValType → ℕ → Type 0
+Fits ValType.i32 x = x < 2 ^ 32
+Fits ValType.i64 x = x < 2 ^ 64
+Fits ValType.f32 x = x < 2 ^ 32
+Fits ValType.f64 x = x < 2 ^ 64
+Fits ValType.v128 x = ⊥
+
+pub is_val : (t : ValType) (w : WasmVal) (x : ℕ) → val_has_type w t ≡ true → some x ≡ slot w → (w ≡ val t x) × Fits t x
+unfolding val_has_type encode_wasm_val64
+is_val ValType.i32 (WasmVal.v32 b) x _ e = let (same, small) = is_32 x b e in (ap WasmVal.v32 same, small)
+is_val ValType.i64 (WasmVal.v64 b) x _ e =
+    let same : x ≡ toNat b = injected_slot e in
+    (ap WasmVal.v64 (rw same (sym (ofNat-toNat b))), rw same (toNat_lt b))
+is_val ValType.f32 (WasmVal.vf32 b) x _ e =
+    let same : x ≡ toNat b = injected_slot e ∙ narrow b in
+    (ap WasmVal.vf32 (rw same (sym (ofNat-toNat b))), rw same (toNat_lt b))
+is_val ValType.f64 (WasmVal.vf64 b) x _ e =
+    let same : x ≡ toNat b = injected_slot e in
+    (ap WasmVal.vf64 (rw same (sym (ofNat-toNat b))), rw same (toNat_lt b))
+is_val t (WasmVal.vv128 b) x _ e = absurd (cc only e)
+is_val ValType.i32 (WasmVal.v64 _) x h _ = absurd (cc only h)
+is_val ValType.i32 (WasmVal.vf32 _) x h _ = absurd (cc only h)
+is_val ValType.i32 (WasmVal.vf64 _) x h _ = absurd (cc only h)
+is_val ValType.i64 (WasmVal.v32 _) x h _ = absurd (cc only h)
+is_val ValType.i64 (WasmVal.vf32 _) x h _ = absurd (cc only h)
+is_val ValType.i64 (WasmVal.vf64 _) x h _ = absurd (cc only h)
+is_val ValType.f32 (WasmVal.v32 _) x h _ = absurd (cc only h)
+is_val ValType.f32 (WasmVal.v64 _) x h _ = absurd (cc only h)
+is_val ValType.f32 (WasmVal.vf64 _) x h _ = absurd (cc only h)
+is_val ValType.f64 (WasmVal.v32 _) x h _ = absurd (cc only h)
+is_val ValType.f64 (WasmVal.v64 _) x h _ = absurd (cc only h)
+is_val ValType.f64 (WasmVal.vf32 _) x h _ = absurd (cc only h)
+is_val ValType.v128 (WasmVal.v32 _) x h _ = absurd (cc only h)
+is_val ValType.v128 (WasmVal.v64 _) x h _ = absurd (cc only h)
+is_val ValType.v128 (WasmVal.vf32 _) x h _ = absurd (cc only h)
+is_val ValType.v128 (WasmVal.vf64 _) x h _ = absurd (cc only h)
+
+pub val_is : (t : ValType) (x : ℕ) → Fits t x → (val_has_type (val t x) t ≡ true) × (some x ≡ slot (val t x))
+unfolding val_has_type encode_wasm_val64
+val_is ValType.i32 x small = (refl, slot_32 x small)
+val_is ValType.i64 x small = (refl, slot_64 x small)
+val_is ValType.f32 x small = (refl, ap some (sym (narrow (x # 32) ∙ toNat-ofNat_of_lt 32 x small)))
+val_is ValType.f64 x small = (refl, ap some (sym (toNat-ofNat_of_lt 64 x small)))
+val_is ValType.v128 x small = absurd small
+
+-- What the frozen instruction does with the operands `tops`, whatever is below them.
+abbrev pub Answers : (mem : List ℕ) → Instr → (r : ValType) → (tops : List WasmVal) → Actual ℕ TrapCode → Type 0
+Answers mem ins r tops (Ok y) =
+    Fits r y × ((m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) (below : List WasmVal)
+      → s.mem ≡ map (λ b. b # 8) mem → f.stack ≡ tops ++ below
+      → exec_instr m ins rest s f ≡ InstrOutcome.Next s (record f { stack = val r y ∷ below }) rest)
+Answers mem ins r tops (Err code) =
+    (trap : Trap) × TrapIs code trap × ((m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) (below : List WasmVal)
+      → s.mem ≡ map (λ b. b # 8) mem → f.stack ≡ tops ++ below → exec_instr m ins rest s f ≡ InstrOutcome.Fail s trap)
+
+-- The instruction has the signature `ins` to `outs`, perhaps among other conditions.
+abbrev pub HasSig : Instr → (pops pushes : List ValType) → Type 0
+HasSig ins pops pushes = (C : ValCtx) (st after : StackState) → check_instr C ins st ≡ some after → step_sig pops pushes st ≡ some after
+
+abbrev pub Acts0 : WasmOp → (mem : List ℕ) → Actual ℕ TrapCode → Type 0
+Acts0 op mem out = (ins : Instr) → IsPlain op ins → (r : ValType) × HasSig ins [] [ r ] × Answers mem ins r [] out
+
+abbrev pub Acts1 : WasmOp → (mem : List ℕ) (x : ℕ) → Actual ℕ TrapCode → Type 0
+Acts1 op mem x out =
+    (ins : Instr) → IsPlain op ins → (a : ValType) × (r : ValType) × HasSig ins [ a ] [ r ] × (Fits a x → Answers mem ins r [ val a x ] out)
+
+abbrev pub Acts2 : WasmOp → (mem : List ℕ) (y x : ℕ) → Actual ℕ TrapCode → Type 0
+Acts2 op mem y x out =
+    (ins : Instr) → IsPlain op ins
+    → (a : ValType) × (r : ValType) × HasSig ins [ a, a ] [ r ] × (Fits a x → Fits a y → Answers mem ins r [ val a y, val a x ] out)
+
+pub sig0 : (r : ValType) (types : List ValType) (after : StackState) → step_sig [] [ r ] (plain types) ≡ some after → after ≡ plain (r ∷ types)
+unfolding step_sig pop_list push_list
+sig0 r types after h = sym (injected h)
+
+pub sig1 : (a r : ValType) (types : List ValType) (after : StackState) → step_sig [ a ] [ r ] (plain types) ≡ some after
+    → (ts : List ValType) × (types ≡ a ∷ ts) × (after ≡ plain (r ∷ ts))
+unfolding step_sig pop_list push_list
+sig1 a r types after h = go (pop_one a (plain types)) refl
+  where
+    go : (o : Option StackState) → pop_one a (plain types) ≡ o → (ts : List ValType) × (types ≡ a ∷ ts) × (after ≡ plain (r ∷ ts))
+    go none e = absurd (impossible (rw e at h))
+    go (some st) e =
+        let (ts, t1, t2) = pop_one_is a types st e in
+        (ts, t1, sym (injected (rw e at h)) ∙ ap (λ st. record st { stack = r ∷ st.stack }) t2)
+
+pub sig2 : (a b : ValType) (outs : List ValType) (types : List ValType) (after : StackState) → step_sig [ a, b ] outs (plain types) ≡ some after
+    → (ts : List ValType) × (types ≡ b ∷ a ∷ ts) × (after ≡ push_list outs (plain ts))
+unfolding step_sig pop_list
+sig2 a b outs types after h = go (pop_one b (plain types)) refl h
+  where
+    pushed : Option StackState → Option StackState
+    pushed none = none
+    pushed (some st) = some (push_list outs st)
+    next : (us : List ValType) → types ≡ b ∷ us → (o : Option StackState) → pop_one a (plain us) ≡ o → pushed o ≡ some after
+        → (ts : List ValType) × (types ≡ b ∷ a ∷ ts) × (after ≡ push_list outs (plain ts))
+    next us t1 none e h = absurd (impossible h)
+    next us t1 (some st) e h =
+        let (ts, u1, u2) = pop_one_is a us st e in
+        (ts, t1 ∙ ap (λ l. b ∷ l) u1, sym (injected h) ∙ ap (push_list outs) u2)
+    go : (o : Option StackState) → pop_one b (plain types) ≡ o → step_sig [ a, b ] outs (plain types) ≡ some after
+        → (ts : List ValType) × (types ≡ b ∷ a ∷ ts) × (after ≡ push_list outs (plain ts))
+    go none e h = absurd (impossible (rw e at h))
+    go (some st) e h =
+        let (us, t1, t2) = pop_one_is b types st e in
+        next us t1 (pop_one a (plain us)) refl (grind (e, t2, h))
+
+pub no_value : (tops : List WasmVal) → Slots [] tops → tops ≡ []
+no_value [] _ = refl
+no_value (_ ∷ _) h = absurd h
+
+pub one_value : (x : ℕ) (tops : List WasmVal) → Slots [ x ] tops → (w : WasmVal) × (tops ≡ [ w ]) × (some x ≡ slot w)
+one_value x [] h = absurd h
+one_value x (w ∷ []) (e, _) = (w, refl, e)
+one_value x (w ∷ _ ∷ _) (_, h) = absurd h
+
+pub two_values : (y x : ℕ) (tops : List WasmVal) → Slots [ y, x ] tops
+    → (v : WasmVal) × (w : WasmVal) × (tops ≡ [ v, w ]) × (some y ≡ slot v) × (some x ≡ slot w)
+two_values y x [] h = absurd h
+two_values y x (_ ∷ []) (_, h) = absurd h
+two_values y x (v ∷ w ∷ []) (e, (d, _)) = (v, w, refl, e, d)
+two_values y x (_ ∷ _ ∷ _ ∷ _) (_, (_, h)) = absurd h
+
+-- One operand of the type `a` on top is the value with its bits.
+pub top_is : (a : ValType) (ts : List ValType) (x : ℕ) (w : WasmVal) (below : List WasmVal) → Typed (w ∷ below) (a ∷ ts) → some x ≡ slot w
+    → (w ≡ val a x) × Fits a x × Typed below ts
+top_is a ts x w below typed e =
+    let (has, rest) = typed_split w below a ts typed in
+    let (is, small) = is_val a w x has e in
+    (is, small, rest)
+
+pub leaves : (r : ValType) (y : ℕ) (below : List WasmVal) (ts : List ValType) → Fits r y → Typed below ts → Typed (val r y ∷ below) (r ∷ ts)
+leaves r y below ts small typed = typed_cons (val r y) below r ts (val_is r y small).0 typed
+
+pub computes0 : (op : WasmOp) (mem : List ℕ) (out : Actual ℕ TrapCode) → Acts0 op mem out → Computes op mem [] out
+computes0 op mem (Ok y) acts = λ m rest ins C types after s f tops below h.
+    let (r, sig, (small, runs)) = acts ins h.plain in
+    let after_is = sig0 r types after (sig C _ after h.accepted) in
+    let none = no_value tops (slots_of [] tops h.slots) in
+    let stack : f.stack ≡ below = h.operands ∙ ap (λ l. l ++ below) none in
+    (val r y, one y _ (val_is r y small).1, rw after_is (leaves r y below types small (rw stack at h.typed)), runs m rest s f below h.memory stack)
+computes0 op mem (Err code) acts = λ m rest ins C types after s f tops below h.
+    let (r, sig, (trap, is, runs)) = acts ins h.plain in
+    let none = no_value tops (slots_of [] tops h.slots) in
+    (trap, is, runs m rest s f below h.memory (h.operands ∙ ap (λ l. l ++ below) none))
+
+pub computes1 : (op : WasmOp) (mem : List ℕ) (x : ℕ) (out : Actual ℕ TrapCode) → Acts1 op mem x out → Computes op mem [ x ] out
+computes1 op mem x (Ok y) acts = λ m rest ins C types after s f tops below h.
+    let (a, r, sig, answers) = acts ins h.plain in
+    let (ts, types_are, after_is) = sig1 a r types after (sig C _ after h.accepted) in
+    let (w, tops_are, e) = one_value x tops (slots_of [ x ] tops h.slots) in
+    let stack : f.stack ≡ w ∷ below = h.operands ∙ ap (λ l. l ++ below) tops_are in
+    let (w_is, fits, typed) = top_is a ts x w below (rw (stack, types_are) at h.typed) e in
+    let (small, runs) = answers fits in
+    (val r y, one y _ (val_is r y small).1, rw after_is (leaves r y below ts small typed),
+      runs m rest s f below h.memory (stack ∙ ap (λ w. w ∷ below) w_is))
+computes1 op mem x (Err code) acts = λ m rest ins C types after s f tops below h.
+    let (a, r, sig, answers) = acts ins h.plain in
+    let (ts, types_are, after_is) = sig1 a r types after (sig C _ after h.accepted) in
+    let (w, tops_are, e) = one_value x tops (slots_of [ x ] tops h.slots) in
+    let stack : f.stack ≡ w ∷ below = h.operands ∙ ap (λ l. l ++ below) tops_are in
+    let (w_is, fits, typed) = top_is a ts x w below (rw (stack, types_are) at h.typed) e in
+    let (trap, is, runs) = answers fits in
+    (trap, is, runs m rest s f below h.memory (stack ∙ ap (λ w. w ∷ below) w_is))
+
+pub computes2 : (op : WasmOp) (mem : List ℕ) (y x : ℕ) (out : Actual ℕ TrapCode) → Acts2 op mem y x out → Computes op mem [ y, x ] out
+unfolding push_list
+computes2 op mem y x (Ok z) acts = λ m rest ins C types after s f tops below h.
+    let (a, r, sig, answers) = acts ins h.plain in
+    let (ts, types_are, after_is) = sig2 a a [ r ] types after (sig C _ after h.accepted) in
+    let (v, w, tops_are, d, e) = two_values y x tops (slots_of [ y, x ] tops h.slots) in
+    let stack : f.stack ≡ v ∷ w ∷ below = h.operands ∙ ap (λ l. l ++ below) tops_are in
+    let (v_is, fits_v, rest_typed) = top_is a (a ∷ ts) y v (w ∷ below) (rw (stack, types_are) at h.typed) d in
+    let (w_is, fits_w, typed) = top_is a ts x w below rest_typed e in
+    let (small, runs) = answers fits_w fits_v in
+    (val r z, one z _ (val_is r z small).1, rw after_is (leaves r z below ts small typed),
+      runs m rest s f below h.memory (stack ∙ rw (v_is, w_is) refl))
+computes2 op mem y x (Err code) acts = λ m rest ins C types after s f tops below h.
+    let (a, r, sig, answers) = acts ins h.plain in
+    let (ts, types_are, after_is) = sig2 a a [ r ] types after (sig C _ after h.accepted) in
+    let (v, w, tops_are, d, e) = two_values y x tops (slots_of [ y, x ] tops h.slots) in
+    let stack : f.stack ≡ v ∷ w ∷ below = h.operands ∙ ap (λ l. l ++ below) tops_are in
+    let (v_is, fits_v, rest_typed) = top_is a (a ∷ ts) y v (w ∷ below) (rw (stack, types_are) at h.typed) d in
+    let (w_is, fits_w, typed) = top_is a ts x w below rest_typed e in
+    let (trap, is, runs) = answers fits_w fits_v in
+    (trap, is, runs m rest s f below h.memory (stack ∙ rw (v_is, w_is) refl))

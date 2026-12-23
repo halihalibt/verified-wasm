@@ -1,0 +1,196 @@
+-- Accepted: what the validator has checked at a typed state is what the
+-- contracts of the interpreter's control steps ask for.
+from Rattle.verified_wasm_core.crate.proofs.RunValues use finish_known, pop_list_known, pop_one_known, step_sig_known, top_i32, types_of_length, types_of_take
+from Rattle.verified_wasm_core.specs.ControlRun use Accepts
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use Covers, CtrlsOk, FuncsOk, SeqOk, StateOk, base_of, ctx_at, known, types_of
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, WasmVal, unwind_branch
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, Instr, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use StackState, check_instr, check_seq, finish_frame, pop_list, pop_one, step_sig
+from X86.Init use
+    Bool, List, Nat, Option, [], addNat, subNat, false, inl, inr, none, refl, some, suc, true, zero, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌⊎◌
+use X86.Std.List
+use X86.Std.Nat
+from native.Bool use leb
+from native.List use get_elem?, length, length-append, length-reverse, take, take_left
+from std.List use foldr, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub enough : (a b : Nat) → a ≤ b → leb a b ≡ true
+enough a b h = grind h
+
+-- The live operands are those that validation knows.
+pub live_typed : (ts : List ValType) (stack : List WasmVal) (k : Nat) → k ≡ length ts → Covers ts stack → types_of (take k stack) ≡ ts
+live_typed ts stack k h (below, hs) = rw (types_of_take k stack, hs, h) (take_left ts below)
+
+pub live_length : (ts : List ValType) (stack : List WasmVal) (k : Nat) → k ≡ length ts → Covers ts stack → length (take k stack) ≡ length ts
+live_length ts stack k h c = sym (types_of_length (take k stack)) ∙ ap length (live_typed ts stack k h c)
+
+-- A label of the validator is a control frame that a branch finds.
+abbrev Label : (cfs : List CtrlFrame) (l : Nat) (n : Nat) (stack locals : List WasmVal) → Type 0
+Label cfs l n stack locals =
+    (elim (get_elem? cfs l) [
+        | none ↦ none
+        | some cf ↦ some (elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k arity _ _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]) ] ≡ some n)
+    × (elim (unwind_branch l stack cfs locals) [ none ↦ false | some _ ↦ true ] ≡ true)
+
+label_found : (m : WasmModule) (sigs : List FuncType) (final : List ValType) (l : Nat) (cfs : List CtrlFrame) (bs : List Nat)
+    (types : List ValType) (labels : List (List ValType)) (tys ret results : List ValType) (stack locals : List WasmVal)
+    → CtrlsOk m sigs final cfs bs types labels ret results → List.get? labels l ≡ some tys → Label cfs l (length tys) stack locals
+unfolding CtrlsOk unwind_branch
+label_found m sigs final l [] bs types labels tys ret results stack locals h hg = absurd h
+label_found m sigs final l (cf ∷ rest) [] types labels tys ret results stack locals h hg = absurd h
+label_found m sigs final zero (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    types labels tys ret results stack locals (outer, labels', results', e1, e2, h1, h2, h3, h4) hg = (grind (e1, e2, hg), refl)
+label_found m sigs final (suc l) (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    types labels tys ret results stack locals (outer, labels', results', e1, e2, h1, h2, h3, h4) hg =
+    label_found m sigs final l rest bs types labels' tys ret results' stack locals h3 (grind (e1, hg))
+label_found m sigs final zero (record { kind = CtrlKind.loop_k pa arity body; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    types labels tys ret results stack locals (outer, params, labels', results', e1, e2, e3, h1, h2, h3, h4, h5) hg = (grind (e1, e2, hg), refl)
+label_found m sigs final (suc l) (record { kind = CtrlKind.loop_k pa arity body; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    types labels tys ret results stack locals (outer, params, labels', results', e1, e2, e3, h1, h2, h3, h4, h5) hg =
+    label_found m sigs final l rest bs types labels' tys ret results' stack locals h4 (grind (e1, hg))
+label_found m sigs final zero (record { kind = CtrlKind.func_k arity saved_locals; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    types labels tys ret results stack locals (e1, e2, e3, h) hg = (grind (e1, e3, hg), refl)
+label_found m sigs final (suc l) (record { kind = CtrlKind.func_k arity saved_locals; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    types labels tys ret results stack locals (e1, e2, e3, h) hg = grind (e1, hg)
+
+-- The innermost call leaves the results of its function.
+own_arity : (m : WasmModule) (sigs : List FuncType) (final : List ValType) (cfs : List CtrlFrame) (bs : List Nat)
+    (types : List ValType) (labels : List (List ValType)) (ret results : List ValType) → CtrlsOk m sigs final cfs bs types labels ret results
+    → foldr (λ cf arity. elim cf.kind [ CtrlKind.func_k own _ ↦ own | _ ↦ arity ]) 0 cfs ≡ length ret
+unfolding CtrlsOk
+own_arity m sigs final [] bs types labels ret results h = absurd h
+own_arity m sigs final (cf ∷ rest) [] types labels ret results h = absurd h
+own_arity m sigs final (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    types labels ret results (outer, labels', results', e1, e2, h1, h2, h3, h4) = own_arity m sigs final rest bs types labels' ret results' h3
+own_arity m sigs final (record { kind = CtrlKind.loop_k pa arity body; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    types labels ret results (outer, params, labels', results', e1, e2, e3, h1, h2, h3, h4, h5) = own_arity m sigs final rest bs types labels' ret results' h4
+own_arity m sigs final (record { kind = CtrlKind.func_k arity saved_locals; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    types labels ret results (e1, e2, e3, h) = e3
+
+head_arity : (m : WasmModule) (sigs : List FuncType) (final : List ValType) (cfs : List CtrlFrame) (bs : List Nat)
+    (types : List ValType) (labels : List (List ValType)) (ret results : List ValType) (n : Nat) → CtrlsOk m sigs final cfs bs types labels ret results
+    → length results ≤ n
+    → elim cfs [ [] ↦ false | cf ∷ _ ↦ leb (elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k _ arity _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]) n ] ≡ true
+unfolding CtrlsOk
+head_arity m sigs final [] bs types labels ret results n h k = absurd h
+head_arity m sigs final (cf ∷ rest) [] types labels ret results n h k = absurd h
+head_arity m sigs final (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    types labels ret results n (outer, labels', results', e1, e2, h1, h2, h3, h4) k = enough arity n (omega (e2, k))
+head_arity m sigs final (record { kind = CtrlKind.loop_k pa arity body; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    types labels ret results n (outer, params, labels', results', e1, e2, e3, h1, h2, h3, h4, h5) k = enough arity n (omega (e3, k))
+head_arity m sigs final (record { kind = CtrlKind.func_k arity saved_locals; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    types labels ret results n (e1, e2, e3, h) k = enough arity n (omega (e3, ap length e2, k))
+
+mod _ (m : WasmModule) (sigs : List FuncType) (final : List ValType) (funcs : FuncsOk m sigs) (stack : List WasmVal) (cfs : List CtrlFrame)
+    (types : List ValType) (labels : List (List ValType)) (ret results : List ValType) (bs : List Nat)
+    (ctl : CtrlsOk m sigs final cfs bs types labels ret results) where
+
+  -- A branch with the operands `live`.
+  branch : (l : Nat) (tys : List ValType) (live : List WasmVal) → List.get? labels l ≡ some tys → length tys ≤ length live
+      → elim (unwind_branch l live cfs []) [
+          | none ↦ false
+          | some _ ↦ elim (get_elem? cfs l) [
+            | none ↦ false
+            | some cf ↦ leb (elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k arity _ _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]) (length live)
+            ]
+          ] ≡ true
+  branch l tys live hg k = go (unwind_branch l live cfs []) (get_elem? cfs l) refl (label_found m sigs final l cfs bs types labels tys ret results live [] ctl hg)
+    where
+      go : (u : Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq × Nat)) (o : Option CtrlFrame) → get_elem? cfs l ≡ o
+          → (elim o [ none ↦ none | some cf ↦ some (elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k arity _ _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]) ] ≡ some (length tys))
+            × (elim u [ none ↦ false | some _ ↦ true ] ≡ true)
+          → elim u [
+              | none ↦ false
+              | some _ ↦ elim o [
+                | none ↦ false
+                | some cf ↦ leb (elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k arity _ _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]) (length live)
+                ]
+              ] ≡ true
+      go none o e (h1, h2) = grind h2
+      go (some u) none e (h1, h2) = grind h1
+      go (some u) (some cf) e (h1, h2) = enough _ (length live) (rw (some_is h1) k)
+        where
+          some_is : {a b : Nat} → some a ≡ some b → a ≡ b
+          some_is e = grind e
+
+  accepted_instr : (ins : Instr) (rest : InstrSeq) (ts : List ValType) (st : StackState) (n : Nat) → n ≡ length ts → Covers ts stack
+      → check_instr (ctx_at m sigs types labels ret) ins (known ts) ≡ some st → Accepts m (InstrSeq.scons ins rest) cfs (take n stack)
+  unfolding check_instr
+  accepted_instr (Instr.if_else bt b1 b2) rest ts st n hn hs h = go (pop_one ValType.i32 (known ts)) refl h
+    where
+      go : (o : Option StackState) → pop_one ValType.i32 (known ts) ≡ o → check_instr (ctx_at m sigs types labels ret) (Instr.if_else bt b1 b2) (known ts) ≡ some st
+          → Accepts m (InstrSeq.scons (Instr.if_else bt b1 b2) rest) cfs (take n stack)
+      go none e h = grind (e, h)
+      go (some st1) e h =
+          let (r, k1, k2) = pop_one_known ValType.i32 ts st1 e in
+          let (c, tl, t1, t2) = top_i32 (take n stack) r (live_typed ts stack n hn hs ∙ k1) in
+          rw t1 refl
+  accepted_instr (Instr.br l) rest ts st n hn hs h = go (List.get? labels l) refl h
+    where
+      go : (o : Option (List ValType)) → List.get? labels l ≡ o → check_instr (ctx_at m sigs types labels ret) (Instr.br l) (known ts) ≡ some st
+          → Accepts m (InstrSeq.scons (Instr.br l) rest) cfs (take n stack)
+      go none e h = grind (e, h)
+      go (some tys) e h = go2 (pop_list (reverse tys) (known ts)) refl h
+        where
+          go2 : (o : Option StackState) → pop_list (reverse tys) (known ts) ≡ o → check_instr (ctx_at m sigs types labels ret) (Instr.br l) (known ts) ≡ some st
+              → Accepts m (InstrSeq.scons (Instr.br l) rest) cfs (take n stack)
+          go2 none e2 h = grind (e, e2, h)
+          go2 (some st1) e2 h =
+              let (r, k1, k2) = pop_list_known (reverse tys) ts st1 e2 in
+              branch l tys (take n stack) e (omega (live_length ts stack n hn hs, ap length k1, length-append (reverse tys) r, length-reverse tys))
+  accepted_instr (Instr.br_if l) rest ts st n hn hs h = go (pop_one ValType.i32 (known ts)) refl h
+    where
+      go : (o : Option StackState) → pop_one ValType.i32 (known ts) ≡ o → check_instr (ctx_at m sigs types labels ret) (Instr.br_if l) (known ts) ≡ some st
+          → Accepts m (InstrSeq.scons (Instr.br_if l) rest) cfs (take n stack)
+      go none e h = grind (e, h)
+      go (some st1) e h = go2 (List.get? labels l) refl h
+        where
+          go2 : (o : Option (List ValType)) → List.get? labels l ≡ o → check_instr (ctx_at m sigs types labels ret) (Instr.br_if l) (known ts) ≡ some st
+              → Accepts m (InstrSeq.scons (Instr.br_if l) rest) cfs (take n stack)
+          go2 none e2 h = grind (e, e2, h)
+          go2 (some tys) e2 h =
+              let (r, k1, k2) = pop_one_known ValType.i32 ts st1 e in
+              let (c, tl, t1, t2) = top_i32 (take n stack) r (live_typed ts stack n hn hs ∙ k1) in
+              let (r2, k3, k4) = step_sig_known tys tys r st (grind (h, e, e2, k2)) in
+              rw t1 (branch l tys tl e2 (omega (sym (types_of_length tl) ∙ ap length t2, ap length k3, length-append (reverse tys) r2, length-reverse tys)))
+  accepted_instr Instr.return_instr rest ts st n hn hs h = go (pop_list (reverse ret) (known ts)) refl h
+    where
+      go : (o : Option StackState) → pop_list (reverse ret) (known ts) ≡ o → check_instr (ctx_at m sigs types labels ret) Instr.return_instr (known ts) ≡ some st
+          → Accepts m (InstrSeq.scons Instr.return_instr rest) cfs (take n stack)
+      go none e h = grind (e, h)
+      go (some st1) e h =
+          let (r, k1, k2) = pop_list_known (reverse ret) ts st1 e in
+          enough _ _ (omega (own_arity m sigs final cfs bs types labels ret results ctl, live_length ts stack n hn hs, ap length k1,
+            length-append (reverse ret) r, length-reverse ret))
+  accepted_instr (Instr.call i) rest ts st n hn hs h = go (List.get? sigs i) refl h
+    where
+      go : (o : Option FuncType) → List.get? sigs i ≡ o → check_instr (ctx_at m sigs types labels ret) (Instr.call i) (known ts) ≡ some st
+          → Accepts m (InstrSeq.scons (Instr.call i) rest) cfs (take n stack)
+      go none e h = grind (e, h)
+      go (some ft) e h =
+          let (fb, f1, f2, _) = funcs i ft e in
+          let (r, k1, k2) = step_sig_known ft.params ft.results ts st (grind (h, e)) in
+          rw (f1, f2) (enough _ _ (omega (live_length ts stack n hn hs, ap length k1, length-append (reverse ft.params) r, length-reverse ft.params)))
+  accepted_instr ins rest ts st n hn hs h = refl
+
+-- What a typed state asks for, with the operands `take (n - base) stack`
+-- of the innermost block.
+pub accepted : (m : WasmModule) (sigs : List FuncType) (final : List ValType) → FuncsOk m sigs → (n : Nat) (bs : List Nat) (locals stack : List WasmVal)
+    (cf : CtrlFrame) (cfs : List CtrlFrame) (code : InstrSeq)
+    → StateOk m sigs final n bs locals stack (cf ∷ cfs) code → Accepts m code (cf ∷ cfs) (take (n - base_of bs) stack)
+unfolding check_seq
+accepted m sigs final funcs n bs locals stack cf cfs code (inr (e, _, _, _, _)) = grind e
+accepted m sigs final funcs n bs locals stack cf cfs InstrSeq.snil (inl (ts, labels, ret, results, hs, (out, h1, h2), ctl, hn)) =
+    let e : ts ≡ reverse results = finish_known results ts (grind (h1, h2)) in
+    head_arity m sigs final (cf ∷ cfs) bs (types_of locals) labels ret results _ ctl
+      (omega (live_length ts stack (n - base_of bs) (omega hn) hs, ap length e, length-reverse results))
+accepted m sigs final funcs n bs locals stack cf cfs (InstrSeq.scons ins rest) (inl (ts, labels, ret, results, hs, (out, h1, h2), ctl, hn)) =
+    go (check_instr (ctx_at m sigs (types_of locals) labels ret) ins (known ts)) refl h1
+  where
+    go : (o : Option StackState) → check_instr (ctx_at m sigs (types_of locals) labels ret) ins (known ts) ≡ o
+        → check_seq (ctx_at m sigs (types_of locals) labels ret) (InstrSeq.scons ins rest) (known ts) ≡ some out
+        → Accepts m (InstrSeq.scons ins rest) (cf ∷ cfs) (take (n - base_of bs) stack)
+    go none e h = grind (e, h)
+    go (some st) e h =
+        accepted_instr m sigs final funcs stack (cf ∷ cfs) (types_of locals) labels ret results bs ctl ins rest ts st (n - base_of bs) (omega hn) hs e

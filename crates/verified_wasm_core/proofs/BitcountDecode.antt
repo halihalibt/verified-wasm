@@ -1,0 +1,92 @@
+-- Fixed register forms of LZCNT, TZCNT and POPCNT. Resolve vendor and
+-- APX independently of the required CPUID bit. A machine without that
+-- bit is never identified with one that has it.
+from Prim.Native.Nat use ◌<◌
+from Rattle.verified_wasm_core.types use types-IntUnKind as Kind
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes, vendor_pair_decode
+from VerifiedWasmSpec.X86JitSpec use DecodesX86
+from X86.Base.Bits use Byte
+from X86.Base.Size use Size16Up
+from X86.Config.Config use CpuModel, CpuModel-has, Vendor
+from X86.Config.Feature use Feature, bmi1, eqFeature, lzcnt, popcnt
+from X86.Init use Bool, List, Nat, Option, [], false, refl, some, true, if◌then◌else◌, ◌==◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Feed use Parser-feed
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr
+use X86.Std.List
+from X86.Syntax.General use BitOps, FlagEffect
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Half, Reg, RegMem
+from std.Bool use cond
+from std.Path use ap, sym
+
+abbrev pub bytes : Bool → Kind → List Nat
+bytes wide op = elim op [
+  | Kind.Clz ↦ cond wide [ 0xF3, 0x48, 0x0F, 0xBD, 0xC0 ] [ 0xF3, 0x0F, 0xBD, 0xC0 ]
+  | Kind.Ctz ↦ cond wide [ 0xF3, 0x48, 0x0F, 0xBC, 0xC0 ] [ 0xF3, 0x0F, 0xBC, 0xC0 ]
+  | Kind.Popcnt ↦ cond wide [ 0xF3, 0x48, 0x0F, 0xB8, 0xC0 ] [ 0xF3, 0x0F, 0xB8, 0xC0 ]
+]
+
+abbrev pub need : Kind → Feature
+need op = elim op [ Kind.Clz ↦ lzcnt | Kind.Ctz ↦ bmi1 | Kind.Popcnt ↦ popcnt ]
+
+abbrev pub machine : Bool → Kind → Instr
+machine wide op =
+    let size = cond wide Size16Up.b64 Size16Up.b32 in
+    Instr.bitOps (elim op [
+      | Kind.Clz ↦ BitOps.countZeros Half.high size Gpr.rax (RegMem.reg (Reg.low Gpr.rax)) FlagEffect.set
+      | Kind.Ctz ↦ BitOps.countZeros Half.low size Gpr.rax (RegMem.reg (Reg.low Gpr.rax)) FlagEffect.set
+      | Kind.Popcnt ↦ BitOps.popcnt size Gpr.rax (RegMem.reg (Reg.low Gpr.rax)) FlagEffect.set
+    ])
+
+pub filled : (wide : Bool) (op : Kind) → 0 < List.length (as_bytes (bytes wide op))
+filled false Kind.Clz = omega
+filled false Kind.Ctz = omega
+filled false Kind.Popcnt = omega
+filled true Kind.Clz = omega
+filled true Kind.Ctz = omega
+filled true Kind.Popcnt = omega
+
+-- Generalize X86EncDecode's LZCNT argument to any single feature.
+abbrev enabled : Feature → CpuModel → CpuModel
+enabled f cpu = record cpu { features = λ g. if g == f then true else cpu.features g }
+
+pick : (f : Feature) (fs : Feature → Bool) → fs f ≡ true → (g : Feature) (b : Bool) → (g == f) ≡ b
+    → (if b then true else fs g) ≡ fs g
+pick f fs has g true same = rw (eqFeature.eq_of_beq g f same) (sym has)
+pick f fs has g false same = refl
+
+same_cpu : (f : Feature) (cpu : CpuModel) → CpuModel-has cpu f ≡ true → enabled f cpu ≡ cpu
+unfolding CpuModel-has
+same_cpu f cpu has =
+    λ i. record cpu { features = λ g. pick f cpu.features has g (g == f) refl i }
+
+abbrev pair : Feature → List Byte → CpuModel → Bool → Option (Instr × List Byte) × Option (Instr × List Byte)
+pair f body cpu = vendor_pair_decode body (enabled f cpu)
+
+abbrev Both : Feature → List Byte → Instr → Type 0
+Both f body ins = pair f body ≡ λ _ _. (some (ins, []), some (ins, []))
+
+both : (wide : Bool) (op : Kind) → Both (need op) (as_bytes (bytes wide op)) (machine wide op)
+unfolding Unfold.all vendor_pair_decode pair Parser-feed
+both false Kind.Clz = refl
+both false Kind.Ctz = refl
+both false Kind.Popcnt = refl
+both true Kind.Clz = refl
+both true Kind.Ctz = refl
+both true Kind.Popcnt = refl
+
+at_vendor : (f : Feature) (body : List Byte) (ins : Instr) → Both f body ins →
+    (cpu : CpuModel) → DecodesX86 (enabled f cpu) body ins
+unfolding vendor_pair_decode pair
+at_vendor f body ins dec cpu =
+    elim cpu.vendor as (λ v. DecodesX86 (enabled f (record cpu { vendor = v })) body ins) [
+      | Vendor.intel ↦ record { out = λ has_apx. ap (λ it. (it cpu has_apx).0) dec }
+      | Vendor.amd ↦ record { out = λ has_apx. ap (λ it. (it cpu has_apx).1) dec }
+    ]
+
+pub decode_count : (wide : Bool) (op : Kind) (cpu : CpuModel) → CpuModel-has cpu (need op) ≡ true →
+    DecodesX86 cpu (as_bytes (bytes wide op)) (machine wide op)
+decode_count wide op cpu has =
+    rw (same_cpu (need op) cpu has) at
+      (at_vendor (need op) (as_bytes (bytes wide op)) (machine wide op) (both wide op) cpu)

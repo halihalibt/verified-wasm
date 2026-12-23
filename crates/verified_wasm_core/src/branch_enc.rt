@@ -1,0 +1,92 @@
+//! Six-byte near conditional jumps. The displacement is relative to the
+//! instruction following the four-byte field, including for backward jumps.
+//!
+//! s3-lower-br-table: `br_table` as a jump table of near jumps, addressed relative to RIP. The index is clamped to the
+//! default's slot, so no index leaves the table. The table is code and is never read as data.
+use crate::jit_divrem::JitFuncState;
+use crate::x86_enc::CondCode;
+
+pub type X86Cond = CondCode;
+
+ghost { from Rattle.verified_wasm_core.specs.BranchEnc use DecodesOnX86ModelJcc };
+ghost { from Rattle.verified_wasm_core.types use x86_enc-CondCode as BranchCond };
+ghost { from Rattle.verified_wasm_core.specs.BrTableLowering use SimulatesBrTableChunkOnX86Model };
+ghost { from native.List use drop, length, replicate };
+ghost { from std.List use foldr, ◌++◌, ◌∷◌ };
+ghost { from Prim.Native.Nat use ℕ };
+
+#[total]
+fn branch_opcode(cc: X86Cond) -> u8
+    ensures {
+        result ≡ elim cc [
+            | BranchCond.Eq ↦ 0x84 | BranchCond.Ne ↦ 0x85
+            | BranchCond.Below ↦ 0x82 | BranchCond.BelowEq ↦ 0x86
+            | BranchCond.Above ↦ 0x87 | BranchCond.AboveEq ↦ 0x83
+            | BranchCond.Less ↦ 0x8C | BranchCond.LessEq ↦ 0x8E
+            | BranchCond.Greater ↦ 0x8F | BranchCond.GreaterEq ↦ 0x8D
+        ]
+    }
+{
+    match cc {
+        CondCode::Below => 0x82,
+        CondCode::AboveEq => 0x83,
+        CondCode::Eq => 0x84,
+        CondCode::Ne => 0x85,
+        CondCode::BelowEq => 0x86,
+        CondCode::Above => 0x87,
+        CondCode::Less => 0x8C,
+        CondCode::GreaterEq => 0x8D,
+        CondCode::LessEq => 0x8E,
+        CondCode::Greater => 0x8F,
+    }
+}
+
+#[total]
+pub fn emit_jcc_rel32(buf: &mut Vec<u8>, cond: X86Cond, rel32: i32)
+    ensures { DecodesOnX86ModelJcc buf.old buf.new cond rel32 }
+{
+    let opcode = branch_opcode(cond);
+    buf.extend_from_bytes(&[0x0F, opcode]);
+    buf.extend_from_bytes(&rel32.cast_unsigned().to_le_bytes());
+}
+
+/// `count` slots of `jmp rel32`, for the caller to link. The count is halved, so the recursion is shallow.
+fn emit_slots(code: &mut Vec<u8>, count: u32)
+    ensures { code.new ≡ code.old ++ foldr {A = ℕ} (λ _ more. 0xE9 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ more) [] (replicate count 0) }
+{
+    if count == 0 {
+        return;
+    }
+    if count == 1 {
+        code.extend_from_bytes(&[0xE9, 0, 0, 0, 0]);
+        return;
+    }
+    let half = count / 2;
+    emit_slots(code, half);
+    emit_slots(code, count - half);
+}
+
+/// Takes the index, zero-extended, in RAX. Slot `i` belongs to `targets[i]` and the last one to `def_lbl`. `false`, with
+/// the state unchanged, is for a table too long for the 32-bit offsets.
+pub fn lower_br_table(st: &mut JitFuncState, targets: &[u32], def_lbl: u32) -> bool
+    requires { 1 ≤ st.old.sp }
+    ensures { SimulatesBrTableChunkOnX86Model targets.now def_lbl (drop (length st.old.code) st.new.code) st.old st.new result }
+{
+    if targets.len() >= 0x0100_0000 {
+        return false;
+    }
+    let count = targets.len() as u32;
+    let [a, b, c, d] = count.to_le_bytes();
+    st.code.extend_from_bytes(&[
+        0x48, 0x81, 0xF8, a, b, c, d, // cmp rax, count
+        0x0F, 0x82, 5, 0, 0, 0, // jb +5
+        0xB8, a, b, c, d, // mov eax, count
+        0x48, 0x8D, 0x04, 0x80, // lea rax, [rax + 4*rax]
+        0x48, 0x8D, 0x0D, 5, 0, 0, 0, // lea rcx, [rip + 5], the first slot
+        0x48, 0x01, 0xC8, // add rax, rcx
+        0xFF, 0xE0, // jmp rax
+    ]);
+    emit_slots(&mut st.code, count + 1);
+    st.sp -= 1;
+    true
+}

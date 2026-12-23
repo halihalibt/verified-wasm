@@ -1,0 +1,176 @@
+-- The step from the x86-model's float operations, which choose a NaN of their own, to the frozen
+-- specification's canonical NaN, and from there to the bits that the runtime computes.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from Rattle.verified_wasm_core.crate.proofs.X86FloatResults use
+    binary_result, default_nan, result_bits, unary_result, unless_nan
+from RattleIeee.Arithmetic use div, mul, sqrt
+from RattleIeee.Bits use hid, nan_bits, of_bits, ones, to_bits, top
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize, fin, inf, is_nan, nan
+from RattleLemmas.Floats use quieted
+from RattleLists.Cases use by_test
+from RattleSep.Proofs.Ieee.Bits use nan_bits_is, to_bits-of_bits
+from RattleX86Words.Proofs.Words use eq-ofNat, field_value
+from VerifiedWasmSpec.Semantics use canonicalize_f32, canonicalize_f64, is_nan_f32, is_nan_f64
+from X86.Base.Bits use Bits, toNat
+from X86.Init use ◌#◌
+from std.Bool use cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The canonical NaN's pattern: 0x7FC00000 or 0x7FF8000000000000.
+abbrev pub quiet_nan : Format → ℕ
+quiet_nan f = ones f * hid f + hid f / 2
+
+abbrev pub canonical : Format → ℕ → ℕ
+canonical f n = cond (nan_bits f n) (quiet_nan f) n
+
+-- What `canonical_f32` and `canonical_f64` promise of the bits `out` of a result `r`.
+pub record IsCanonical (f : Format) (r : Float) (out : ℕ) : Type 0 where
+  pub fits : out < 2 * top f
+  pub number : is_nan r ≡ false → canonicalize (of_bits f out) ≡ r
+  pub quiet : is_nan r ≡ true → out ≡ quiet_nan f
+
+pub moved : {f : Format} {r s : Float} {out : ℕ}
+    → r ≡ s → IsCanonical f r out → IsCanonical f s out
+moved same is = rw (← same) is
+
+-- ## NaN patterns stay NaN patterns
+
+nan_bits-quieted : (f : Format) (n : ℕ) → nan_bits f n ≡ true → nan_bits f (quieted f n) ≡ true
+nan_bits-quieted binary32 n is_nan = grind_qf
+nan_bits-quieted binary64 n is_nan = grind_qf
+
+nan_bits-default : (f : Format) → nan_bits f (default_nan f) ≡ true
+nan_bits-default binary32 = refl
+nan_bits-default binary64 = refl
+
+number_same : (x r : Float) → is_nan r ≡ false → canonicalize x ≡ r → x ≡ r
+number_same (nan _ _ _) r is_number same = absurd (grind_qf only (ap is_nan same, is_number))
+number_same (inf _) r _ same = same
+number_same (fin _ _ _) r _ same = same
+
+-- ## The result of an operation whose operands are numbers
+
+canonical-result : (f : Format) (r : Float) (out : ℕ)
+    → IsCanonical f r out
+    → canonical f (result_bits f r) ≡ out
+unfolding result_bits
+canonical-result f r out is =
+    by_test (is_nan r)
+      (λ nothing. rw (nothing, nan_bits-default f) (sym (is.quiet nothing)))
+      λ number.
+        let same : of_bits f out ≡ r = number_same _ r number (is.number number) in
+        let bits : to_bits f r ≡ out = ap (to_bits f) (sym same) ∙ to_bits-of_bits f out is.fits in
+        let is_number : nan_bits f out ≡ false = nan_bits_is f out ∙ ap is_nan same ∙ number in
+        rw (number, bits, is_number) refl
+
+canonical-unless : (f : Format) (operand value out : ℕ)
+    → (nan_bits f operand ≡ true → out ≡ quiet_nan f)
+    → (nan_bits f operand ≡ false → canonical f value ≡ out)
+    → canonical f (unless_nan f operand value) ≡ out
+canonical-unless f operand value out nothing number =
+    by_test (nan_bits f operand)
+      (λ it. rw (it, nan_bits-quieted f operand it) (sym (nothing it)))
+      λ it. rw it (number it)
+
+pub canonical-unary : (f : Format) (op : Float → Float) (a out : ℕ)
+    → ((x : Float) → is_nan x ≡ true → is_nan (op x) ≡ true)
+    → IsCanonical f (op (of_bits f a)) out
+    → canonical f (unary_result f op a) ≡ out
+canonical-unary f op a out spreads is =
+    canonical-unless f a _ out
+      (λ it. is.quiet (spreads _ (sym (nan_bits_is f a) ∙ it)))
+      λ _. canonical-result f _ out is
+
+pub canonical-binary : (f : Format) (op : Float → Float → Float) (a b out : ℕ)
+    → ((x y : Float) → is_nan x ≡ true → is_nan (op x y) ≡ true)
+    → ((x y : Float) → is_nan y ≡ true → is_nan (op x y) ≡ true)
+    → IsCanonical f (op (of_bits f a) (of_bits f b)) out
+    → canonical f (binary_result f op a b) ≡ out
+canonical-binary f op a b out first second is =
+    canonical-unless f a _ out
+      (λ it. is.quiet (first _ _ (sym (nan_bits_is f a) ∙ it)))
+      λ _. canonical-unary f (op (of_bits f a)) b out (second (of_bits f a)) is
+
+-- ## Each operation spreads NaNs, and ignores which NaN it gets
+
+pub mul-nan-left : (f : Format) (x y : Float) → is_nan x ≡ true → is_nan (mul f x y) ≡ true
+mul-nan-left f (nan _ _ _) y _ = refl
+mul-nan-left f (inf _) y never = absurd (grind_qf only never)
+mul-nan-left f (fin _ _ _) y never = absurd (grind_qf only never)
+
+pub mul-nan-right : (f : Format) (x y : Float) → is_nan y ≡ true → is_nan (mul f x y) ≡ true
+mul-nan-right f (nan _ _ _) _ _ = refl
+mul-nan-right f (inf _) (nan _ _ _) _ = refl
+mul-nan-right f (fin _ _ _) (nan _ _ _) _ = refl
+mul-nan-right f _ (inf _) never = absurd (grind_qf only never)
+mul-nan-right f _ (fin _ _ _) never = absurd (grind_qf only never)
+
+pub div-nan-left : (f : Format) (x y : Float) → is_nan x ≡ true → is_nan (div f x y) ≡ true
+div-nan-left f (nan _ _ _) y _ = refl
+div-nan-left f (inf _) y never = absurd (grind_qf only never)
+div-nan-left f (fin _ _ _) y never = absurd (grind_qf only never)
+
+pub div-nan-right : (f : Format) (x y : Float) → is_nan y ≡ true → is_nan (div f x y) ≡ true
+div-nan-right f (nan _ _ _) _ _ = refl
+div-nan-right f (inf _) (nan _ _ _) _ = refl
+div-nan-right f (fin _ _ _) (nan _ _ _) _ = refl
+div-nan-right f _ (inf _) never = absurd (grind_qf only never)
+div-nan-right f _ (fin _ _ _) never = absurd (grind_qf only never)
+
+pub sqrt-nan : (f : Format) (x : Float) → is_nan x ≡ true → is_nan (sqrt f x) ≡ true
+sqrt-nan f (nan _ _ _) _ = refl
+sqrt-nan f (inf _) never = absurd (grind_qf only never)
+sqrt-nan f (fin _ _ _) never = absurd (grind_qf only never)
+
+pub mul-canonicalize : (f : Format) (x y : Float)
+    → mul f (canonicalize x) (canonicalize y) ≡ mul f x y
+mul-canonicalize f (nan _ _ _) _ = refl
+mul-canonicalize f (inf _) (nan _ _ _) = refl
+mul-canonicalize f (inf _) (inf _) = refl
+mul-canonicalize f (inf _) (fin _ _ _) = refl
+mul-canonicalize f (fin _ _ _) (nan _ _ _) = refl
+mul-canonicalize f (fin _ _ _) (inf _) = refl
+mul-canonicalize f (fin _ _ _) (fin _ _ _) = refl
+
+pub div-canonicalize : (f : Format) (x y : Float)
+    → div f (canonicalize x) (canonicalize y) ≡ div f x y
+div-canonicalize f (nan _ _ _) _ = refl
+div-canonicalize f (inf _) (nan _ _ _) = refl
+div-canonicalize f (inf _) (inf _) = refl
+div-canonicalize f (inf _) (fin _ _ _) = refl
+div-canonicalize f (fin _ _ _) (nan _ _ _) = refl
+div-canonicalize f (fin _ _ _) (inf _) = refl
+div-canonicalize f (fin _ _ _) (fin _ _ _) = refl
+
+pub sqrt-canonicalize : (f : Format) (x : Float) → sqrt f (canonicalize x) ≡ sqrt f x
+sqrt-canonicalize f (nan _ _ _) = refl
+sqrt-canonicalize f (inf _) = refl
+sqrt-canonicalize f (fin _ _ _) = refl
+
+-- ## The frozen canonicalization, as a function on numbers
+
+pub is_nan_f32-bits : (x : Bits 32) → is_nan_f32 x ≡ nan_bits binary32 (toNat x)
+unfolding is_nan_f32
+is_nan_f32-bits x = rw (field_value x 23 8, field_value x 0 23) grind_qf
+
+pub is_nan_f64-bits : (x : Bits 64) → is_nan_f64 x ≡ nan_bits binary64 (toNat x)
+unfolding is_nan_f64
+is_nan_f64-bits x = rw (field_value x 52 11, field_value x 0 52) grind_qf
+
+pub canonicalize_f32-is : (x : Bits 32) (out : ℕ)
+    → canonical binary32 (toNat x) ≡ out
+    → canonicalize_f32 x ≡ (out # 32)
+unfolding canonicalize_f32
+canonicalize_f32-is x out same =
+    by_test (nan_bits binary32 (toNat x))
+      (λ it. rw (is_nan_f32-bits x, it) (ap (◌# 32) (rw it at same)))
+      λ it. rw (is_nan_f32-bits x, it) (eq-ofNat x out (rw it at same))
+
+pub canonicalize_f64-is : (x : Bits 64) (out : ℕ)
+    → canonical binary64 (toNat x) ≡ out
+    → canonicalize_f64 x ≡ (out # 64)
+unfolding canonicalize_f64
+canonicalize_f64-is x out same =
+    by_test (nan_bits binary64 (toNat x))
+      (λ it. rw (is_nan_f64-bits x, it) (ap (◌# 64) (rw it at same)))
+      λ it. rw (is_nan_f64-bits x, it) (eq-ofNat x out (rw it at same))

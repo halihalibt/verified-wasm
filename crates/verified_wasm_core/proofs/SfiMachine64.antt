@@ -1,0 +1,87 @@
+-- A guarded MOV r64,[rdx + rax] or MOV [rdx + rax],r64 executes
+-- without a guest-alignment assumption. Keep the 32-bit rule's address
+-- calculation, user-mode hypotheses and complete flag preservation.
+from Prim.Native.Nat use ◌+◌, ◌≤◌, ◌<◌, ◌-◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use Runs, steps, left_zero, right_zero, shift_none, wrap_same
+from Rattle.verified_wasm_core.crate.proofs.SfiPlaces use guest, quiet_load64, quiet_short, reads, user_access, writes
+from Rattle.verified_wasm_core.crate.proofs.SfiQuiet use quiet_then
+from Rattle.verified_wasm_core.crate.proofs.SfiStores use Holds, store_whole64
+from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
+from RattleX86Words.Proofs.Words use zext_self
+from VerifiedWasmJitProofs.LoweringProofs use accesses_contained_append
+from VerifiedWasmJitProofs.X86EncoderProofs use sfi_guest_addr
+from VerifiedWasmSpec.X86JitSpec use AllAccessesContained, IsUserState64, MemoryAccess, ProgWp, SandboxRegions, ValidSandbox
+from X86.Base.Address use Contents, Contents-read
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Size use Size
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, addBits, eqNat, true, false, refl, ◌++◌, ◌<<<◌, ◌≡◌, ◌+◌ as add_bits
+from X86.Proofs.Monad use Prog-bind_assoc
+use X86.Sem.Access
+use X86.Sem.Segmentation
+from X86.State.Regs use Gpr, Regs, eqGpr
+from X86.State.Translation use AccessKind
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use Move
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Reg, RegImm, RegMemImm, Scale-shift, TwoOperands
+from std.Bool use and-false
+from std.List use append-nil
+
+module _ (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (s r : Regs) (m : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) (valid : ValidSandbox sb) (u : IsUserState64 r) where
+  module _ (a : Nat) (here : Bits.toNat (add_bits (get r.gpr Gpr.rdx) (get r.gpr Gpr.rax)) ≡ a)
+      (inside : (k : Nat) → k < 8 → guest sb (a + k) ≡ true) where
+    guest_low64 : a + 8 ≤ 2 ^ 47
+    guest_low64 =
+        let last : a + 7 < sb.mem_base + sb.mem_cap = grind_qf only (inside 7 omega) in
+        omega only (last, valid.mem_canonical)
+
+    pub guest_load64 :
+        ((acc : List MemoryAccess) → AllAccessesContained sb acc →
+          Post (record r { gpr = set r.gpr Gpr.rax (Contents-read m 64 (List.range' a 8)) }) m acc) →
+        Runs sb code cpu s r m Post valid u (Instr.move (Move.mov Size.b64 (TwoOperands.reg (Reg.low Gpr.rax) (RegMemImm.mem sfi_guest_addr))))
+    unfolding ProgWp steps Scale-shift
+    guest_load64 post =
+        let la = add_bits (get r.gpr Gpr.rdx) (get r.gpr Gpr.rax) in
+        let low_end : Bits.toNat la + (8 - 1) < 2 ^ 47 = omega only (here, guest_low64) in
+        let low_start : Bits.toNat la < 2 ^ 47 = omega only low_end in
+        let low_last : Bits.toNat (Segmentation.lastByte la 8) < 2 ^ 47 =
+          unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
+        let no_lass = not-lassViolation_of_low r la 8 low_end (user_access AccessKind.read) refl in
+        let unaligned : Access.checksAlignment r ≡ false = unfold Access.checksAlignment in rw (u.no_ac, and-false r.cr0.am) in
+        let unscaled : (get r.gpr Gpr.rax <<< 0) ≡ get r.gpr Gpr.rax = shift_none _ in
+        rw (u.long_mode, u.no_ignores_tags, unscaled, right_zero la, wrap_same la, left_zero la, wrap_same la,
+            canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,
+            u.user_mode, u.long_mode, no_lass, unaligned, u.user_mode, u.long_mode)
+          (simp Prog-bind_assoc
+            (quiet_then sb code m _ _ {P = ◌≡ List.range' (Bits.toNat la) 8} Post (quiet_short sb code m reads 8 omega omega la (omega only (here, guest_low64)) (rw here inside))
+              λ loc before found kept. rw (found, here)
+                (quiet_then sb code m _ _ {P = ◌≡ Contents-read m 64 (List.range' a 8)} _ (quiet_load64 sb code m reads a inside cpu)
+                  λ v more same held. rw (same, zext_self (Contents-read m 64 (List.range' a 8)), append-nil more) (post (before ++ more) (accesses_contained_append sb before more kept held)))))
+
+    pub guest_store64 :
+        ((now : Contents) (acc : List MemoryAccess) → Holds a (Bits.zext 64 (get r.gpr Gpr.rcx)) (List.contains (List.range' a 8)) m now →
+          AllAccessesContained sb acc → Post r now acc) →
+        Runs sb code cpu s r m Post valid u (Instr.move (Move.mov Size.b64 (TwoOperands.mem sfi_guest_addr (RegImm.reg (Reg.low Gpr.rcx)))))
+    unfolding ProgWp steps Scale-shift
+    guest_store64 post =
+        let la = add_bits (get r.gpr Gpr.rdx) (get r.gpr Gpr.rax) in
+        let low_end : Bits.toNat la + (8 - 1) < 2 ^ 47 = omega only (here, guest_low64) in
+        let low_start : Bits.toNat la < 2 ^ 47 = omega only low_end in
+        let low_last : Bits.toNat (Segmentation.lastByte la 8) < 2 ^ 47 =
+          unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
+        let no_lass = not-lassViolation_of_low r la 8 low_end (user_access AccessKind.write) refl in
+        let unaligned : Access.checksAlignment r ≡ false = unfold Access.checksAlignment in rw (u.no_ac, and-false r.cr0.am) in
+        let unscaled : (get r.gpr Gpr.rax <<< 0) ≡ get r.gpr Gpr.rax = shift_none _ in
+        rw (u.long_mode, u.no_ignores_tags, unscaled, right_zero la, wrap_same la, left_zero la, wrap_same la,
+            canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,
+            u.user_mode, u.long_mode, no_lass, unaligned, u.user_mode, u.long_mode)
+          (simp Prog-bind_assoc
+            (quiet_then sb code m _ _ {P = ◌≡ List.range' (Bits.toNat la) 8} Post (quiet_short sb code m writes 8 omega omega la (omega only (here, guest_low64)) (rw here inside))
+              λ loc before found kept. rw (found, here)
+                (store_whole64 sb code cpu a _ m _ _ inside λ now more holds held.
+                  rw (append-nil more) (post now (before ++ more) holds (accesses_contained_append sb before more kept held)))))

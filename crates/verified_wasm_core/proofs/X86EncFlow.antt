@@ -1,0 +1,141 @@
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod X86EncFlow {𝓁} ⦃this_target : ThisTarget⦄ where
+
+-- s3-x86-enc-{cmp-setcc, bitscan-popcnt, mem-disp32}.
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.specs.X86Enc use
+    DecodesOnX86ModelLoadDisp32, DecodesOnX86ModelLzcnt, DecodesOnX86ModelSetccAl
+from Rattle.verified_wasm_core.crate.proofs.X86EncTables use
+    cond_nib, cond_of, gpr_of, load_bytes, load_ins, lzcnt_bytes,
+    lzcnt_ins, reg_num, rel_word, seg_of, setcc_bytes
+from Rattle.verified_wasm_core.crate.proofs.DivEnc {𝓁} use low_reg
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use le32_bytes, le32_is_toBytes
+from Rattle.verified_wasm_core.crate.proofs.X86EncStream {𝓁} use emitted, emitted_with
+from Rattle.verified_wasm_core.crate.proofs.X86EncDecode use
+    decode_load_rax, decode_load_rcx, decode_load_rdi, decode_load_rdx, decode_lzcnt32, decode_lzcnt64,
+    load64, lz_decode, with_lzcnt_same
+from Rattle.verified_wasm_core.types use x86_enc-CondCode as CondSel
+from Rattle.verified_wasm_core.types use x86_enc-Reg as GprCode
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    as_bytes, universal_decode, x86_setcc_al, decode_load64_rbp_disp32, decode_load64_rbx_disp32, decode_load64_rsi_disp32,
+    decode_seta_al, decode_setae_al, decode_setb_al, decode_setbe_al, decode_sete_al, decode_setg_al,
+    decode_setge_al, decode_setl_al, decode_setle_al, decode_setne_al
+from VerifiedWasmSpec.X86JitSpec use DecodesX86
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Config.Config use CpuModel, CpuModel-has
+from X86.Config.Feature use lzcnt
+from X86.Init use
+    Bool, List, Nat, [], addNat, divNat,
+    modNat, mulNat, false, refl, true, ◌#◌,
+    ◌%◌, ◌/◌, ◌++◌, ◌*◌, ◌+◌, ◌<◌,
+    ◌∷◌, ◌≡◌, ◌≢◌
+from X86.Proofs.Encode.Address use ofBytes_toBytes, zext_self
+from X86.State.Regs use Gpr-ofBits, Gpr-ofNumber
+use X86.Std.List
+use X86.Std.BitVec
+from std.List use append_assoc
+from std.Path use ap, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+
+pub word_roundtrip : (word : Nat) → Bits.ofBytes 32 (as_bytes (le32_bytes word)) ≡ Bits.ofNat 32 word
+word_roundtrip word =
+    rw (le32_is_toBytes word) (ofBytes_toBytes 32 refl 32 (word # 32) ∙ zext_self 32 (word # 32))
+
+-- ## SETcc
+
+pub setcc_decodes : (c : CondSel) (cpu : CpuModel)
+    → DecodesX86 cpu (as_bytes (setcc_bytes c)) (x86_setcc_al (cond_of c))
+setcc_decodes CondSel.Eq = universal_decode _ decode_sete_al
+setcc_decodes CondSel.Ne = universal_decode _ decode_setne_al
+setcc_decodes CondSel.Below = universal_decode _ decode_setb_al
+setcc_decodes CondSel.BelowEq = universal_decode _ decode_setbe_al
+setcc_decodes CondSel.Above = universal_decode _ decode_seta_al
+setcc_decodes CondSel.AboveEq = universal_decode _ decode_setae_al
+setcc_decodes CondSel.Less = universal_decode _ decode_setl_al
+setcc_decodes CondSel.LessEq = universal_decode _ decode_setle_al
+setcc_decodes CondSel.Greater = universal_decode _ decode_setg_al
+setcc_decodes CondSel.GreaterEq = universal_decode _ decode_setge_al
+
+pub x86_ops-emit_setcc_al-returns : needs.x86_ops-emit_setcc_al-returns-goal
+x86_ops-emit_setcc_al-returns it =
+    let c = it.args.cond in
+    let nib : it.nib-n.result ≡ cond_nib c = it.nib-n.ensures.value.0 in
+    let eq : it.args.buf.new ≡ it.args.buf.old ++ setcc_bytes c =
+        it.extend_from_bytes.ensures.value ∙ (λ i. it.args.buf.old ++ [ 0x0F, 0x90 + nib i, 0xC0 ]) in
+    emitted it.args.buf.old it.args.buf.new (setcc_bytes c) _ eq omega (setcc_decodes c)
+
+-- ## mov r64, [base + disp32]
+
+pub load_raw : (base : GprCode) → base ≢ GprCode.Rsp → (d : Nat) → d < 8 → (a b c e : Byte) (cpu : CpuModel)
+    → DecodesX86 cpu [ 0x48 # 8, 0x8B # 8, Bits.ofNat 8 (0x80 + 8 * d + reg_num base), a, b, c, e ]
+        (load64 (Gpr-ofNumber d) (gpr_of base) (seg_of base) (Bits.ofBytes 32 [ a, b, c, e ]))
+unfolding Gpr-ofNumber Gpr-ofBits BitVec.toNat BitVec.ofNat
+load_raw GprCode.Rax ok d h a b c e = universal_decode _ (decode_load_rax (low_reg d h) a b c e)
+load_raw GprCode.Rcx ok d h a b c e = universal_decode _ (decode_load_rcx (low_reg d h) a b c e)
+load_raw GprCode.Rdx ok d h a b c e = universal_decode _ (decode_load_rdx (low_reg d h) a b c e)
+load_raw GprCode.Rbx ok d h a b c e = universal_decode _ (decode_load64_rbx_disp32 (low_reg d h) a b c e)
+load_raw GprCode.Rsp ok d h a b c e = absurd (ok refl)
+load_raw GprCode.Rbp ok d h a b c e = universal_decode _ (decode_load64_rbp_disp32 (low_reg d h) a b c e)
+load_raw GprCode.Rsi ok d h a b c e = universal_decode _ (decode_load64_rsi_disp32 (low_reg d h) a b c e)
+load_raw GprCode.Rdi ok d h a b c e = universal_decode _ (decode_load_rdi (low_reg d h) a b c e)
+
+pub load_decodes : (base : GprCode) → base ≢ GprCode.Rsp → (d : Nat) → d < 8 → (word : Nat) (cpu : CpuModel)
+    → DecodesX86 cpu (as_bytes ([ 0x48, 0x8B, 0x80 + 8 * d + reg_num base ] ++ le32_bytes word))
+        (load_ins (Gpr-ofNumber d) (gpr_of base) (seg_of base) word)
+load_decodes base ok d h word cpu =
+    rw (← word_roundtrip word)
+      (load_raw base ok d h (Bits.ofNat 8 (word % 256)) (Bits.ofNat 8 ((word / 256) % 256))
+        (Bits.ofNat 8 (((word / 256) / 256) % 256)) (Bits.ofNat 8 ((((word / 256) / 256) / 256) % 256)) cpu)
+
+pub x86_ops-emit_load64_disp32-returns : needs.x86_ops-emit_load64_disp32-returns-goal
+x86_ops-emit_load64_disp32-returns it =
+    let d = reg_num it.args.dst in
+    let b = reg_num it.args.base in
+    let word = rel_word it.args.disp in
+    let cd = it.code-d.ensures.value in
+    let cb = it.code-b.ensures.value in
+    let hd : d < 8 = omega (cd.0, cd.1) in
+    let byte : it.modrm_checked-m.result ≡ 0x80 + 8 * d + b =
+        omega (it.modrm_checked-m.ensures.value.0, cd.0, cb.0) in
+    let head : List Nat = [ 0x48, 0x8B, 0x80 + 8 * d + b ] in
+    let eq : it.args.buf.new ≡ it.args.buf.old ++ load_bytes d b it.args.disp =
+        rw (it.extend_from_bytes-2.ensures.value, it.to_le_bytes.ensures.value,
+            it.extend_from_bytes.ensures.value, byte)
+          (append_assoc it.args.buf.old head (little_endian 4 word)) in
+    emitted it.args.buf.old it.args.buf.new (load_bytes d b it.args.disp) _ eq omega
+      (load_decodes it.args.base it.requires d hd word)
+
+-- ## LZCNT
+
+pub lzcnt_decodes : (wide : Bool) (d s : Nat) → d < 8 → s < 8 → (cpu : CpuModel) → CpuModel-has cpu lzcnt ≡ true
+    → DecodesX86 cpu (as_bytes (lzcnt_bytes wide d s)) (lzcnt_ins wide (Gpr-ofNumber d) (Gpr-ofNumber s))
+lzcnt_decodes false d s hd hs cpu has =
+    let set = lz_decode _ (decode_lzcnt32 (low_reg d hd) (low_reg s hs)) cpu in
+    rw (with_lzcnt_same cpu has) at set
+lzcnt_decodes true d s hd hs cpu has =
+    let set = lz_decode _ (decode_lzcnt64 (low_reg d hd) (low_reg s hs)) cpu in
+    rw (with_lzcnt_same cpu has) at set
+
+pub lzcnt_nonempty : (wide : Bool) (d s : Nat) → 0 < List.length (as_bytes (lzcnt_bytes wide d s))
+lzcnt_nonempty false d s = omega
+lzcnt_nonempty true d s = omega
+
+pub x86_ops-emit_lzcnt-returns : needs.x86_ops-emit_lzcnt-returns-goal
+x86_ops-emit_lzcnt-returns it =
+    let wide = it.args.is_64 in
+    let d = reg_num it.args.dst in
+    let s = reg_num it.args.src in
+    let cd = it.code-d.ensures.value in
+    let cs = it.code-s.ensures.value in
+    let hd : d < 8 = omega (cd.0, cd.1) in
+    let hs : s < 8 = omega (cs.0, cs.1) in
+    let byte : it.modrm_checked-m.result ≡ 0xC0 + 8 * d + s =
+        omega (it.modrm_checked-m.ensures.value.0, cd.0, cs.0) in
+    let eq : it.args.buf.new ≡ it.args.buf.old ++ lzcnt_bytes wide d s =
+        elim it.if-is_64.branch [
+          | inl way ↦ rw (way.extend_from_bytes.ensures.value, byte, way.if-is_64.is)
+          | inr way ↦ rw (way.extend_from_bytes-else-is_64.ensures.value, byte, way.if-is_64.is)
+        ] in
+    emitted_with lzcnt it.args.buf.old it.args.buf.new (lzcnt_bytes wide d s) _ eq (lzcnt_nonempty wide d s)
+      (lzcnt_decodes wide d s hd hs)

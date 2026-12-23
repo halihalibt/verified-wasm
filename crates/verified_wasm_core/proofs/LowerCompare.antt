@@ -1,0 +1,161 @@
+-- The three append equations come from the live emitter and the proved
+-- encoder contracts. The caller has popped the operands at this boundary.
+from RattleGenerated.Prelude use ThisTarget
+mod LowerCompare {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.FuelRun {𝓁} use both
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix
+from Rattle.verified_wasm_core.crate.proofs.RelFlags use op32, op64
+from Rattle.verified_wasm_core.crate.proofs.RelMachine use cmp32, cmp64, eqz32, eqz64
+from Rattle.verified_wasm_core.crate.proofs.RelRun use frame
+from Rattle.verified_wasm_core.crate.proofs.X86EncTables use setcc_bytes
+from Rattle.verified_wasm_core.specs.LowerCompare use
+    ComparisonTick, SimulatesI32EqzChunkOnX86Model, SimulatesI32RelopChunkOnX86Model,
+    SimulatesI64EqzChunkOnX86Model, SimulatesI64RelopChunkOnX86Model
+from Rattle.verified_wasm_core.types use
+    x86_enc-CondCode as Code, jit_divrem-JitFuncState as JitFuncState
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    LowGpr, as_bytes, decode_cmp32, decode_cmp64, decode_test32, decode_test64,
+    x86_cmp32, x86_cmp64, x86_test32, x86_test64
+from VerifiedWasmSpec.Syntax use Instr
+from VerifiedWasmSpec.Semantics use InstrOutcome, WasmVal, eval_i32_relop, eval_i64_relop, exec_instr, step
+use X86.Base.Bits
+from X86.Base.Table use get
+from X86.Init use List, Nat, [], addNat, eqBits, refl, subNat, ◌#◌, ◌+◌, ◌++◌, ◌-◌, ◌==◌, ◌∷◌, ◌≡◌
+from X86.State.Regs use Gpr
+use X86.Std.List
+from std.List use append_assoc
+from std.Path use ap, ◌∙◌
+
+abbrev mov : List Nat
+mov = [ 0x0F, 0xB6, 0xC0 ]
+
+abbrev bytes : List Nat → Code → List Nat
+bytes first c = first ++ (setcc_bytes c ++ mov)
+
+abbrev placed : JitFuncState → List Nat → Nat → JitFuncState
+placed old part sp = record { code = old.code ++ part; traps = old.traps; sp = sp }
+
+assembled : (old new : JitFuncState) (first : List Nat) (c : Code) (sp : Nat)
+    {one two three : List Nat} →
+    new ≡ record { code = three; traps = old.traps; sp = sp } →
+    one ≡ old.code ++ first → two ≡ one ++ setcc_bytes c → three ≡ two ++ mov →
+    new ≡ placed old (bytes first c) sp
+assembled old new first c sp {one} {two} {three} whole added cmp ext =
+    let flat : three ≡ old.code ++ bytes first c =
+      rw (ext, cmp, added, append_assoc (old.code ++ first) (setcc_bytes c) mov,
+          append_assoc old.code first (setcc_bytes c ++ mov)) refl in
+    whole ∙ λ i. record { code = flat i; traps = old.traps; sp = sp }
+
+-- Reuse the linked compact tick, with the comparison and its surrounding
+-- pop and continuation bytes present for every fetch and branch target.
+charged : (chunk : List Nat) → ComparisonTick chunk
+charged chunk sb before pops after trap beyond inside near entry =
+    both sb before (pops ++ (as_bytes chunk ++ after))
+      (rel32 (List.length before + 10) trap) entry trap beyond inside near refl
+
+binary32 : (c : Code) (old new : JitFuncState) →
+    new ≡ placed old (bytes [ 0x39, 0xC8 ] c) (old.sp - 1) →
+    SimulatesI32RelopChunkOnX86Model c (List.drop (List.length old.code) new.code) old new
+unfolding exec_instr step
+binary32 c old new built m s fr rest tl a b =
+    let first : List Nat = [ 0x39, 0xC8 ] in
+    let part = bytes first c in
+    let out = eval_i32_relop (op32 c) a b in
+    let suffix = ap (λ state. List.drop (List.length old.code) state.code) built
+      ∙ drop_prefix old.code part in
+    let next : exec_instr m (Instr.i32_relop (op32 c)) rest s
+        (record fr { stack = WasmVal.v32 b ∷ WasmVal.v32 a ∷ tl })
+        ≡ InstrOutcome.Next s (record fr { stack = WasmVal.v32 out ∷ tl }) rest = refl in
+    rw suffix (out, refl, (λ i. (next i, part, built i)), (refl, λ _. refl), charged part,
+      frame (as_bytes first) (x86_cmp32 Gpr.rax Gpr.rcx) c
+        (λ g. (get g Gpr.rax ≡ Bits.zext 64 a) × (get g Gpr.rcx ≡ Bits.zext 64 b)) out
+        omega (decode_cmp32 LowGpr.rax LowGpr.rcx) (cmp32 c a b)
+        part old new refl (λ i. (built i).code))
+
+pub lower_arith32-lower_i32_relop-returns : needs.lower_arith32-lower_i32_relop-returns-goal
+lower_arith32-lower_i32_relop-returns it =
+    binary32 it.args.cond it.args.st.old it.args.st.new
+      (assembled it.args.st.old it.args.st.new [ 0x39, 0xC8 ] it.args.cond (it.args.st.old.sp - 1)
+        it.end-st it.extend_from_bytes.ensures.value
+        (λ i. (it.emit_setcc_al.ensures.value.0 i).0) (λ i. (it.emit_movzx_eax_al.ensures.value.0 i).0))
+
+unary32 : (old new : JitFuncState) →
+    new ≡ placed old (bytes [ 0x85, 0xC0 ] Code.Eq) (old.sp) →
+    SimulatesI32EqzChunkOnX86Model (List.drop (List.length old.code) new.code) old new
+unfolding exec_instr step eval_i32_relop
+unary32 old new built m s fr rest tl a =
+    let first : List Nat = [ 0x85, 0xC0 ] in
+    let part = bytes first Code.Eq in
+    let out = Bits.ofBool 32 (a == 0 # 32) in
+    let suffix = ap (λ state. List.drop (List.length old.code) state.code) built
+      ∙ drop_prefix old.code part in
+    let next : exec_instr m (Instr.i32_eqz) rest s
+        (record fr { stack = WasmVal.v32 a ∷ tl })
+        ≡ InstrOutcome.Next s (record fr { stack = WasmVal.v32 out ∷ tl }) rest = refl in
+    rw suffix (out, refl, (λ i. (next i, part, built i)), (refl, λ _. refl), charged part,
+      frame (as_bytes first) (x86_test32 Gpr.rax Gpr.rax) Code.Eq
+        (λ g. get g Gpr.rax ≡ Bits.zext 64 a) out
+        omega (decode_test32 LowGpr.rax LowGpr.rax) (eqz32 a)
+        part old new refl (λ i. (built i).code))
+
+pub jit-lower_i32_eqz-returns : needs.jit-lower_i32_eqz-returns-goal
+jit-lower_i32_eqz-returns it =
+    unary32 it.args.st.old it.args.st.new
+      (assembled it.args.st.old it.args.st.new [ 0x85, 0xC0 ] Code.Eq (it.args.st.old.sp)
+        it.end-st it.extend_from_bytes.ensures.value
+        (λ i. (it.emit_setcc_al.ensures.value.0 i).0) (λ i. (it.emit_movzx_eax_al.ensures.value.0 i).0))
+
+binary64 : (c : Code) (old new : JitFuncState) →
+    new ≡ placed old (bytes [ 0x48, 0x39, 0xC8 ] c) (old.sp - 1) →
+    SimulatesI64RelopChunkOnX86Model c (List.drop (List.length old.code) new.code) old new
+unfolding exec_instr step
+binary64 c old new built m s fr rest tl a b =
+    let first : List Nat = [ 0x48, 0x39, 0xC8 ] in
+    let part = bytes first c in
+    let out = eval_i64_relop (op64 c) a b in
+    let suffix = ap (λ state. List.drop (List.length old.code) state.code) built
+      ∙ drop_prefix old.code part in
+    let next : exec_instr m (Instr.i64_relop (op64 c)) rest s
+        (record fr { stack = WasmVal.v64 b ∷ WasmVal.v64 a ∷ tl })
+        ≡ InstrOutcome.Next s (record fr { stack = WasmVal.v32 out ∷ tl }) rest = refl in
+    rw suffix (out, refl, (λ i. (next i, part, built i)), (refl, λ _. refl), charged part,
+      frame (as_bytes first) (x86_cmp64 Gpr.rax Gpr.rcx) c
+        (λ g. (get g Gpr.rax ≡ a) × (get g Gpr.rcx ≡ b)) out
+        omega (decode_cmp64 LowGpr.rax LowGpr.rcx) (cmp64 c a b)
+        part old new refl (λ i. (built i).code))
+
+pub lower_arith32-lower_i64_relop-returns : needs.lower_arith32-lower_i64_relop-returns-goal
+lower_arith32-lower_i64_relop-returns it =
+    binary64 it.args.cond it.args.st.old it.args.st.new
+      (assembled it.args.st.old it.args.st.new [ 0x48, 0x39, 0xC8 ] it.args.cond (it.args.st.old.sp - 1)
+        it.end-st it.extend_from_bytes.ensures.value
+        (λ i. (it.emit_setcc_al.ensures.value.0 i).0) (λ i. (it.emit_movzx_eax_al.ensures.value.0 i).0))
+
+unary64 : (old new : JitFuncState) →
+    new ≡ placed old (bytes [ 0x48, 0x85, 0xC0 ] Code.Eq) (old.sp) →
+    SimulatesI64EqzChunkOnX86Model (List.drop (List.length old.code) new.code) old new
+unfolding exec_instr step eval_i64_relop
+unary64 old new built m s fr rest tl a =
+    let first : List Nat = [ 0x48, 0x85, 0xC0 ] in
+    let part = bytes first Code.Eq in
+    let out = Bits.ofBool 32 (a == 0 # 64) in
+    let suffix = ap (λ state. List.drop (List.length old.code) state.code) built
+      ∙ drop_prefix old.code part in
+    let next : exec_instr m (Instr.i64_eqz) rest s
+        (record fr { stack = WasmVal.v64 a ∷ tl })
+        ≡ InstrOutcome.Next s (record fr { stack = WasmVal.v32 out ∷ tl }) rest = refl in
+    rw suffix (out, refl, (λ i. (next i, part, built i)), (refl, λ _. refl), charged part,
+      frame (as_bytes first) (x86_test64 Gpr.rax Gpr.rax) Code.Eq
+        (λ g. get g Gpr.rax ≡ a) out
+        omega (decode_test64 LowGpr.rax LowGpr.rax) (eqz64 a)
+        part old new refl (λ i. (built i).code))
+
+pub jit-lower_i64_eqz-returns : needs.jit-lower_i64_eqz-returns-goal
+jit-lower_i64_eqz-returns it =
+    unary64 it.args.st.old it.args.st.new
+      (assembled it.args.st.old it.args.st.new [ 0x48, 0x85, 0xC0 ] Code.Eq (it.args.st.old.sp)
+        it.end-st it.extend_from_bytes.ensures.value
+        (λ i. (it.emit_setcc_al.ensures.value.0 i).0) (λ i. (it.emit_movzx_eax_al.ensures.value.0 i).0))

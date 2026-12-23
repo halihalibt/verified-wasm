@@ -1,0 +1,140 @@
+-- The two immediate forms differ in both code length and high-half handling.
+-- The common continuation starts with the loaded word and unchanged memory.
+from RattleGenerated.Prelude use ThisTarget
+mod ConstMov {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemMachine use load_const
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use step
+use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as Le
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use steps
+from Rattle.verified_wasm_core.crate.proofs.VStack {𝓁} use Pushed
+from Rattle.verified_wasm_core.specs.VStack use SimulatesScratchVstackPushOnX86Model
+from RattleX86Words.Proofs.Words use zext-zext_wider
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, as_bytes, decode_mov_imm32, decode_mov_imm64, vendor_pair_decode,
+    x86_mov_imm32, x86_mov_imm64
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    IsUserState64, MemoryAccess, ModelWp, ProgWp, SandboxRegions, ValidSandbox, X86MachineState
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, [], refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Encode.Address use ofBytes_toBytes, zext_self
+from X86.Proofs.Encode.Feed use Parser-feed, bits, length_append
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Instr use Instr
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub push_bytes : List Nat
+push_bytes = [ 0x48, 0x89, 0x86, 0, 0, 0, 0, 0x48, 0x81, 0xC6, 8, 0, 0, 0 ]
+
+abbrev pub mov64 : Nat → List Nat
+mov64 n = [ 0x48, 0xB8 ] ++ Le.le64_bytes n
+
+abbrev pub mov32 : Nat → List Nat
+mov32 n = [ 0xB8 ] ++ Le.le32_bytes n
+
+decode64 : (v : U64) →
+    DecodesBoth (0x48 # 8 ∷ 0xB8 # 8 ∷ Bits.toBytes v) (x86_mov_imm64 Gpr.rax v)
+unfolding Bits.toBytes vendor_pair_decode Unfold.all Parser-feed bits
+decode64 v =
+    let same : Bits.zext 64 (Bits.ofBytes 64 (Bits.toBytes v)) ≡ v =
+      zext_self 64 (Bits.ofBytes 64 (Bits.toBytes v)) ∙ ofBytes_toBytes 64 refl 64 v ∙ zext_self 64 v in
+    subst (λ word. DecodesBoth (0x48 # 8 ∷ 0xB8 # 8 ∷ Bits.toBytes v) (x86_mov_imm64 Gpr.rax word))
+      same (decode_mov_imm64 LowGpr.rax
+        (Bits.lane v 8 0) (Bits.lane v 8 1) (Bits.lane v 8 2) (Bits.lane v 8 3)
+        (Bits.lane v 8 4) (Bits.lane v 8 5) (Bits.lane v 8 6) (Bits.lane v 8 7))
+
+decode32 : (v : U32) →
+    DecodesBoth (0xB8 # 8 ∷ Bits.toBytes v) (x86_mov_imm32 Gpr.rax v)
+unfolding Bits.toBytes vendor_pair_decode Unfold.all Parser-feed bits
+decode32 v =
+    let same : Bits.zext 32 (Bits.ofBytes 64 (Bits.toBytes v)) ≡ v =
+      ap (Bits.zext 32) (ofBytes_toBytes 32 refl 64 v) ∙ zext-zext_wider 32 64 v omega ∙ zext_self 32 v in
+    subst (λ word. DecodesBoth (0xB8 # 8 ∷ Bits.toBytes v) (x86_mov_imm32 Gpr.rax word))
+      same (decode_mov_imm32 LowGpr.rax (Bits.lane v 8 0) (Bits.lane v 8 1) (Bits.lane v 8 2) (Bits.lane v 8 3))
+
+pub mov64_decode : (n : Nat) → DecodesBoth (as_bytes (mov64 n)) (x86_mov_imm64 Gpr.rax (n # 64))
+mov64_decode n =
+    let bytes : as_bytes (mov64 n) ≡ 0x48 # 8 ∷ 0xB8 # 8 ∷ Bits.toBytes (n # 64) =
+      ap (λ rest. 0x48 # 8 ∷ 0xB8 # 8 ∷ rest) (Le.le64_is_toBytes n) in
+    rw bytes (decode64 (n # 64))
+
+pub mov32_decode : (n : Nat) → DecodesBoth (as_bytes (mov32 n)) (x86_mov_imm32 Gpr.rax (n # 32))
+mov32_decode n =
+    let bytes : as_bytes (mov32 n) ≡ 0xB8 # 8 ∷ Bits.toBytes (n # 32) =
+      ap (λ rest. 0xB8 # 8 ∷ rest) (Le.le32_is_toBytes n) in
+    rw bytes (decode32 (n # 32))
+
+abbrev pub Writes : Instr → U64 → Type 1
+Writes op word =
+    (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (s r : Regs) (m : Contents)
+    (Q : Regs → Contents → List MemoryAccess → Type 0) →
+    Q (record r { gpr = set r.gpr Gpr.rax word }) m [] →
+    ProgWp sb code (dispatch op (record { cpu = cpu; start = s }) r) m Q
+
+pub writes64 : (v : U64) → Writes (x86_mov_imm64 Gpr.rax v) v
+writes64 v sb code cpu s r m Q post =
+    load_const sb code cpu s r m Q Gpr.rax v (rw (zext_self 64 v) post)
+
+pub writes32 : (v : U32) → Writes (x86_mov_imm32 Gpr.rax v) (Bits.zext 64 v)
+unfolding ProgWp steps
+writes32 v sb code cpu s r m Q post = post
+
+drop_prefix : (xs ys : List Byte) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+drop_prefix [] ys = refl
+drop_prefix (_ ∷ xs) ys = drop_prefix xs ys
+
+-- One actual fetch followed by the two instructions supplied by emit_vpush_rax.
+abbrev pub loaded : X86MachineState → U64 → U64 → X86MachineState
+loaded paid ip word = record {
+    regs = record paid.regs { rip = ip; gpr = set paid.regs.gpr Gpr.rax word };
+    mem = paid.mem;
+  }
+
+pub payload : (sb : SandboxRegions) (cpu : CpuModel) (prefix mov after : List Byte) (op : Instr)
+    (paid : X86MachineState) (word : U64) (addr : Nat) →
+    let tail = as_bytes push_bytes ++ after in
+    let image = prefix ++ (mov ++ tail) in
+    let next = List.length prefix + List.length mov in
+    let ready = loaded paid (Bits.ofNat 64 (sb.code_base + next)) word in
+    ValidSandbox sb → List.length image ≤ sb.code_len → IsUserState64 paid.regs →
+    paid.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length prefix) →
+    sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    addr % 8 ≡ 0 → toNat (get paid.regs.gpr Gpr.rsi) ≡ addr →
+    0 < List.length mov → DecodesBoth mov op → Writes op word →
+    SimulatesScratchVstackPushOnX86Model 0 push_bytes →
+    ModelWp 3 cpu sb image (Bits.ofNat 64 (sb.code_base + (next + 14))) paid (Pushed sb ready addr)
+payload sb cpu prefix mov after op paid word addr valid fits user rip lo hi aligned ptr filled dec writes push =
+    let tail = as_bytes push_bytes ++ after in
+    let image = prefix ++ (mov ++ tail) in
+    let next = List.length prefix + List.length mov in
+    let ip = Bits.ofNat 64 (sb.code_base + next) in
+    let ready = loaded paid ip word in
+    let joined = append_assoc prefix mov tail in
+    let count = length_append prefix mov in
+    let within : next + 14 ≤ List.length image =
+      omega only (length_append prefix (mov ++ tail), length_append mov tail, length_append (as_bytes push_bytes) after) in
+    let live : IsUserState64 ready.regs =
+      still_user paid.regs ip _ _ refl user in
+    let rsi : get ready.regs.gpr Gpr.rsi ≡ get paid.regs.gpr Gpr.rsi = unfold get set in refl in
+    let stored : ModelWp 2 cpu sb image (Bits.ofNat 64 (sb.code_base + (next + 14))) ready (Pushed sb ready addr) =
+      let same_addr : addr + 0 ≡ addr = omega in
+      let part = push sb (prefix ++ mov) after cpu ready addr valid (rw joined fits) live
+        (rw count refl) lo (omega only hi) (rw same_addr aligned)
+        (omega only (ptr, ap toNat rsi)) in
+      rw (joined, count, same_addr) at part in
+    step cpu sb image paid.regs paid.mem 2 (List.length prefix) (next + 14) mov tail op (Pushed sb ready addr)
+      (omega only (valid.code_canonical, fits)) dec filled (drop_prefix prefix (mov ++ tail))
+      (omega only filled) within (omega only within) rip
+      (writes sb image cpu _ _ paid.mem _ stored)

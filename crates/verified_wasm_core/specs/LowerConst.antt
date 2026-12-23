@@ -1,0 +1,62 @@
+-- The one relocation is applied to an image containing the whole constant
+-- instruction, at the same offset as in the actual emitted code.
+from Prim.Native.Nat use suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.specs.FuelStep use Metered, Reaches
+from Rattle.verified_wasm_core.types use jit_divrem-JitFuncState as JitFuncState, jit_divrem-TrapPadKind as Pad
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use InstrOutcome, exec_instr, Frame, StepResult, Store, WasmVal, step
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, WasmModule
+from VerifiedWasmSpec.X86JitSpec use HasSlotVals, IsUserState64, SandboxRegions, X86MachineState,
+    encode_wasm_val64, read_u64_mem
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get
+from X86.Init use List, Nat, [], ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from X86.State.Regs use Gpr
+use X86.Std.List
+from std.List use reverse
+from std.Logic use ◌≢◌
+
+-- Metered gives the trap path and the fall-through to the first MOV.
+-- The second simulation starts at the same initial RIP and includes the
+-- fuel instructions as well as MOV, the slot write and the advance of RSI.
+abbrev pub SimulatesWasmChunkOnX86Model : (ins : Instr) (top : WasmVal)
+    (chunk : List Nat) (old new : JitFuncState) → Type 0
+SimulatesWasmChunkOnX86Model ins top chunk old new =
+    (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) →
+    (exec_instr m ins rest s f ≡ InstrOutcome.Next s (record f { stack = top ∷ f.stack }) rest →
+      new ≡ record {
+        code = old.code ++ chunk;
+        traps = old.traps ++ [ record { patch_pos = List.length old.code + 10; kind = Pad.OutOfFuel } ];
+        sp = old.sp;
+      })
+    × ((sb : SandboxRegions) (before after : List Byte) (trap : Nat) →
+      let origin = List.length before in
+      let field = origin + 10 in
+      let raw = before ++ (as_bytes chunk ++ after) in
+      let image = List.take field raw
+         ++ (Bits.toBytes (Bits.ofNat 32 (trap + 2 ^ 32 - (field + 4))) ++ List.drop (field + 4) raw) in
+      origin ≡ List.length old.code → origin + List.length chunk < trap → trap < List.length raw → trap < 2 ^ 31 →
+      Metered sb image origin (origin + 18) trap
+      × ((entry : X86MachineState) (start n : Nat) →
+        let ctx = toNat (get entry.regs.gpr Gpr.rbx) in
+        let addr = start + 8 * List.length (reverse f.stack) in
+        ctx % 8 ≡ 0 → sb.scratch_base ≤ ctx → ctx + 80 ≤ start →
+        addr + 8 ≤ sb.scratch_base + sb.scratch_cap → (start + 8 * List.length (reverse f.stack)) % 8 ≡ 0 →
+        toNat (get entry.regs.gpr Gpr.rsi) ≡ addr →
+        HasSlotVals entry.mem start (reverse f.stack) →
+        toNat (read_u64_mem entry.mem (ctx + 24)) ≡ suc n →
+        Reaches sb image origin (origin + List.length chunk) entry
+          (λ final.
+            let slot = ctx + 24 in
+            let actual = toNat (read_u64_mem final.mem slot) in
+            (step m (suc n) s f (InstrSeq.scons ins rest)
+                ≡ StepResult.Running actual s (record f { stack = top ∷ f.stack }) rest)
+            × (actual ≡ n)
+            × IsUserState64 final.regs
+            × (get final.regs.gpr Gpr.rsi ≡ Bits.ofNat 64 (addr + 8))
+            × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rsi → get final.regs.gpr r ≡ get entry.regs.gpr r)
+            × (read_u64_mem final.mem addr ≡ encode_wasm_val64 top)
+            × HasSlotVals final.mem start (reverse f.stack ++ [ top ])
+            × ((x : Nat) → (x < slot) ⊎ (slot + 8 ≤ x) → (x < addr) ⊎ (addr + 8 ≤ x)
+                → get final.mem x ≡ get entry.mem x))))

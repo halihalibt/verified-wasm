@@ -1,0 +1,290 @@
+-- A signed immediate is one of two unsigned magnitudes. For the negative
+-- case complement each seven-bit group, not the continuation bit. An
+-- n-bit signed value needs just n-1 unsigned bits. A negative magnitude
+-- k stands for -1-k. The suffix after the first terminal is left alone.
+from Prim.Native.Nat use zero, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from VerifiedWasmLemmas.UlebBound use
+    decode_uleb_bounded_lt, not_ble_lt, step_fits, step_last_none, step_short
+from VerifiedWasmSpec.Validation use decode_uleb_bounded
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, WasmModule
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Init use
+    Bool, List, Option, [], false, none, some, true, ◌#◌, ◌++◌, ◌∷◌
+use X86.Std.BitVec
+use X86.Std.Nat
+from native.List use length
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub signed_digit : Bool → ℕ → ℕ
+signed_digit neg b = cond neg (127 - (b % 128)) (b % 128)
+
+-- An impossible terminal is replaced by a truncated prefix. Thus the
+-- frozen unsigned decoder rejects even in the presence of arbitrary data
+-- following that terminal.
+unfoldable pub signed_stream : Bool → List Byte → List Byte
+signed_stream _ [] = []
+signed_stream neg (b ∷ more) =
+    let n = Bits.toNat b in
+    let p = signed_digit neg n in
+    cond (128 ≤ᵇ n) ((128 + p) # 8 ∷ signed_stream neg more)
+      (cond (64 ≤ᵇ p) [] (p # 8 ∷ more))
+
+pub signed_digit_lt : (neg : Bool) (b : ℕ) → signed_digit neg b < 128
+signed_digit_lt false b = omega
+signed_digit_lt true b = omega
+
+low_bit : (a b : ℕ) → b < a → (a ≤ᵇ b) ≡ false
+low_bit a b small = test (a ≤ᵇ b) refl
+  where
+    test : (flag : Bool) → (a ≤ᵇ b) ≡ flag → (a ≤ᵇ b) ≡ false
+    test false eq = eq
+    test true eq = absurd (omega only (Nat.le_of_ble a b eq, small))
+
+octet : (b : ℕ) → b < 256 → Bits.toNat (b # 8) ≡ b
+octet b small = BitVec.toNat_ofNat 8 b ∙ (grind only small)
+
+pub signed_nil : (neg : Bool) → signed_stream neg [] ≡ []
+unfolding signed_stream
+signed_nil neg = refl
+
+pub signed_last : (neg : Bool) (b : ℕ) (more : List Byte)
+    → b < 128 → signed_digit neg b < 64
+    → signed_stream neg (b # 8 ∷ more) ≡ (signed_digit neg b # 8 ∷ more)
+unfolding signed_stream
+signed_last neg b more small fits =
+    rw (octet b (omega only small), low_bit 128 b small, low_bit 64 (signed_digit neg b) fits) refl
+
+pub signed_bad : (neg : Bool) (b : ℕ) (more : List Byte)
+    → b < 128 → 64 ≤ signed_digit neg b
+    → signed_stream neg (b # 8 ∷ more) ≡ []
+unfolding signed_stream
+signed_bad neg b more small bad =
+    rw (octet b (omega only small), low_bit 128 b small, Nat.ble_of_le 64 (signed_digit neg b) bad) refl
+
+pub signed_more : (neg : Bool) (b : ℕ) (more : List Byte)
+    → 128 ≤ b → b < 256
+    → signed_stream neg (b # 8 ∷ more) ≡ ((128 + signed_digit neg b) # 8 ∷ signed_stream neg more)
+unfolding signed_stream
+signed_more neg b more high fits =
+    rw (octet b fits, Nat.ble_of_le 128 b high) refl
+
+abbrev pub opposite : Bool → Bool
+opposite false = true
+opposite true = false
+
+abbrev pub magnitude : Bool → ℕ → ℕ → List Byte → Option (ℕ × List Byte)
+magnitude neg fuel width input = decode_uleb_bounded fuel width (signed_stream neg input)
+
+abbrev Span : Bool → ℕ → ℕ → List Byte → ℕ → List Byte → Type 0
+Span neg fuel width input value rest =
+    (word : List Byte) × (input ≡ word ++ rest) × (0 < length word) × (length word ≤ fuel)
+      × ((tail : List Byte) → (magnitude neg fuel width (word ++ tail) ≡ some (value, tail))
+           × (magnitude (opposite neg) fuel width (word ++ tail) ≡ none))
+
+other_high : (neg : Bool) (b : ℕ) → signed_digit neg b < 64 → 64 ≤ signed_digit (opposite neg) b
+other_high false b small = omega only small
+other_high true b small = omega only small
+
+-- The two streams cannot both have a terminal. The successful stream
+-- takes exactly one group here, and the opposite one runs out of input.
+terminal : (neg : Bool) (fuel width : ℕ) (b : Byte) (more : List Byte)
+    → (128 ≤ᵇ Bits.toNat b) ≡ false
+    → (64 ≤ᵇ signed_digit neg (Bits.toNat b)) ≡ false
+    → magnitude neg (suc fuel) width (b ∷ more)
+      ≡ decode_uleb_bounded (suc fuel) width (signed_digit neg (Bits.toNat b) # 8 ∷ more)
+unfolding signed_stream
+terminal neg fuel width b more short fits = rw (short, fits) refl
+
+denied : (neg : Bool) (fuel width : ℕ) (b : Byte) (more : List Byte)
+    → (128 ≤ᵇ Bits.toNat b) ≡ false
+    → (64 ≤ᵇ signed_digit neg (Bits.toNat b)) ≡ true
+    → magnitude neg (suc fuel) width (b ∷ more) ≡ none
+unfolding signed_stream decode_uleb_bounded
+denied neg fuel width b more short bad = rw (short, bad) refl
+
+continued : (neg : Bool) (fuel width : ℕ) (b : Byte) (more : List Byte)
+    → (128 ≤ᵇ Bits.toNat b) ≡ true
+    → magnitude neg (suc fuel) width (b ∷ more)
+        ≡ decode_uleb_bounded (suc fuel) width
+          ((128 + signed_digit neg (Bits.toNat b)) # 8 ∷ signed_stream neg more)
+unfolding signed_stream
+continued neg fuel width b more high = rw high refl
+
+high_bit : (p : ℕ) → p < 128 → (128 ≤ᵇ Bits.toNat ((128 + p) # 8)) ≡ true
+high_bit p small = rw (octet (128 + p) (omega only small)) (Nat.ble_of_le 128 (128 + p) (omega))
+
+abbrev lead : Bool → Byte → Byte
+lead neg b = (128 + signed_digit neg (Bits.toNat b)) # 8
+
+-- UlebBound's public wrapper is opaque to clients. Expose the group
+-- locally so that each branch can be inverted before the recursive call.
+abbrev add_group : ℕ → Option (ℕ × List Byte) → Option (ℕ × List Byte)
+add_group b = elim [ none ↦ none | some (hi, tail) ↦ some (b % 128 + 128 * hi, tail) ]
+
+continue_group : (fuel width : ℕ) (d : Byte) (more : List Byte)
+    → (128 ≤ᵇ Bits.toNat d) ≡ true → (width ≤ᵇ 7) ≡ false
+    → decode_uleb_bounded (suc fuel) width (d ∷ more)
+        ≡ add_group (Bits.toNat d) (decode_uleb_bounded fuel (width - 7) more)
+unfolding decode_uleb_bounded
+continue_group fuel width d more high room = rw (high, room) refl
+
+shift : (neg : Bool) (fuel width : ℕ) (b : Byte) (more : List Byte)
+    → (128 ≤ᵇ Bits.toNat b) ≡ true → (width ≤ᵇ 7) ≡ false
+    → magnitude neg (suc fuel) width (b ∷ more)
+      ≡ add_group (Bits.toNat (lead neg b)) (magnitude neg fuel (width - 7) more)
+shift neg fuel width b more high room =
+    continued neg fuel width b more high ∙
+      continue_group fuel width (lead neg b) (signed_stream neg more)
+        (high_bit (signed_digit neg (Bits.toNat b)) (signed_digit_lt neg (Bits.toNat b))) room
+
+inner_value : (b : ℕ) (inner : Option (ℕ × List Byte)) (value : ℕ) (rest : List Byte)
+    → add_group b inner ≡ some (value, rest)
+    → (hi : ℕ) × (inner ≡ some (hi, rest)) × (value ≡ b % 128 + 128 * hi)
+inner_value b none value rest ok = absurd (cc only ok)
+inner_value b (some (hi, tail)) value rest ok =
+    let same : tail ≡ rest = cc only ok in
+    (hi, ap (λ xs. some (hi, xs)) same, cc only ok)
+
+-- A terminal must satisfy both the sign condition and the remaining
+-- unsigned width. At the fifth i32 group these tests accept precisely
+-- raw bytes 0..7 and 120..127.
+at_last : (neg : Bool) (fuel width : ℕ) (b : Byte) (more : List Byte) (value : ℕ) (rest : List Byte)
+    → magnitude neg (suc fuel) width (b ∷ more) ≡ some (value, rest)
+    → (128 ≤ᵇ Bits.toNat b) ≡ false
+    → (64 ≤ᵇ signed_digit neg (Bits.toNat b)) ≡ false
+    → Span neg (suc fuel) width (b ∷ more) value rest
+at_last neg fuel width b more value rest ok short sign =
+    let p = signed_digit neg (Bits.toNat b) in
+    let small : p < 64 = not_ble_lt 64 p sign in
+    let head : (128 ≤ᵇ Bits.toNat (p # 8)) ≡ false =
+        rw (octet p (omega only small)) (low_bit 128 p (omega only small)) in
+    let other = Nat.ble_of_le 64 (signed_digit (opposite neg) (Bits.toNat b))
+        (other_high neg (Bits.toNat b) small) in
+    choose (p # 8) head other (λ tail. terminal neg fuel width b tail short sign)
+        (Bits.toNat (p # 8) % 128 <ᵇ 2 ^ width) refl
+  where
+    choose : (d : Byte) → (128 ≤ᵇ Bits.toNat d) ≡ false
+        → (64 ≤ᵇ signed_digit (opposite neg) (Bits.toNat b)) ≡ true
+        → ((tail : List Byte) → magnitude neg (suc fuel) width (b ∷ tail)
+            ≡ decode_uleb_bounded (suc fuel) width (d ∷ tail))
+        → (flag : Bool) → (Bits.toNat d % 128 <ᵇ 2 ^ width) ≡ flag
+        → Span neg (suc fuel) width (b ∷ more) value rest
+    choose d head other reduction false bad =
+        absurd (cc only (ok, reduction more, step_last_none fuel width d more head bad))
+    choose d head other reduction true fits =
+        let result = reduction more ∙ step_fits fuel width d more head fits in
+        let same : more ≡ rest = cc only (result, ok) in
+        let val : value ≡ Bits.toNat d % 128 = cc only (result, ok) in
+        (b ∷ [], ap (λ xs. b ∷ xs) same, omega, omega,
+          λ tail. (rw val (reduction tail ∙ step_fits fuel width d tail head fits),
+            denied (opposite neg) fuel width b tail short other))
+
+split_next : (neg : Bool) (fuel width : ℕ) (b : Byte) (more : List Byte) (value : ℕ) (rest : List Byte)
+    → magnitude neg (suc fuel) width (b ∷ more) ≡ some (value, rest)
+    → ((v : ℕ) (xs : List Byte) → magnitude neg fuel (width - 7) more ≡ some (v, xs)
+         → Span neg fuel (width - 7) more v xs)
+    → Span neg (suc fuel) width (b ∷ more) value rest
+split_next neg fuel width b more value rest ok ih =
+    go (128 ≤ᵇ Bits.toNat b) refl
+  where
+    last : (128 ≤ᵇ Bits.toNat b) ≡ false → (flag : Bool)
+        → (64 ≤ᵇ signed_digit neg (Bits.toNat b)) ≡ flag
+        → Span neg (suc fuel) width (b ∷ more) value rest
+    last short false sign = at_last neg fuel width b more value rest ok short sign
+    last short true bad = absurd (cc only (ok, denied neg fuel width b more short bad))
+
+    high : (128 ≤ᵇ Bits.toNat b) ≡ true → (flag : Bool)
+        → (width ≤ᵇ 7) ≡ flag → Span neg (suc fuel) width (b ∷ more) value rest
+    high cont true bad =
+        let head = high_bit (signed_digit neg (Bits.toNat b)) (signed_digit_lt neg (Bits.toNat b)) in
+        let err = continued neg fuel width b more cont ∙
+            step_short fuel width (lead neg b) (signed_stream neg more) head bad in
+        absurd (cc only (err, ok))
+    high cont false room =
+        let inner = magnitude neg fuel (width - 7) more in
+        let expanded = sym (shift neg fuel width b more cont room) ∙ ok in
+        let (hi, parsed, same) = inner_value (Bits.toNat (lead neg b)) inner value rest expanded in
+        let (word, input, used, bound, stable) = ih hi rest parsed in
+        (b ∷ word, ap (λ xs. b ∷ xs) input, omega, omega only bound,
+          λ tail. (shift neg fuel width b (word ++ tail) cont room
+            ∙ ap (add_group (Bits.toNat (lead neg b))) (stable tail).0
+            ∙ ap (λ v. some (v, tail)) (sym same),
+            shift (opposite neg) fuel width b (word ++ tail) cont room
+            ∙ ap (add_group (Bits.toNat (lead (opposite neg) b))) (stable tail).1))
+
+    go : (flag : Bool) → (128 ≤ᵇ Bits.toNat b) ≡ flag
+        → Span neg (suc fuel) width (b ∷ more) value rest
+    go false short = last short (64 ≤ᵇ signed_digit neg (Bits.toNat b)) refl
+    go true cont = high cont (width ≤ᵇ 7) refl
+
+split : (neg : Bool) (fuel width : ℕ) (input : List Byte) (value : ℕ) (rest : List Byte)
+    → magnitude neg fuel width input ≡ some (value, rest) → Span neg fuel width input value rest
+unfolding decode_uleb_bounded signed_stream
+split neg zero _ _ _ _ ok = absurd (cc only ok)
+split neg (suc _) _ [] _ _ ok = absurd (cc only ok)
+split neg (suc fuel) width (b ∷ more) value rest ok =
+    split_next neg fuel width b more value rest ok (split neg fuel (width - 7) more)
+
+-- A successful magnitude has a unique sign, even if a different
+-- instruction or section follows the same sequence of immediate bytes.
+pub signed_cut : (neg : Bool) (fuel width : ℕ) (input : List Byte) (value : ℕ) (rest : List Byte)
+    → magnitude neg fuel width input ≡ some (value, rest)
+    → (word : List Byte) × (input ≡ word ++ rest) × (0 < length word) × (length word ≤ fuel)
+      × ((tail : List Byte) → (magnitude neg fuel width (word ++ tail) ≡ some (value, tail))
+           × (magnitude (opposite neg) fuel width (word ++ tail) ≡ none))
+signed_cut neg fuel width input value rest ok = split neg fuel width input value rest ok
+
+pub exclusive_sign : (neg : Bool) (fuel width : ℕ) (input : List Byte) (value : ℕ) (rest : List Byte)
+    → magnitude neg fuel width input ≡ some (value, rest)
+    → magnitude (opposite neg) fuel width input ≡ none
+exclusive_sign neg fuel width input value rest ok =
+    let (word, cut, _, _, replay) = signed_cut neg fuel width input value rest ok in
+    rw cut (replay rest).1
+
+-- The two passes are specific to i32: the four continuation groups
+-- leave three magnitude bits in the fifth group. Padding is legal.
+abbrev pub signed_word : Bool → ℕ → ℕ
+signed_word neg n = cond neg (4294967295 - n) n
+
+abbrev pub parse_s32 : List Byte → Option (ℕ × List Byte)
+parse_s32 input = elim (magnitude false 5 31 input) [
+  | some pair ↦ some pair
+  | none ↦ elim (magnitude true 5 31 input) [
+      | none ↦ none
+      | some (n, tail) ↦ some (signed_word true n, tail)
+    ]
+]
+
+pub magnitude_word : (neg : Bool) (input : List Byte) (n : ℕ) (rest : List Byte)
+    → magnitude neg 5 31 input ≡ some (n, rest)
+    → parse_s32 input ≡ some (signed_word neg n, rest)
+magnitude_word false input n rest ok = rw ok refl
+magnitude_word true input n rest ok =
+    let no : magnitude false 5 31 input ≡ none = exclusive_sign true 5 31 input n rest ok in
+    rw (no, ok) refl
+
+-- Use the decoded word as the immediate of a real frozen instruction.
+-- Both polarities produce an in-range word and preserve the next field.
+pub signed_const_step : (neg : Bool) (input : List Byte) (n : ℕ) (rest : List Byte)
+    (m : WasmModule) (s : Store) (fr : Frame) (code : InstrSeq)
+    → magnitude neg 5 31 input ≡ some (n, rest)
+    → (word : List Byte) × (input ≡ word ++ rest) × (0 < length word) × (length word ≤ 5)
+      × (n < 2147483648) × (signed_word neg n < 4294967296)
+      × ((tail : List Byte) → parse_s32 (word ++ tail) ≡ some (signed_word neg n, tail))
+      × (exec_instr m (Instr.i32_const (signed_word neg n # 32)) code s fr
+           ≡ InstrOutcome.Next s (record fr { stack = WasmVal.v32 (signed_word neg n # 32) ∷ fr.stack }) code)
+unfolding exec_instr
+signed_const_step neg input n rest m s fr code ok =
+    let (word, cut, used, limit, replay) = signed_cut neg 5 31 input n rest ok in
+    let small : n < 2147483648 = decode_uleb_bounded_lt 5 31 (signed_stream neg input) n rest ok in
+    (word, cut, used, limit, small, within neg small,
+      λ tail. magnitude_word neg (word ++ tail) n tail (replay tail).0, refl)
+  where
+    within : (sign : Bool) → n < 2147483648 → signed_word sign n < 4294967296
+    within false h = omega only h
+    within true h = omega only h

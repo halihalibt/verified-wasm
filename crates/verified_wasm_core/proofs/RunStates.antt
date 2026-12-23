@@ -1,0 +1,143 @@
+-- RunTyping: the typing invariant of a run of the frozen semantics.
+-- `LiveOk` says that the code that is left passes the validator on the
+-- types of the operands, and that so does the code after every open
+-- block and every waiting call.
+from Rattle.verified_wasm_core.crate.proofs.RunValues use decode_load_typed, default_vals_typed, finish_known, pop_list_known, push_list_known, step_sig_known, top_any, top_f32, top_f64, top_i32, top_i64, top_v128, types_of_append, types_of_drop, types_of_get, types_of_length, types_of_set, types_of_take
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use Covers, CtrlsOk, GlobalsOk, SeqOk, StateOk, base_of, ctx_at, known, type_of, types_of
+from VerifiedWasmSpec.Semantics use
+    CtrlFrame, CtrlKind, Frame, InstrOutcome, Result, StepResult, Store, Trap, WasmVal, unwind_branch, unwind_return
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, GlobalType, Instr, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, check_seq, finish_frame
+from X86.Init use
+    Bool, List, Nat, Option, [], addNat, false, inl, inr, none, refl, some, suc, true, zero, ◌++◌, ◌+◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌⊎◌
+use X86.Std.List
+use X86.Std.Nat
+from std.Path use ap, subst, sym, ◌∙◌
+from native.List use drop_left, length-append, length-reverse, take_left
+from std.List use append_assoc, append-nil, map, reverse
+
+-- What a branch or a block end leaves: the results on top of the
+-- operands that were saved.
+pub covers_rejoin : (results outer : List ValType) (stack saved : List WasmVal)
+    → Covers (reverse results) stack → Covers outer saved
+    → Covers (reverse results ++ outer) (List.take (List.length results) stack ++ saved)
+covers_rejoin results outer stack saved (b1, h1) (b2, h2) =
+    (b2, rw (types_of_append (List.take (List.length results) stack) saved, top, h2) (sym (append_assoc (reverse results) outer b2)))
+  where
+    top : types_of (List.take (List.length results) stack) ≡ reverse results
+    top = rw (types_of_take (List.length results) stack, h1, sym (length-reverse results)) (take_left (reverse results) b1)
+
+-- The heights after a branch: the block that it leaves keeps the
+-- operands that its label takes. A loop goes on in its own block.
+unfoldable pub branch_heights : (l : Nat) → List CtrlFrame → List Nat → Nat × List Nat
+branch_heights _ [] bs = (0, bs)
+branch_heights _ (_ ∷ _) [] = (0, [])
+branch_heights zero (cf ∷ _) (b ∷ bs) =
+    elim cf.kind [ CtrlKind.block_k arity ↦ (b + arity, bs) | CtrlKind.loop_k arity _ _ ↦ (b + arity, b ∷ bs) | CtrlKind.func_k arity _ ↦ (b + arity, bs) ]
+branch_heights (suc l) (_ ∷ cfs) (_ ∷ bs) = branch_heights l cfs bs
+
+unfoldable pub return_heights : List CtrlFrame → List Nat → Nat × List Nat
+return_heights [] bs = (0, bs)
+return_heights (_ ∷ _) [] = (0, [])
+return_heights (cf ∷ cfs) (b ∷ bs) = elim cf.kind [ CtrlKind.func_k arity _ ↦ (b + arity, bs) | _ ↦ return_heights cfs bs ]
+
+-- Outcome of an unwinding: the state that it leaves is typed.
+abbrev pub UnwindsOk : WasmModule → List FuncType → (final : List ValType) → Nat × List Nat
+    → Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq) → Type 0
+UnwindsOk m sigs final h none = ⊥
+UnwindsOk m sigs final h (some (locals, stack, cfs, next)) = StateOk m sigs final h.0 h.1 locals stack cfs next
+
+abbrev pub without_calls : Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq × Nat)
+    → Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq)
+without_calls none = none
+without_calls (some (locals, stack, cfs, next, _)) = some (locals, stack, cfs, next)
+
+-- The results of a block lie on the operands of the outer one.
+pub rejoined : (results outer : List ValType) (a b c : Nat) → a ≡ List.length results → b ≡ List.length outer + c
+    → b + a ≡ List.length (reverse results ++ outer) + c
+rejoined results outer a b c e1 e2 = omega (e1, e2, length-append (reverse results) outer, length-reverse results)
+
+-- What a function leaves: the state of its caller, or the end.
+pub func_exit_ok : (m : WasmModule) (sigs : List FuncType) (final ret : List ValType) (stack saved saved_locals : List WasmVal)
+    (code : InstrSeq) (rest : List CtrlFrame) (b : Nat) (bs : List Nat)
+    → ((rest ≡ []) × (saved ≡ []) × (code ≡ InstrSeq.snil) × (ret ≡ final) × (b ≡ 0) × (bs ≡ []) × (saved_locals ≡ []))
+      ⊎ ((outer : List ValType) × (labels' : List (List ValType)) × (ret' results' : List ValType)
+        × Covers outer saved
+        × SeqOk (ctx_at m sigs (types_of saved_locals) labels' ret') code (reverse ret ++ outer) results'
+        × CtrlsOk m sigs final rest bs (types_of saved_locals) labels' ret' results' × (b ≡ List.length outer + base_of bs))
+    → Covers (reverse ret) stack
+    → StateOk m sigs final (b + List.length ret) bs saved_locals (List.take (List.length ret) stack ++ saved) rest code
+func_exit_ok m sigs final ret stack saved saved_locals code rest b bs (inl (e1, e2, e3, e4, e5, e6, _)) (below, hs) =
+    inr (e1, e3, rw (e2, append-nil (List.take (List.length ret) stack), top) (ap reverse e4), omega (e5, ap List.length e4), e6)
+  where
+    top : types_of (List.take (List.length ret) stack) ≡ reverse ret
+    top = rw (types_of_take (List.length ret) stack, hs, sym (length-reverse ret)) (take_left (reverse ret) below)
+func_exit_ok m sigs final ret stack saved saved_locals code rest b bs (inr (outer, labels', ret', results', h1, h2, h3, h4)) hs =
+    inl (reverse ret ++ outer, labels', ret', results', covers_rejoin ret outer stack saved hs h1, h2, h3,
+      rejoined ret outer (List.length ret) b (base_of bs) refl h4)
+
+-- The labels of the validator are those of the control frames: a
+-- branch to a label with the operands that it takes finds a frame,
+-- and the state after it is typed again.
+pub branch_ok : (m : WasmModule) (sigs : List FuncType) (final : List ValType) (l : Nat) (stack locals : List WasmVal)
+    (cfs : List CtrlFrame) (bs : List Nat) (labels : List (List ValType)) (tys ret results : List ValType)
+    → CtrlsOk m sigs final cfs bs (types_of locals) labels ret results
+    → List.get? labels l ≡ some tys → Covers (reverse tys) stack
+    → UnwindsOk m sigs final (branch_heights l cfs bs) (without_calls (unwind_branch l stack cfs locals))
+unfolding CtrlsOk unwind_branch branch_heights
+branch_ok m sigs final l stack locals [] bs labels tys ret results h hg hs = absurd h
+branch_ok m sigs final l stack locals (cf ∷ rest) [] labels tys ret results h hg hs = absurd h
+branch_ok m sigs final zero stack locals (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    labels tys ret results (outer, labels', results', e1, e2, h1, h2, h3, h4) hg hs =
+    let e : tys ≡ results = grind (e1, hg) in
+    inl (reverse results ++ outer, labels', ret, results',
+      subst (λ n. Covers (reverse results ++ outer) (List.take n stack ++ saved)) (sym e2)
+        (covers_rejoin results outer stack saved (subst (λ t. Covers (reverse t) stack) e hs) h1),
+      h2, h3, rejoined results outer arity b (base_of bs) e2 h4)
+branch_ok m sigs final (suc l) stack locals (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    labels tys ret results (outer, labels', results', e1, e2, h1, h2, h3, h4) hg hs =
+    branch_ok m sigs final l stack locals rest bs labels' tys ret results' h3 (grind (e1, hg)) hs
+branch_ok m sigs final zero stack locals (record { kind = CtrlKind.loop_k pa arity body; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    labels tys ret results (outer, params, labels', results', e1, e2, e3, h1, h2, h3, h4, h5) hg hs =
+    let e : tys ≡ params = grind (e1, hg) in
+    let (below, hb) = covers_rejoin params outer stack saved (subst (λ t. Covers (reverse t) stack) e hs) h1 in
+    inl (reverse params, labels, ret, results,
+      subst (λ n. Covers (reverse params) (List.take n stack ++ saved)) (sym e2)
+        (outer ++ below, hb ∙ append_assoc (reverse params) outer below),
+      h2, (outer, params, labels', results', e1, e2, e3, h1, h2, h3, h4, h5), omega (e2, length-reverse params))
+branch_ok m sigs final (suc l) stack locals (record { kind = CtrlKind.loop_k pa arity body; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    labels tys ret results (outer, params, labels', results', e1, e2, e3, h1, h2, h3, h4, h5) hg hs =
+    branch_ok m sigs final l stack locals rest bs labels' tys ret results' h4 (grind (e1, hg)) hs
+branch_ok m sigs final zero stack locals (record { kind = CtrlKind.func_k arity saved_locals; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    labels tys ret results (e1, e2, e3, h) hg hs =
+    let e : tys ≡ ret = grind (e1, hg) in
+    subst (λ n. StateOk m sigs final (b + n) bs saved_locals (List.take n stack ++ saved) rest code) (sym e3)
+      (func_exit_ok m sigs final ret stack saved saved_locals code rest b bs h (subst (λ t. Covers (reverse t) stack) e hs))
+branch_ok m sigs final (suc l) stack locals (record { kind = CtrlKind.func_k arity saved_locals; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    labels tys ret results (e1, e2, e3, h) hg hs = grind (e1, hg)
+
+-- A return with the results of its function finds the frame of the call.
+pub return_ok : (m : WasmModule) (sigs : List FuncType) (final : List ValType) (stack locals : List WasmVal)
+    (cfs : List CtrlFrame) (bs : List Nat) (labels : List (List ValType)) (ret results : List ValType)
+    → CtrlsOk m sigs final cfs bs (types_of locals) labels ret results → Covers (reverse ret) stack
+    → UnwindsOk m sigs final (return_heights cfs bs) (unwind_return stack cfs)
+unfolding CtrlsOk unwind_return return_heights
+return_ok m sigs final stack locals [] bs labels ret results h hs = absurd h
+return_ok m sigs final stack locals (cf ∷ rest) [] labels ret results h hs = absurd h
+return_ok m sigs final stack locals (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    labels ret results (outer, labels', results', e1, e2, h1, h2, h3, h4) hs =
+    return_ok m sigs final stack locals rest bs labels' ret results' h3 hs
+return_ok m sigs final stack locals (record { kind = CtrlKind.loop_k pa arity body; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    labels ret results (outer, params, labels', results', e1, e2, e3, h1, h2, h3, h4, h5) hs =
+    return_ok m sigs final stack locals rest bs labels' ret results' h4 hs
+return_ok m sigs final stack locals (record { kind = CtrlKind.func_k arity saved_locals; saved_stack = saved; rest_code = code } ∷ rest) (b ∷ bs)
+    labels ret results (e1, e2, e3, h) hs =
+    subst (λ n. StateOk m sigs final (b + n) bs saved_locals (List.take n stack ++ saved) rest code) (sym e3)
+      (func_exit_ok m sigs final ret stack saved saved_locals code rest b bs h hs)
+
+-- The outcome of an instruction in a typed state. `Done` is not among
+-- the good ones: every return finds the control frame of its call.
+abbrev pub OutcomeOk : WasmModule → List FuncType → (final : List ValType) → Nat × List Nat → InstrOutcome → Type 0
+OutcomeOk m sigs final h (InstrOutcome.Next s fr code) = GlobalsOk m s × StateOk m sigs final h.0 h.1 fr.locals fr.stack fr.ctrls code
+OutcomeOk m sigs final h (InstrOutcome.Done _ _) = ⊥
+OutcomeOk m sigs final h (InstrOutcome.Fail s t) = GlobalsOk m s × (t ≡ Trap.InvalidModule → ⊥)

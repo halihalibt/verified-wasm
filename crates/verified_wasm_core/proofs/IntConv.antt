@@ -1,0 +1,248 @@
+-- Register refinement and composition with the materialized stack.
+from RattleGenerated.Prelude use ThisTarget
+mod IntConv {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌+◌, ◌%◌, ◌*◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.ConstMov {𝓁} use loaded, push_bytes
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemMachine use move
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use step
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use same
+from Rattle.verified_wasm_core.crate.proofs.VStack {𝓁} use Pushed, push
+from Rattle.verified_wasm_core.specs.IntConv use SimulatesIntConvChunkOnX86Model
+from Rattle.verified_wasm_core.types use int_conv-IntConvKind as Kind, jit_divrem-JitFuncState as JitFuncState
+from RattleX86Words.Proofs.Words use zext_self
+from VerifiedWasmJitProofs.LoweringProofs use model_wp_every_exec, model_wp_exists_exec, model_wp_mono
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, as_bytes, decode_mov32, decode_movsxd, x86_mov32, x86_movsxd
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, U64, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, ExecutesOnModel, HasSlotVals, IsUserState64, MemoryAccess, ModelWp,
+    ProgWp, SandboxRegions, ValidSandbox, X86MachineState, encode_wasm_val64, read_u64_mem
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, [], false, refl, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Insn.Instr use dispatch
+use X86.Proofs.Unfold
+from X86.Proofs.Encode.Feed use length_append
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.List
+from X86.Syntax.Instr use Instr as MachineOp
+from std.List use append_assoc, reverse
+from std.Path use ap, ◌∙◌
+
+abbrev bytes : Kind → List Nat
+bytes k = elim k [
+  | Kind.Wrap ↦ [ 0x89, 0xC0 ]
+  | Kind.ExtendSigned ↦ [ 0x48, 0x63, 0xC0 ]
+  | Kind.ExtendUnsigned ↦ [ 0x89, 0xC0 ] ]
+
+abbrev source : Kind → U64 → WasmVal
+source k v = elim k [
+  | Kind.Wrap ↦ WasmVal.v64 v
+  | Kind.ExtendSigned ↦ WasmVal.v32 (Bits.zext 32 v)
+  | Kind.ExtendUnsigned ↦ WasmVal.v32 (Bits.zext 32 v) ]
+
+abbrev guest : Kind → Instr
+guest k = elim k [
+  | Kind.Wrap ↦ Instr.i32_wrap_i64
+  | Kind.ExtendSigned ↦ Instr.i64_extend_i32_s
+  | Kind.ExtendUnsigned ↦ Instr.i64_extend_i32_u ]
+
+abbrev converted : Kind → U64 → WasmVal
+converted k v = elim k [
+  | Kind.Wrap ↦ WasmVal.v32 (Bits.zext 32 v)
+  | Kind.ExtendSigned ↦ WasmVal.v64 (Bits.sext 64 (Bits.zext 32 v))
+  | Kind.ExtendUnsigned ↦ WasmVal.v64 (Bits.zext 64 (Bits.zext 32 v)) ]
+
+abbrev word : Kind → U64 → U64
+word k v = encode_wasm_val64 (converted k v)
+
+source_step : (k : Kind) (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) (v : U64) →
+    exec_instr m (guest k) rest s (record f { stack = source k v ∷ f.stack })
+      ≡ InstrOutcome.Next s (record f { stack = converted k v ∷ f.stack }) rest
+unfolding exec_instr
+source_step Kind.Wrap _ _ _ _ _ = refl
+source_step Kind.ExtendSigned _ _ _ _ _ = refl
+source_step Kind.ExtendUnsigned _ _ _ _ _ = refl
+
+abbrev machine : Kind → MachineOp
+machine Kind.Wrap = x86_mov32 Gpr.rax Gpr.rax
+machine Kind.ExtendSigned = x86_movsxd Gpr.rax Gpr.rax
+machine Kind.ExtendUnsigned = x86_mov32 Gpr.rax Gpr.rax
+
+decode : (k : Kind) → DecodesBoth (as_bytes (bytes k)) (machine k)
+decode Kind.Wrap = decode_mov32 LowGpr.rax LowGpr.rax
+decode Kind.ExtendSigned = decode_movsxd LowGpr.rax LowGpr.rax
+decode Kind.ExtendUnsigned = decode_mov32 LowGpr.rax LowGpr.rax
+
+filled : (k : Kind) → 0 < List.length (as_bytes (bytes k))
+filled Kind.Wrap = omega
+filled Kind.ExtendSigned = omega
+filled Kind.ExtendUnsigned = omega
+
+-- The two unsigned operations have different source and result types.
+-- Both use exactly the same register transfer from the actual low half.
+effect : (k : Kind) (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel)
+    (start r : Regs) (m : Contents) (Q : Regs → Contents → List MemoryAccess → Type 0) →
+    Q (record r { gpr = set r.gpr Gpr.rax (word k (get r.gpr Gpr.rax)) }) m [] →
+    ProgWp sb code (dispatch (machine k) (record { cpu = cpu; start = start }) r) m Q
+unfolding encode_wasm_val64
+effect Kind.Wrap sb code cpu start r m Q post = move sb code cpu start r m Q false Gpr.rax Gpr.rax post
+effect Kind.ExtendSigned sb code cpu start r m Q post =
+    unfold Unfold.all ProgWp in rw (zext_self (Bits.sext 64 (Bits.zext 32 (get r.gpr Gpr.rax)))) post
+effect Kind.ExtendUnsigned sb code cpu start r m Q post = move sb code cpu start r m Q false Gpr.rax Gpr.rax post
+
+cut : (xs ys : List Byte) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+cut [] ys = refl
+cut (_ ∷ xs) ys = cut xs ys
+
+-- Use the same decoded instruction at the end of a fragment or as the
+-- first step before a continuation. Fetch sees all following bytes.
+advance : (k : Kind) (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
+    (entry : X86MachineState) (n stop : Nat) (Q : X86MachineState → List MemoryAccess → Type 0) →
+    let mov = as_bytes (bytes k) in
+    let image = before ++ (mov ++ after) in
+    let next = List.length before + List.length mov in
+    let ip = Bits.ofNat 64 (sb.code_base + next) in
+    let finish = Bits.ofNat 64 (sb.code_base + stop) in
+    let result = word k (get entry.regs.gpr Gpr.rax) in
+    ValidSandbox sb → List.length image ≤ sb.code_len →
+    entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+    next ≤ stop → stop ≤ List.length image →
+    ModelWp n cpu sb image finish (loaded entry ip result) Q →
+    ModelWp (suc n) cpu sb image finish entry Q
+advance k sb before after cpu entry n stop Q valid fits rip enough inside post =
+    let mov = as_bytes (bytes k) in
+    let image = before ++ (mov ++ after) in
+    step cpu sb image entry.regs entry.mem n (List.length before) stop mov after (machine k) Q
+      (omega only (valid.code_canonical, fits)) (decode k) (filled k) (cut before (mov ++ after))
+      (omega only (filled k, enough)) inside (omega only (enough, inside)) rip
+      (effect k sb image cpu _ _ entry.mem _ post)
+
+abbrev Done : X86MachineState → U64 → U64 → X86MachineState → List MemoryAccess → Type 0
+Done entry ip result final acc =
+    (acc ≡ []) × IsUserState64 final.regs × (get final.regs.gpr Gpr.rax ≡ result)
+    × (final ≡ loaded entry ip result)
+
+execute : (k : Kind) (entry : X86MachineState) (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel) →
+    let mov = as_bytes (bytes k) in
+    let image = before ++ (mov ++ after) in
+    let stop = Bits.ofNat 64 (sb.code_base + (List.length before + List.length mov)) in
+    ValidSandbox sb → List.length image ≤ sb.code_len → IsUserState64 entry.regs →
+    entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+    ModelWp 1 cpu sb image stop entry (Done entry stop (word k (get entry.regs.gpr Gpr.rax)))
+unfolding ModelWp
+execute k entry sb before after cpu valid fits user rip =
+    let mov = as_bytes (bytes k) in
+    let next = List.length before + List.length mov in
+    let ip = Bits.ofNat 64 (sb.code_base + next) in
+    let result = word k (get entry.regs.gpr Gpr.rax) in
+    advance k sb before after cpu entry 0 next (Done entry ip result)
+      valid fits rip omega (omega only (length_append before (mov ++ after), length_append mov after))
+      (refl, (refl, still_user entry.regs ip _ _ refl user, same entry.regs.gpr Gpr.rax result, refl))
+
+-- Existence and uniqueness of the final register file and memory. No
+-- input equality constrains the unused upper half of an i32 operand.
+pub runs : (k : Kind) (entry : X86MachineState) (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel) →
+    let mov = as_bytes (bytes k) in
+    let image = before ++ (mov ++ after) in
+    let stop = Bits.ofNat 64 (sb.code_base + (List.length before + List.length mov)) in
+    let result = word k (get entry.regs.gpr Gpr.rax) in
+    ValidSandbox sb → List.length image ≤ sb.code_len → IsUserState64 entry.regs →
+    entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+    ((final : X86MachineState) × (acc : List MemoryAccess) ×
+      ExecutesOnModel cpu sb image stop entry final acc × Done entry stop result final acc)
+    × ((final : X86MachineState) (acc : List MemoryAccess) →
+      ExecutesOnModel cpu sb image stop entry final acc → Done entry stop result final acc)
+runs k entry sb before after cpu valid fits user rip =
+    let wp = execute k entry sb before after cpu valid fits user rip in
+    (model_wp_exists_exec 1 wp, λ final acc steps. model_wp_every_exec 1 wp steps)
+
+-- The actual next two instructions store the result through RSI and
+-- advance it. The preexisting slots are addressed from the same base.
+pub materializes : (k : Kind) (chunk : List Nat) (old new : JitFuncState) →
+    SimulatesIntConvChunkOnX86Model k chunk old new →
+    (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq)
+    (entry : X86MachineState) (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
+    (start addr : Nat) →
+    let lower = reverse f.stack in
+    let mov = as_bytes chunk in
+    let image = before ++ (mov ++ (as_bytes push_bytes ++ after)) in
+    let next = List.length before + List.length mov in
+    let stop = Bits.ofNat 64 (sb.code_base + (next + 14)) in
+    let top = converted k (get entry.regs.gpr Gpr.rax) in
+    ValidSandbox sb → List.length image ≤ sb.code_len → IsUserState64 entry.regs →
+    entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+    sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    addr % 8 ≡ 0 → toNat (get entry.regs.gpr Gpr.rsi) ≡ addr →
+    addr ≡ start + 8 * List.length lower → HasSlotVals entry.mem start lower →
+    (exec_instr m (guest k) rest s (record f { stack = source k (get entry.regs.gpr Gpr.rax) ∷ f.stack })
+        ≡ InstrOutcome.Next s (record f { stack = top ∷ f.stack }) rest)
+    × ModelWp 3 cpu sb image stop entry (λ final acc.
+      AllAccessesContained sb acc × IsUserState64 final.regs
+      × (get final.regs.gpr Gpr.rsi ≡ Bits.ofNat 64 (addr + 8))
+      × (read_u64_mem final.mem addr ≡ encode_wasm_val64 top)
+      × HasSlotVals final.mem start (lower ++ [ top ]))
+materializes k chunk old new contract m s f rest entry sb before after cpu start addr =
+    let lower = reverse f.stack in
+    let (wasm, _, exact, _) = contract m s f rest entry in
+    rw (exact wasm) (λ valid fits user rip lo hi aligned ptr place slots.
+      let mov = as_bytes (bytes k) in
+      let tail = as_bytes push_bytes ++ after in
+      let image = before ++ (mov ++ tail) in
+      let next = List.length before + List.length mov in
+      let ip = Bits.ofNat 64 (sb.code_base + next) in
+      let top = converted k (get entry.regs.gpr Gpr.rax) in
+      let result = encode_wasm_val64 top in
+      let ready = loaded entry ip result in
+      let live : IsUserState64 ready.regs = still_user entry.regs ip _ _ refl user in
+      let rsi : get ready.regs.gpr Gpr.rsi ≡ get entry.regs.gpr Gpr.rsi = unfold get set in refl in
+      let count = length_append before mov in
+      let joined = append_assoc before mov tail in
+      let within : next + 14 ≤ List.length image =
+        omega only (length_append before (mov ++ tail), length_append mov tail, length_append (as_bytes push_bytes) after) in
+      let store : ModelWp 2 cpu sb image (Bits.ofNat 64 (sb.code_base + (next + 14))) ready (Pushed sb ready addr) =
+        let no_disp : addr + 0 ≡ addr = omega in
+        let part = push 0 sb (before ++ mov) after cpu ready addr valid (rw joined fits) live
+          (rw count refl) lo (omega only hi) (rw no_disp aligned) (omega only (ptr, ap toNat rsi)) in
+        rw (joined, count, no_disp) at part in
+      let both = advance k sb before tail cpu entry 2 (next + 14) (Pushed sb ready addr)
+        valid fits rip omega within store in
+      let value = same entry.regs.gpr Gpr.rax result in
+      (wasm, model_wp_mono 3 entry {P = Pushed sb ready addr}
+        (λ final acc pushed.
+          let (contained, _, live_out, regs, _, read, _, saved) = pushed in
+          (contained, live_out,
+           ap (λ g. get g Gpr.rsi) regs ∙ same ready.regs.gpr Gpr.rsi (Bits.ofNat 64 (addr + 8)),
+           read ∙ value, saved start lower top place value slots)) both))
+
+assembled : (k : Kind) (old new : JitFuncState) {out : List Nat} →
+    new ≡ record { code = out; traps = old.traps; sp = old.sp } →
+    out ≡ old.code ++ bytes k →
+    SimulatesIntConvChunkOnX86Model k (List.drop (List.length old.code) new.code) old new
+assembled k old new whole appended =
+    rw (whole, appended, drop_prefix old.code (bytes k))
+      (λ m s f rest entry.
+          (source_step k m s f rest (get entry.regs.gpr Gpr.rax), λ _. refl, λ _. refl, execute k entry))
+
+pub int_conv-lower_int_conv-returns-in-Wrap : needs.int_conv-lower_int_conv-returns-in-Wrap-goal
+int_conv-lower_int_conv-returns-in-Wrap it =
+    rw it.in-Wrap.is (assembled Kind.Wrap it.args.st.old it.args.st.new it.end-st
+        it.extend_from_bytes.ensures.value)
+
+pub int_conv-lower_int_conv-returns-in-ExtendSigned : needs.int_conv-lower_int_conv-returns-in-ExtendSigned-goal
+int_conv-lower_int_conv-returns-in-ExtendSigned it =
+    rw it.in-ExtendSigned.is (assembled Kind.ExtendSigned it.args.st.old it.args.st.new it.end-st
+        (λ i. (it.emit_movsxd.ensures.value.0 i).0))
+
+pub int_conv-lower_int_conv-returns-in-ExtendUnsigned : needs.int_conv-lower_int_conv-returns-in-ExtendUnsigned-goal
+int_conv-lower_int_conv-returns-in-ExtendUnsigned it =
+    rw it.in-ExtendUnsigned.is (assembled Kind.ExtendUnsigned it.args.st.old it.args.st.new it.end-st
+        it.extend_from_bytes-in-ExtendUnsigned.ensures.value)

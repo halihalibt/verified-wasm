@@ -1,0 +1,344 @@
+-- The step functions of `src/interp.rt` that take their operands, find a value or write to the memory, and leave the rest of
+-- the state alone: each is one step of the frozen `exec_instr`.
+from RattleGenerated.Prelude use ThisTarget
+mod PlainSteps {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last
+from Rattle.verified_wasm_core.crate.proofs.ControlBranch use last_set
+from Rattle.verified_wasm_core.crate.proofs.PlainMemory {𝓁} use load_is, load_sig
+from Rattle.verified_wasm_core.crate.proofs.PlainStores {𝓁} use store_is, store_sig
+from Rattle.verified_wasm_core.crate.proofs.PlainValues {𝓁} use HasSig, sig1, sig2
+from Rattle.verified_wasm_core.crate.proofs.StateChecks use plain
+from Rattle.verified_wasm_core.crate.proofs.StateForms use HoldsFrom, from_over, to_over
+from Rattle.verified_wasm_core.crate.proofs.StateModel use Typed, slot
+from Rattle.verified_wasm_core.crate.proofs.StateOps {𝓁} use holds, one_of
+from Rattle.verified_wasm_core.crate.proofs.StateSteps {𝓁} use below_kept, outer, top_operand, with_top, without_top
+from Rattle.verified_wasm_core.specs.ControlRun use IsPlain
+from Rattle.verified_wasm_core.crate.proofs.RunModel use takes
+from Rattle.verified_wasm_core.specs.InterpPlain use Applies, Computes, SimulatesPlain, TrapIs, Writes
+from Rattle.verified_wasm_core.specs.InterpState use HasTypes, HoldsOver, HoldsSlots, HoldsState
+from Rattle.verified_wasm_core.types use
+    interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame, types-FloatBinKind as FloatBinKind, types-MemStoreKind as MemStoreKind,
+    types-TrapCode as TrapCode, types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Err, Ok, inl, inr
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, Trap, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr
+use X86.Std.List
+from X86.Init use List, [], none, some, ◌#◌, ◌++◌, ◌∷◌
+from native.List use get_elem?, length, take, take-append_of_le
+from std.List use map, reverse
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Operands above `callers`: the last slot is the top one, and the rest are the slots of the rest.
+pub top_there : (callers xs : List ℕ) (stack low : List WasmVal) (t : ValType) (ts : List ValType) → HoldsOver callers xs (reverse (stack ++ low))
+    → Typed stack (t ∷ ts) → length callers < length xs
+top_there callers xs stack low t ts h typed = top_operand (length callers) xs stack low t ts (from_over callers xs _ h).1 typed
+
+pub popped : (callers left : List ℕ) (v : ℕ) (stack low : List WasmVal) (t : ValType) (ts : List ValType)
+    → HoldsOver callers (left ++ [ v ]) (reverse (stack ++ low)) → Typed stack (t ∷ ts)
+    → (w : WasmVal) × (tl : List WasmVal) × (stack ≡ w ∷ tl) × Typed tl ts × (some v ≡ slot w) × HoldsOver callers left (reverse (tl ++ low))
+popped callers left v stack low t ts h typed =
+    let (same, from) = from_over callers (left ++ [ v ]) _ h in
+    let inside = top_operand (length callers) (left ++ [ v ]) stack low t ts from typed in
+    let (w, tl, is, _, rest, e, below) = without_top (length callers) left v stack low t ts inside from typed in
+    (w, tl, is, rest, e, to_over callers left _ (below_kept (length callers) left v inside ∙ same) below)
+
+pub pushed : (callers left : List ℕ) (v : ℕ) (w : WasmVal) (stack : List WasmVal) → HoldsOver callers left (reverse stack) → some v ≡ slot w
+    → HoldsOver callers (left ++ [ v ]) (reverse (w ∷ stack))
+unfolding HoldsFrom
+pushed callers left v w stack h e =
+    let (same, from) = from_over callers left _ h in
+    to_over callers (left ++ [ v ]) _ (take-append_of_le (length callers) left [ v ] from.0 ∙ same) (with_top (length callers) left v w stack from e)
+
+-- The instructions with one operand have one, and those with two have two of the same type.
+one_down : (op : WasmOp) → takes op ≡ some 1 → (ins : Instr) → IsPlain op ins → (a : ValType) × (r : ValType) × HasSig ins [ a ] [ r ]
+unfolding check_instr
+one_down WasmOp.I32Eqz _ ins h = let e : ins ≡ Instr.i32_eqz = grind only h in (ValType.i32, ValType.i32, λ C st after k. rw e at k)
+one_down WasmOp.I64Eqz _ ins h = let e : ins ≡ Instr.i64_eqz = grind only h in (ValType.i64, ValType.i32, λ C st after k. rw e at k)
+one_down (WasmOp.I32Un kind) _ ins h = (ValType.i32, ValType.i32, λ C st after k. grind only (h, k))
+one_down (WasmOp.I64Un kind) _ ins h = (ValType.i64, ValType.i64, λ C st after k. grind only (h, k))
+one_down WasmOp.I32WrapI64 _ ins h = let e : ins ≡ Instr.i32_wrap_i64 = grind only h in (ValType.i64, ValType.i32, λ C st after k. rw e at k)
+one_down WasmOp.I64ExtendI32S _ ins h = let e : ins ≡ Instr.i64_extend_i32_s = grind only h in (ValType.i32, ValType.i64, λ C st after k. rw e at k)
+one_down WasmOp.I64ExtendI32U _ ins h = let e : ins ≡ Instr.i64_extend_i32_u = grind only h in (ValType.i32, ValType.i64, λ C st after k. rw e at k)
+one_down (WasmOp.MemLoad kind offset) _ ins h =
+    let (ty, w, align, e, _) = load_is kind offset ins h in (ValType.i32, ty, λ C st after k. load_sig ty w (record { align = align; offset = offset }) C st after (rw e at k))
+one_down (WasmOp.SignExtend kind) _ ins h = absurd (grind only h)
+one_down (WasmOp.FloatUn kind) _ ins h = absurd (grind only h)
+one_down (WasmOp.FloatConvert kind) _ ins h = absurd (grind only h)
+one_down WasmOp.F32Abs _ ins h = absurd (grind only h)
+one_down WasmOp.F32Neg _ ins h = absurd (grind only h)
+one_down WasmOp.F64Abs _ ins h = absurd (grind only h)
+one_down WasmOp.F64Neg _ ins h = absurd (grind only h)
+one_down _ k ins h = absurd (cc only k)
+
+two_down : (op : WasmOp) → takes op ≡ some 2 → (ins : Instr) → IsPlain op ins → (a : ValType) × (r : ValType) × HasSig ins [ a, a ] [ r ]
+unfolding check_instr
+two_down (WasmOp.I32Bin kind) _ ins h = (ValType.i32, ValType.i32, λ C st after k. grind only (h, k))
+two_down (WasmOp.I64Bin kind) _ ins h = (ValType.i64, ValType.i64, λ C st after k. grind only (h, k))
+two_down (WasmOp.I32Rel kind) _ ins h = (ValType.i32, ValType.i32, λ C st after k. grind only (h, k))
+two_down (WasmOp.I64Rel kind) _ ins h = (ValType.i64, ValType.i32, λ C st after k. grind only (h, k))
+two_down (WasmOp.FloatBin kind) _ ins h = float kind h
+  where
+    float : (kind : FloatBinKind) → IsPlain (WasmOp.FloatBin kind) ins → (a : ValType) × (r : ValType) × HasSig ins [ a, a ] [ r ]
+    float FloatBinKind.F32Add h = (ValType.f32, ValType.f32, λ C st after k. grind only (h, k))
+    float FloatBinKind.F32Sub h = (ValType.f32, ValType.f32, λ C st after k. grind only (h, k))
+    float FloatBinKind.F32Mul h = (ValType.f32, ValType.f32, λ C st after k. grind only (h, k))
+    float FloatBinKind.F32Div h = (ValType.f32, ValType.f32, λ C st after k. grind only (h, k))
+    float FloatBinKind.F32Min h = (ValType.f32, ValType.f32, λ C st after k. grind only (h, k))
+    float FloatBinKind.F32Max h = (ValType.f32, ValType.f32, λ C st after k. grind only (h, k))
+    float _ h = (ValType.f64, ValType.f64, λ C st after k. grind only (h, k))
+two_down WasmOp.F32Copysign _ ins h = (ValType.f32, ValType.f32, λ C st after k. grind only (h, k))
+two_down WasmOp.F64Copysign _ ins h = (ValType.f64, ValType.f64, λ C st after k. grind only (h, k))
+two_down _ k ins h = absurd (cc only k)
+
+mod _ (fr : ActiveFrame) (inst : VerifiedInstance) (arena : List ℕ) where
+
+  -- A step that never fails that way: the state in the relation has the operand that the step did not find.
+  abbrev pub Absent : (op : WasmOp) (vstack : List ℕ) → Type 0
+  Absent op vstack =
+      (C : ValCtx) (ins : Instr) (s : Store) (f : Frame) (types : List ValType) (after : StackState) (callers caller_locals : List ℕ)
+      → IsPlain op ins → fr.stack_base ≤ length callers → HoldsState callers caller_locals inst vstack arena s f → HasTypes C types s f
+      → check_instr C ins (plain types) ≡ some after → ⊥
+
+  pub no_operand : (op : WasmOp) (vstack : List ℕ) (code : TrapCode) → Absent op vstack → SimulatesPlain op fr inst vstack arena inst vstack arena (some code)
+  no_operand op vstack code absent m C ins rest s f types after callers caller_locals is high high' held typed ok =
+      absurd (absent C ins s f types after callers caller_locals is high held typed ok)
+
+  -- What the value functions promise, put back into the state.
+  finished : (op : WasmOp) (vstack left args : List ℕ) (v : ℕ) (m : WasmModule) (C : ValCtx) (ins : Instr) (rest : InstrSeq) (s : Store) (f : Frame)
+      (types : List ValType) (after : StackState) (callers caller_locals : List ℕ) (tops below : List WasmVal)
+      → IsPlain op ins → HoldsState callers caller_locals inst vstack arena s f → HasTypes C types s f → check_instr C ins (plain types) ≡ some after
+      → f.stack ≡ tops ++ below → HoldsSlots args tops → HoldsOver callers left (reverse (below ++ outer f.ctrls))
+      → Computes op inst.memory args (Ok v)
+      → (s' : Store) × (f' : Frame) × (exec_instr m ins rest s f ≡ InstrOutcome.Next s' f' rest)
+        × HoldsState callers caller_locals inst (left ++ [ v ]) arena s' f' × HasTypes C after.stack s' f'
+  finished op vstack left args v m C ins rest s f types after callers caller_locals tops below is held typed ok stack slots lower found =
+      let (w, bits, typed', goes) = found m rest ins C types after s f tops below (record {
+        plain = is; accepted = ok; typed = typed.stack; operands = stack; slots = slots; memory = ap (λ s. s.mem) held.store }) in
+      (s, record f { stack = w ∷ below }, goes,
+        record { operands = pushed callers left v w (below ++ outer f.ctrls) lower (one_of v w bits);
+          locals = held.locals; globals = held.globals; store = held.store },
+        record { stack = typed'; locals = typed.locals; globals = typed.globals })
+
+  trapped : (op : WasmOp) (vstack args : List ℕ) (code : TrapCode) (m : WasmModule) (C : ValCtx) (ins : Instr) (rest : InstrSeq) (s : Store) (f : Frame)
+      (types : List ValType) (after : StackState) (callers caller_locals : List ℕ) (tops below : List WasmVal)
+      → IsPlain op ins → HoldsState callers caller_locals inst vstack arena s f → HasTypes C types s f → check_instr C ins (plain types) ≡ some after
+      → f.stack ≡ tops ++ below → HoldsSlots args tops → Computes op inst.memory args (Err code)
+      → (trap : Trap) × TrapIs code trap × (exec_instr m ins rest s f ≡ InstrOutcome.Fail s trap)
+  trapped op vstack args code m C ins rest s f types after callers caller_locals tops below is held typed ok stack slots found =
+      found m rest ins C types after s f tops below (record {
+        plain = is; accepted = ok; typed = typed.stack; operands = stack; slots = slots; memory = ap (λ s. s.mem) held.store })
+
+  pub no_operands : (op : WasmOp) (vstack : List ℕ) (v : ℕ) → Computes op inst.memory [] (Ok v)
+      → SimulatesPlain op fr inst vstack arena inst (vstack ++ [ v ]) arena none
+  no_operands op vstack v found m C ins rest s f types after callers caller_locals is high high' held typed ok =
+      finished op vstack vstack [] v m C ins rest s f types after callers caller_locals [] f.stack is held typed ok refl (holds [] [] tt) held.operands found
+
+  -- One operand.
+  pub one_absent : (op : WasmOp) (vstack : List ℕ) → takes op ≡ some 1 → length vstack ≤ fr.stack_base → Absent op vstack
+  one_absent op vstack one out C ins s f types after callers caller_locals is high held typed ok =
+      let (a, r, sig) = one_down op one ins is in
+      let (ts, types_are, _) = sig1 a r types after (sig C _ after ok) in
+      let inside = top_there callers vstack f.stack (outer f.ctrls) a ts held.operands (rw types_are at typed.stack) in
+      omega only (inside, out, high)
+
+  one_popped : (op : WasmOp) (left : List ℕ) (x : ℕ) (C : ValCtx) (ins : Instr) (s : Store) (f : Frame) (types : List ValType) (after : StackState)
+      (callers caller_locals : List ℕ) → takes op ≡ some 1 → IsPlain op ins → HoldsState callers caller_locals inst (left ++ [ x ]) arena s f
+      → HasTypes C types s f → check_instr C ins (plain types) ≡ some after
+      → (v : WasmVal) × (below : List WasmVal) × (f.stack ≡ v ∷ below) × HoldsSlots [ x ] [ v ] × HoldsOver callers left (reverse (below ++ outer f.ctrls))
+  one_popped op left x C ins s f types after callers caller_locals one is held typed ok =
+      let (a, r, sig) = one_down op one ins is in
+      let (ts, types_are, _) = sig1 a r types after (sig C _ after ok) in
+      let (v, below, stack, _, e, lower) = popped callers left x f.stack (outer f.ctrls) a ts held.operands (rw types_are at typed.stack) in
+      (v, below, stack, holds [ x ] [ v ] (e, tt), lower)
+
+  pub one_operand : (op : WasmOp) (left : List ℕ) (x v : ℕ) → takes op ≡ some 1 → Computes op inst.memory [ x ] (Ok v)
+      → SimulatesPlain op fr inst (left ++ [ x ]) arena inst (left ++ [ v ]) arena none
+  one_operand op left x v one found m C ins rest s f types after callers caller_locals is high high' held typed ok =
+      let (u, below, stack, slots, lower) = one_popped op left x C ins s f types after callers caller_locals one is held typed ok in
+      finished op _ left [ x ] v m C ins rest s f types after callers caller_locals [ u ] below is held typed ok stack slots lower found
+
+  pub one_trap : (op : WasmOp) (left : List ℕ) (x : ℕ) (code : TrapCode) (vstack' : List ℕ) → takes op ≡ some 1 → Computes op inst.memory [ x ] (Err code)
+      → SimulatesPlain op fr inst (left ++ [ x ]) arena inst vstack' arena (some code)
+  one_trap op left x code vstack' one found m C ins rest s f types after callers caller_locals is high high' held typed ok =
+      let (u, below, stack, slots, lower) = one_popped op left x C ins s f types after callers caller_locals one is held typed ok in
+      let (trap, which, fails) = trapped op _ [ x ] code m C ins rest s f types after callers caller_locals [ u ] below is held typed ok stack slots found in
+      (trap, which, fails, held.globals, held.store)
+
+  -- Two operands, the top one first.
+  pub two_absent : (op : WasmOp) (vstack : List ℕ) → takes op ≡ some 2 → length vstack ≤ fr.stack_base → Absent op vstack
+  two_absent op vstack two out C ins s f types after callers caller_locals is high held typed ok =
+      let (a, r, sig) = two_down op two ins is in
+      let (ts, types_are, _) = sig2 a a [ r ] types after (sig C _ after ok) in
+      let inside = top_there callers vstack f.stack (outer f.ctrls) a (a ∷ ts) held.operands (rw types_are at typed.stack) in
+      omega only (inside, out, high)
+
+  pub second_absent : (op : WasmOp) (left : List ℕ) (y : ℕ) → takes op ≡ some 2 → length left ≤ fr.stack_base → Absent op (left ++ [ y ])
+  second_absent op left y two out C ins s f types after callers caller_locals is high held typed ok =
+      let (a, r, sig) = two_down op two ins is in
+      let (ts, types_are, _) = sig2 a a [ r ] types after (sig C _ after ok) in
+      let (_, tl, _, typed_tl, _, lower) = popped callers left y f.stack (outer f.ctrls) a (a ∷ ts) held.operands (rw types_are at typed.stack) in
+      let inside = top_there callers left tl (outer f.ctrls) a ts lower typed_tl in
+      omega only (inside, out, high)
+
+  both_popped : (left : List ℕ) (x y : ℕ) (s : Store) (f : Frame) (callers caller_locals : List ℕ) (a b : ValType) (ts : List ValType)
+      → HoldsState callers caller_locals inst (left ++ [ x ] ++ [ y ]) arena s f → Typed f.stack (b ∷ a ∷ ts)
+      → (v : WasmVal) × (u : WasmVal) × (below : List WasmVal) × (f.stack ≡ v ∷ u ∷ below) × HoldsSlots [ y, x ] [ v, u ]
+        × HoldsOver callers left (reverse (below ++ outer f.ctrls))
+  both_popped left x y s f callers caller_locals a b ts held typed =
+      let (v, tl, stack, typed_tl, e, lower) = popped callers (left ++ [ x ]) y f.stack (outer f.ctrls) b (a ∷ ts) held.operands typed in
+      let (u, below, stack', _, d, lowest) = popped callers left x tl (outer f.ctrls) a ts lower typed_tl in
+      (v, u, below, stack ∙ ap (λ l. v ∷ l) stack', holds [ y, x ] [ v, u ] (e, (d, tt)), lowest)
+
+  two_popped : (op : WasmOp) (left : List ℕ) (x y : ℕ) (C : ValCtx) (ins : Instr) (s : Store) (f : Frame) (types : List ValType) (after : StackState)
+      (callers caller_locals : List ℕ) → takes op ≡ some 2 → IsPlain op ins → HoldsState callers caller_locals inst (left ++ [ x ] ++ [ y ]) arena s f
+      → HasTypes C types s f → check_instr C ins (plain types) ≡ some after
+      → (v : WasmVal) × (u : WasmVal) × (below : List WasmVal) × (f.stack ≡ v ∷ u ∷ below) × HoldsSlots [ y, x ] [ v, u ]
+        × HoldsOver callers left (reverse (below ++ outer f.ctrls))
+  two_popped op left x y C ins s f types after callers caller_locals two is held typed ok =
+      let (a, r, sig) = two_down op two ins is in
+      let (ts, types_are, _) = sig2 a a [ r ] types after (sig C _ after ok) in
+      both_popped left x y s f callers caller_locals a a ts held (rw types_are at typed.stack)
+
+  pub two_operands : (op : WasmOp) (left : List ℕ) (x y v : ℕ) → takes op ≡ some 2 → Computes op inst.memory [ y, x ] (Ok v)
+      → SimulatesPlain op fr inst (left ++ [ x ] ++ [ y ]) arena inst (left ++ [ v ]) arena none
+  two_operands op left x y v two found m C ins rest s f types after callers caller_locals is high high' held typed ok =
+      let (u, w, below, stack, slots, lower) = two_popped op left x y C ins s f types after callers caller_locals two is held typed ok in
+      finished op _ left [ y, x ] v m C ins rest s f types after callers caller_locals [ u, w ] below is held typed ok stack slots lower found
+
+  pub two_trap : (op : WasmOp) (left : List ℕ) (x y : ℕ) (code : TrapCode) (vstack' : List ℕ) → takes op ≡ some 2
+      → Computes op inst.memory [ y, x ] (Err code) → SimulatesPlain op fr inst (left ++ [ x ] ++ [ y ]) arena inst vstack' arena (some code)
+  two_trap op left x y code vstack' two found m C ins rest s f types after callers caller_locals is high high' held typed ok =
+      let (u, w, below, stack, slots, _) = two_popped op left x y C ins s f types after callers caller_locals two is held typed ok in
+      let (trap, which, fails) = trapped op _ [ y, x ] code m C ins rest s f types after callers caller_locals [ u, w ] below is held typed ok stack slots found in
+      (trap, which, fails, held.globals, held.store)
+
+  -- A store takes the value and, below it, the address.
+  store_down : (kind : MemStoreKind) (offset : ℕ) (C : ValCtx) (ins : Instr) (types : List ValType) (after : StackState) → IsPlain (WasmOp.MemStore kind offset) ins
+      → check_instr C ins (plain types) ≡ some after → (ty : ValType) × (ts : List ValType) × (types ≡ ty ∷ ValType.i32 ∷ ts)
+  store_down kind offset C ins types after is ok =
+      let (ty, w, align, e, _) = store_is kind offset ins is in
+      let (ts, types_are, _) = sig2 ValType.i32 ty [] types after (store_sig ty w (record { align = align; offset = offset }) C _ after (rw e at ok)) in
+      (ty, ts, types_are)
+
+  pub store_absent : (kind : MemStoreKind) (offset : ℕ) (vstack : List ℕ) → length vstack ≤ fr.stack_base → Absent (WasmOp.MemStore kind offset) vstack
+  store_absent kind offset vstack out C ins s f types after callers caller_locals is high held typed ok =
+      let (ty, ts, types_are) = store_down kind offset C ins types after is ok in
+      let inside = top_there callers vstack f.stack (outer f.ctrls) ty (ValType.i32 ∷ ts) held.operands (rw types_are at typed.stack) in
+      omega only (inside, out, high)
+
+  pub address_absent : (kind : MemStoreKind) (offset : ℕ) (left : List ℕ) (y : ℕ) → length left ≤ fr.stack_base → Absent (WasmOp.MemStore kind offset) (left ++ [ y ])
+  address_absent kind offset left y out C ins s f types after callers caller_locals is high held typed ok =
+      let (ty, ts, types_are) = store_down kind offset C ins types after is ok in
+      let (_, tl, _, typed_tl, _, lower) = popped callers left y f.stack (outer f.ctrls) ty (ValType.i32 ∷ ts) held.operands (rw types_are at typed.stack) in
+      let inside = top_there callers left tl (outer f.ctrls) ValType.i32 ts lower typed_tl in
+      omega only (inside, out, high)
+
+  pub stores : (kind : MemStoreKind) (offset : ℕ) (left : List ℕ) (x y : ℕ) (mem : List ℕ) → Writes kind offset inst.memory y x mem (Ok tt)
+      → SimulatesPlain (WasmOp.MemStore kind offset) fr inst (left ++ [ x ] ++ [ y ]) arena (record inst { memory = mem }) left arena none
+  stores kind offset left x y mem wrote m C ins rest s f types after callers caller_locals is high high' held typed ok =
+      let (ty, ts, types_are) = store_down kind offset C ins types after is ok in
+      let (u, w, below, stack, slots, lower) = both_popped left x y s f callers caller_locals ValType.i32 ty ts held (rw types_are at typed.stack) in
+      let (typed', goes) = wrote m rest ins C types after s f [ u, w ] below (record {
+        plain = is; accepted = ok; typed = typed.stack; operands = stack; slots = slots; memory = ap (λ s. s.mem) held.store }) in
+      (record s { mem = map (λ b. b # 8) mem }, record f { stack = below }, goes,
+        record { operands = lower; locals = held.locals; globals = held.globals; store = ap (λ s. record s { mem = map (λ b. b # 8) mem }) held.store },
+        record { stack = typed'; locals = typed.locals; globals = typed.globals })
+
+  pub store_trap : (kind : MemStoreKind) (offset : ℕ) (left : List ℕ) (x y : ℕ) (mem : List ℕ) (code : TrapCode) (vstack' : List ℕ)
+      → Writes kind offset inst.memory y x mem (Err code)
+      → SimulatesPlain (WasmOp.MemStore kind offset) fr inst (left ++ [ x ] ++ [ y ]) arena (record inst { memory = mem }) vstack' arena (some code)
+  store_trap kind offset left x y mem code vstack' wrote m C ins rest s f types after callers caller_locals is high high' held typed ok =
+      let (ty, ts, types_are) = store_down kind offset C ins types after is ok in
+      let (u, w, below, stack, slots, _) = both_popped left x y s f callers caller_locals ValType.i32 ty ts held (rw types_are at typed.stack) in
+      let (trap, which, found) = wrote m rest ins C types after s f [ u, w ] below (record {
+        plain = is; accepted = ok; typed = typed.stack; operands = stack; slots = slots; memory = ap (λ s. s.mem) held.store }) in
+      (trap, which, ap (λ p. p.0) found, held.globals, rw (ap (λ p. p.1) found) held.store)
+
+pub interp-step_const-returns : needs.interp-step_const-returns-goal
+interp-step_const-returns it fr inst arena zero =
+    rw it.push.ensures.value (no_operands fr inst arena it.args.op it.args.vstack.old it.eval_const.result (it.eval_const.ensures.value inst.memory zero))
+
+pub interp-step_unary-returns-else-pop_u64 : needs.interp-step_unary-returns-else-pop_u64-goal
+interp-step_unary-returns-else-pop_u64 it arena one m C ins rest s f types after callers caller_locals is high high' held typed ok =
+    absurd (one_absent it.args.fr.now it.args.inst.now arena it.args.op it.args.vstack.old one (it.pop_u64-a.ensures.empty it.in-Err.field-0 it.in-Err.is)
+      C ins s f types after callers caller_locals is high held typed ok)
+
+pub interp-step_unary-returns-in-Err : needs.interp-step_unary-returns-in-Err-goal
+interp-step_unary-returns-in-Err it arena one =
+    let (_, was) = it.pop_u64-a.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    rw was (one_trap it.args.fr.now it.args.inst.now arena it.args.op it.borrow-pop_u64.new it.in-Ok.field-0 it.in-Err-eval_unary.field-0 it.args.vstack.new one
+      (rw (it.deref.ensures.value, it.in-Err-eval_unary.is) at it.eval_unary.ensures.value one))
+
+pub interp-step_unary-returns : needs.interp-step_unary-returns-goal
+interp-step_unary-returns it arena one =
+    let (_, was) = it.pop_u64-a.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    rw (was, it.push.ensures.value) (one_operand it.args.fr.now it.args.inst.now arena it.args.op it.borrow-pop_u64.new it.in-Ok.field-0 it.in-Ok-eval_unary.field-0 one
+      (rw (it.deref.ensures.value, it.in-Ok-eval_unary.is) at it.eval_unary.ensures.value one))
+
+pub interp-step_binary-returns-else-pop_u64 : needs.interp-step_binary-returns-else-pop_u64-goal
+interp-step_binary-returns-else-pop_u64 it inst arena two m C ins rest s f types after callers caller_locals is high high' held typed ok =
+    absurd (two_absent it.args.fr.now inst arena it.args.op it.args.vstack.old two (it.pop_u64-b.ensures.empty it.in-Err.field-0 it.in-Err.is)
+      C ins s f types after callers caller_locals is high held typed ok)
+
+pub interp-step_binary-returns-then-at-stack_base : needs.interp-step_binary-returns-then-at-stack_base-goal
+interp-step_binary-returns-then-at-stack_base it inst arena two m C ins rest s f types after callers caller_locals is high high' held typed ok =
+    let (_, was) = it.pop_u64-b.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    absurd (second_absent it.args.fr.now inst arena it.args.op it.borrow-pop_u64.new it.in-Ok.field-0 two
+      (omega only (it.if-at-stack_base.is, it.len-at.ensures.value))
+      C ins s f types after callers caller_locals is high (rw was at held) typed ok)
+
+-- The first operand is the last entry of what the pop leaves.
+pub interp-step_binary-returns-in-Err : needs.interp-step_binary-returns-in-Err-goal
+interp-step_binary-returns-in-Err it inst arena two =
+    let rest = it.borrow-pop_u64.new in
+    let (_, was) = it.pop_u64-b.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    let found : get_elem? rest (length rest - 1) ≡ some it.element-value.value =
+      cc only (it.element-value.is, it.deref.ensures.value, it.len-at.ensures.value) in
+    let whole : rest ≡ take (length rest - 1) rest ++ [ it.element-value.value ] = with_last rest (length rest - 1) omega found in
+    rw (was, whole) (two_trap it.args.fr.now inst arena it.args.op (take (length rest - 1) rest) it.element-value.value it.in-Ok.field-0
+      it.in-Err-eval_binary.field-0 it.args.vstack.new two (rw it.in-Err-eval_binary.is at it.eval_binary.ensures.value inst.memory two))
+
+pub interp-step_binary-returns : needs.interp-step_binary-returns-goal
+interp-step_binary-returns it inst arena two =
+    let rest = it.borrow-pop_u64.new in
+    let (_, was) = it.pop_u64-b.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    let found : get_elem? rest (length rest - 1) ≡ some it.element-value.value =
+      cc only (it.element-value.is, it.deref.ensures.value, it.len-at.ensures.value) in
+    let whole : rest ≡ take (length rest - 1) rest ++ [ it.element-value.value ] = with_last rest (length rest - 1) omega found in
+    let done : it.args.vstack.new ≡ take (length rest - 1) rest ++ [ it.in-Ok-eval_binary.field-0 ] =
+      (cc only (it.deref_mut.ensures.before, it.deref_mut.ensures.after, it.len-at.ensures.value, it.end-value)) ∙ last_set rest _ it.in-Ok-eval_binary.field-0 found in
+    rw (was, whole, done) (two_operands it.args.fr.now inst arena it.args.op (take (length rest - 1) rest) it.element-value.value it.in-Ok.field-0
+      it.in-Ok-eval_binary.field-0 two (rw it.in-Ok-eval_binary.is at it.eval_binary.ensures.value inst.memory two))
+
+pub interp-step_store-returns-else-pop_u64 : needs.interp-step_store-returns-else-pop_u64-goal
+interp-step_store-returns-else-pop_u64 it =
+    ((λ arena m C ins rest s f types after callers caller_locals is high high' held typed ok.
+        absurd (store_absent it.args.fr.now it.args.inst.old arena it.args.kind it.args.offset it.args.vstack.old
+          (it.pop_u64-val.ensures.empty it.in-Err.field-0 it.in-Err.is) C ins s f types after callers caller_locals is high held typed ok)),
+      rw it.end-inst refl, rw it.end-inst refl)
+
+pub interp-step_store-returns-else-pop_u64-2 : needs.interp-step_store-returns-else-pop_u64-2-goal
+interp-step_store-returns-else-pop_u64-2 it =
+    let (_, was) = it.pop_u64-val.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+    ((λ arena m C ins rest s f types after callers caller_locals is high high' held typed ok.
+        absurd (address_absent it.args.fr.now it.args.inst.old arena it.args.kind it.args.offset it.borrow-pop_u64.new it.in-Ok.field-0
+          (it.pop_u64-addr.ensures.empty it.in-Err-pop_u64.field-0 it.in-Err-pop_u64.is) C ins s f types after callers caller_locals is high (rw was at held) typed ok)),
+      rw it.end-inst refl, rw it.end-inst refl)
+
+pub interp-step_store-returns : needs.interp-step_store-returns-goal
+interp-step_store-returns it =
+    ((λ arena.
+        let (_, was) = it.pop_u64-val.ensures.popped it.in-Ok.field-0 it.in-Ok.is in
+        let (_, was-2) = it.pop_u64-addr.ensures.popped it.in-Ok-pop_u64.field-0 it.in-Ok-pop_u64.is in
+        rw (was, was-2, it.end-inst) (elim it.match-mem_store.branch [
+          | inl way ↦ rw way.value-is (stores it.args.fr.now it.args.inst.old arena it.args.kind it.args.offset it.args.vstack.new it.in-Ok-pop_u64.field-0 it.in-Ok.field-0
+              it.borrow-deref_mut.new (rw (it.deref_mut.ensures.before, it.deref_mut.ensures.after, way.in-Ok-mem_store.is) at it.mem_store.ensures.value))
+          | inr way ↦ rw way.value-is (store_trap it.args.fr.now it.args.inst.old arena it.args.kind it.args.offset it.args.vstack.new it.in-Ok-pop_u64.field-0 it.in-Ok.field-0
+              it.borrow-deref_mut.new way.in-Err-mem_store.field-0 it.args.vstack.new
+              (rw (it.deref_mut.ensures.before, it.deref_mut.ensures.after, way.in-Err-mem_store.is) at it.mem_store.ensures.value))
+        ])),
+      rw it.end-inst refl, rw it.end-inst refl)

@@ -1,0 +1,39 @@
+-- The VM pointer is prepositioned at base + offset. ModelWp quantifies
+-- over every allowed outcome of both instructions, including memory events.
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use WasmVal
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, HasSlotVals, IsUserState64, ModelWp, SandboxRegions, ValidSandbox,
+    X86MachineState, bytes_to_accesses, encode_wasm_val64, read_u64_mem
+from X86.Base.Address use Loc-place
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, [], ◌++◌, ◌≡◌, ◌⊎◌, ◌∷◌
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.List
+
+abbrev pub SimulatesScratchVstackPushOnX86Model : Nat → List Nat → Type 0
+SimulatesScratchVstackPushOnX86Model offset chunk =
+    (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel) (entry : X86MachineState) (base : Nat) →
+    ValidSandbox sb → List.length (before ++ (as_bytes chunk ++ after)) ≤ sb.code_len →
+    IsUserState64 entry.regs → entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+    sb.scratch_base ≤ base → base + offset + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    (base + offset) % 8 ≡ 0 → toNat (get entry.regs.gpr Gpr.rsi) ≡ base + offset →
+    ModelWp 2 cpu sb (before ++ (as_bytes chunk ++ after))
+      (Bits.ofNat 64 (sb.code_base + (List.length before + List.length chunk))) entry
+      (λ final acc.
+        let addr = base + offset in
+        let value = get entry.regs.gpr Gpr.rax in
+        AllAccessesContained sb acc
+        × (acc ≡ bytes_to_accesses (Loc-place (List.range' addr 8) value))
+        × IsUserState64 final.regs
+        × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rsi (Bits.ofNat 64 (addr + 8)))
+        × (get final.regs.gpr Gpr.rsp ≡ get entry.regs.gpr Gpr.rsp)
+        × (read_u64_mem final.mem addr ≡ value)
+        × ((x : Nat) → (x < addr) ⊎ (addr + 8 ≤ x) → get final.mem x ≡ get entry.mem x)
+        × ((start : Nat) (lower : List WasmVal) (top : WasmVal) →
+            addr ≡ start + 8 * List.length lower → value ≡ encode_wasm_val64 top →
+            HasSlotVals entry.mem start lower → HasSlotVals final.mem start (lower ++ [ top ])))

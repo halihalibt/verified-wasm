@@ -1,0 +1,198 @@
+-- Thread one ordered prefix through both halves, including short-circuit
+-- failure on either side. The top-level cursor must consume the entire slice.
+from RattleGenerated.Prelude use ThisTarget
+mod CodeSection {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.DataBytes {𝓁} use slice_window
+from Rattle.verified_wasm_core.crate.proofs.TableEntry {𝓁} use position
+from Rattle.verified_wasm_core.crate.proofs.CodeEntry {𝓁} use project
+from Rattle.verified_wasm_core.specs.CodeEntry use CodeEntry
+from Rattle.verified_wasm_core.specs.CodeSection use AppendsBodies, ExactCodeTable
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.types use local_groups-WasmCodeBody as Body
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmLemmas.CodeFrame use parse_entry, scan, extend, extend_empty, follow, follow_extend, scan_split
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use Bool, List, [], false, none, some, true, ◌++◌, ◌∷◌
+from native.Bool use eqb
+from native.List use length
+from std.List use map, map-append, append-nil
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+split_before : (floats : Bool) (raw : List ℕ) (start left right : ℕ) (before : List Body)
+    → follow (parse_entry floats raw) right (extend (map project before) (scan (parse_entry floats raw) left start))
+      ≡ extend (map project before) (scan (parse_entry floats raw) (left + right) start)
+split_before floats raw start left right before =
+    follow_extend (parse_entry floats raw) (map project before) right (scan (parse_entry floats raw) left start) ∙
+      ap (extend (map project before)) (sym (scan_split (parse_entry floats raw) left right start))
+
+append_left_failed : (floats : Bool) (raw : List ℕ) (start left right : ℕ) (before after : List Body)
+    → AppendsBodies (λ input. scan (parse_entry floats input)) raw start left before after None
+    → AppendsBodies (λ input. scan (parse_entry floats input)) raw start (left + right) before after None
+append_left_failed floats raw start left right before after failed =
+    ap (follow (parse_entry floats raw) right) failed ∙ split_before floats raw start left right before
+
+append_split : (floats : Bool) (raw : List ℕ) (start mid left right : ℕ)
+    (before between after : List Body) (result : Option ℕ)
+    → AppendsBodies (λ input. scan (parse_entry floats input)) raw start left before between (Some mid)
+    → AppendsBodies (λ input. scan (parse_entry floats input)) raw mid right between after result
+    → AppendsBodies (λ input. scan (parse_entry floats input)) raw start (left + right) before after result
+append_split floats raw start mid left right before between after result first later =
+    later ∙ ap (follow (parse_entry floats raw) right) first ∙ split_before floats raw start left right before
+
+append_zero : (floats : Bool) (raw : List ℕ) (start : ℕ) (before : List Body)
+    → AppendsBodies (λ input. scan (parse_entry floats input)) raw start 0 before before (Some start)
+unfolding scan
+append_zero floats raw start before =
+    ap (λ vs. some (vs, start)) (sym (append-nil (map project before)))
+
+append_rejected : (floats : Bool) (raw : List ℕ) (start : ℕ) (before after : List Body)
+    → CodeEntry (parse_entry floats) raw start None
+    → AppendsBodies (λ input. scan (parse_entry floats input)) raw start 1 before after None
+unfolding scan
+append_rejected floats raw start before after failed =
+    let bad : parse_entry floats raw start ≡ none = sym failed in
+    rw bad refl
+
+append_one : (floats : Bool) (raw : List ℕ) (start next : ℕ) (before after : List Body) (g : Body)
+    → CodeEntry (parse_entry floats) raw start (Some (g, next))
+    → after ≡ before ++ [ g ]
+    → AppendsBodies (λ input. scan (parse_entry floats input)) raw start 1 before after (Some next)
+unfolding scan
+append_one floats raw start next before after g first push =
+    let added = ap (map project) push ∙ map-append project before [ g ] in
+    rw (sym first, added) refl
+
+entry_pair : (p : Body × ℕ) → p ≡ (p.0, p.1)
+entry_pair (d, next) = refl
+
+pub local_groups-append_bodies-returns-then-count-eq0-clause-exact :
+    needs.local_groups-append_bodies-returns-then-count-eq0-clause-exact-goal
+local_groups-append_bodies-returns-then-count-eq0-clause-exact it =
+    rw (it.if-count-eq0.is, it.end-out)
+      (append_zero it.args.floats it.args.bytes.now it.args.start it.args.out.old)
+
+pub local_groups-append_bodies-returns-in-None-clause-exact :
+    needs.local_groups-append_bodies-returns-in-None-clause-exact-goal
+local_groups-append_bodies-returns-in-None-clause-exact it =
+    rw it.if-count-eq1.is
+      (append_rejected it.args.floats it.args.bytes.now it.args.start it.args.out.old it.args.out.new
+         (rw it.in-None.is at it.code_entry.ensures.exact))
+
+pub local_groups-append_bodies-returns-then-count-eq1-clause-exact :
+    needs.local_groups-append_bodies-returns-then-count-eq1-clause-exact-goal
+local_groups-append_bodies-returns-then-count-eq1-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (entry_pair item) in
+    rw it.if-count-eq1.is
+      (append_one it.args.floats it.args.bytes.now it.args.start item.1 it.args.out.old it.args.out.new item.0
+         (rw eq at it.code_entry.ensures.exact) it.push.ensures.value)
+
+pub local_groups-append_bodies-returns-in-None-2-clause-exact :
+    needs.local_groups-append_bodies-returns-in-None-2-clause-exact-goal
+local_groups-append_bodies-returns-in-None-2-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split (append_left_failed it.args.floats it.args.bytes.now it.args.start left right
+      it.args.out.old it.borrow-append_bodies.new (rw it.in-None-append_bodies.is at it.append_bodies.ensures.exact))
+
+pub local_groups-append_bodies-returns-clause-exact :
+    needs.local_groups-append_bodies-returns-clause-exact-goal
+local_groups-append_bodies-returns-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    let mid = it.in-Some-append_bodies.field-0 in
+    rw split (append_split it.args.floats it.args.bytes.now it.args.start mid left right
+      it.args.out.old it.borrow-append_bodies.new it.args.out.new it.append_bodies-2.result
+      (rw it.in-Some-append_bodies.is at it.append_bodies.ensures.exact) it.append_bodies-2.ensures.exact)
+
+no_count : (floats : Bool) (raw : List ℕ)
+    → UlebPrefix 5 32 raw 0 (length raw) None
+    → ExactCodeTable (λ input. scan (parse_entry floats input)) raw None
+no_count floats raw failed =
+    let bad : decode_uleb32 (view raw 0) ≡ none = sym failed in
+    rw bad refl
+
+rejected : (floats : Bool) (raw : List ℕ) (count first : ℕ) (after : List Body)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first)) → first ≤ length raw
+    → AppendsBodies (λ input. scan (parse_entry floats input)) raw first count [] after None
+    → ExactCodeTable (λ input. scan (parse_entry floats input)) raw None
+rejected floats raw count first after head bound failed =
+    let bad : none ≡ scan (parse_entry floats raw) count first =
+        failed ∙ extend_empty (scan (parse_entry floats raw) count first) in
+    rw (sym head, position raw first bound, sym bad) refl
+
+excess : (floats : Bool) (raw : List ℕ) (count first next : ℕ) (after : List Body)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first)) → first ≤ length raw
+    → AppendsBodies (λ input. scan (parse_entry floats input)) raw first count [] after (Some next) → next < length raw
+    → ExactCodeTable (λ input. scan (parse_entry floats input)) raw None
+excess floats raw count first next after head bound parsed short =
+    let extra : eqb next (length raw) ≡ false = grind_qf only short in
+    let ok : some (map project after, next) ≡ scan (parse_entry floats raw) count first =
+        parsed ∙ extend_empty (scan (parse_entry floats raw) count first) in
+    rw (sym head, position raw first bound, sym ok, extra) refl
+
+accepted : (floats : Bool) (raw : List ℕ) (count first : ℕ) (after : List Body)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first)) → first ≤ length raw
+    → AppendsBodies (λ input. scan (parse_entry floats input)) raw first count [] after (Some (length raw))
+    → ExactCodeTable (λ input. scan (parse_entry floats input)) raw (Some after)
+accepted floats raw count first after head bound parsed =
+    let full : eqb (length raw) (length raw) ≡ true = grind_qf only in
+    let ok : some (map project after, length raw) ≡ scan (parse_entry floats raw) count first =
+        parsed ∙ extend_empty (scan (parse_entry floats raw) count first) in
+    rw (sym head, position raw first bound, sym ok, full) refl
+
+pub local_groups-code_table-returns-in-None :
+    needs.local_groups-code_table-returns-in-None-goal
+local_groups-code_table-returns-in-None it =
+    no_count it.args.floats it.args.bytes.now
+      (rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+
+pub local_groups-code_table-returns-in-None-2 :
+    needs.local_groups-code_table-returns-in-None-2-goal
+local_groups-code_table-returns-in-None-2 it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let where_count = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    rejected it.args.floats it.args.bytes.now count.0 count.1 it.borrow-append_bodies.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at where_count.1)
+      (rw (it.in-None-append_bodies.is, it.new-table.ensures.value) at it.append_bodies.ensures.exact)
+
+pub local_groups-code_table-returns-then-next-len :
+    needs.local_groups-code_table-returns-then-next-len-goal
+local_groups-code_table-returns-then-next-len it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let where_count = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    let next = it.in-Some-append_bodies.field-0 in
+    let cursor = it.append_bodies.ensures.cursor next it.in-Some-append_bodies.is in
+    excess it.args.floats it.args.bytes.now count.0 count.1 next it.borrow-append_bodies.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at where_count.1)
+      (rw (it.in-Some-append_bodies.is, it.new-table.ensures.value) at it.append_bodies.ensures.exact)
+      (omega only (cursor.1, it.if-next-len.is, it.len-2.ensures.value))
+
+pub local_groups-code_table-returns :
+    needs.local_groups-code_table-returns-goal
+local_groups-code_table-returns it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let where_count = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    let consumed = it.in-Some-append_bodies.is ∙ ap Some (it.if-next-len.is ∙ it.len-2.ensures.value) in
+    accepted it.args.floats it.args.bytes.now count.0 count.1 it.borrow-append_bodies.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at where_count.1)
+      (rw (consumed, it.new-table.ensures.value) at it.append_bodies.ensures.exact)
+
+pub local_groups-decode_code_section-returns :
+    needs.local_groups-decode_code_section-returns-goal
+local_groups-decode_code_section-returns it =
+    rw (it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.args.end)
+      at it.code_table.ensures.value

@@ -1,0 +1,158 @@
+from RattleGenerated.Prelude use ThisTarget
+mod CodeEntry {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.LocalSplit {𝓁} use local_view
+from Rattle.verified_wasm_core.specs.CodeEntry use CodeEntry as Exact
+use Rattle.verified_wasm_core.crate.proofs.LocalReject {𝓁} as LocalReject
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.types use local_groups-WasmCodeBody as Body, types-ValType as LiveType
+from RattleGenerated.Prelude use None, Some
+from VerifiedWasmLemmas.CodeFrame use parse_entry, parse_locals, after_locals, close, octets, entry_truncated, entry_payload, entry_expression
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use Bool, List, false, none, some, true
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub project : Body → List ValType × ℕ × ℕ
+project row = (map local_view row.locals, row.expr_start, row.end)
+
+local_pair : (pair : List LiveType × ℕ) → pair ≡ (pair.0, pair.1)
+local_pair (locals, next) = refl
+
+no_size : (raw : List ℕ) (start : ℕ) (floats : Bool)
+    → UlebPrefix 5 32 raw start (length raw) None → Exact (parse_entry floats) raw start None
+no_size raw start floats failed =
+    let bad : decode_uleb32 (octets raw start (length raw)) ≡ none = sym failed in
+    rw bad refl
+
+bad_locals : (raw : List ℕ) (start n body end : ℕ) (floats : Bool)
+    → UlebPrefix 5 32 raw start (length raw) (Some (n, body))
+    → body ≤ length raw → n ≤ length raw - body → end ≡ body + n
+    → none ≡ LocalReject.parse floats (Prefix.bytes_of raw body end)
+    → Exact (parse_entry floats) raw start None
+bad_locals raw start n body end floats word inside fits limit rejected =
+    let failed : parse_locals floats (octets raw body end) ≡ none = sym rejected in
+    sym (entry_payload floats raw start n body end (sym word) inside fits limit ∙ ap (after_locals raw end) failed)
+
+-- Both rejection and success use the same end recovered from the size word
+-- and the same expression cursor recovered from the unread local suffix.
+decoded : (raw : List ℕ) (start n body end expr : ℕ) (floats : Bool) (locals : List LiveType)
+    → UlebPrefix 5 32 raw start (length raw) (Some (n, body))
+    → body ≤ length raw → n ≤ length raw - body → end ≡ body + n
+    → some (map local_view locals, 4096 - length locals, Prefix.bytes_of raw expr end)
+        ≡ LocalReject.parse floats (Prefix.bytes_of raw body end)
+    → expr ≤ end
+    → parse_entry floats raw start ≡ close raw end (map local_view locals) expr
+decoded raw start n body end expr floats locals word inside fits limit accepted before =
+    let actual = map local_view locals in
+    let left = 4096 - length locals in
+    let parsed : parse_locals floats (octets raw body end) ≡ some (actual, left, octets raw expr end) =
+        sym accepted in
+    entry_payload floats raw start n body end (sym word) inside fits limit
+      ∙ ap (after_locals raw end) parsed
+      ∙ entry_expression raw end expr actual left before (omega only (inside, fits, limit))
+
+no_expr : (raw : List ℕ) (start end expr : ℕ) (floats : Bool) (locals : List LiveType)
+    → parse_entry floats raw start ≡ close raw end (map local_view locals) expr
+    → eqb expr end ≡ true → Exact (parse_entry floats) raw start None
+no_expr raw start end expr floats locals parsed empty = sym (rw empty at parsed)
+
+bad_marker : (raw : List ℕ) (start end expr b : ℕ) (floats : Bool) (locals : List LiveType)
+    → parse_entry floats raw start ≡ close raw end (map local_view locals) expr
+    → eqb expr end ≡ false → get_elem? raw (end - 1) ≡ some b → eqb b 11 ≡ false
+    → Exact (parse_entry floats) raw start None
+bad_marker raw start end expr b floats locals parsed more found wrong = sym (rw (more, found, wrong) at parsed)
+
+complete : (raw : List ℕ) (start end expr b : ℕ) (floats : Bool) (locals : List LiveType)
+    → parse_entry floats raw start ≡ close raw end (map local_view locals) expr
+    → eqb expr end ≡ false → get_elem? raw (end - 1) ≡ some b → eqb b 11 ≡ true
+    → Exact (parse_entry floats) raw start (Some (record { locals = locals; expr_start = expr; end = end }, end))
+complete raw start end expr b floats locals parsed more found final = sym (rw (more, found, final) at parsed)
+
+pub local_groups-code_entry-returns-in-None-clause-exact :
+    needs.local_groups-code_entry-returns-in-None-clause-exact-goal
+local_groups-code_entry-returns-in-None-clause-exact it =
+    no_size it.args.bytes.now it.args.start it.args.floats
+      (rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+
+pub local_groups-code_entry-returns-then-size-len-clause-exact :
+    needs.local_groups-code_entry-returns-then-size-len-clause-exact-goal
+local_groups-code_entry-returns-then-size-len-clause-exact it =
+    let size = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view size) in
+    let parsed = rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact in
+    sym (entry_truncated it.args.floats it.args.bytes.now it.args.start size.0 size.1 (sym parsed)
+      (omega only (it.size.is, it.if-size-len.is, it.len-2.ensures.value)))
+
+pub local_groups-code_entry-returns-in-None-2-clause-exact :
+    needs.local_groups-code_entry-returns-in-None-2-clause-exact-goal
+local_groups-code_entry-returns-in-None-2-clause-exact it =
+    let size = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view size) in
+    let bounds = it.uleb_prefix.ensures.cursor size.0 size.1 got in
+    bad_locals it.args.bytes.now it.args.start size.0 size.1 it.limit.result it.args.floats
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at bounds.1)
+      (omega only (it.size.is, it.if-size-len.is, it.len-2.ensures.value))
+      (omega only (it.size.is, it.limit.is))
+      (rw it.in-None-decode_compressed_locals.is at it.decode_compressed_locals.ensures.exact)
+
+pub local_groups-code_entry-returns-then-expr-limit-clause-exact :
+    needs.local_groups-code_entry-returns-then-expr-limit-clause-exact-goal
+local_groups-code_entry-returns-then-expr-limit-clause-exact it =
+    let size = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view size) in
+    let bounds = it.uleb_prefix.ensures.cursor size.0 size.1 got in
+    let decl = it.in-Some-decode_compressed_locals.field-0 in
+    let expanded = it.in-Some-decode_compressed_locals.is ∙ ap Some (local_pair decl) in
+    let cursor = it.decode_compressed_locals.ensures.cursor decl.0 decl.1 expanded in
+    let parsed = decoded it.args.bytes.now it.args.start size.0 size.1 it.limit.result decl.1 it.args.floats decl.0
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at bounds.1)
+      (omega only (it.size.is, it.if-size-len.is, it.len-2.ensures.value))
+      (omega only (it.size.is, it.limit.is))
+      (rw expanded at it.decode_compressed_locals.ensures.exact) cursor.1 in
+    no_expr it.args.bytes.now it.args.start it.limit.result decl.1 it.args.floats decl.0 parsed
+      (grind_qf only it.if-expr-limit.is)
+
+pub local_groups-code_entry-returns-then-marker-ne11-clause-exact :
+    needs.local_groups-code_entry-returns-then-marker-ne11-clause-exact-goal
+local_groups-code_entry-returns-then-marker-ne11-clause-exact it =
+    let size = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view size) in
+    let bounds = it.uleb_prefix.ensures.cursor size.0 size.1 got in
+    let decl = it.in-Some-decode_compressed_locals.field-0 in
+    let expanded = it.in-Some-decode_compressed_locals.is ∙ ap Some (local_pair decl) in
+    let cursor = it.decode_compressed_locals.ensures.cursor decl.0 decl.1 expanded in
+    let parsed = decoded it.args.bytes.now it.args.start size.0 size.1 it.limit.result decl.1 it.args.floats decl.0
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at bounds.1)
+      (omega only (it.size.is, it.if-size-len.is, it.len-2.ensures.value))
+      (omega only (it.size.is, it.limit.is))
+      (rw expanded at it.decode_compressed_locals.ensures.exact) cursor.1 in
+    bad_marker it.args.bytes.now it.args.start it.limit.result decl.1 it.element-bytes.value it.args.floats decl.0 parsed
+      (grind_qf only it.if-expr-limit.is) (rw it.last.is at it.element-bytes.is) (grind_qf only it.if-marker-ne11.is)
+
+pub local_groups-code_entry-returns-clause-exact :
+    needs.local_groups-code_entry-returns-clause-exact-goal
+local_groups-code_entry-returns-clause-exact it =
+    let size = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view size) in
+    let bounds = it.uleb_prefix.ensures.cursor size.0 size.1 got in
+    let decl = it.in-Some-decode_compressed_locals.field-0 in
+    let expanded = it.in-Some-decode_compressed_locals.is ∙ ap Some (local_pair decl) in
+    let cursor = it.decode_compressed_locals.ensures.cursor decl.0 decl.1 expanded in
+    let parsed = decoded it.args.bytes.now it.args.start size.0 size.1 it.limit.result decl.1 it.args.floats decl.0
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at bounds.1)
+      (omega only (it.size.is, it.if-size-len.is, it.len-2.ensures.value))
+      (omega only (it.size.is, it.limit.is))
+      (rw expanded at it.decode_compressed_locals.ensures.exact) cursor.1 in
+    complete it.args.bytes.now it.args.start it.limit.result decl.1 it.element-bytes.value it.args.floats decl.0 parsed
+      (grind_qf only it.if-expr-limit.is) (rw it.last.is at it.element-bytes.is) (grind_qf only it.if-marker-ne11.is)

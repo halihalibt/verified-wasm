@@ -1,0 +1,188 @@
+-- The steps of `StateSteps.antt` for the instructions that write to the store, and for `select`.
+from RattleGenerated.Prelude use ThisTarget
+mod StateStores {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Nat use mod-eq_of_lt
+from Rattle.verified_wasm_core.crate.proofs.StateChecks use global_set_is, memory_grow_is, memory_size_is, select_is
+from Rattle.verified_wasm_core.crate.proofs.StateModel use
+    is_32, slot, slot_32, typed_32, typed_at, typed_cons, typed_put
+from Rattle.verified_wasm_core.crate.proofs.StateOps {𝓁} use holds, one, one_of
+from Rattle.verified_wasm_core.crate.proofs.StateSteps {𝓁} use
+    Never, Steps, below_kept, no_failure, nothing_moved, outer, same_frame, same_store, top_operand, typed_after,
+    with_top, without_top
+from Rattle.verified_wasm_core.crate.proofs.StateForms use HoldsFrom
+from Rattle.verified_wasm_core.specs.InterpState use
+    MatchesSpecGlobalSet, MatchesSpecMemGrow, MatchesSpecMemSize, MatchesSpecSelect
+from Rattle.verified_wasm_core.types use interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame
+from VerifiedWasmSpec.Semantics use WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.X86JitSpec use val_has_type, vals_match_types
+use X86.Std.List
+from X86.Init use List, [], some, eqBits, if◌then◌else◌, ◌!=◌, ◌#◌, ◌++◌, ◌∷◌
+from native.List use length, length-append, take-append_of_le
+from std.Bool use Bool, cond, false, true
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub with_globals : VerifiedInstance → List ℕ → VerifiedInstance
+with_globals inst gs = record inst { globals = gs }
+
+abbrev pub with_memory : VerifiedInstance → List ℕ → VerifiedInstance
+with_memory inst mem = record inst { memory = mem }
+
+pub writes_global : (fr : ActiveFrame) (inst : VerifiedInstance) (left arena gs : List ℕ) (idx v : ℕ)
+    → fr.stack_base < length (left ++ [ v ]) → MatchesSpecGlobalSet inst.globals idx v gs true
+    → Steps (Instr.global_set idx) fr inst (with_globals inst gs) (left ++ [ v ]) left arena arena
+unfolding exec_instr
+writes_global fr inst left arena gs idx v inside wrote m C rest s f types after held typed ok =
+    let (t, ts, there, types_are, after_is) = global_set_is C idx types after ok in
+    let (w, tl, top, has, tl_typed, e, below) =
+      without_top fr.stack_base left v f.stack (outer f.ctrls) t ts inside held.operands (rw types_are at typed.stack) in
+    let (s', holds', goes, _) = wrote m rest s f w tl held.globals (one v w e) top in
+    let s'_is : record s { globals = List.set s.globals idx w } ≡ s' = same_store (rw top at goes) in
+    (record s { globals = List.set s.globals idx w }, record f { stack = tl }, rw top refl,
+      record {
+        operands = below; locals = held.locals; globals = rw (ap (λ g. g.globals) (sym s'_is)) at holds';
+        memory = held.memory; limit = held.limit;
+      },
+      rw after_is (record {
+        stack = tl_typed; locals = typed.locals;
+        globals = typed_put s.globals (map (λ g. g.val_type) C.globals) idx t w typed.globals there has }),
+      ap (λ a. a.poly) after_is,
+      record { operands = below_kept fr.stack_base left v inside; locals = refl })
+
+pub global_set_never : (fr : ActiveFrame) (inst : VerifiedInstance) (left arena gs : List ℕ) (idx v : ℕ)
+    → fr.stack_base < length (left ++ [ v ]) → MatchesSpecGlobalSet inst.globals idx v gs false → (m : WasmModule)
+    → Never (Instr.global_set idx) fr inst (left ++ [ v ]) arena
+unfolding exec_instr
+global_set_never fr inst left arena gs idx v inside wrote m C s f types after held typed ok =
+    let (t, ts, there, types_are, _) = global_set_is C idx types after ok in
+    let (w, tl, top, has, _, e, _) =
+      without_top fr.stack_base left v f.stack (outer f.ctrls) t ts inside held.operands (rw types_are at typed.stack) in
+    let (s', _, goes, reads) = wrote m InstrSeq.snil s f w tl held.globals (one v w e) top in
+    let s'_is : record s { globals = List.set s.globals idx w } ≡ s' = same_store (rw top at goes) in
+    let tys = map (λ g. g.val_type) C.globals in
+    let (u, found, _) = typed_at _ tys idx t (typed_put s.globals tys idx t w typed.globals there has) there in
+    let found' : List.get? s'.globals idx ≡ some u = ap (λ g. List.get? g.globals idx) (sym s'_is) ∙ found in
+    no_failure (rw found' at reads)
+
+pub global_set_empty : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) (idx : ℕ) → length vstack ≤ fr.stack_base
+    → Never (Instr.global_set idx) fr inst vstack arena
+global_set_empty fr inst vstack arena idx out C s f types after held typed ok =
+    let (t, ts, _, types_are, _) = global_set_is C idx types after ok in
+    let inside = top_operand fr.stack_base vstack f.stack (outer f.ctrls) t ts held.operands (rw types_are at typed.stack) in
+    absurd (omega only (inside, out))
+
+-- `select`. Its three operands come off one by one.
+pub low_is : (v : ℕ) → v < 2 ^ 32 → v % 2 ^ 32 ≡ v
+low_is v small = mod-eq_of_lt small
+
+pub selects : (fr : ActiveFrame) (inst : VerifiedInstance) (left arena : List ℕ) (x y c low r : ℕ)
+    → fr.stack_base < length (left ++ [ x ]) → fr.stack_base < length (left ++ [ x ] ++ [ y ])
+    → fr.stack_base < length (left ++ [ x ] ++ [ y ] ++ [ c ]) → low ≡ c % 2 ^ 32 → MatchesSpecSelect x y low r
+    → Steps Instr.select fr inst inst (left ++ [ x ] ++ [ y ] ++ [ c ]) (left ++ [ r ]) arena arena
+unfolding exec_instr vals_match_types
+selects fr inst left arena x y c low r in_x in_y in_c low_eq chosen m C rest s f types after held typed ok =
+    let (t, ts, types_are, after_is) = select_is C types after ok in
+    let b = fr.stack_base in
+    let (vc, tl_c, top_c, has_c, typed_c, e_c, below_c) =
+      without_top b (left ++ [ x ] ++ [ y ]) c f.stack (outer f.ctrls) _ _ in_c held.operands (rw types_are at typed.stack) in
+    let (vy, tl_y, top_y, has_y, typed_y, e_y, below_y) = without_top b (left ++ [ x ]) y tl_c (outer f.ctrls) _ _ in_y below_c typed_c in
+    let (vx, tl, top_x, has_x, typed_x, e_x, below) = without_top b left x tl_y (outer f.ctrls) _ _ in_x below_y typed_y in
+    let (bits, vc_is) = typed_32 vc has_c in
+    let (_, small) = is_32 c bits (e_c ∙ ap slot vc_is) in
+    let low_c : low ≡ c = low_eq ∙ low_is c small in
+    let top : f.stack ≡ vc ∷ vy ∷ vx ∷ tl = rw (top_c, top_y, top_x) refl in
+    let (w, bits_w, goes) = chosen m rest s f vc vx vy tl (holds _ _ (ap some low_c ∙ e_c, (e_y, (e_x, tt)))) (rw has_c refl) top in
+    let picked : (if bits != 0 # 32 then vx else vy) ≡ w = ap (λ g. elim g.stack [ [] ↦ w | v ∷ _ ↦ v ]) (same_frame (rw (top, vc_is) at goes)) in
+    let has_w : val_has_type w t ≡ true = ap (λ v. val_has_type v t) (sym picked) ∙ either (bits != 0 # 32) vx vy t has_x has_y in
+    (s, record f { stack = w ∷ tl }, goes,
+      record {
+        operands = with_top b left r w (tl ++ outer f.ctrls) below (one_of r w bits_w);
+        locals = held.locals; globals = held.globals; memory = held.memory; limit = held.limit;
+      },
+      typed_after C _ after _ _ after_is (record { stack = typed_cons w tl t ts has_w typed_x; locals = typed.locals; globals = typed.globals }),
+      ap (λ a. a.poly) after_is,
+      nothing_moved fr inst _ _ arena
+        (take-append_of_le b left [ r ] (omega only (in_x, length-append left [ x ])) ∙ below_kept b left x in_x
+          ∙ below_kept b (left ++ [ x ]) y in_y ∙ below_kept b (left ++ [ x ] ++ [ y ]) c in_c))
+  where
+    either : (c : Bool) (a b : WasmVal) (t : ValType) → val_has_type a t ≡ true → val_has_type b t ≡ true
+        → val_has_type (if c then a else b) t ≡ true
+    either true a b t h _ = h
+    either false a b t _ h = h
+
+pub select_empty : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) → length vstack ≤ fr.stack_base
+    → Never Instr.select fr inst vstack arena
+select_empty fr inst vstack arena out C s f types after held typed ok =
+    let (t, ts, types_are, _) = select_is C types after ok in
+    let inside = top_operand fr.stack_base vstack f.stack (outer f.ctrls) _ _ held.operands (rw types_are at typed.stack) in
+    absurd (omega only (inside, out))
+
+pub select_one : (fr : ActiveFrame) (inst : VerifiedInstance) (left arena : List ℕ) (c : ℕ) → fr.stack_base < length (left ++ [ c ])
+    → length left ≤ fr.stack_base → Never Instr.select fr inst (left ++ [ c ]) arena
+select_one fr inst left arena c in_c out C s f types after held typed ok =
+    let (t, ts, types_are, _) = select_is C types after ok in
+    let (_, tl, _, _, typed_c, _, below) =
+      without_top fr.stack_base left c f.stack (outer f.ctrls) _ _ in_c held.operands (rw types_are at typed.stack) in
+    absurd (omega only (top_operand fr.stack_base left tl (outer f.ctrls) _ _ below typed_c, out))
+
+pub select_two : (fr : ActiveFrame) (inst : VerifiedInstance) (left arena : List ℕ) (y c : ℕ) → fr.stack_base < length (left ++ [ y ])
+    → fr.stack_base < length (left ++ [ y ] ++ [ c ]) → length left ≤ fr.stack_base
+    → Never Instr.select fr inst (left ++ [ y ] ++ [ c ]) arena
+select_two fr inst left arena y c in_y in_c out C s f types after held typed ok =
+    let (t, ts, types_are, _) = select_is C types after ok in
+    let (_, tl_c, _, _, typed_c, _, below_c) =
+      without_top fr.stack_base (left ++ [ y ]) c f.stack (outer f.ctrls) _ _ in_c held.operands (rw types_are at typed.stack) in
+    let (_, tl_y, _, _, typed_y, _, below_y) = without_top fr.stack_base left y tl_c (outer f.ctrls) _ _ in_y below_c typed_c in
+    absurd (omega only (top_operand fr.stack_base left tl_y (outer f.ctrls) _ _ below_y typed_y, out))
+
+-- `memory.size` and `memory.grow`.
+pub sizes_memory : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) (r : ℕ) → r < 2 ^ 32
+    → MatchesSpecMemSize inst.memory r → Steps Instr.memory_size fr inst inst vstack (vstack ++ [ r ]) arena arena
+unfolding HoldsFrom val_has_type
+sizes_memory fr inst vstack arena r small size m C rest s f types after held typed ok =
+    let after_is = memory_size_is C types after ok in
+    (s, record f { stack = WasmVal.v32 (r # 32) ∷ f.stack }, size m rest s f held.memory,
+      record {
+        operands = with_top fr.stack_base vstack r _ (f.stack ++ outer f.ctrls) held.operands (slot_32 r small);
+        locals = held.locals; globals = held.globals; memory = held.memory; limit = held.limit;
+      },
+      typed_after C _ after _ _ after_is (record {
+        stack = typed_cons _ f.stack ValType.i32 types refl typed.stack; locals = typed.locals; globals = typed.globals }),
+      ap (λ a. a.poly) after_is,
+      nothing_moved fr inst _ _ arena (take-append_of_le fr.stack_base vstack [ r ] held.operands.0))
+
+pub grows_memory : (fr : ActiveFrame) (inst : VerifiedInstance) (left arena mem : List ℕ) (v low r : ℕ)
+    → fr.stack_base < length (left ++ [ v ]) → low ≡ v % 2 ^ 32 → r < 2 ^ 32 → MatchesSpecMemGrow inst.memory low inst.max_pages mem r
+    → Steps Instr.memory_grow fr inst (with_memory inst mem) (left ++ [ v ]) (left ++ [ r ]) arena arena
+unfolding val_has_type
+grows_memory fr inst left arena mem v low r inside low_eq small grew m C rest s f types after held typed ok =
+    let (ts, types_are, after_is) = memory_grow_is C types after ok in
+    let (w, tl, top, has, tl_typed, e, below) =
+      without_top fr.stack_base left v f.stack (outer f.ctrls) _ _ inside held.operands (rw types_are at typed.stack) in
+    let (bits, w_is) = typed_32 w has in
+    let (word, v_small) = is_32 v bits (e ∙ ap slot w_is) in
+    let low_v : low ≡ v = low_eq ∙ low_is v v_small in
+    let top' : f.stack ≡ WasmVal.v32 (low # 32) ∷ tl = top ∙ ap (λ u. u ∷ tl) (w_is ∙ ap WasmVal.v32 (word ∙ ap (λ n. n # 32) (sym low_v))) in
+    (record s { mem = map (λ b. b # 8) mem }, record f { stack = WasmVal.v32 (r # 32) ∷ tl }, grew m rest s f tl held.memory held.limit top',
+      record {
+        operands = with_top fr.stack_base left r _ (tl ++ outer f.ctrls) below (slot_32 r small);
+        locals = held.locals; globals = held.globals; memory = refl; limit = held.limit;
+      },
+      typed_after C _ after _ _ after_is (record {
+        stack = typed_cons _ tl ValType.i32 ts refl tl_typed; locals = typed.locals; globals = typed.globals }),
+      ap (λ a. a.poly) after_is,
+      record {
+        operands = take-append_of_le fr.stack_base left [ r ] (omega only (inside, length-append left [ v ]))
+          ∙ below_kept fr.stack_base left v inside;
+        locals = refl; 
+      })
+
+pub memory_grow_empty : (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) → length vstack ≤ fr.stack_base
+    → Never Instr.memory_grow fr inst vstack arena
+memory_grow_empty fr inst vstack arena out C s f types after held typed ok =
+    let (ts, types_are, _) = memory_grow_is C types after ok in
+    let inside = top_operand fr.stack_base vstack f.stack (outer f.ctrls) _ _ held.operands (rw types_are at typed.stack) in
+    absurd (omega only (inside, out))

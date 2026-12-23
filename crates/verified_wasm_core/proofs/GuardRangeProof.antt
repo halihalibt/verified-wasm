@@ -1,0 +1,113 @@
+-- The arena has 2^33 bytes, of which the first mem_len are live.
+-- Disjointness of the whole reservation is what rules out a scratch translation.
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.GuardRange use
+    AccessOutcome, ApartFromArena, GuardAddress, GuardByte, GuardRegionReserved,
+    GuardSpan, LiveByte, LiveSpan
+from VerifiedWasmLemmas.SfiBounds use lemma_guest_sfi_contained, u32_zero_ext_sum_below_8gib
+from VerifiedWasmSpec.Semantics use effective_addr, mem_load_bytes, mem_store_bytes
+from VerifiedWasmSpec.Syntax use U32
+from VerifiedWasmSpec.X86JitSpec use
+    SandboxRegions, flat_translate, sandbox_allows_access, sandbox_permission, sfi_ea64, sfi_no_u32_wraparound
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Init use
+    List, Nat, addBits, true, false, inl, inr, refl, ◌#◌, ◌&&◌, ◌⊎◌, ◌≡◌
+from X86.Proofs.Basics use by_cases
+from X86.State.Translation use Access-isShadow, Access-isUser
+use X86.Std.BitVec
+use X86.Std.List
+
+-- Arithmetic in Nat is exact in the low canonical part of the address space.
+canonical_word : (addr : Nat) → addr < 2 ^ 47 → toNat (addr # 64) ≡ addr
+unfolding BitVec.ofNat BitVec.toNat
+canonical_word addr low = omega only low
+
+elsewhere : (sb : SandboxRegions) (start len i : Nat) → ApartFromArena sb start len → i < 2 ^ 33 →
+    ((start ≤ᵇ sb.mem_base + i) && (sb.mem_base + i <ᵇ start + len)) ≡ false
+elsewhere sb start len i (inl before) small = grind_qf only before
+elsewhere sb start len i (inr after) small = grind_qf only (after, small)
+
+pub live_byte : (sb : SandboxRegions) → GuardRegionReserved sb → (i : Nat) → i < sb.mem_len → LiveByte sb i
+unfolding sandbox_permission flat_translate sandbox_allows_access Access-isUser Access-isShadow
+live_byte sb reserved i inside =
+    let small : i < 2 ^ 33 = omega only (inside, reserved.memory32) in
+    let low : sb.mem_base + i < 2 ^ 47 = omega only (small, reserved.canonical) in
+    let code = elsewhere sb sb.code_base sb.code_len i reserved.code_apart small in
+    let guest : ((sb.mem_base ≤ᵇ sb.mem_base + i) && (sb.mem_base + i <ᵇ sb.mem_base + sb.mem_cap)) ≡ true =
+        grind_qf only (inside, reserved.mapped) in
+    (inside, (rw (code, guest) refl, low, λ n. rw (canonical_word _ low, guest) (refl, refl)))
+
+pub guard_byte : (sb : SandboxRegions) → GuardRegionReserved sb → (i : Nat) →
+    sb.mem_len ≤ i → i < 2 ^ 33 → GuardByte sb i
+unfolding sandbox_permission flat_translate sandbox_allows_access Access-isUser Access-isShadow
+guard_byte sb reserved i over small =
+    let low : sb.mem_base + i < 2 ^ 47 = omega only (small, reserved.canonical) in
+    let code = elsewhere sb sb.code_base sb.code_len i reserved.code_apart small in
+    let scratch = elsewhere sb sb.scratch_base sb.scratch_cap i reserved.scratch_apart small in
+    let guest : ((sb.mem_base ≤ᵇ sb.mem_base + i) && (sb.mem_base + i <ᵇ sb.mem_base + sb.mem_cap)) ≡ false =
+        grind_qf only (over, reserved.mapped) in
+    (over, small, (rw (code, guest, scratch) refl, low, λ n. rw (canonical_word _ low, guest, scratch) (refl, refl)))
+
+pub classify : (sb : SandboxRegions) → GuardRegionReserved sb → (ea width : Nat) →
+    ea < 2 ^ 33 → 0 < width → LiveSpan sb ea width ⊎ GuardSpan sb ea width
+classify sb reserved ea width small positive =
+    by_cases (ea + width ≤ᵇ sb.mem_len)
+      (λ h.
+        let inside : ea + width ≤ sb.mem_len = grind_qf only h in
+        inl (inside, (λ j lt. live_byte sb reserved (ea + j) (omega only (inside, lt))),
+              λ w. lemma_guest_sfi_contained sb ea width w (omega only (inside, reserved.mapped))))
+      (λ h.
+        let over : sb.mem_len < ea + width = grind_qf only h in
+        inr (over, (omega only (positive, over),
+             guard_byte sb reserved (ea + (sb.mem_len - ea)) omega (omega only (small, reserved.memory32)),
+             λ j lt. live_byte sb reserved (ea + j) (omega only lt))))
+
+-- The same case distinction determines both byte operations of the frozen interpreter.
+pub outcome : (sb : SandboxRegions) → GuardRegionReserved sb → (base offset : U32) →
+    (guest : List Byte) → List.length guest ≡ sb.mem_len → (align width : Nat) → 0 < width →
+    AccessOutcome sb guest base (record { align = align; offset = toNat offset }) width
+unfolding effective_addr mem_load_bytes mem_store_bytes
+outcome sb reserved base offset guest sized align width positive =
+    let small = u32_zero_ext_sum_below_8gib _ _ (BitVec.toNat_lt base) (BitVec.toNat_lt offset) in
+    elim (classify sb reserved (toNat base + toNat offset) width small positive) [
+      | inl ok ↦
+          let h : (toNat base + toNat offset + width ≤ᵇ List.length guest) ≡ true =
+              grind_qf only (ok.0, sized) in
+          inl (ok, rw h refl, λ payload len. rw (len, h) refl)
+      | inr bad ↦
+          let h : (toNat base + toNat offset + width ≤ᵇ List.length guest) ≡ false =
+              grind_qf only (bad.0, sized) in
+          inr (bad, rw h refl, λ payload len. rw (len, h) refl)
+    ]
+
+pub guard_address : (sb : SandboxRegions) → GuardRegionReserved sb → (base offset : U32) → GuardAddress sb base offset
+guard_address sb reserved base offset =
+    let exact = sfi_no_u32_wraparound base offset in
+    let small : toNat (sfi_ea64 base offset) < 2 ^ 33 =
+        rw exact (u32_zero_ext_sum_below_8gib _ _ (BitVec.toNat_lt base) (BitVec.toNat_lt offset)) in
+    record {
+      exact = exact;
+      in_arena = small;
+      host = unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only (small, reserved.canonical);
+      spans = λ width positive. classify sb reserved _ width small positive;
+      accesses = outcome sb reserved base offset
+    }
+
+-- A concrete family of layouts, including empty and maximal guest memories.
+abbrev pub sample_arena : Nat → SandboxRegions
+sample_arena len = record {
+    code_base = 0x10000; code_len = 0x10000;
+    mem_base = 0x40000; mem_len = len; mem_cap = len;
+    scratch_base = 0x200040000; scratch_cap = 0x10000
+  }
+
+pub sample_reserved : (len : Nat) → len ≤ 2 ^ 32 → GuardRegionReserved (sample_arena len)
+sample_reserved len fits = record {
+    valid = record {
+      mem_bounded = omega; code_canonical = omega; mem_canonical = omega only fits; scratch_canonical = omega;
+      code_mem_disjoint = inl omega; code_scratch_disjoint = inl omega; mem_scratch_disjoint = inl (omega only fits)
+    };
+    memory32 = fits; mapped = refl; canonical = omega;
+    code_apart = inl omega; scratch_apart = inr omega
+  }

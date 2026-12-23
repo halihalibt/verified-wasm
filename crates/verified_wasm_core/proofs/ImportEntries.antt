@@ -1,0 +1,99 @@
+-- Thread the exact byte cursor through two independent name reads and
+-- one descriptor. The observed entry exposes both byte vectors unchanged.
+from RattleGenerated.Prelude use ThisTarget
+mod ImportEntries {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.NameModel {𝓁} use scanner
+from Rattle.verified_wasm_core.specs.ImportSection use ExactImportDesc, ImportEntry
+from Rattle.verified_wasm_core.specs.Utf8Name use ValidUtf8NameSlice
+from Rattle.verified_wasm_core.types use import_section-ImportDesc as Desc
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmLemmas.ImportVectors use scan_name, name_map, import_entry, descriptor
+from X86.Init use List, Option as SpecOption, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev observe : Option (List ℕ × ℕ) → SpecOption (List ℕ × ℕ)
+observe = elim [ None ↦ none | Some pair ↦ some pair ]
+
+name_exact : (raw : List ℕ) (p : ℕ) (out : Option (List ℕ × ℕ))
+    → ValidUtf8NameSlice scanner raw p out → observe out ≡ scan_name none some raw p
+name_exact raw p out parsed = ap observe parsed ∙ name_map observe None Some raw p
+
+no_owner : (raw : List ℕ) (start : ℕ)
+    → ValidUtf8NameSlice scanner raw start None
+    → ImportEntry import_entry raw start None
+no_owner raw start failed = rw (sym (name_exact raw start None failed)) refl
+
+no_field : (raw : List ℕ) (start : ℕ) (host : List ℕ) (field : ℕ)
+    → ValidUtf8NameSlice scanner raw start (Some (host, field))
+    → ValidUtf8NameSlice scanner raw field None
+    → ImportEntry import_entry raw start None
+no_field raw start host field first failed =
+    rw (sym (name_exact raw start (Some (host, field)) first),
+        sym (name_exact raw field None failed)) refl
+
+no_desc : (raw : List ℕ) (start : ℕ) (host : List ℕ) (field : ℕ) (name : List ℕ) (kind : ℕ)
+    → ValidUtf8NameSlice scanner raw start (Some (host, field))
+    → ValidUtf8NameSlice scanner raw field (Some (name, kind))
+    → ExactImportDesc descriptor raw kind None
+    → ImportEntry import_entry raw start None
+no_desc raw start host field name kind first second failed =
+    rw (sym (name_exact raw start (Some (host, field)) first),
+        sym (name_exact raw field (Some (name, kind)) second), sym failed) refl
+
+complete : (raw : List ℕ) (start : ℕ) (host : List ℕ) (field : ℕ) (name : List ℕ) (kind : ℕ) (d : Desc) (next : ℕ)
+    → ValidUtf8NameSlice scanner raw start (Some (host, field))
+    → ValidUtf8NameSlice scanner raw field (Some (name, kind))
+    → ExactImportDesc descriptor raw kind (Some (d, next))
+    → ImportEntry import_entry raw start (Some (record { module_name = host; field_name = name; desc = d }, next))
+complete raw start host field name kind d next first second parsed =
+    rw (sym (name_exact raw start (Some (host, field)) first),
+        sym (name_exact raw field (Some (name, kind)) second), sym parsed) refl
+
+name_pair : (pair : List ℕ × ℕ) → pair ≡ (pair.0, pair.1)
+name_pair (name, next) = refl
+
+desc_pair : (pair : Desc × ℕ) → pair ≡ (pair.0, pair.1)
+desc_pair (d, next) = refl
+
+pub import_section-import_entry-returns-in-None-clause-exact :
+    needs.import_section-import_entry-returns-in-None-clause-exact-goal
+import_section-import_entry-returns-in-None-clause-exact it =
+    no_owner it.args.bytes.now it.args.start (rw it.in-None.is at it.decode_name.ensures.value)
+
+pub import_section-import_entry-returns-in-None-2-clause-exact :
+    needs.import_section-import_entry-returns-in-None-2-clause-exact-goal
+import_section-import_entry-returns-in-None-2-clause-exact it =
+    let host = it.in-Some.field-0 in
+    let first = it.in-Some.is ∙ ap Some (name_pair host) in
+    no_field it.args.bytes.now it.args.start host.0 host.1
+      (rw first at it.decode_name.ensures.value)
+      (rw it.in-None-decode_name.is at it.decode_name-2.ensures.value)
+
+pub import_section-import_entry-returns-in-None-3-clause-exact :
+    needs.import_section-import_entry-returns-in-None-3-clause-exact-goal
+import_section-import_entry-returns-in-None-3-clause-exact it =
+    let host = it.in-Some.field-0 in
+    let first = it.in-Some.is ∙ ap Some (name_pair host) in
+    let name = it.in-Some-decode_name.field-0 in
+    let second = it.in-Some-decode_name.is ∙ ap Some (name_pair name) in
+    no_desc it.args.bytes.now it.args.start host.0 host.1 name.0 name.1
+      (rw first at it.decode_name.ensures.value)
+      (rw second at it.decode_name-2.ensures.value)
+      (rw it.in-None-import_desc.is at it.import_desc.ensures.exact)
+
+pub import_section-import_entry-returns-clause-exact :
+    needs.import_section-import_entry-returns-clause-exact-goal
+import_section-import_entry-returns-clause-exact it =
+    let host = it.in-Some.field-0 in
+    let first = it.in-Some.is ∙ ap Some (name_pair host) in
+    let name = it.in-Some-decode_name.field-0 in
+    let second = it.in-Some-decode_name.is ∙ ap Some (name_pair name) in
+    let pair = it.in-Some-import_desc.field-0 in
+    let desc = it.in-Some-import_desc.is ∙ ap Some (desc_pair pair) in
+    complete it.args.bytes.now it.args.start host.0 host.1 name.0 name.1 pair.0 pair.1
+      (rw first at it.decode_name.ensures.value)
+      (rw second at it.decode_name-2.ensures.value)
+      (rw desc at it.import_desc.ensures.exact)

@@ -1,0 +1,295 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 3: the functions of `func_check.rt` that change the open blocks.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncBlocks {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.ControlBranch use last_set
+from Rattle.verified_wasm_core.crate.proofs.FuncPlain {𝓁} use view, view_is
+from Rattle.verified_wasm_core.crate.proofs.FuncStack {𝓁} use is_unknown, no_no, none_some
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use map_length
+from Rattle.verified_wasm_core.crate.proofs.Typecheck {𝓁} use accepted, step_one
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use
+    from_steps, popped, pushed, represents, spec_state, spec_type, state_is, to_steps
+from Rattle.verified_wasm_core.specs.FuncTyping use ContextIs, LabelsAre
+from Rattle.verified_wasm_core.specs.Typecheck use MatchesSpecStepSig, Represents, Steps
+from Rattle.verified_wasm_core.types use
+    func_check-BlockKind as BlockKind, func_check-OpenBlock as OpenBlock, func_check-Verdict as Verdict,
+    typecheck-PolyStack as PolyStack, types-FuncTypeDef as FuncTypeDef, types-ValType as LiveType
+from VerifiedWasmSpec.Syntax use FuncType, Instr, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, poly_stack, pop_list, pop_one, push_list, step_sig
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.Bool use eqb
+from native.List use get_elem?, length, length-append, length-reverse, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use append_assoc, map, reverse, reverse-append, reverse-reverse
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+-- A list whose last entry was lent out.
+lent : {A : Type 0} (old new : List A) (was now : A) → get_elem? old (length old - 1) ≡ some was → new ≡ set old (length old - 1) now
+    → (old ≡ take (length old - 1) old ++ [ was ]) × (new ≡ take (length old - 1) old ++ [ now ])
+lent old new was now there is = (with_last old (length old - 1) omega there, is ∙ last_set old was now there)
+
+-- Two ways to split off the last entry are the same.
+last_two : {A : Type 0} (xs ys : List A) (x y : A) → xs ++ [ x ] ≡ ys ++ [ y ] → (xs ≡ ys) × (x ≡ y)
+last_two xs ys x y is =
+    let turned : x ∷ reverse xs ≡ y ∷ reverse ys = sym (reverse-append xs [ x ]) ∙ ap reverse is ∙ reverse-append ys [ y ] in
+    (sym (reverse-reverse xs) ∙ ap (λ l. reverse (elim l [ [] ↦ [] | _ ∷ rest ↦ rest ])) turned ∙ reverse-reverse ys, cc only turned)
+
+get_front : {A : Type 0} (xs ys : List A) (i : ℕ) → i < length xs → List.get? (xs ++ ys) i ≡ List.get? xs i
+unfolding List.get?
+get_front [] ys i h = absurd (omega only h)
+get_front (_ ∷ _) ys zero _ = refl
+get_front (_ ∷ xs) ys (suc i) h = get_front xs ys i (omega only h)
+
+get_next : {A : Type 0} (xs : List A) (y : A) (i : ℕ) → i ≡ length xs → List.get? (xs ++ [ y ]) i ≡ some y
+unfolding List.get?
+get_next [] y zero _ = refl
+get_next [] y (suc i) h = absurd (omega only h)
+get_next (_ ∷ xs) y zero h = absurd (omega only h)
+get_next (_ ∷ xs) y (suc i) h = get_next xs y i (omega only h)
+
+-- The entry number `d` from the end.
+pub from_end : {A B : Type 0} (f : A → B) (xs : List A) (d n : ℕ) (x : A) → n ≡ length xs → d < n → get_elem? xs ((n - 1) - d) ≡ some x
+    → List.get? (reverse (map f xs)) d ≡ some (f x)
+from_end f [] d n x is h found = absurd (omega only (is, h))
+from_end f (y ∷ xs) d n x is h found =
+    let long : length (reverse (map f xs)) ≡ length xs = length-reverse (map f xs) ∙ map_length f xs in
+    reversed ∙ elim (split d (length xs) (omega only (is, h))) [
+      | inl inside ↦
+        let place : (n - 1) - d ≡ suc ((length xs - 1) - d) = omega only (is, inside) in
+        get_front _ [ f y ] d (omega only (long, inside)) ∙ from_end f xs d (length xs) x refl inside (rw place at found)
+      | inr last ↦
+        let place : (n - 1) - d ≡ 0 = omega only (is, last) in
+        let same : y ≡ x = cc only (rw place at found) in
+        get_next _ (f y) d (omega only (long, last)) ∙ ap (λ z. some (f z)) same
+    ]
+  where
+    split : (d n : ℕ) → d < suc n → (d < n) ⊎ (d ≡ n)
+    split d n h = omega only h
+    reversed : List.get? (reverse (f y ∷ map f xs)) d ≡ List.get? (reverse (map f xs) ++ [ f y ]) d
+    reversed = ap (λ l. List.get? l d) (reverse-append [ f y ] (map f xs))
+
+views : (types : List LiveType) → map view types ≡ map spec_type types
+views [] = refl
+views (ty ∷ types) = ap (λ t. t ∷ map view types) (view_is ty) ∙ ap (λ l. spec_type ty ∷ l) (views types)
+
+-- ---- The headers and the start of a second branch
+
+nothing : (s : StackState) → step_sig [] [] s ≡ some s
+unfolding step_sig pop_list push_list
+nothing s = refl
+
+pub func_check-enter-returns : needs.func_check-enter-returns-goal
+func_check-enter-returns it _ =
+    let old = it.args.opens.old in
+    let top = it.in-Some.field-0 in
+    let (held, changed) = (rw it.in-Some.is at it.last_mut-top.ensures.value).1 in
+    let (was, now) = lent old it.borrow-deref_mut.new top.old top.new (cc only (held, it.deref_mut.ensures.before))
+      (cc only (changed, it.deref_mut.ensures.before, it.deref_mut.ensures.after)) in
+    let below = take (length old - 1) old in
+    let pushed_on : it.args.opens.new ≡ below ++ [ top.new, it.args.block ] =
+      it.push.ensures.value ∙ ap (λ l. l ++ [ it.args.block ]) now ∙ append_assoc below [ top.new ] [ it.args.block ] in
+    elim it.match-result.branch [
+      | inl one ↦
+        (below, top.old, top.old.st, was, pushed_on ∙ ap (λ t. below ++ [ t, it.args.block ]) one.end-top,
+          rw one.in-None-result.is (to_steps [] [] _ _ true (nothing (spec_state top.old.st))), rw one.in-None-result.is one.if-arity-ne0.is)
+      | inr one ↦
+        (below, top.old, one.borrow-push_type.new, was, pushed_on ∙ ap (λ t. below ++ [ t, it.args.block ]) one.end-top,
+          rw one.in-Some-result.is one.push_type.ensures.pushed, rw one.in-Some-result.is one.if-arity-ne1.is)
+    ]
+pub func_check-enter_if-returns : needs.func_check-enter_if-returns-goal
+func_check-enter_if-returns it good =
+    let old = it.args.opens.old in
+    let top = it.in-Some.field-0 in
+    let (held, changed) = (rw it.in-Some.is at it.last_mut-top.ensures.value).1 in
+    let (was, now) = lent old it.borrow-deref_mut.new top.old top.new (cc only (held, it.deref_mut.ensures.before))
+      (cc only (changed, it.deref_mut.ensures.before, it.deref_mut.ensures.after)) in
+    let (below, mid, st, was', now', steps, arity) = it.enter.ensures.value good in
+    let (same_below, same_top) = last_two (take (length old - 1) old) below top.new mid (sym now ∙ was') in
+    let mid_is : mid ≡ record top.old { st = it.borrow-pop_type.new } = sym same_top ∙ it.end-top in
+    (below, top.old, it.borrow-pop_type.new, st, was ∙ ap (λ l. l ++ [ top.old ]) same_below,
+      now' ∙ ap (λ m. below ++ [ record m { st = st }, it.args.block ]) mid_is,
+      rw it.if-not-pop_type.is at it.pop_type.ensures.popped, rw (ap (λ m. m.st) mid_is) at steps, arity)
+
+pub func_check-turn-returns : needs.func_check-turn-returns-goal
+func_check-turn-returns it _ =
+    let old = it.args.opens.old in
+    let top = it.in-Some.field-0 in
+    let (held, changed) = (rw it.in-Some.is at it.last_mut-top.ensures.value).1 in
+    let (was, now) = lent old it.args.opens.new top.old top.new (cc only (held, it.deref_mut.ensures.before))
+      (cc only (changed, it.deref_mut.ensures.before, it.deref_mut.ensures.after)) in
+    let below = take (length old - 1) old in
+    let bare : it.borrow-truncate.new ≡ [] = it.truncate.ensures.keeps in
+    (below, top.old, was, now ∙ ap (λ t. below ++ [ t ]) (it.end-top ∙ ap (λ s. (record top.old {
+        st = record { stack = s; base = 0; poly = false }; kind = BlockKind.Else })) bare),
+      it.in-Then.is, it.if-end_pc-end_pc.is, it.if-false_pc-next.is, it.finishes.ensures.value it.if-not-finishes.is)
+
+-- ---- Instructions that change the operands of the innermost block
+
+pub func_check-plain-returns : needs.func_check-plain-returns-goal
+func_check-plain-returns it good =
+    let old = it.args.opens.old in
+    let top = it.in-Some.field-0 in
+    let (held, changed) = (rw it.in-Some.is at it.last_mut-top.ensures.value).1 in
+    let (was, now) = lent old it.args.opens.new top.old top.new (cc only (held, it.deref_mut.ensures.before))
+      (cc only (changed, it.deref_mut.ensures.before, it.deref_mut.ensures.after)) in
+    let below = take (length old - 1) old in
+    elim it.if-check_plain.branch [
+      | inl one ↦
+        let (i, is, checks) = it.check_plain.ensures.value one.if-check_plain.is in
+        (below, top.old, it.borrow-check_plain.new, i, was, now ∙ ap (λ t. below ++ [ t ]) it.end-top, is, checks)
+      | inr one ↦ absurd (cc only (good, one.value-is))
+    ]
+
+matched : (params params' results results' : List LiveType) (old new : PolyStack) (r : Bool) → params ≡ params' → results ≡ results' → r ≡ true
+    → MatchesSpecStepSig old params results new r → Steps params' results' old new true
+unfolding MatchesSpecStepSig
+matched params params' results results' old new r p q ok steps = rw (p, q, ok) at steps
+
+called : (C : ValCtx) (idx : ℕ) (params results : List LiveType) (old new : PolyStack)
+    → List.get? C.funcs idx ≡ some (record { params = map view params; results = map view results })
+    → Steps params results old new true → check_instr C (Instr.call idx) (spec_state old) ≡ some (spec_state new)
+unfolding check_instr
+called C idx params results old new found steps = rw (found, views params, views results) (from_steps params results old new true steps)
+
+pub func_check-call-returns : needs.func_check-call-returns-goal
+func_check-call-returns it good =
+    let old = it.args.opens.old in
+    let top = it.in-Some.field-0 in
+    let ctx = it.args.ctx.now in
+    let (held, changed) = (rw it.in-Some.is at it.last_mut-top.ensures.value).1 in
+    let (was, now) = lent old it.args.opens.new top.old top.new (cc only (held, it.deref_mut.ensures.before))
+      (cc only (changed, it.deref_mut.ensures.before, it.deref_mut.ensures.after)) in
+    let below = take (length old - 1) old in
+    let sig = it.element-value-3.value in
+    let same : it.element-value.value ≡ it.element-value-2.value =
+      cc only (it.element-value.is, it.element-value-2.is, it.deref.ensures.value, it.deref-2.ensures.value) in
+    elim it.if-stack_step_sig.branch [
+      | inr one ↦ absurd (cc only (good, one.value-is))
+      | inl one ↦ (below, top.old, it.borrow-stack_step_sig.new, was, now ∙ ap (λ t. below ++ [ t ]) it.end-top,
+          λ C before after c b a. rw (state_is _ _ b, state_is _ _ a) (
+            called C it.args.idx sig.params sig.results top.old.st it.borrow-stack_step_sig.new
+              (c.1 it.args.idx it.element-value-2.value sig (cc only (it.element-value-2.is, it.deref-2.ensures.value))
+                (cc only (it.element-value-3.is, it.deref-sig.ensures.value)))
+              (matched _ sig.params _ sig.results _ _ _ it.deref-3.ensures.value it.deref-4.ensures.value one.if-stack_step_sig.is it.stack_step_sig.ensures.value)))
+    ]
+
+-- ---- Branches
+
+-- What a branch to a block takes along, as in `LabelsAre`.
+abbrev pub label_of : OpenBlock → List ValType
+label_of block = elim block.kind [ BlockKind.Loop ↦ [] | _ ↦ elim block.result [ none ↦ [] | some ty ↦ [ view ty ] ] ]
+
+abbrev pub types_of : Option LiveType → List ValType
+types_of none = []
+types_of (some ty) = [ spec_type ty ]
+
+pub result_is : (result : Option LiveType) → elim result [ none ↦ [] | some ty ↦ [ view ty ] ] ≡ types_of result
+result_is none = refl
+result_is (some ty) = ap (λ t. [ t ]) (view_is ty)
+
+pub label_is : (kind : BlockKind) (result : Option LiveType)
+    → elim kind [ BlockKind.Loop ↦ [] | _ ↦ elim result [ none ↦ [] | some ty ↦ [ view ty ] ] ]
+      ≡ types_of (elim kind [ BlockKind.Loop ↦ none | _ ↦ result ])
+label_is BlockKind.Func result = result_is result
+label_is BlockKind.Block result = result_is result
+label_is BlockKind.Loop result = refl
+label_is BlockKind.Then result = result_is result
+label_is BlockKind.Else result = result_is result
+
+jumps_empty : (C : ValCtx) (d : ℕ) (s : StackState) → List.get? C.labels d ≡ some [] → check_instr C (Instr.br d) s ≡ some poly_stack
+unfolding check_instr pop_list
+jumps_empty C d s found = rw found refl
+
+jumps_one : (C : ValCtx) (d : ℕ) (ty : ValType) (s left : StackState) → List.get? C.labels d ≡ some [ ty ] → pop_one ty s ≡ some left
+    → check_instr C (Instr.br d) s ≡ some poly_stack
+unfolding check_instr pop_list
+jumps_one C d ty s left found popped = rw (found, popped) refl
+
+may_jump_empty : (C : ValCtx) (d : ℕ) (s mid : StackState) → List.get? C.labels d ≡ some [] → pop_one ValType.i32 s ≡ some mid
+    → check_instr C (Instr.br_if d) s ≡ some mid
+unfolding check_instr
+may_jump_empty C d s mid found popped = rw (popped, found) (nothing mid)
+
+may_jump_one : (C : ValCtx) (d : ℕ) (ty : ValType) (s mid left after : StackState) → List.get? C.labels d ≡ some [ ty ] → pop_one ValType.i32 s ≡ some mid
+    → pop_one ty mid ≡ some left → some (push_list [ ty ] left) ≡ some after → check_instr C (Instr.br_if d) s ≡ some after
+unfolding check_instr
+may_jump_one C d ty s mid left after found popped again back = rw (popped, found) (step_one [ ty ] ty mid left again ∙ back)
+
+pub func_check-branch-returns : needs.func_check-branch-returns-goal
+func_check-branch-returns it _ =
+    let old = it.args.opens.old in
+    let top = it.in-Some.field-0 in
+    let (held, changed) = (rw it.in-Some.is at it.last_mut-top.ensures.value).1 in
+    let (was, now) = lent old it.args.opens.new top.old top.new (cc only (held, it.deref_mut.ensures.before))
+      (cc only (changed, it.deref_mut.ensures.before, it.deref_mut.ensures.after)) in
+    let below = take (length old - 1) old in
+    let block = it.element-value.value in
+    let label = it.label_type-label.result in
+    let first = it.not-then-cond in
+    let kept = it.after-match-label in
+    let found : (C : ValCtx) (labels : List (List ValType)) → LabelsAre old labels → C.labels ≡ reverse labels
+          → List.get? C.labels it.args.depth ≡ some (types_of label) =
+      λ C labels ls is. rw (is, ls) (from_end label_of old it.args.depth it.len-count.result block it.len-count.ensures.value it.if-depth-count.is
+          (cc only (it.element-value.is, it.deref.ensures.value))
+        ∙ ap some (label_is block.kind block.result ∙ ap types_of (sym it.label_type-label.ensures.value))) in
+    elim it.if-not-cond.branch [
+      | inl one ↦ (below, top.old, one.borrow-cut_off.new, was, now ∙ ap (λ t. below ++ [ t ]) one.end-top,
+        λ C labels before after ls is b a. rw (one.if-not-cond.is, state_is _ _ b, one.cut_off.ensures.value after a) (
+          let start : first.top-st ≡ top.old.st = elim first.branch [
+            | inl w ↦ w.top-st-is
+            | inr w ↦ absurd (no_no (sym w.if-cond.is ∙ one.if-not-cond.is))
+          ] in
+          elim kept.branch [
+            | inl w ↦ jumps_one C it.args.depth (spec_type w.in-Some-label.field-0) _ _
+                (rw w.in-Some-label.is at found C labels ls is)
+                (ap (λ st. pop_one (spec_type w.in-Some-label.field-0) (spec_state st)) (sym start)
+                  ∙ accepted _ _ _ (popped _ _ _ _ w.pop_type-in-Some.ensures.popped) w.if-not-pop_type-in-Some.is)
+            | inr w ↦ jumps_empty C it.args.depth _ (rw w.in-None-label.is at found C labels ls is)
+          ]))
+      | inr one ↦ (below, top.old, kept.top-st, was, now ∙ ap (λ t. below ++ [ t ]) one.end-top,
+        λ C labels before after ls is b a. rw (one.if-not-cond.is, state_is _ _ b, state_is _ _ a) (
+          let start : pop_one ValType.i32 (spec_state top.old.st) ≡ some (spec_state first.top-st) = elim first.branch [
+            | inl w ↦ absurd (no_no (sym one.if-not-cond.is ∙ w.if-cond.is))
+            | inr w ↦ rw w.top-st-is (accepted _ _ _ (popped LiveType.I32 _ _ _ w.pop_type.ensures.popped) w.if-not-pop_type.is)
+          ] in
+          elim kept.branch [
+            | inl w ↦ elim w.if-cond-in-Some.branch [
+              | inr v ↦ absurd (no_no (sym one.if-not-cond.is ∙ v.if-cond-in-Some.is))
+              | inl v ↦ may_jump_one C it.args.depth (spec_type w.in-Some-label.field-0) _ _ _ _
+                (rw w.in-Some-label.is at found C labels ls is) start
+                (accepted _ _ _ (popped _ _ _ _ w.pop_type-in-Some.ensures.popped) w.if-not-pop_type-in-Some.is)
+                (pushed _ _ _ v.push_type.ensures.pushed ∙ ap (λ st. some (spec_state st)) (sym v.top-st-is ∙ sym w.top-st-is))
+              ]
+            | inr w ↦ may_jump_empty C it.args.depth _ _ (rw w.in-None-label.is at found C labels ls is) start
+                ∙ ap (λ st. some (spec_state st)) (sym w.top-st-is)
+          ]))
+    ]
+
+-- ---- The end of a block
+
+pub func_check-close-returns : needs.func_check-close-returns-goal
+func_check-close-returns it good =
+    let old = it.args.opens.old in
+    let top = it.in-Some.field-0 in
+    elim it.after-if-end_pc-pc.branch [
+      | inl one ↦ absurd (cc only (good, one.value-is))
+      | inr one ↦
+        let there : get_elem? old (length old - 1) ≡ some top = cc only (it.pop-top.ensures.last, it.in-Some.is) in
+        let left : it.args.opens.new ≡ take (length old - 1) old = it.end-opens ∙ it.pop-top.ensures.rest in
+        (top, with_last old (length old - 1) omega there ∙ ap (λ l. l ++ [ top ]) (sym left),
+          λ none_left. no_no (ap (λ l. eqb (length l) 0) (sym none_left ∙ it.end-opens) ∙ sym one.is_empty-else-end_pc-pc.ensures.value
+            ∙ one.if-is_empty-else-end_pc-pc.is),
+          grind only it.in_default.is, one.if-end_pc-pc.is,
+          λ is. elim it.after-match-kind-2.branch [
+            | inl two ↦ (two.if-false_pc-pc.is, is_unknown top.result (sym two.is_some.ensures.value ∙ two.if-is_some.is))
+            | inr two ↦ absurd (grind only (is, two.in_default-kind.is))
+          ],
+          it.finishes.ensures.value it.if-not-finishes.is)
+    ]

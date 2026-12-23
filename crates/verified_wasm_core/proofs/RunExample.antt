@@ -1,0 +1,144 @@
+-- A module with a loop, its layout and an instance of it, which meet every hypothesis of `MatchesSpecRunMetered`. So the
+-- contract of the entry point speaks about real runs, also about one that never ends by itself.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Rattle.verified_wasm_core.specs.ControlRun use LowersFunc, LowersModule, Unfolds
+from Rattle.verified_wasm_core.specs.ControlFrames use GoesOnAt
+from Rattle.verified_wasm_core.specs.InterpRun use HoldsStore, MatchesSpecRunMetered, ReceiptIs
+from Rattle.verified_wasm_core.specs.InterpState use HoldsSlots
+from Rattle.verified_wasm_core.specs.RunTyping use GlobalsTyped
+from Rattle.verified_wasm_core.types use
+    interp-VerifiedInstance as VerifiedInstance, types-ExecReceipt as ExecReceipt, types-FuncTypeDef as FuncTypeDef,
+    types-ValType as LiveType, types-VerifiedFunc as VerifiedFunc, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, ExecOutcome, Store, WasmVal, run_metered
+from VerifiedWasmSpec.Syntax use BlockType, FuncBody, FuncType, Instr, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use
+    check_seq, finish_frame, pop_list, pop_one, push_list, resolve_block_type, resolve_func_sigs, step_sig, validate_func, validate_module
+from VerifiedWasmSpec.X86JitSpec use decode_wasm_val64
+use X86.Std.List
+from X86.Init use List, [], false, none, some, true, ◌#◌, ◌++◌, ◌∷◌
+from native.List use get_elem?, length
+from std.List use foldr, zip_with
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- (func (param i32) (result i32) local.get 0 (loop local.get 0 br_if 0))
+abbrev pub turns : InstrSeq
+turns = InstrSeq.scons (Instr.local_get 0) (InstrSeq.scons (Instr.br_if 0) InstrSeq.snil)
+
+abbrev pub whole : InstrSeq
+whole = InstrSeq.scons (Instr.local_get 0) (InstrSeq.scons (Instr.loop BlockType.empty turns) InstrSeq.snil)
+
+abbrev pub tree : WasmModule
+tree = record {
+    types = [ record { params = [ ValType.i32 ]; results = [ ValType.i32 ] } ];
+    funcs = [ record { type_idx = 0; locals = []; body = whole } ];
+    tables = []; mems = []; globals = []; exports = []; datas = []
+  }
+
+abbrev pub flat : VerifiedFunc
+flat = record {
+    type_idx = 0; num_params = 1; num_extra_locals = 0; total_locals = 1; num_results = 1; max_stack = 2; local_types = [ LiveType.I32 ]; br_targets = [];
+    ops = [ WasmOp.LocalGet 0, WasmOp.Loop 0 1 2 4, WasmOp.LocalGet 0, WasmOp.BrIf 0 2 1 0, WasmOp.End, WasmOp.End ]
+  }
+
+-- The frozen code that is left at each place, and after the loop inside it.
+abbrev pub layout : ℕ → ℕ → InstrSeq × List InstrSeq
+layout _ zero = (whole, [])
+layout _ (suc zero) = (InstrSeq.scons (Instr.loop BlockType.empty turns) InstrSeq.snil, [])
+layout _ (suc (suc zero)) = (turns, [ InstrSeq.snil ])
+layout _ (suc (suc (suc zero))) = (InstrSeq.scons (Instr.br_if 0) InstrSeq.snil, [ InstrSeq.snil ])
+layout _ (suc (suc (suc (suc zero)))) = (InstrSeq.snil, [ InstrSeq.snil ])
+layout _ _ = (InstrSeq.snil, [])
+
+abbrev Rests : List CtrlFrame → List InstrSeq
+Rests cfs = foldr (λ cf rests. elim cf.kind [ CtrlKind.func_k _ _ ↦ [] | _ ↦ cf.rest_code ∷ rests ]) [] cfs
+
+after_loop : (cf : CtrlFrame) (outer : List CtrlFrame) → [ InstrSeq.snil ] ≡ Rests (cf ∷ outer)
+    → (elim cf.kind [ CtrlKind.func_k _ _ ↦ true | _ ↦ false ] ≡ true) ⊎ ((next : WasmOp) × GoesOnAt [ flat ] layout 0 5 next cf.rest_code outer)
+after_loop (record { kind = CtrlKind.func_k _ _; saved_stack = _; rest_code = _ }) outer _ = inl refl
+after_loop (record { kind = CtrlKind.block_k _; saved_stack = _; rest_code = _ }) outer h = inr (WasmOp.End, cc only h)
+after_loop (record { kind = CtrlKind.loop_k _ _ _; saved_stack = _; rest_code = _ }) outer h = inr (WasmOp.End, cc only h)
+
+after_function : (cf : CtrlFrame) (outer : List CtrlFrame) → [] ≡ Rests (cf ∷ outer)
+    → (elim cf.kind [ CtrlKind.func_k _ _ ↦ true | _ ↦ false ] ≡ true) ⊎ ((next : WasmOp) × GoesOnAt [ flat ] layout 0 6 next cf.rest_code outer)
+after_function (record { kind = CtrlKind.func_k _ _; saved_stack = _; rest_code = _ }) outer _ = inl refl
+after_function (record { kind = CtrlKind.block_k _; saved_stack = _; rest_code = _ }) outer h = absurd (cc only h)
+after_function (record { kind = CtrlKind.loop_k _ _ _; saved_stack = _; rest_code = _ }) outer h = absurd (cc only h)
+
+unfolds : (idx pc : ℕ) (op : WasmOp) (code : InstrSeq) (cfs : List CtrlFrame) → GoesOnAt [ flat ] layout idx pc op code cfs
+    → Unfolds tree [ flat ] layout idx pc op code cfs
+unfolding resolve_block_type
+unfolds (suc _) _ op code cfs h = absurd (cc only h)
+unfolds zero zero op code cfs h =
+    let op_is : op ≡ WasmOp.LocalGet 0 = cc only h in
+    let code_is : code ≡ whole = cc only h in
+    let rests : [] ≡ Rests cfs = cc only h in
+    rw (op_is, code_is) (Instr.local_get 0, _, WasmOp.Loop 0 1 2 4, refl, inl refl, cc only rests)
+unfolds zero (suc zero) op code cfs h =
+    let op_is : op ≡ WasmOp.Loop 0 1 2 4 = cc only h in
+    let code_is : code ≡ InstrSeq.scons (Instr.loop BlockType.empty turns) InstrSeq.snil = cc only h in
+    let rests : [] ≡ Rests cfs = cc only h in
+    rw (op_is, code_is) (BlockType.empty, turns, InstrSeq.snil, WasmOp.LocalGet 0, refl, refl, cc only rests)
+unfolds zero (suc (suc zero)) op code cfs h =
+    let op_is : op ≡ WasmOp.LocalGet 0 = cc only h in
+    let code_is : code ≡ turns = cc only h in
+    let rests : [ InstrSeq.snil ] ≡ Rests cfs = cc only h in
+    rw (op_is, code_is) (Instr.local_get 0, _, WasmOp.BrIf 0 2 1 0, refl, inl refl, cc only rests)
+unfolds zero (suc (suc (suc zero))) op code cfs h =
+    let op_is : op ≡ WasmOp.BrIf 0 2 1 0 = cc only h in
+    let code_is : code ≡ InstrSeq.scons (Instr.br_if 0) InstrSeq.snil = cc only h in
+    let rests : [ InstrSeq.snil ] ≡ Rests cfs = cc only h in
+    rw (op_is, code_is) (InstrSeq.snil, WasmOp.End, refl, cc only rests)
+unfolds zero (suc (suc (suc (suc zero)))) op code cfs h =
+    let op_is : op ≡ WasmOp.End = cc only h in
+    let code_is : code ≡ InstrSeq.snil = cc only h in
+    let rests : [ InstrSeq.snil ] ≡ Rests cfs = cc only h in
+    rw op_is (code_is, λ cf outer is. after_loop cf outer (rests ∙ ap Rests is))
+unfolds zero (suc (suc (suc (suc (suc zero))))) op code cfs h =
+    let op_is : op ≡ WasmOp.End = cc only h in
+    let code_is : code ≡ InstrSeq.snil = cc only h in
+    let rests : [] ≡ Rests cfs = cc only h in
+    rw op_is (code_is, λ cf outer is. after_function cf outer (rests ∙ ap Rests is))
+unfolds zero (suc (suc (suc (suc (suc (suc _)))))) op code cfs h = absurd (cc only h)
+
+pub lowers : LowersModule tree [ flat ] layout
+lowers = (functions, unfolds)
+  where
+    functions : (idx : ℕ) (body : FuncBody) → List.get? tree.funcs idx ≡ some body → LowersFunc tree [ flat ] layout idx body
+    functions zero body is =
+        let body_is : body ≡ record { type_idx = 0; locals = []; body = whole } = cc only is in
+        rw body_is (WasmOp.LocalGet 0, refl, λ func func_is. let func_is' : func ≡ flat = cc only func_is in rw func_is' refl)
+    functions (suc _) body is = absurd (cc only is)
+
+abbrev pub live_type : FuncTypeDef
+live_type = record { params = [ LiveType.I32 ]; results = [ LiveType.I32 ] }
+
+-- An instance of the module, whatever its limits are.
+abbrev pub IsInstance : VerifiedInstance → Type 0
+IsInstance inst =
+    (inst.module.imports.items ≡ []) × (inst.module.funcs ≡ [ flat ]) × (inst.module.types ≡ [ live_type ]) × (inst.memory ≡ []) × (inst.max_pages ≡ 0) × (inst.globals ≡ [])
+
+abbrev pub store : Store
+store = record { mem = []; max_pages = 0; globals = [] }
+
+valid : validate_module tree ≡ true
+unfolding validate_module check_seq finish_frame pop_list pop_one push_list resolve_block_type resolve_func_sigs step_sig validate_func
+valid = refl
+
+kept : (inst : VerifiedInstance) → IsInstance inst → HoldsStore inst store
+unfolding HoldsSlots
+kept inst (_, _, _, memory_is, pages_is, globals_is) = rw (memory_is, pages_is, globals_is) (refl, refl)
+
+abbrev pub argument : ℕ → List WasmVal
+argument arg = [ decode_wasm_val64 ValType.i32 (arg # 64) ]
+
+-- The frozen validation accepts the module, and the instance has its types and its store. The contract then gives the end
+-- of the frozen run for every argument and every amount of fuel.
+pub loop_runs : (fuel arg : ℕ) (inst inst' : VerifiedInstance) (receipt : ExecReceipt) → IsInstance inst
+    → MatchesSpecRunMetered fuel inst 0 [ arg ] inst' receipt
+    → (let out : ExecOutcome = run_metered fuel tree 0 (argument arg) store in HoldsStore inst' out.store × ReceiptIs fuel receipt out)
+unfolding zip_with
+loop_runs fuel arg inst inst' receipt is contract =
+    contract tree layout (record { type_idx = 0; locals = []; body = whole }) (record { params = [ ValType.i32 ]; results = [ ValType.i32 ] }) flat live_type
+      store (run_metered fuel tree 0 (argument arg) store)
+      is.0 valid (rw is.1 lowers) refl refl (rw is.1 refl) (rw is.2 refl) refl refl refl refl (kept inst is) refl refl

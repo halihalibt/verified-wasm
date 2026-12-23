@@ -1,0 +1,54 @@
+from RattleGenerated.Prelude use ThisTarget
+mod WordConversions {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from RattleX86Words.Proofs.Bits use msb-eq-leb
+from RattleX86Words.Proofs.Signed use toNat-sext
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt, toNat-zext
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, U32, U64, WasmModule
+from X86.Base.Bits use sext, zext
+from X86.Init use ◌#◌, ◌∷◌, ◌≡◌
+use X86.Std.BitVec
+from native.Bool use leb
+from native.Nat use mod-eq_of_lt
+from std.Bool use cond
+from std.Path use ap
+
+convert_unsigned : (n m a r : ℕ) → a < 2 ^ n → r < 2 ^ m → r ≡ a % 2 ^ m
+    → (r # m) ≡ zext m (a # n)
+convert_unsigned n m a r source target value =
+    BitVec.ext _ _ (rw (toNat-ofNat_of_lt m r target, toNat-zext, toNat-ofNat_of_lt n a source) value)
+
+convert_signed : (a r : ℕ) → a < 2 ^ 32 → r < 2 ^ 64
+    → r ≡ cond (leb (2 ^ 31) a) (a + 2 ^ 64 - 2 ^ 32) a
+    → (r # 64) ≡ sext 64 (a # 32)
+convert_signed a r source target value =
+    BitVec.ext _ _ (rw (toNat-ofNat_of_lt 64 r target, toNat-sext 64 _ (omega only),
+        msb-eq-leb, toNat-ofNat_of_lt 32 a source) value)
+
+-- The conversion changes the top value and leaves the rest of the machine state in place.
+signed_step : (a : U32) (out : U64) → out ≡ sext 64 a
+    → let actual : (U64 × (WasmModule → Store → Frame → InstrSeq → InstrOutcome)) = (out,
+        λ (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq).
+          InstrOutcome.Next s (record fr { stack = WasmVal.v64 out ∷ fr.stack }) rest) in
+      actual ≡ (sext 64 a,
+        λ (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq).
+          exec_instr m Instr.i64_extend_i32_s rest s (record fr { stack = WasmVal.v32 a ∷ fr.stack }))
+unfolding exec_instr
+signed_step a out value =
+    let push : U64 → (U64 × (WasmModule → Store → Frame → InstrSeq → InstrOutcome)) = λ (w : U64). (w, λ (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq).
+      InstrOutcome.Next s (record fr { stack = WasmVal.v64 w ∷ fr.stack }) rest) in
+    ap push value
+
+pub word_convert-wrap_i64-returns-clause-bits : needs.word_convert-wrap_i64-returns-clause-bits-goal
+word_convert-wrap_i64-returns-clause-bits known = convert_unsigned 64 32 _ _ omega omega grind_qf
+
+pub word_convert-extend_i32_s-returns : needs.word_convert-extend_i32_s-returns-goal
+word_convert-extend_i32_s-returns known =
+    signed_step _ _ (convert_signed _ _ omega omega grind_qf)
+
+pub word_convert-extend_i32_u-returns : needs.word_convert-extend_i32_u-returns-goal
+word_convert-extend_i32_u-returns known =
+    convert_unsigned 32 64 _ _ omega omega (rw (mod-eq_of_lt (omega)) grind_qf)

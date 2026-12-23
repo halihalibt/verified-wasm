@@ -1,0 +1,55 @@
+-- Both vendors decode the disp8 address as the same [rbx+24] memory operand.
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, disp32_addr, vendor_pair_decode
+from VerifiedWasmSpec.Syntax use U32
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Size use Size
+from X86.Init use List, [], refl, ◌#◌, ◌∷◌, ◌++◌, ◌≡◌
+from X86.Proofs.Encode.Feed use Parser-feed, bits
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, Seg
+use X86.Std.List
+from X86.Syntax.General use AluOp, Arithmetic, FlagEffect, Move
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Ndd, Reg, RegImm, RegMemImm, RmwOperands, TwoOperands
+
+abbrev pub load : Instr
+load = Instr.move (Move.mov Size.b64
+    (TwoOperands.reg (Reg.low Gpr.rax) (RegMemImm.mem (disp32_addr Gpr.rbx Seg.ds (24 # 64)))))
+
+abbrev pub dec : Instr
+dec = Instr.arithmetic (Arithmetic.alu AluOp.sub Size.b64
+    (Ndd.inPlace (RmwOperands.reg (Reg.low Gpr.rax) (RegMemImm.imm (1 # 64)))) FlagEffect.set)
+
+abbrev pub store : Instr
+store = Instr.move (Move.mov Size.b64
+    (TwoOperands.mem (disp32_addr Gpr.rbx Seg.ds (24 # 64)) (RegImm.reg (Reg.low Gpr.rax))))
+
+abbrev pub reading : List Byte
+reading = [ 0x48 # 8, 0x8B # 8, 0x43 # 8, 24 # 8 ]
+abbrev pub charging : List Byte
+charging = [ 0x48 # 8, 0x83 # 8, 0xE8 # 8, 1 # 8 ]
+abbrev pub branching : U32 → List Byte
+branching d = 0x0F # 8 ∷ 0x82 # 8 ∷ Bits.toBytes d
+abbrev pub writing : List Byte
+writing = [ 0x48 # 8, 0x89 # 8, 0x43 # 8, 24 # 8 ]
+
+abbrev pub body : U32 → List Byte
+body d = reading ++ (charging ++ (branching d ++ writing))
+
+pub size : (d : U32) → List.length (body d) ≡ 18
+unfolding Bits.toBytes
+size d = refl
+
+pub decode_load : DecodesBoth reading load
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_load = refl
+
+pub decode_sub : DecodesBoth charging dec
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_sub = refl
+
+pub decode_store : DecodesBoth writing store
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_store = refl

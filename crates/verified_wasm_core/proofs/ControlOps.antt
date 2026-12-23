@@ -1,0 +1,288 @@
+-- Proofs of the functions of `control.rt` that push and pop labels, by the lists in `ControlStates`.
+from RattleGenerated.Prelude use ThisTarget
+mod ControlOps {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.core.specs.Sequences.Slice.Bound use end_index, first_index
+from Rattle.verified_wasm_core.crate.proofs.ControlBranch use
+    KeepsResults, all_but_last, blocks, blocks_end, blocks_inner, branched, empties, first_left, flows, func_is, never_returns, no_label, outermost, outermost_is,
+    past, popped_label, returned, skips, stays, takes, top_set, unlabelled, unwound, unwound_skips, unwound_top
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use EndOf, Runs, base_is, heads, holds, inside, moved, no_operands
+from Rattle.verified_wasm_core.crate.proofs.StateModel use length_is
+from Rattle.verified_wasm_core.specs.ControlFrames use AddsBlockLabel, IsBlockType, EntersBlock, EntersLoop
+from Rattle.verified_wasm_core.specs.InterpState use HoldsOver
+from Rattle.verified_wasm_core.types use callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use BlockType, FuncType, InstrSeq, WasmModule
+from VerifiedWasmSpec.Validation use resolve_block_type
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use
+    drop, get_elem?, length, length-append, length-drop, length-take_of_le, set, take, take-append-drop, take_left, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use append_assoc, reverse, reverse-append
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The frozen type of a block that takes no operands.
+pub block_type : (m : WasmModule) (bt : BlockType) (arity : ℕ) → IsBlockType m bt arity
+    → (ft : FuncType) × (resolve_block_type m.types bt ≡ some ft) × (List.length ft.params ≡ 0) × (List.length ft.results ≡ arity)
+block_type m bt arity h = go (resolve_block_type m.types bt) h
+  where
+    go : (found : Option FuncType)
+        → (let counts : Option (ℕ × ℕ) = elim found [ some ft ↦ some (length ft.params, length ft.results) | none ↦ none ] in counts) ≡ some (0, arity)
+        → (ft : FuncType) × (found ≡ some ft) × (List.length ft.params ≡ 0) × (List.length ft.results ≡ arity)
+    go none h = absurd (cc only h)
+    go (some ft) h = (ft, refl, length_is ft.params ∙ cc only h, length_is ft.results ∙ cc only h)
+
+pub pushes_block : (ctrls : List RuntimeCtrl) (arity stack_base target_pc : ℕ)
+    → EntersBlock ctrls arity stack_base target_pc
+        (ctrls ++ [ record { kind = LabelKind.Block; arity = arity; results = arity; stack_base = stack_base; target_pc = target_pc } ])
+unfolding exec_instr
+pushes_block ctrls arity stack_base target_pc m funcs at frames frames' fr waiting vstack arena op first after pc bt body other rest code start s f entered
+    state frames_are frames_are' ty high target entered_is place =
+    let (ft, there, params, results) = block_type m bt arity ty in
+    let here = inside state in
+    let fr_is : fr ≡ here.fr = cc only (frames_are, here.frames_are) in
+    let waiting_is : waiting ≡ here.waiting = cc only (frames_are, here.frames_are) in
+    let runs : Runs funcs at (fr ∷ waiting) (here.label ∷ here.labels) f.ctrls here.low here.lo = rw (fr_is, waiting_is) here.runs in
+    let keeps : HoldsOver here.low vstack (reverse (take (length vstack - length here.low) f.stack)) =
+      rw (here.live_top, base_is here.runs) at here.held in
+    let new : RuntimeCtrl = record { kind = LabelKind.Block; arity = arity; results = arity; stack_base = stack_base; target_pc = target_pc } in
+    let state' = holds frames' (ctrls ++ [ new ]) vstack arena first [] f.locals [] start (moved pc (Runs.block {label = new} (rw high refl) keeps (after, target) runs))
+      frames_are' (reverse-append ctrls [ new ] ∙ ap (λ l. new ∷ l) here.ctrls_are) (rw entered_is at place) here.locals_held (no_operands vstack) refl in
+    (rw (there, params, results, entered_is) refl, λ _. rw (there, params, results, entered_is) refl, rw entered_is state')
+
+pub pushes_loop : (ctrls : List RuntimeCtrl) (arity stack_base target_pc : ℕ)
+    → EntersLoop ctrls arity stack_base target_pc
+        (ctrls ++ [ record { kind = LabelKind.Loop; arity = 0; results = arity; stack_base = stack_base; target_pc = target_pc } ])
+unfolding exec_instr
+pushes_loop ctrls arity stack_base target_pc m funcs at frames frames' fr waiting vstack arena op first bt body rest code s f entered
+    state frames_are frames_are' ty high entered_is place =
+    let (ft, there, params, results) = block_type m bt arity ty in
+    let here = inside state in
+    let fr_is : fr ≡ here.fr = cc only (frames_are, here.frames_are) in
+    let waiting_is : waiting ≡ here.waiting = cc only (frames_are, here.frames_are) in
+    let runs : Runs funcs at (fr ∷ waiting) (here.label ∷ here.labels) f.ctrls here.low here.lo = rw (fr_is, waiting_is) here.runs in
+    let keeps : HoldsOver here.low vstack (reverse (take (length vstack - length here.low) f.stack)) =
+      rw (here.live_top, base_is here.runs) at here.held in
+    let new : RuntimeCtrl = record { kind = LabelKind.Loop; arity = 0; results = arity; stack_base = stack_base; target_pc = target_pc } in
+    let place' = rw entered_is at place in
+    let state' = holds frames' (ctrls ++ [ new ]) vstack arena first [] f.locals [] body (moved target_pc (Runs.loop {label = new} (rw high refl) keeps (first, place') runs))
+      frames_are' (reverse-append ctrls [ new ] ∙ ap (λ l. new ∷ l) here.ctrls_are) place' here.locals_held (no_operands vstack) refl in
+    (rw (there, params, results, entered_is) refl, rw entered_is state')
+
+pub callframe-enter_block-returns-clause-enters : needs.callframe-enter_block-returns-clause-enters-goal
+callframe-enter_block-returns-clause-enters it = rw it.push.ensures.value (pushes_block it.args.ctrls.old it.args.arity it.args.stack_base it.args.target_pc)
+
+adds_block : (ctrls : List RuntimeCtrl) (arity stack_base target_pc : ℕ)
+    → AddsBlockLabel ctrls arity stack_base target_pc
+        (ctrls ++ [ record { kind = LabelKind.Block; arity = arity; results = arity; stack_base = stack_base; target_pc = target_pc } ])
+adds_block ctrls arity stack_base target_pc =
+    let new : RuntimeCtrl = record { kind = LabelKind.Block; arity = arity; results = arity; stack_base = stack_base; target_pc = target_pc } in
+    let top : reverse (ctrls ++ [ new ]) ≡ new ∷ reverse ctrls = reverse-append ctrls [ new ] in
+    ap (λ (labels : List RuntimeCtrl). (ctrls ++ [ new ], λ (saved : ℕ → List WasmVal) (code : ℕ → InstrSeq). elim labels [
+      | [] ↦ none
+      | label ∷ _ ↦ elim label.kind [
+          | LabelKind.Block ↦ some (record { kind = CtrlKind.block_k label.arity; saved_stack = saved label.stack_base; rest_code = code label.target_pc })
+          | _ ↦ none
+        ]
+    ])) top
+
+pub callframe-enter_block-returns-clause-newest : needs.callframe-enter_block-returns-clause-newest-goal
+callframe-enter_block-returns-clause-newest it =
+    rw it.push.ensures.value (adds_block it.args.ctrls.old it.args.arity it.args.stack_base it.args.target_pc)
+
+pub callframe-enter_loop-returns-clause-enters : needs.callframe-enter_loop-returns-clause-enters-goal
+callframe-enter_loop-returns-clause-enters it none_taken =
+    rw (it.push.ensures.value, none_taken) (pushes_loop it.args.ctrls.old it.args.results it.args.stack_base it.args.target_pc)
+
+pub callframe-leave_label-returns-clause-rest : needs.callframe-leave_label-returns-clause-rest-goal
+callframe-leave_label-returns-clause-rest it = it.pop.ensures.rest
+
+-- What `copy_within` and `truncate` leave of the operands.
+pub moved_down : (old new : List ℕ) (base arity : ℕ) → base + arity ≤ length old
+    → new ≡ take (base + arity) (take base old ++ (take arity (drop (length old - arity) old) ++ drop (base + arity) old))
+    → new ≡ take base old ++ drop (length old - arity) old
+moved_down old new base arity room is =
+    let top = drop (length old - arity) old in
+    let top_long : length top ≡ arity = length-drop (length old - arity) old ∙ omega only room in
+    let top_is : take arity top ≡ top = take_of_length-le top (omega only top_long) in
+    let low_long : length (take base old) ≡ base = length-take_of_le base old (omega only room) in
+    let both_long : length (take base old ++ top) ≡ base + arity = length-append (take base old) top ∙ omega only (low_long, top_long) in
+    is ∙ ap (λ l. take (base + arity) (take base old ++ (l ++ drop (base + arity) old))) top_is
+      ∙ ap (take (base + arity)) (sym (append_assoc (take base old) top (drop (base + arity) old)))
+      ∙ ap (λ n. take n ((take base old ++ top) ++ drop (base + arity) old)) (sym both_long)
+      ∙ take_left (take base old ++ top) (drop (base + arity) old)
+
+pub control-keep_results-returns-then-arity-len : needs.control-keep_results-returns-then-arity-len-goal
+control-keep_results-returns-then-arity-len it low room =
+    let len = it.len-len.ensures.value in
+    absurd (elim it.after-if-base-inner-2.branch [
+      | inl way ↦ elim way.after-if-base-inner-3.branch [
+        | inl high ↦ omega only (high.if-base-inner.is, low)
+        | inr high ↦ omega only (high.if-inner-len.is, len, room)
+        ]
+      | inr way ↦ omega only (way.if-arity-len.is, way.if-inner-len.is, len, room)
+    ])
+
+pub control-keep_results-returns : needs.control-keep_results-returns-goal
+control-keep_results-returns it low room =
+    let old = it.args.stack.old in
+    let base = it.args.base in
+    let arity = it.args.arity in
+    let len = it.len-len.ensures.value in
+    let picked = it.copy_within.ensures.value in
+    let start : first_index picked.0 ≡ length old - arity = ap first_index picked.2 ∙ ap (λ n. n - arity) len in
+    let stop : end_index (length old) picked.1 ≡ length old = ap (end_index (length old)) picked.3 ∙ len in
+    let span : end_index (length old) picked.1 - first_index picked.0 ≡ arity = omega only (start, stop, room) in
+    let moved : it.borrow-deref_mut.new ≡ take base old ++ (take arity (drop (length old - arity) old) ++ drop (base + arity) old) = 
+      cc only (picked.6.1, it.deref_mut.ensures.before, it.deref_mut.ensures.after, span, start) in
+    (refl, moved_down old it.args.stack.new base arity (omega only (low, room)) (it.truncate.ensures.keeps ∙ ap (take (base + arity)) moved))
+
+-- The results are in their place already.
+pub control-keep_results-returns-then-len-base : needs.control-keep_results-returns-then-len-base-goal
+control-keep_results-returns-then-len-base it low room =
+    let old = it.args.stack.old in
+    let here : it.args.base ≡ length old - it.args.arity = sym it.if-len-base.is ∙ ap (λ n. n - it.args.arity) it.len-len.ensures.value in
+    (refl, it.end-stack ∙ sym (take-append-drop it.args.base old) ∙ ap (λ n. take it.args.base old ++ drop n old) here)
+
+-- A label popped off the list comes first in the reversed list, which has the innermost label first.
+pub control-pop_func-returns-else-pop-clause-found : needs.control-pop_func-returns-else-pop-clause-found-goal
+control-pop_func-returns-else-pop-clause-found it = rw (no_label it.args.ctrls.old (it.pop-label.ensures.some it.in-None.is)) refl
+
+pub control-pop_func-returns-then-is_func-clause-found : needs.control-pop_func-returns-then-is_func-clause-found-goal
+control-pop_func-returns-then-is_func-clause-found it =
+    let label = it.in-Some.field-0 in
+    let first = popped_label it.args.ctrls.old it.args.ctrls.new label (sym it.pop-label.ensures.last ∙ it.in-Some.is) (it.end-ctrls ∙ it.pop-label.ensures.rest) in
+    let none_open = blocks_end label (reverse it.args.ctrls.new) (func_is label.kind (sym it.is_func.ensures.value ∙ it.if-is_func.is)) in
+    rw (first, sym none_open) refl
+
+pub control-pop_func-returns-then-is_func-clause-left : needs.control-pop_func-returns-then-is_func-clause-left-goal
+control-pop_func-returns-then-is_func-clause-left it _ _ =
+    let label = it.in-Some.field-0 in
+    let first = popped_label it.args.ctrls.old it.args.ctrls.new label (sym it.pop-label.ensures.last ∙ it.in-Some.is) (it.end-ctrls ∙ it.pop-label.ensures.rest) in
+    let none_open = blocks_end label (reverse it.args.ctrls.new) (func_is label.kind (sym it.is_func.ensures.value ∙ it.if-is_func.is)) in
+    rw (first, sym none_open) refl
+
+pub control-pop_func-returns-clause-found : needs.control-pop_func-returns-clause-found-goal
+control-pop_func-returns-clause-found it =
+    let label = it.in-Some.field-0 in
+    let first = popped_label it.args.ctrls.old it.borrow-pop.new label (sym it.pop-label.ensures.last ∙ it.in-Some.is) it.pop-label.ensures.rest in
+    let more = blocks_inner label (reverse it.borrow-pop.new) (sym it.is_func.ensures.value ∙ it.if-is_func.is) in
+    it.pop_func.ensures.found ∙ ap (get_elem? (label ∷ reverse it.borrow-pop.new)) more ∙ ap (λ labels. get_elem? labels (blocks labels)) (sym first)
+
+pub control-pop_func-returns-clause-left : needs.control-pop_func-returns-clause-left-goal
+control-pop_func-returns-clause-left it next next_is =
+    let label = it.in-Some.field-0 in
+    let first = popped_label it.args.ctrls.old it.borrow-pop.new label (sym it.pop-label.ensures.last ∙ it.in-Some.is) it.pop-label.ensures.rest in
+    let more = blocks_inner label (reverse it.borrow-pop.new) (sym it.is_func.ensures.value ∙ it.if-is_func.is) in
+    it.pop_func.ensures.left next next_is ∙ ap (λ n. drop (suc n) (label ∷ reverse it.borrow-pop.new)) more
+      ∙ ap (λ labels. drop (suc (blocks labels)) labels) (sym first)
+
+-- A branch goes to the first of the labels that `skip_labels` leaves.
+pub skipped_to : (depth : ℕ) (ctrls left : List RuntimeCtrl) (result way : Bool)
+    → skips (some (reverse ctrls)) depth ≡ cond result (some (reverse left)) none → result ≡ way
+    → unwound depth (reverse ctrls) ≡ first_left (cond way (some (reverse left)) none)
+skipped_to depth ctrls left result way walk is =
+    unwound_skips depth (reverse ctrls) ∙ ap first_left walk ∙ ap (λ r. first_left (cond r (some (reverse left)) none)) is
+
+pub callframe-unwind_br-returns-then-not-skip_labels-clause-runs : needs.callframe-unwind_br-returns-then-not-skip_labels-clause-runs-goal
+callframe-unwind_br-returns-then-not-skip_labels-clause-runs it =
+    unlabelled it.args.depth it.args.stack.old it.args.stack.new it.args.ctrls.old it.args.ctrls.new
+      (skipped_to it.args.depth it.args.ctrls.old it.borrow-skip_labels.new it.skip_labels.result false it.skip_labels.ensures.value it.if-not-skip_labels.is)
+
+pub callframe-unwind_br-returns-else-pop-clause-runs : needs.callframe-unwind_br-returns-else-pop-clause-runs-goal
+callframe-unwind_br-returns-else-pop-clause-runs it =
+    unlabelled it.args.depth it.args.stack.old it.args.stack.new it.args.ctrls.old it.args.ctrls.new
+      (skipped_to it.args.depth it.args.ctrls.old it.borrow-skip_labels.new it.skip_labels.result true it.skip_labels.ensures.value it.if-not-skip_labels.is
+        ∙ ap (λ l. first_left (some l)) (no_label it.borrow-skip_labels.new (it.pop-label.ensures.some it.in-None.is)))
+
+pub callframe-unwind_br-returns-clause-runs : needs.callframe-unwind_br-returns-clause-runs-goal
+callframe-unwind_br-returns-clause-runs it =
+    let label = it.in-Some.field-0 in
+    let rest = reverse it.borrow-pop.new in
+    let first : reverse it.borrow-skip_labels.new ≡ label ∷ rest =
+      popped_label it.borrow-skip_labels.new it.borrow-pop.new label (sym it.pop-label.ensures.last ∙ it.in-Some.is) it.pop-label.ensures.rest in
+    let found : unwound it.args.depth (reverse it.args.ctrls.old) ≡ some (label, rest) =
+      skipped_to it.args.depth it.args.ctrls.old it.borrow-skip_labels.new it.skip_labels.result true it.skip_labels.ensures.value it.if-not-skip_labels.is
+        ∙ ap (λ l. first_left (some l)) first in
+    let (top, others, tops) = unwound_top it.args.depth (reverse it.args.ctrls.old) rest label found in
+    let left : reverse it.args.ctrls.new ≡ stays label rest =
+      elim it.after-match-kind.branch [
+        | inl way ↦ ap reverse way.push.ensures.value ∙ reverse-append it.borrow-pop.new [ label ] ∙ rw way.in-Loop.is refl
+        | inr way ↦ ap reverse way.end-ctrls ∙ elim way.in_default.is [ inl w ↦ rw w.is refl | inr w ↦ rw w.is refl ]
+      ] in
+    let keeps : KeepsResults it.args.stack.old top.stack_base label.stack_base (takes label) it.args.stack.new true =
+      λ low room. (refl, it.slide_down.ensures.value (omega only (low, room))) in
+    branched it.args.depth it.args.stack.old it.args.stack.new it.args.ctrls.old it.args.ctrls.new top label others rest true
+      tops found left keeps (some label.target_pc) (inl (refl, refl))
+
+pub control-unwind_return-returns-else-pop_func : needs.control-unwind_return-returns-else-pop_func-goal
+control-unwind_return-returns-else-pop_func it =
+    let labels = reverse it.args.ctrls.old in
+    let missing : get_elem? labels (blocks labels) ≡ none = sym it.pop_func-label.ensures.found ∙ it.in-None-pop_func.is in
+    never_returns it.args.stack.old it.args.stack.new it.args.ctrls.old it.args.ctrls.new (outermost_is labels ∙ rw missing refl)
+
+pub control-unwind_return-returns : needs.control-unwind_return-returns-goal
+control-unwind_return-returns it =
+    let label = it.in-Some-pop_func.field-0 in
+    let labels = reverse it.args.ctrls.old in
+    let there : get_elem? labels (blocks labels) ≡ some label = sym it.pop_func-label.ensures.found ∙ it.in-Some-pop_func.is in
+    let found : outermost labels ≡ some (label, reverse it.args.ctrls.new) =
+      outermost_is labels ∙ cc only (there, it.pop_func-label.ensures.left label it.in-Some-pop_func.is) in
+    let top = it.in-Some.field-0.now in
+    let seen = (rw it.in-Some.is at it.last-top.ensures.value).1 in
+    let last_is : get_elem? it.args.ctrls.old (length it.args.ctrls.old - 1) ≡ some top = cc only (seen, it.deref.ensures.value) in
+    let tops = popped_label it.args.ctrls.old _ top last_is refl in
+    let choice : ((it.keep_results.result ≡ true) × (it.if-keep_results.value ≡ some label.target_pc))
+          ⊎ ((it.keep_results.result ≡ false) × (it.if-keep_results.value ≡ none)) =
+      elim it.if-keep_results.branch [
+        | inl way ↦ inl (way.if-keep_results.is, way.value-is)
+        | inr way ↦ inr (way.if-keep_results.is, way.value-is)
+      ] in
+    returned it.args.stack.old it.args.stack.new it.args.ctrls.old it.args.ctrls.new top label _ _ it.keep_results.result tops found
+      refl it.keep_results.ensures.value it.if-keep_results.value choice
+
+pub control-code_len-returns : needs.control-code_len-returns-goal
+control-code_len-returns it =
+    let len = it.len.ensures.value in
+    let count : Option _ → ℕ = λ o. elim o [ some func ↦ length func.ops | none ↦ 0 ] in
+    elim it.if-idx-len.branch [
+      | inl way ↦ way.value-is ∙ way.len-then-idx-len.ensures.value ∙ ap count (sym way.element-funcs.is)
+      | inr way ↦ way.value-is ∙ ap count (sym (past it.args.funcs.now it.args.idx (omega only (way.if-idx-len.is, len))))
+    ]
+
+pub control-resume-returns-then-pc-code_len : needs.control-resume-returns-then-pc-code_len-goal
+control-resume-returns-then-pc-code_len it fr waiting frames_are =
+    let old = it.args.frames.old in
+    let (held, changed) = (rw it.in-Some.is at it.last_mut-fr.ensures.value).1 in
+    let was : get_elem? old (length old - 1) ≡ some it.in-Some.field-0.old = cc only (held, it.deref_mut.ensures.before) in
+    let (fr_is, waiting_is) = heads (sym (popped_label old _ it.in-Some.field-0.old was refl) ∙ frames_are) in
+    let len : it.code_len.result ≡ EndOf it.args.funcs.now fr.func_idx = it.code_len.ensures.value ∙ ap (λ f. EndOf it.args.funcs.now f.func_idx) fr_is in
+    let now : it.args.frames.new ≡ set old (length old - 1) (record fr { pc = it.args.pc }) =
+      cc only (changed, it.deref_mut.ensures.before, it.deref_mut.ensures.after, it.end-frames, it.end-fr, fr_is) in
+    (λ _. (ap reverse now ∙ top_set old it.in-Some.field-0.old _ was ∙ cc only waiting_is, it.end-locals, refl),
+      λ out. absurd (omega only (out, len, it.if-pc-code_len.is)))
+
+pub control-resume-returns : needs.control-resume-returns-goal
+control-resume-returns it fr waiting frames_are =
+    let old = it.args.frames.old in
+    let (held, changed) = (rw it.in-Some.is at it.last_mut-fr.ensures.value).1 in
+    let was : get_elem? old (length old - 1) ≡ some it.in-Some.field-0.old = cc only (held, it.deref_mut.ensures.before) in
+    let popped = popped_label old _ it.in-Some.field-0.old was refl in
+    let (fr_is, waiting_is) = heads (sym popped ∙ frames_are) in
+    let len : it.code_len.result ≡ EndOf it.args.funcs.now fr.func_idx = it.code_len.ensures.value ∙ ap (λ f. EndOf it.args.funcs.now f.func_idx) fr_is in
+    let same : it.borrow-deref_mut.new ≡ set old (length old - 1) it.in-Some.field-0.old =
+      cc only (changed, it.deref_mut.ensures.before, it.deref_mut.ensures.after, it.end-fr) in
+    let rest_is : reverse it.borrow-pop.new ≡ waiting =
+      all_but_last it.borrow-deref_mut.new it.borrow-pop.new it.in-Some.field-0.old waiting
+        (ap reverse same ∙ top_set old it.in-Some.field-0.old _ was ∙ cc only waiting_is) it.pop.ensures.rest in
+    let empty = it.is_empty.ensures.value ∙ empties it.borrow-pop.new waiting rest_is in
+    (λ inside. absurd (omega only (inside, len, it.if-pc-code_len.is)),
+      λ _. (ap reverse it.end-frames ∙ rest_is, it.truncate.ensures.keeps ∙ ap (λ f. take f.locals_base it.args.locals.old) fr_is,
+        elim it.if-is_empty.branch [
+          | inl way ↦ way.value-is ∙ flows waiting true (sym way.if-is_empty.is ∙ empty)
+          | inr way ↦ way.value-is ∙ flows waiting false (sym way.if-is_empty.is ∙ empty)
+        ]))

@@ -1,0 +1,178 @@
+-- Proofs of brick `s1-instr-core-decoder`, part 10: the instructions that are kept are the ones of the tokens, where a block type
+-- that is an index is looked up.
+from RattleGenerated.Prelude use ThisTarget
+mod ModuleSettled {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.BodyTree {𝓁} use settle, settle_token, short
+from Rattle.verified_wasm_core.crate.proofs.FuncPlain {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.ModuleFuncs {𝓁} use sig_view
+from Rattle.verified_wasm_core.specs.FuncTyping use IsBlockOf, IsInstr, IsSettled
+from Rattle.verified_wasm_core.specs.InstrDecode use IsToken
+from Rattle.verified_wasm_core.types use typecheck-WasmInstr as Checked, types-FuncTypeDef as FuncTypeDef, types-ValType as LiveType, types-WasmOp as Op
+from VerifiedWasmSpec.Syntax use BlockType, FuncType, Instr, InstrSeq, ValType
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌∷◌
+from native.List use get_elem?, length, set
+from std.Bool use Bool, false, true
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+looked_up : (types : List FuncTypeDef) (idx : ℕ) (sig : FuncTypeDef) → get_elem? types idx ≡ some sig → get_elem? (map sig_view types) idx ≡ some (sig_view sig)
+looked_up [] idx sig is = absurd (cc only is)
+looked_up (_ ∷ _) zero sig is = cc only is
+looked_up (_ ∷ types) (suc idx) sig is = looked_up types idx sig is
+
+no_params : (types : List FuncTypeDef) (idx : ℕ) (sig : FuncTypeDef) → get_elem? types idx ≡ some sig → length sig.params ≡ 0 → length sig.results ≡ 0
+    → settle (map sig_view types) (BlockType.type_idx idx) ≡ BlockType.empty
+no_params types idx sig is no_param no_result = rw (looked_up types idx sig is) (go sig.params sig.results no_param no_result)
+  where
+    go : (ps rs : List LiveType) → length ps ≡ 0 → length rs ≡ 0 → short (BlockType.type_idx idx) (record { params = map view ps; results = map view rs }) ≡ BlockType.empty
+    go [] [] _ _ = refl
+    go (_ ∷ _) rs h _ = absurd (omega only h)
+    go [] (_ ∷ _) _ h = absurd (omega only h)
+
+one_result : (types : List FuncTypeDef) (idx : ℕ) (sig : FuncTypeDef) (ty : LiveType) → get_elem? types idx ≡ some sig → length sig.params ≡ 0
+    → length sig.results ≤ 1 → get_elem? sig.results 0 ≡ some ty
+    → settle (map sig_view types) (BlockType.type_idx idx) ≡ BlockType.val (view ty)
+one_result types idx sig ty is no_param few first = rw (looked_up types idx sig is) (go sig.params sig.results no_param few first)
+  where
+    go : (ps rs : List LiveType) → length ps ≡ 0 → length rs ≤ 1 → get_elem? rs 0 ≡ some ty
+      → short (BlockType.type_idx idx) (record { params = map view ps; results = map view rs }) ≡ BlockType.val (view ty)
+    go (_ ∷ _) rs h _ _ = absurd (omega only h)
+    go [] [] _ _ h = absurd (cc only h)
+    go [] (r ∷ []) _ _ h = ap (λ t. BlockType.val (view t)) (cc only h)
+    go [] (_ ∷ _ ∷ _) _ h _ = absurd (omega only h)
+
+pub module_check-named_type-returns : needs.module_check-named_type-returns-goal
+module_check-named_type-returns it found is short short_is =
+    let sig = it.element-types.value in
+    let no_param : length sig.params ≡ 0 = sym it.len-2.ensures.value ∙ it.if-len-ne0.is in
+    elim it.if-len-eq0.branch [
+      | inl way ↦
+        let none_is : found ≡ none = cc only (is, way.value-is) in
+        no_params it.args.types.now it.args.idx sig it.element-types.is no_param (sym it.len-3.ensures.value ∙ way.if-len-eq0.is)
+        ∙ sym (rw none_is at short_is)
+      | inr way ↦
+        let some_is : found ≡ some way.element-value.value = cc only (is, way.value-is) in
+        one_result it.args.types.now it.args.idx sig way.element-value.value it.element-types.is no_param
+          (omega only (it.if-len-gt1.is, it.len-else-len-ne0.ensures.value)) (sym (ap (λ l. get_elem? l 0) way.deref.ensures.value) ∙ way.element-value.is)
+        ∙ sym (rw some_is at short_is)
+    ]
+
+-- ---- `settled`: a header with the index of a type
+
+block_token : (types : List FuncType) (ins new : Checked) (arity base_sp end_pc a b e : ℕ) → ins.op ≡ Op.Block arity base_sp end_pc → new.op ≡ Op.Block a b e → ¬ (arity ≡ 0)
+    → IsBlockOf new (settle types (BlockType.type_idx base_sp)) → (token : Instr ⊎ ℕ) → IsToken ins token → IsSettled new (settle_token types token)
+block_token types ins new zero base_sp end_pc a b e is new_is indexed block_is token h = absurd (indexed refl)
+block_token types ins new (suc _) base_sp end_pc a b e is new_is indexed block_is (inr mark) h = absurd (cc only (rw is at h))
+block_token types ins new (suc _) base_sp end_pc a b e is new_is indexed block_is (inl i) (inl h) = absurd (grind only (h, is))
+block_token types ins new (suc _) base_sp end_pc a b e is new_is indexed block_is (inl i) (inr (bt, bt_is, i_is)) =
+    let same : i ≡ Instr.block (BlockType.type_idx base_sp) InstrSeq.snil = cc only (rw is at i_is) in
+    rw same (inr (settle types (BlockType.type_idx base_sp), block_is, rw new_is refl))
+
+loop_token : (types : List FuncType) (ins new : Checked) (arity base_sp start_pc end_pc a b s e : ℕ) → ins.op ≡ Op.Loop arity base_sp start_pc end_pc → new.op ≡ Op.Loop a b s e → ¬ (arity ≡ 0)
+    → IsBlockOf new (settle types (BlockType.type_idx base_sp)) → (token : Instr ⊎ ℕ) → IsToken ins token → IsSettled new (settle_token types token)
+loop_token types ins new zero base_sp start_pc end_pc a b s e is new_is indexed block_is token h = absurd (indexed refl)
+loop_token types ins new (suc _) base_sp start_pc end_pc a b s e is new_is indexed block_is (inr mark) h = absurd (cc only (rw is at h))
+loop_token types ins new (suc _) base_sp start_pc end_pc a b s e is new_is indexed block_is (inl i) (inl h) = absurd (grind only (h, is))
+loop_token types ins new (suc _) base_sp start_pc end_pc a b s e is new_is indexed block_is (inl i) (inr (bt, bt_is, i_is)) =
+    let same : i ≡ Instr.loop (BlockType.type_idx base_sp) InstrSeq.snil = cc only (rw is at i_is) in
+    rw same (inr (settle types (BlockType.type_idx base_sp), block_is, rw new_is refl))
+
+if_token : (types : List FuncType) (ins new : Checked) (arity base_sp false_pc end_pc a b f e : ℕ) → ins.op ≡ Op.If arity base_sp false_pc end_pc → new.op ≡ Op.If a b f e → ¬ (arity ≡ 0)
+    → IsBlockOf new (settle types (BlockType.type_idx base_sp)) → (token : Instr ⊎ ℕ) → IsToken ins token → IsSettled new (settle_token types token)
+if_token types ins new zero base_sp false_pc end_pc a b f e is new_is indexed block_is token h = absurd (indexed refl)
+if_token types ins new (suc _) base_sp false_pc end_pc a b f e is new_is indexed block_is (inr mark) h = absurd (cc only (rw is at h))
+if_token types ins new (suc _) base_sp false_pc end_pc a b f e is new_is indexed block_is (inl i) (inl h) = absurd (grind only (h, is))
+if_token types ins new (suc _) base_sp false_pc end_pc a b f e is new_is indexed block_is (inl i) (inr (bt, bt_is, i_is)) =
+    let same : i ≡ Instr.if_else (BlockType.type_idx base_sp) InstrSeq.snil InstrSeq.snil = cc only (rw is at i_is) in
+    rw same (inr (settle types (BlockType.type_idx base_sp), block_is, rw new_is refl))
+
+pub module_check-settled-returns-in-Block : needs.module_check-settled-returns-in-Block-goal
+module_check-settled-returns-in-Block it new is token h =
+    let new_is : record { op = it.args.op; align = 0; float = false; block = it.in-Some.field-0 } ≡ new = cc only is in
+    block_token (map sig_view it.args.types.now) it.args.ins new it.in-Block.arity it.in-Block.base_sp it.in-Block.end_pc it.in-Block-op.arity it.in-Block-op.base_sp it.in-Block-op.end_pc
+      it.in-Block.is (ap (λ (n : Checked). n.op) (sym new_is) ∙ it.in-Block-op.is) it.if-arity-eq0.is
+      (rw (sym new_is) (it.named_type-block.ensures.value it.in-Some.field-0 it.in-Some.is _ refl)) token h
+
+pub module_check-settled-returns-in-Loop : needs.module_check-settled-returns-in-Loop-goal
+module_check-settled-returns-in-Loop it new is token h =
+    let new_is : record { op = it.args.op; align = 0; float = false; block = it.in-Some-named_type.field-0 } ≡ new = cc only is in
+    loop_token (map sig_view it.args.types.now) it.args.ins new it.in-Loop.arity it.in-Loop.base_sp it.in-Loop.start_pc it.in-Loop.end_pc it.in-Loop-op.arity it.in-Loop-op.base_sp it.in-Loop-op.start_pc it.in-Loop-op.end_pc
+      it.in-Loop.is (ap (λ (n : Checked). n.op) (sym new_is) ∙ it.in-Loop-op.is) it.if-arity-eq0-in-Loop.is
+      (rw (sym new_is) (it.named_type-block-in-Loop.ensures.value it.in-Some-named_type.field-0 it.in-Some-named_type.is _ refl)) token h
+
+pub module_check-settled-returns-in-If : needs.module_check-settled-returns-in-If-goal
+module_check-settled-returns-in-If it new is token h =
+    let new_is : record { op = it.args.op; align = 0; float = false; block = it.in-Some-named_type-2.field-0 } ≡ new = cc only is in
+    if_token (map sig_view it.args.types.now) it.args.ins new it.in-If.arity it.in-If.base_sp it.in-If.false_pc it.in-If.end_pc it.in-If-op.arity it.in-If-op.base_sp it.in-If-op.false_pc it.in-If-op.end_pc
+      it.in-If.is (ap (λ (n : Checked). n.op) (sym new_is) ∙ it.in-If-op.is) it.if-arity-eq0-in-If.is
+      (rw (sym new_is) (it.named_type-block-in-If.ensures.value it.in-Some-named_type-2.field-0 it.in-Some-named_type-2.is _ refl)) token h
+
+-- ---- `all_scalar`
+
+past_end : {A : Type 0} (xs : List A) (k : ℕ) (x : A) → length xs ≤ k → get_elem? xs k ≡ some x → true ≡ false
+past_end [] k x far is = absurd (cc only is)
+past_end (_ ∷ xs) zero x far is = absurd (omega only far)
+past_end (_ ∷ xs) (suc k) x far is = past_end xs k x (omega only far) is
+
+pub module_check-all_scalar-returns-then-at-len-clause-unnamed-2 : needs.module_check-all_scalar-returns-then-at-len-clause-unnamed-2-goal
+module_check-all_scalar-returns-then-at-len-clause-unnamed-2 it _ i ty far found =
+    absurd (cc only (past_end it.args.locals.now i ty (omega only (it.len.ensures.value, it.if-at-len.is, far)) found))
+
+-- ---- `join`
+
+put_here : {A : Type 0} (xs : List A) (i : ℕ) (x y : A) → i < length xs → get_elem? (set xs i x) i ≡ some y → x ≡ y
+put_here [] i x y inside is = absurd (omega only inside)
+put_here (_ ∷ xs) zero x y inside is = cc only is
+put_here (_ ∷ xs) (suc i) x y inside is = put_here xs i x y (omega only inside) is
+
+put_other : {A : Type 0} (xs : List A) (i k : ℕ) (x : A) → ¬ (k ≡ i) → get_elem? (set xs i x) k ≡ get_elem? xs k
+put_other [] i k x other = refl
+put_other (_ ∷ xs) zero zero x other = absurd (other refl)
+put_other (_ ∷ xs) zero (suc k) x other = refl
+put_other (_ ∷ xs) (suc i) zero x other = refl
+put_other (_ ∷ xs) (suc i) (suc k) x other = put_other xs i k x (λ same. other (ap suc same))
+
+as_long : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → length (set xs i x) ≡ length xs
+as_long [] i x = refl
+as_long (_ ∷ xs) zero x = refl
+as_long (_ ∷ xs) (suc i) x = ap suc (as_long xs i x)
+
+pub module_check-join-returns-then-at-len-clause-unnamed-3 : needs.module_check-join-returns-then-at-len-clause-unnamed-3-goal
+module_check-join-returns-then-at-len-clause-unnamed-3 it good tokens stand k ins token far found token_is =
+    absurd (cc only (past_end it.args.body.old k ins (omega only (far, it.len.ensures.value, it.if-at-len.is)) (rw it.end-body at found)))
+
+pub module_check-join-returns-clause-unnamed-2 : needs.module_check-join-returns-clause-unnamed-2-goal
+module_check-join-returns-clause-unnamed-2 it good =
+    let body_is : it.borrow-deref_mut.new ≡ set it.args.body.old it.args.at it.in-Some.field-0 =
+      sym it.deref_mut.ensures.after ∙ it.end-value ∙ rw it.deref_mut.ensures.before refl in
+    let (count, kept) = it.join-2.ensures.unnamed-2 good in
+    (count ∙ ap length body_is ∙ as_long it.args.body.old it.args.at it.in-Some.field-0,
+      λ k before. kept k (omega only before) ∙ ap (λ l. get_elem? l k) body_is ∙ put_other it.args.body.old it.args.at k it.in-Some.field-0 (λ same. absurd (omega only (before, same))))
+
+pub module_check-join-returns-clause-unnamed-3 : needs.module_check-join-returns-clause-unnamed-3-goal
+module_check-join-returns-clause-unnamed-3 it good tokens stand k ins token far found token_is =
+    let at = it.args.at in
+    let body = it.args.body.old in
+    let body_is : it.borrow-deref_mut.new ≡ set body at it.in-Some.field-0 =
+      sym it.deref_mut.ensures.after ∙ it.end-value ∙ rw it.deref_mut.ensures.before refl in
+    let inside : at < length body = rw it.len.ensures.value at it.if-at-len.is in
+    let old_is : get_elem? body at ≡ some it.element-value.value = sym (ap (λ l. get_elem? l at) it.deref-ins.ensures.value) ∙ it.element-value.is in
+    elim (here_or_later at k far) [
+      | inl same ↦
+        let there : get_elem? (set body at it.in-Some.field-0) at ≡ some ins =
+          sym (ap (λ l. get_elem? l at) body_is) ∙ sym ((it.join-2.ensures.unnamed-2 good).1 at (omega only)) ∙ rw same at found in
+        let new_is : it.in-Some.field-0 ≡ ins = put_here body at it.in-Some.field-0 ins inside there in
+        it.settled-new.ensures.value ins (it.in-Some.is ∙ ap some new_is) token (stand at it.element-value.value token (omega only) old_is (rw same at token_is))
+      | inr later ↦ it.join-2.ensures.unnamed-3 good tokens
+          (λ k' ins' token' far' found' token_is'. stand k' ins' token' (omega only far')
+            (sym (put_other body at k' it.in-Some.field-0 (λ same. absurd (omega only (far', same)))) ∙ sym (ap (λ l. get_elem? l k') body_is) ∙ found') token_is')
+          k ins token (omega only later) found token_is
+    ]
+  where
+    here_or_later : (at k : ℕ) → at ≤ k → (k ≡ at) ⊎ (at < k)
+    here_or_later at k far = omega only far

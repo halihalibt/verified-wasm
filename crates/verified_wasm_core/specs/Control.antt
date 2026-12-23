@@ -1,0 +1,133 @@
+-- Contracts of the control bricks `s2-ctrl-block-if` and `s2-ctrl-loop-br`.
+--
+-- The interpreter keeps one flat value stack and one stack of labels, both shared by all activations. The frozen
+-- semantics keeps the values of a label's surroundings inside its `CtrlFrame`. `HoldsLabels` says when the two stand for
+-- the same state. The lists `vals`, `cs` and `frames` have the top of the stack first.
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option as Outcome, Some
+from Rattle.verified_wasm_core.specs.InterpState use HoldsSlots
+from Rattle.verified_wasm_core.types use callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl
+from VerifiedWasmSpec.Semantics use
+    CtrlFrame, CtrlKind, Frame, InstrOutcome, StepResult, Store, WasmVal, exec_instr, step, unwind_branch
+from VerifiedWasmSpec.Syntax use BlockType, FuncType, Instr, InstrSeq, U32, WasmModule
+from VerifiedWasmSpec.Validation use resolve_block_type
+from X86.Init use List, [], eqBits, eqNat, if◌then◌else◌, none, some, ◌!=◌, ◌#◌, ◌++◌, ◌∷◌
+from native.List use drop, get_elem?, length, take
+from std.List use reverse
+from std.Path use ◌≡◌
+
+-- `frames` are the frozen labels for `cs`: as many, and each with the fields that the flat stacks give it. A label is named
+-- by the number of labels below it. What the flat stacks don't hold is arbitrary here, and the same before and after a
+-- step: `code` at a label's program counter, the code `after` a loop, a loop's number of `results`, the locals of the
+-- `callers`, and `extra`, the values that the frozen `br` to a loop leaves below the operands of the label that encloses
+-- it, since it copies the saved stack there.
+abbrev pub HoldsLabels : (code : ℕ → ℕ → InstrSeq) (after : ℕ → InstrSeq) (results : ℕ → ℕ) (callers extra : ℕ → List WasmVal)
+    (vals : List WasmVal) (cs : List RuntimeCtrl) (frames : List CtrlFrame) → Type 0
+HoldsLabels code after results callers extra vals cs frames =
+    (i : ℕ) → get_elem? frames i ≡ elim (get_elem? cs i) [
+      | none ↦ none
+      | some c ↦ some (record {
+          kind = elim c.kind [
+            | LabelKind.Block ↦ CtrlKind.block_k c.arity
+            | LabelKind.Loop ↦ CtrlKind.loop_k c.arity (results (length (drop (suc i) cs))) (code (length (drop (suc i) cs)) c.target_pc)
+            | LabelKind.Func ↦ CtrlKind.func_k c.arity (callers (length (drop (suc i) cs)))
+          ];
+          saved_stack =
+            take (length (drop (length vals - c.stack_base) vals) - elim (drop (suc i) cs) [ [] ↦ 0 | b ∷ _ ↦ b.stack_base ])
+              (drop (length vals - c.stack_base) vals) ++ extra (length (drop (suc i) cs));
+          rest_code = elim c.kind [
+            | LabelKind.Loop ↦ after (length (drop (suc i) cs)) | _ ↦ code (length (drop (suc i) cs)) c.target_pc ];
+        })
+    ]
+
+-- `enter_block`: the frozen `block`, and the frozen `if` on both of its ways, go to the state with the new label.
+abbrev pub PushesBlockCtrl : List RuntimeCtrl → ℕ → ℕ → ℕ → List RuntimeCtrl → Type 0
+PushesBlockCtrl ctrls arity stack_base target_pc ctrls_new =
+    (code : ℕ → ℕ → InstrSeq) (after : ℕ → InstrSeq) (results : ℕ → ℕ) (callers extra : ℕ → List WasmVal)
+    (m : WasmModule) (bt : BlockType) (ft : FuncType) (vals : List WasmVal) (store : Store) (f : Frame) (cond : U32)
+    (body other : InstrSeq)
+    → resolve_block_type m.types bt ≡ some ft
+    → length ft.results ≡ arity
+    → stack_base + length ft.params ≡ length vals
+    → elim (reverse ctrls) [ [] ↦ 0 | b ∷ _ ↦ b.stack_base ] ≤ stack_base
+    → f.stack ≡ take (length vals - elim (reverse ctrls) [ [] ↦ 0 | b ∷ _ ↦ b.stack_base ]) vals ++ extra (length ctrls)
+    → HoldsLabels code after results callers extra vals (reverse ctrls) f.ctrls
+    → (frames : List CtrlFrame) × HoldsLabels code after results callers extra vals (reverse ctrls_new) frames
+      × (exec_instr m (Instr.block bt body) (code (length ctrls) target_pc) store f
+          ≡ InstrOutcome.Next store (record f { stack = take (length vals - stack_base) vals; ctrls = frames }) body)
+      × (exec_instr m (Instr.if_else bt body other) (code (length ctrls) target_pc) store
+            (record f { stack = WasmVal.v32 cond ∷ f.stack })
+          ≡ InstrOutcome.Next store (record f { stack = take (length vals - stack_base) vals; ctrls = frames })
+              (if cond != 0 # 32 then body else other))
+
+-- `enter_loop`: the same for the frozen `loop`. A branch to the label goes back to the body.
+abbrev pub PushesLoopCtrl : List RuntimeCtrl → ℕ → ℕ → ℕ → List RuntimeCtrl → Type 0
+PushesLoopCtrl ctrls arity stack_base target_pc ctrls_new =
+    (code : ℕ → ℕ → InstrSeq) (after : ℕ → InstrSeq) (results : ℕ → ℕ) (callers extra : ℕ → List WasmVal)
+    (m : WasmModule) (bt : BlockType) (ft : FuncType) (vals : List WasmVal) (store : Store) (f : Frame)
+    → resolve_block_type m.types bt ≡ some ft
+    → length ft.params ≡ arity
+    → length ft.results ≡ results (length ctrls)
+    → stack_base + arity ≡ length vals
+    → elim (reverse ctrls) [ [] ↦ 0 | b ∷ _ ↦ b.stack_base ] ≤ stack_base
+    → f.stack ≡ take (length vals - elim (reverse ctrls) [ [] ↦ 0 | b ∷ _ ↦ b.stack_base ]) vals ++ extra (length ctrls)
+    → HoldsLabels code after results callers extra vals (reverse ctrls) f.ctrls
+    → (frames : List CtrlFrame) × HoldsLabels code after results callers extra vals (reverse ctrls_new) frames
+      × (exec_instr m (Instr.loop bt (code (length ctrls) target_pc)) (after (length ctrls)) store f
+          ≡ InstrOutcome.Next store (record f { stack = take (length vals - stack_base) vals; ctrls = frames })
+              (code (length ctrls) target_pc))
+
+-- `leave_label`: at the end of a label's code, the frozen `step` goes to the state without the label. Validation gives
+-- the premise that the label holds as many values as it has results.
+abbrev pub LeavesLabel : List RuntimeCtrl → List RuntimeCtrl → Type 0
+LeavesLabel ctrls ctrls_new =
+    (code : ℕ → ℕ → InstrSeq) (after : ℕ → InstrSeq) (results : ℕ → ℕ) (callers extra : ℕ → List WasmVal)
+    (m : WasmModule) (vals under : List WasmVal) (fuel : ℕ) (store : Store) (f : Frame) (c : RuntimeCtrl) (cs : List RuntimeCtrl)
+    → reverse ctrls ≡ c ∷ cs
+    → elim cs [ [] ↦ 0 | b ∷ _ ↦ b.stack_base ] ≤ c.stack_base
+    → length vals ≡ c.stack_base + elim c.kind [ LabelKind.Loop ↦ results (length cs) | _ ↦ c.arity ]
+    → f.stack ≡ take (length vals - c.stack_base) vals ++ under
+    → HoldsLabels code after results callers extra vals (reverse ctrls) f.ctrls
+    → (frames : List CtrlFrame) × HoldsLabels code after results callers extra vals (reverse ctrls_new) frames
+      × (step m fuel store f InstrSeq.snil
+          ≡ StepResult.Running fuel store
+              (record {
+                locals = elim c.kind [ LabelKind.Func ↦ callers (length cs) | _ ↦ f.locals ];
+                stack = take (length vals - elim cs [ [] ↦ 0 | b ∷ _ ↦ b.stack_base ]) vals ++ extra (length cs);
+                ctrls = frames;
+                call_depth = f.call_depth - elim c.kind [ LabelKind.Func ↦ 1 | _ ↦ 0 ];
+              })
+              (elim c.kind [ LabelKind.Loop ↦ after (length cs) | _ ↦ code (length cs) c.target_pc ]))
+
+-- `unwind_br`: `None` only if the frozen `unwind_branch` fails. Otherwise the new stacks and the program counter are the
+-- state that it gives. After a branch to a loop the label stays, above another copy of what it saved. The premises are that
+-- the labels' heights grow from the bottom to the top, and validation's, that the target's arguments are on the stack.
+abbrev pub MatchesSpecUnwindBranch :
+    ℕ → List ℕ → List RuntimeCtrl → List ℕ → List RuntimeCtrl → Outcome ℕ → Type 0
+MatchesSpecUnwindBranch depth _ ctrls _ _ None =
+    (code : ℕ → ℕ → InstrSeq) (after : ℕ → InstrSeq) (results : ℕ → ℕ) (callers extra : ℕ → List WasmVal)
+    (vals operands locals : List WasmVal) (frames : List CtrlFrame)
+    → HoldsLabels code after results callers extra vals (reverse ctrls) frames
+    → unwind_branch depth operands frames locals ≡ none
+MatchesSpecUnwindBranch depth stack ctrls stack_new ctrls_new (Some pc) =
+    (code : ℕ → ℕ → InstrSeq) (after : ℕ → InstrSeq) (results : ℕ → ℕ) (callers extra : ℕ → List WasmVal)
+    (vals under locals : List WasmVal) (frames : List CtrlFrame)
+    → HoldsSlots (reverse stack) vals
+    → HoldsLabels code after results callers extra vals (reverse ctrls) frames
+    → elim (reverse ctrls) [ [] ↦ 0 | b ∷ _ ↦ b.stack_base ] ≤ length vals
+    → ((i : ℕ) (c : RuntimeCtrl) → get_elem? (reverse ctrls) i ≡ some c
+        → elim (drop (suc i) (reverse ctrls)) [ [] ↦ 0 | b ∷ _ ↦ b.stack_base ] ≤ c.stack_base)
+    → elim (get_elem? (reverse ctrls) depth) [ none ↦ 0 | some c ↦ c.arity ]
+        ≤ length vals - elim (reverse ctrls) [ [] ↦ 0 | b ∷ _ ↦ b.stack_base ]
+    → (kept : List WasmVal) × (frames' : List CtrlFrame)
+      × HoldsSlots (reverse stack_new) kept
+      × HoldsLabels code after results callers extra kept (reverse ctrls_new) frames'
+      × (unwind_branch depth
+            (take (length vals - elim (reverse ctrls) [ [] ↦ 0 | b ∷ _ ↦ b.stack_base ]) vals ++ under) frames locals
+          ≡ (let kind : LabelKind = elim (get_elem? (reverse ctrls) depth) [ none ↦ LabelKind.Block | some c ↦ c.kind ] in
+             some
+              (elim kind [ LabelKind.Func ↦ callers (length ctrls - suc depth) | _ ↦ locals ],
+              take (length kept - elim (reverse ctrls_new) [ [] ↦ 0 | b ∷ _ ↦ b.stack_base ]) kept
+                ++ elim kind [
+                  | LabelKind.Loop ↦ elim frames' [ [] ↦ [] | t ∷ _ ↦ t.saved_stack ] | _ ↦ extra (length ctrls_new) ],
+              frames', code (length ctrls - suc depth) pc, elim kind [ LabelKind.Func ↦ 1 | _ ↦ 0 ])))

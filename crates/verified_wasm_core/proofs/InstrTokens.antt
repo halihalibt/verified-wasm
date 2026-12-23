@@ -1,0 +1,480 @@
+-- One token of a body: the live `decode_instr` reads what `read_token` of the grammar reads.
+from RattleGenerated.Prelude use ThisTarget
+mod InstrTokens {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DataBytes {𝓁} use raw_suffix
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.FramingSpec use length_map_byte
+from Rattle.verified_wasm_core.crate.proofs.GlobalViews {𝓁} use encode
+from Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} use tuple_view
+from Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} use has_some, past
+from Rattle.verified_wasm_core.crate.proofs.TableEntry {𝓁} use position
+from Rattle.verified_wasm_core.crate.proofs.TypeViews {𝓁} use vector_view
+from Rattle.verified_wasm_core.specs.BlockType use ValidBlockTypeEncoding
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.types use block_type-WasmBlockType as LiveBlock, instr_decode-HeaderKind as LiveHeader, instr_decode-IndexKind as LiveIndex, types-ValType as LiveType
+from RattleGenerated.Prelude use None, Some
+from VerifiedWasmLemmas.GlobalInitializers use Payload, high_part, immediate, value32, value64, wide, wide_map, word32
+from VerifiedWasmLemmas.InstrEncoding use Follow, Token, block_type, follow, literal, memarg, read_token, rest_of, token_read, word
+from VerifiedWasmLemmas.SignedImmediate use magnitude, signed_cut, signed_stream, signed_word
+from VerifiedWasmLemmas.UlebPrefix use uleb_cursor_bounds
+from VerifiedWasmSpec.Semantics use Result, WasmVal
+from VerifiedWasmSpec.Syntax use BlockType, Instr, InstrSeq, MemArg, U64, ValType
+from VerifiedWasmSpec.Validation use decode_uleb64, decode_uleb_bounded
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option, [], false, none, some, true, ◌#◌, ◌++◌, ◌∷◌
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, length-drop, take
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use X86.Base.Bits as Bits
+use X86.Std.BitVec
+
+-- ---- Numbers
+
+word_none : (raw : List ℕ) (p end : ℕ) → end ≡ length raw → UlebPrefix 5 32 raw p end None → word raw p ≡ none
+word_none raw p end is exact = rw (sym (rw is at exact)) refl
+
+word_some : (raw : List ℕ) (p end n next : ℕ) → end ≡ length raw → next ≤ length raw → UlebPrefix 5 32 raw p end (Some (n, next))
+    → word raw p ≡ some (n, next)
+word_some raw p end n next is bound exact = rw (sym (rw is at exact), position raw next bound) refl
+
+-- ---- Block types
+
+abbrev shown : LiveBlock → BlockType
+shown token = elim token [
+  | LiveBlock.Empty ↦ BlockType.empty
+  | LiveBlock.Value ty ↦ BlockType.val (vector_view ty)
+  | LiveBlock.TypeIndex i ↦ BlockType.type_idx i
+]
+
+-- The rest of the bytes, as a position.
+placed : {A : Type 0} → List ℕ → Option (A × List Byte) → Option (A × ℕ)
+placed raw = elim [ none ↦ none | some (x, rest) ↦ some (x, length raw - length rest) ]
+
+-- The two ways in which the live contract and the grammar name the rest of the bytes.
+block_type_placed : (raw : List ℕ) (p b : ℕ) → get_elem? raw p ≡ some b → p + 1 ≤ length raw
+    → (inline : Option ValType) → (index : Option (ℕ × List Byte))
+    → placed raw (cond (eqb b 64) (some (BlockType.empty, view raw (p + 1))) (elim inline [
+        | some ty ↦ some (BlockType.val ty, view raw (p + 1))
+        | none ↦ elim index [ none ↦ none | some (idx, tail) ↦ some (BlockType.type_idx idx, tail) ]
+      ]))
+      ≡ cond (eqb b 64) (some (BlockType.empty, p + 1)) (elim inline [
+        | some ty ↦ some (BlockType.val ty, p + 1)
+        | none ↦ elim index [ none ↦ none | some (idx, rest) ↦ some (BlockType.type_idx idx, length raw - length rest) ]
+      ])
+unfolding placed
+block_type_placed raw p b found bound inline index = go (eqb b 64) inline index
+  where
+    here : length raw - length (view raw (p + 1)) ≡ p + 1
+    here = position raw (p + 1) bound
+    go : (empty : Bool) (inline : Option ValType) (index : Option (ℕ × List Byte))
+        → placed raw (cond empty (some (BlockType.empty, view raw (p + 1))) (elim inline [
+            | some ty ↦ some (BlockType.val ty, view raw (p + 1))
+            | none ↦ elim index [ none ↦ none | some (idx, tail) ↦ some (BlockType.type_idx idx, tail) ]
+          ]))
+          ≡ cond empty (some (BlockType.empty, p + 1)) (elim inline [
+            | some ty ↦ some (BlockType.val ty, p + 1)
+            | none ↦ elim index [ none ↦ none | some (idx, rest) ↦ some (BlockType.type_idx idx, length raw - length rest) ]
+          ])
+    go true _ _ = rw here refl
+    go false (some ty) _ = rw here refl
+    go false none none = refl
+    go false none (some (idx, rest)) = refl
+
+grammar_block : (raw : List ℕ) (p : ℕ) (result : Option (LiveBlock × ℕ)) → p < length raw → ValidBlockTypeEncoding signed_stream raw p result
+    → placed raw (elim result [ none ↦ none | some (token, next) ↦ some (shown token, view raw next) ]) ≡ block_type raw p
+grammar_block raw p result inside exact =
+    let (b, found) = has_some raw p inside in
+    ap (placed raw) exact ∙ rw found (block_type_placed raw p b found (omega only inside) _ _)
+
+block_type_none : (raw : List ℕ) (p : ℕ) → p < length raw → ValidBlockTypeEncoding signed_stream raw p None → block_type raw p ≡ none
+unfolding placed
+block_type_none raw p inside exact = sym (grammar_block raw p none inside exact)
+
+block_type_past : (raw : List ℕ) (p : ℕ) → length raw ≤ p → block_type raw p ≡ none
+block_type_past raw p beyond = rw (past raw p beyond) refl
+
+block_type_some : (raw : List ℕ) (p : ℕ) (token : LiveBlock) (next : ℕ) → p < length raw → next ≤ length raw
+    → ValidBlockTypeEncoding signed_stream raw p (Some (token, next)) → block_type raw p ≡ some (shown token, next)
+unfolding placed
+block_type_some raw p token next inside bound exact =
+    sym (grammar_block raw p (some (token, next)) inside exact) ∙ rw (position raw next bound) refl
+
+pub instr_decode-read_memarg-returns-in-None : needs.instr_decode-read_memarg-returns-in-None-goal
+instr_decode-read_memarg-returns-in-None it =
+    rw (word_none it.args.bytes.now it.args.pos _ it.len.ensures.value (rw it.in-None.is at it.uleb_prefix.ensures.exact)) refl
+
+-- ---- Constants
+
+abbrev plain : ℕ → U64
+plain v = v # 64
+
+same_word : (n : ℕ) → n < 2 ^ 64 → encode n ≡ plain n
+same_word n small = grind only small
+
+chosen : {A : Type 0} (test : Bool) (x : Option A) (y : A) → cond test none x ≡ some y → (test ≡ false) × (x ≡ some y)
+chosen true x y is = absurd (cc only is)
+chosen false x y is = (refl, is)
+
+either : {A : Type 0} (test : Bool) (x y : A) (z : A) → cond test x y ≡ z → ((test ≡ true) × (x ≡ z)) ⊎ ((test ≡ false) × (y ≡ z))
+either true x y z is = inl (refl, is)
+either false x y z is = inr (refl, is)
+
+abbrev pair : ℕ → ℕ → Option (ℕ × ℕ)
+pair v i = some (v, i)
+
+abbrev Good : List ℕ → ℕ → ℕ × ℕ → Type 0
+Good raw p (v, i) = (v < 2 ^ 64) × (p < i) × (i ≤ length raw)
+
+high_good : (raw : List ℕ) (p low high groups next v i : ℕ) → low < 128 → p < next → next ≤ length raw
+    → high_part none pair low high groups next ≡ some (v, i) → Good raw p (v, i)
+high_good raw p low high groups next v i small after bound is =
+    let span = 2 ^ (7 * groups) in
+    let distance = span - 1 - high in
+    let one = chosen (leb 10 groups) _ (v, i) is in
+    let two = chosen (leb span high) _ (v, i) one.1 in
+    elim (either (leb (span / 2) high) _ _ _ two.1) [
+      | inl (_, neg) ↦
+          let three = chosen (leb (2 ^ 56) distance) _ (v, i) neg in
+          let value : 18446744073709551615 - ((127 - low) + 128 * distance) ≡ v = cc only three.1 in
+          let place : next ≡ i = cc only three.1 in
+          (omega only value, omega only (place, after), omega only (place, bound))
+      | inr (_, pos) ↦
+          let three = chosen (leb (2 ^ 56) high) _ (v, i) pos in
+          let value : low + 128 * high ≡ v = cc only three.1 in
+          let place : next ≡ i = cc only three.1 in
+          let fits : high < 2 ^ 56 = grind only three.0 in
+          (omega only (value, fits, small), omega only (place, after), omega only (place, bound))
+    ]
+
+size : (raw : List ℕ) (p : ℕ) → p ≤ length raw → length (view raw p) + p ≡ length raw
+size raw p inside = omega only (ap length (raw_suffix raw p) ∙ length_map_byte (drop p raw) ∙ length-drop p raw, inside)
+
+wide_good : (raw : List ℕ) (p v i : ℕ) → p < length raw → ((b : ℕ) → get_elem? raw p ≡ some b → b < 256)
+    → wide none pair raw p ≡ some (v, i) → Good raw p (v, i)
+wide_good raw p v i inside bytes is =
+    let (b, found) = has_some raw p inside in
+    let small = bytes b found in
+    let here = rw found at is in
+    elim (either (leb 128 b) _ _ _ here) [
+      | inl (_, long) ↦ go b (decode_uleb64 (view raw (p + 1))) refl long
+      | inr (short, near) ↦
+          let low : b < 128 = grind only short in
+          elim (either (leb 64 b) _ _ _ near) [
+            | inl (_, one) ↦
+                let value : 18446744073709551615 - (127 - b) ≡ v = cc only one in
+                let place : p + 1 ≡ i = cc only one in
+                (omega only value, omega only place, omega only (place, inside))
+            | inr (_, one) ↦
+                let value : b ≡ v = cc only one in
+                let place : p + 1 ≡ i = cc only one in
+                (omega only (value, small), omega only place, omega only (place, inside))
+          ]
+    ]
+  where
+    go : (b : ℕ) (tail : Option (ℕ × List Byte)) → decode_uleb64 (view raw (p + 1)) ≡ tail
+        → elim tail [
+            | none ↦ none
+            | some (high, rest) ↦
+                let next = length raw - length rest in
+                high_part none pair (b % 128) high (next - (p + 1)) next
+          ] ≡ some (v, i)
+        → Good raw p (v, i)
+    go b none _ long = absurd (cc only long)
+    go b (some (high, rest)) parsed long =
+        let shorter = (uleb_cursor_bounds 10 64 (view raw (p + 1)) high rest parsed).0 in
+        let whole = size raw (p + 1) (omega only inside) in
+        high_good raw p (b % 128) high (length raw - length rest - (p + 1)) (length raw - length rest) v i (omega) (omega only (shorter, whole)) (omega) long
+
+abbrev Fine : List ℕ → ℕ → U64 × ℕ → Type 0
+Fine raw p (w, next) = (p < next) × (next ≤ length raw)
+
+length_join : (xs ys : List Byte) → length (xs ++ ys) ≡ length xs + length ys
+length_join [] ys = omega
+length_join (_ ∷ xs) ys = omega only (length_join xs ys)
+
+shift : (word rest : List Byte) (input : List Byte) → input ≡ word ++ rest → length input ≡ length word + length rest
+shift word rest input cut = ap length cut ∙ length_join word rest
+
+abbrev either32 : (one two : Option (ℕ × List Byte)) → Option (ℕ × List Byte)
+either32 one two = elim one [
+  | some pair ↦ some pair
+  | none ↦ elim two [ none ↦ none | some (n, tail) ↦ some (signed_word true n, tail) ]
+]
+
+abbrev ended32 : List ℕ → Option (ℕ × List Byte) → Payload
+ended32 raw = elim [ none ↦ none | some (v, rest) ↦ some (v # 64, length raw - length rest) ]
+
+word32_fine : (raw : List ℕ) (p : ℕ) (w : U64) (next : ℕ) → p ≤ length raw → word32 raw p ≡ some (w, next) → Fine raw p (w, next)
+word32_fine raw p w next inside is = go (magnitude false 5 31 (view raw p)) (magnitude true 5 31 (view raw p)) refl refl is
+  where
+    end : (neg : Bool) (n : ℕ) (rest : List Byte) → magnitude neg 5 31 (view raw p) ≡ some (n, rest)
+        → length raw - length rest ≡ next → Fine raw p (w, next)
+    end neg n rest found place =
+        let (word, cut, positive, _, _) = signed_cut neg 5 31 (view raw p) n rest found in
+        let parts = shift word rest (view raw p) cut in
+        (omega only (parts, size raw p inside, positive, place), omega only (parts, size raw p inside, place))
+    go : (one two : Option (ℕ × List Byte)) → magnitude false 5 31 (view raw p) ≡ one → magnitude true 5 31 (view raw p) ≡ two
+        → ended32 raw (either32 one two) ≡ some (w, next)
+        → Fine raw p (w, next)
+    go (some (n, rest)) two found _ is = end false n rest found (cc only is)
+    go none (some (n, rest)) _ found is = end true n rest found (cc only is)
+    go none none _ _ is = absurd (cc only is)
+
+fits_in : {A : Type 0} (a b : ℕ) (x : Option A) (y : A) → cond (leb a b) x none ≡ some y → (a ≤ b) × (x ≡ some y)
+fits_in a b x y is = go (leb a b) refl is
+  where
+    go : (test : Bool) → leb a b ≡ test → cond test x none ≡ some y → (a ≤ b) × (x ≡ some y)
+    go true below is = (grind_qf only below, is)
+    go false _ is = absurd (cc only is)
+
+-- The constants: `encode` keeps a word of 64 bits as it is, and the cursor moves inside the bytes.
+less_or : (a b : ℕ) → a ≤ b → (a < b) ⊎ (a ≡ b)
+less_or a b below = go (eqb a b) refl
+  where
+    go : (test : Bool) → eqb a b ≡ test → (a < b) ⊎ (a ≡ b)
+    go true same = inr (grind_qf only same)
+    go false other = inl (grind_qf only (other, below))
+
+abbrev loaded32 : ℕ → Result ℕ → Payload
+loaded32 next = elim [ Result.ok n ↦ some (n # 64, next) | Result.trap _ ↦ none ]
+
+abbrev loaded64 : ℕ → Result WasmVal → Payload
+loaded64 next = elim [ Result.ok (WasmVal.v64 n) ↦ some (n, next) | _ ↦ none ]
+
+constant_fine : (ty : ValType) (raw : List ℕ) (p : ℕ) (w : U64) (next : ℕ) → p ≤ length raw
+    → ((b : ℕ) → get_elem? raw p ≡ some b → b < 256) → immediate encode ty raw p ≡ some (w, next)
+    → (immediate plain ty raw p ≡ some (w, next)) × Fine raw p (w, next)
+constant_fine ValType.i32 raw p w next inside bytes is = (is, word32_fine raw p w next inside is)
+constant_fine ValType.i64 raw p w next inside bytes is = split (less_or p (length raw) inside)
+  where
+    shown : (ℕ → U64) → Option (ℕ × ℕ) → Payload
+    shown f = elim [ none ↦ none | some (v, i) ↦ some (f v, i) ]
+    go : p < length raw → (got : Option (ℕ × ℕ)) → wide none pair raw p ≡ got
+        → (immediate plain ValType.i64 raw p ≡ some (w, next)) × Fine raw p (w, next)
+    go within none found = absurd (cc only (ap (shown encode) found, wide_map (shown encode) none pair raw p, is))
+    go within (some (v, i)) found =
+        let (small, after, bound) = wide_good raw p v i within bytes found in
+        let live : some (encode v, i) ≡ some (w, next) = sym (ap (shown encode) found) ∙ wide_map (shown encode) none pair raw p ∙ is in
+        let place : i ≡ next = cc only live in
+        let word : encode v ≡ w = cc only live in
+        (sym (wide_map (shown plain) none pair raw p) ∙ ap (shown plain) found ∙ rw (sym (same_word v small), word, place) refl,
+         (omega only (place, after), omega only (place, bound)))
+    split : (p < length raw) ⊎ (p ≡ length raw) → (immediate plain ValType.i64 raw p ≡ some (w, next)) × Fine raw p (w, next)
+    split (inl within) = go within (wide none pair raw p) refl
+    split (inr at_end) = absurd (cc only (rw (past raw p (omega only at_end)) at is))
+constant_fine ValType.f32 raw p w next inside bytes is =
+    let (fits, got) = fits_in (p + 4) (length raw) _ (w, next) is in
+    (is, go (value32 (take 4 (drop p raw))) fits got)
+  where
+    go : (read : Result ℕ) → p + 4 ≤ length raw → loaded32 (p + 4) read ≡ some (w, next)
+        → Fine raw p (w, next)
+    go (Result.ok n) fits got = let place : p + 4 ≡ next = cc only got in (omega only place, omega only (place, fits))
+    go (Result.trap _) fits got = absurd (cc only got)
+constant_fine ValType.f64 raw p w next inside bytes is =
+    let (fits, got) = fits_in (p + 8) (length raw) _ (w, next) is in
+    (is, go (value64 (take 8 (drop p raw))) fits got)
+  where
+    go : (read : Result WasmVal) → p + 8 ≤ length raw → loaded64 (p + 8) read ≡ some (w, next)
+        → Fine raw p (w, next)
+    go (Result.ok (WasmVal.v64 n)) fits got = let place : p + 8 ≡ next = cc only got in (omega only place, omega only (place, fits))
+    go (Result.ok (WasmVal.v32 _)) fits got = absurd (cc only got)
+    go (Result.ok (WasmVal.vf32 _)) fits got = absurd (cc only got)
+    go (Result.ok (WasmVal.vf64 _)) fits got = absurd (cc only got)
+    go (Result.ok (WasmVal.vv128 _)) fits got = absurd (cc only got)
+    go (Result.trap _) fits got = absurd (cc only got)
+constant_fine ValType.v128 raw p w next inside bytes is = absurd (cc only is)
+
+constant_none : (ty : ValType) (raw : List ℕ) (p : ℕ) → immediate encode ty raw p ≡ none → immediate plain ty raw p ≡ none
+constant_none ValType.i32 raw p is = is
+constant_none ValType.i64 raw p is = sym (wide_map (shown plain) none pair raw p) ∙ go (wide none pair raw p) refl
+  where
+    shown : (ℕ → U64) → Option (ℕ × ℕ) → Payload
+    shown f = elim [ none ↦ none | some (v, i) ↦ some (f v, i) ]
+    go : (got : Option (ℕ × ℕ)) → wide none pair raw p ≡ got → shown plain (wide none pair raw p) ≡ none
+    go none found = ap (shown plain) found
+    go (some (v, i)) found = absurd (cc only (ap (shown encode) found, wide_map (shown encode) none pair raw p, is))
+constant_none ValType.f32 raw p is = is
+constant_none ValType.f64 raw p is = is
+constant_none ValType.v128 raw p is = is
+
+low_word : (n : ℕ) → (n % 4294967296) # 32 ≡ Bits.toNat (n # 64) # 32
+low_word n = cut n ∙ ap (λ v. v # 32) (sym (BitVec.toNat_ofNat 64 n))
+  where
+    cut : (n : ℕ) → (n % 4294967296) # 32 ≡ (n % 2 ^ 64) # 32
+    cut n = BitVec.ext _ _ (BitVec.toNat_ofNat 32 (n % 4294967296) ∙ omega ∙ sym (BitVec.toNat_ofNat 32 (n % 2 ^ 64)))
+
+pub instr_decode-constant-returns-in-I32 : needs.instr_decode-constant-returns-in-I32-goal
+instr_decode-constant-returns-in-I32 it = rw it.in-I32.is (inr (inr (inl (ap (λ v. some (Instr.i32_const v)) (sym (low_word it.args.bits))))))
+
+pub instr_decode-constant-returns-in-F32 : needs.instr_decode-constant-returns-in-F32-goal
+instr_decode-constant-returns-in-F32 it = rw it.in-F32.is (inr (inr (inl (ap (λ v. some (Instr.f32_const v)) (sym (low_word it.args.bits))))))
+
+-- ---- The decoder
+
+
+pub instr_decode-decode_instr-returns-then-pos-len : needs.instr_decode-decode_instr-returns-then-pos-len-goal
+unfolding read_token
+instr_decode-decode_instr-returns-then-pos-len it =
+    rw (past it.args.bytes.now it.args.pos (omega only (it.if-pos-len.is, it.len.ensures.value))) refl
+
+pub instr_decode-decode_instr-returns-in-Whole : needs.instr_decode-decode_instr-returns-in-Whole-goal
+instr_decode-decode_instr-returns-in-Whole it =
+    let (i, kind, stands) = rw it.in-Whole.is at it.form.ensures.value in
+    (inl i, token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw it.after.is refl, rw it.bare.ensures.value (inl stands))
+
+pub instr_decode-decode_instr-returns-in-Marker : needs.instr_decode-decode_instr-returns-in-Marker-goal
+instr_decode-decode_instr-returns-in-Marker it =
+    let (kind, stands) = rw it.in-Marker.is at it.form.ensures.value in
+    (inr it.element-bytes.value, token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw it.after.is refl,
+     rw it.bare-in-Marker.ensures.value stands)
+
+pub instr_decode-decode_instr-returns-in-Unknown : needs.instr_decode-decode_instr-returns-in-Unknown-goal
+instr_decode-decode_instr-returns-in-Unknown it =
+    token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is (rw it.in-Unknown.is at it.form.ensures.value)
+
+triple : {A B C : Type 0} (t : A × B × C) → t ≡ (t.0, t.1, t.2)
+triple (a, b, c) = refl
+
+abbrev kind_of : LiveIndex → ℕ → Instr
+kind_of kind = elim kind [
+  | LiveIndex.LocalGet ↦ Instr.local_get | LiveIndex.LocalSet ↦ Instr.local_set | LiveIndex.LocalTee ↦ Instr.local_tee
+  | LiveIndex.GlobalGet ↦ Instr.global_get | LiveIndex.GlobalSet ↦ Instr.global_set | LiveIndex.Br ↦ Instr.br
+  | LiveIndex.BrIf ↦ Instr.br_if | LiveIndex.Call ↦ Instr.call
+]
+
+pub instr_decode-decode_instr-returns-in-Some : needs.instr_decode-decode_instr-returns-in-Some-goal
+instr_decode-decode_instr-returns-in-Some it =
+    let kind = rw it.in-Index.is at it.form.ensures.value in
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (tuple_view item) in
+    let bound : item.1 ≤ length it.args.bytes.now = omega only ((it.uleb_prefix.ensures.cursor item.0 item.1 eq).1, it.len-in-Index.ensures.value) in
+    let read = word_some it.args.bytes.now it.after.result _ item.0 item.1 it.len-in-Index.ensures.value bound (rw eq at it.uleb_prefix.ensures.exact) in
+    (inl (kind_of it.in-Index.field-0 item.0), token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, read) refl,
+     rw it.bare-in-Some.ensures.value (inl it.indexed.ensures.value))
+
+pub instr_decode-decode_instr-returns-in-None : needs.instr_decode-decode_instr-returns-in-None-goal
+instr_decode-decode_instr-returns-in-None it =
+    let kind = rw it.in-Index.is at it.form.ensures.value in
+    let read = word_none it.args.bytes.now it.after.result _ it.len-in-Index.ensures.value (rw it.in-None.is at it.uleb_prefix.ensures.exact) in
+    token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, read) refl
+
+pub instr_decode-decode_instr-returns-in-Some-3 : needs.instr_decode-decode_instr-returns-in-Some-3-goal
+instr_decode-decode_instr-returns-in-Some-3 it =
+    let (make, kind, stands) = rw it.in-Load.is at it.form.ensures.value in
+    let item = it.in-Some-read_memarg.field-0 in
+    let eq = it.in-Some-read_memarg.is ∙ ap Some (triple item) in
+    let read = rw eq at it.read_memarg.ensures.value in
+    (inl (make (record { align = item.0; offset = item.1 })), token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, sym read) refl,
+     inl (inr (inr (inr (inl (stands item.0 item.1))))))
+
+pub instr_decode-decode_instr-returns-in-None-3 : needs.instr_decode-decode_instr-returns-in-None-3-goal
+instr_decode-decode_instr-returns-in-None-3 it =
+    let (make, kind, stands) = rw it.in-Load.is at it.form.ensures.value in
+    let read = rw it.in-None-read_memarg.is at it.read_memarg.ensures.value in
+    token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, sym read) refl
+
+pub instr_decode-decode_instr-returns-in-Some-4 : needs.instr_decode-decode_instr-returns-in-Some-4-goal
+instr_decode-decode_instr-returns-in-Some-4 it =
+    let (make, kind, stands) = rw it.in-Store.is at it.form.ensures.value in
+    let item = it.in-Some-read_memarg-2.field-0 in
+    let eq = it.in-Some-read_memarg-2.is ∙ ap Some (triple item) in
+    let read = rw eq at it.read_memarg-in-Store.ensures.value in
+    (inl (make (record { align = item.0; offset = item.1 })), token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, sym read) refl,
+     inl (inr (inr (inr (inl (stands item.0 item.1))))))
+
+pub instr_decode-decode_instr-returns-in-None-4 : needs.instr_decode-decode_instr-returns-in-None-4-goal
+instr_decode-decode_instr-returns-in-None-4 it =
+    let (make, kind, stands) = rw it.in-Store.is at it.form.ensures.value in
+    let read = rw it.in-None-read_memarg-2.is at it.read_memarg-in-Store.ensures.value in
+    token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, sym read) refl
+
+pub instr_decode-decode_instr-returns-then-after-len : needs.instr_decode-decode_instr-returns-then-after-len-goal
+instr_decode-decode_instr-returns-then-after-len it =
+    let (i, kind, stands) = rw it.in-Memory.is at it.form.ensures.value in
+    let gone = past it.args.bytes.now it.after.result (omega only (it.if-after-len.is, it.len-in-Memory.ensures.value)) in
+    token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, gone) refl
+
+pub instr_decode-decode_instr-returns-then-bytes-ne0 : needs.instr_decode-decode_instr-returns-then-bytes-ne0-goal
+instr_decode-decode_instr-returns-then-bytes-ne0 it =
+    let (i, kind, stands) = rw it.in-Memory.is at it.form.ensures.value in
+    let other : eqb it.element-bytes-2.value 0 ≡ false = grind_qf only it.if-bytes-ne0.is in
+    token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, it.element-bytes-2.is, other) refl
+
+pub instr_decode-decode_instr-returns-in-Memory : needs.instr_decode-decode_instr-returns-in-Memory-goal
+instr_decode-decode_instr-returns-in-Memory it =
+    let (i, kind, stands) = rw it.in-Memory.is at it.form.ensures.value in
+    (inl i, token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, it.element-bytes-2.is, it.if-bytes-ne0.is) refl,
+     rw it.bare-in-Memory.ensures.value (inl (inr (inr (inr (inl stands))))))
+
+abbrev opens : LiveHeader → BlockType → Instr
+opens kind = elim kind [
+  | LiveHeader.Block ↦ λ bt. Instr.block bt InstrSeq.snil | LiveHeader.Loop ↦ λ bt. Instr.loop bt InstrSeq.snil
+  | LiveHeader.If ↦ λ bt. Instr.if_else bt InstrSeq.snil InstrSeq.snil
+]
+
+block_pair : (pair : LiveBlock × ℕ) → pair ≡ (pair.0, pair.1)
+block_pair (a, b) = refl
+
+no_block : (raw : List ℕ) (p : ℕ) → p ≤ length raw → ValidBlockTypeEncoding signed_stream raw p None → block_type raw p ≡ none
+no_block raw p within exact = elim (less_or p (length raw) within) [
+  | inl short ↦ block_type_none raw p short exact
+  | inr at_end ↦ block_type_past raw p (omega only at_end)
+]
+
+pub instr_decode-decode_instr-returns-in-Some-2 : needs.instr_decode-decode_instr-returns-in-Some-2-goal
+instr_decode-decode_instr-returns-in-Some-2 it =
+    let kind = rw it.in-Header.is at it.form.ensures.value in
+    let item = it.in-Some-decode_blocktype.field-0 in
+    let eq = it.in-Some-decode_blocktype.is ∙ ap Some (block_pair item) in
+    let place = it.decode_blocktype.ensures.cursor item.0 item.1 eq in
+    let read = block_type_some it.args.bytes.now it.after.result item.0 item.1 (omega only place) place.1 (rw eq at it.decode_blocktype.ensures.value) in
+    (inl (opens it.in-Header.field-0 (shown item.0)), token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, read) refl, it.header.ensures.value)
+
+pub instr_decode-decode_instr-returns-in-None-2 : needs.instr_decode-decode_instr-returns-in-None-2-goal
+instr_decode-decode_instr-returns-in-None-2 it =
+    let kind = rw it.in-Header.is at it.form.ensures.value in
+    let within : it.after.result ≤ length it.args.bytes.now =
+        omega only (it.requires, it.if-pos-len.is, it.len.ensures.value, it.after.is) in
+    let read = no_block it.args.bytes.now it.after.result within (rw it.in-None-decode_blocktype.is at it.decode_blocktype.ensures.value) in
+    token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, read) refl
+
+-- The constant behind its opcode.
+abbrev type_of : LiveType → ValType
+type_of = elim [
+  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+  | LiveType.V128 ↦ ValType.v128
+]
+
+pub instr_decode-decode_instr-returns-in-Some-5 : needs.instr_decode-decode_instr-returns-in-Some-5-goal
+instr_decode-decode_instr-returns-in-Some-5 it =
+    let kind = rw it.in-Const.is at it.form.ensures.value in
+    let within : it.after.result ≤ length it.args.bytes.now =
+        omega only (it.requires, it.if-pos-len.is, it.len.ensures.value, it.after.is) in
+    let item = it.in-Some-global_bits.field-0 in
+    let eq = it.in-Some-global_bits.is ∙ ap Some (tuple_view item) in
+    let read = constant_fine (type_of it.in-Const.field-0) it.args.bytes.now it.after.result (item.0 # 64) item.1 within
+        (λ b found. it.ranges.bytes-items it.after.result b found) (sym (rw eq at it.global_bits.ensures.value)) in
+    (inl (literal (type_of it.in-Const.field-0) (item.0 # 64)), token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, read.0) refl,
+     rw it.bare-in-Some-2.ensures.value (inl it.constant.ensures.value))
+
+pub instr_decode-decode_instr-returns-in-Some-5-clause-cursor : needs.instr_decode-decode_instr-returns-in-Some-5-clause-cursor-goal
+instr_decode-decode_instr-returns-in-Some-5-clause-cursor it ins next same =
+    let within : it.after.result ≤ length it.args.bytes.now =
+        omega only (it.requires, it.if-pos-len.is, it.len.ensures.value, it.after.is) in
+    let item = it.in-Some-global_bits.field-0 in
+    let eq = it.in-Some-global_bits.is ∙ ap Some (tuple_view item) in
+    let read = constant_fine (type_of it.in-Const.field-0) it.args.bytes.now it.after.result (item.0 # 64) item.1 within
+        (λ b found. it.ranges.bytes-items it.after.result b found) (sym (rw eq at it.global_bits.ensures.value)) in
+    let place : item.1 ≡ next = cc only same in
+    (omega only (read.1, it.after.is, place), omega only (read.1, place))
+
+pub instr_decode-decode_instr-returns-in-None-5 : needs.instr_decode-decode_instr-returns-in-None-5-goal
+instr_decode-decode_instr-returns-in-None-5 it =
+    let kind = rw it.in-Const.is at it.form.ensures.value in
+    let read = constant_none (type_of it.in-Const.field-0) it.args.bytes.now it.after.result (sym (rw it.in-None-global_bits.is at it.global_bits.ensures.value)) in
+    token_read it.args.bytes.now it.args.pos _ _ it.element-bytes.is kind ∙ rw (sym it.after.is, read) refl

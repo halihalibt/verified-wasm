@@ -1,0 +1,198 @@
+//! Element section for the import-free Core 2.0 module profile. Keep the
+//! original segment order and all references, including nulls. The declared
+//! table size never controls how many entries this decoder allocates.
+use crate::element_fields::{ElemHead, active_element, elem_header, elem_ref};
+use crate::prefix::uleb_prefix;
+use crate::types::{DecodeErr, WasmTableType};
+
+ghost { from VerifiedWasmLemmas.ElementInitializers use sequence, extend, reference, entry, elements, Element };
+ghost { from Rattle.verified_wasm_core.specs.ElementSection use ExactElemSection };
+ghost { from Rattle.verified_wasm_core.types use element_section-WasmElemSeg as Segment };
+ghost { from X86.Base.Bits use Byte };
+ghost { from X86.Init use Option as SpecOption, none, some, ◌#◌ };
+ghost { from std.List use map };
+
+#[derive(Clone, Drop)]
+pub struct WasmElemSeg {
+    pub info: ElemHead,
+    pub refs: Vec<Option<u32>>,
+}
+
+// Halve the count at each recursive call. An oversized count followed
+// by no data never allocates a count-sized buffer or recurses linearly.
+pub fn append_refs(bytes: &[u8], start: usize, count: u32, flag: u32, tag: u8, out: &mut Vec<Option<u32>>) -> Option<usize>
+    requires { start ≤ length bytes.now }
+    ensures exact {
+        let view = λ (i : ℕ). map (λ b. b # 8) (take (length bytes.now - i) (drop i bytes.now)) in
+        let live : Option ℕ → SpecOption ℕ = elim [ None ↦ none | Some f ↦ some f ] in
+        let actual : SpecOption (List (SpecOption ℕ) × List Byte) = elim result [
+          | None ↦ none | Some next ↦ some (map live out.new, view next)
+        ] in
+        actual ≡ extend (map live out.old) (sequence (reference flag tag) count (view start))
+    }
+    ensures cursor { (next : ℕ) → result ≡ Some next → (start ≤ next) × (next ≤ length bytes.now) }
+{
+    if count == 0 {
+        return Some(start);
+    }
+    if count == 1 {
+        let item = match elem_ref(bytes, start, flag, tag) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        out.push(item.0);
+        return Some(item.1);
+    }
+    let left = count / 2;
+    let mid = match append_refs(bytes, start, left, flag, tag, out) {
+        Some(next) => next,
+        None => return None,
+    };
+    append_refs(bytes, mid, count - left, flag, tag, out)
+}
+
+pub fn elem_entry(bytes: &[u8], start: usize) -> Option<(WasmElemSeg, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact {
+        let view = λ (i : ℕ). map (λ b. b # 8) (take (length bytes.now - i) (drop i bytes.now)) in
+        let live : Option ℕ → SpecOption ℕ = elim [ None ↦ none | Some f ↦ some f ] in
+        let project : Segment → Element = λ d. ((d.info.flag, d.info.table, d.info.offset, d.info.tag), map live d.refs) in
+        let actual : SpecOption (Element × List Byte) = elim result [
+          | None ↦ none | Some (d, next) ↦ some (project d, view next)
+        ] in
+        actual ≡ entry (view start)
+    }
+    ensures cursor { (d : Segment) (next : ℕ) → result ≡ Some (d, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let meta = match elem_header(bytes, start) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let count = match uleb_prefix(bytes, meta.1, bytes.len(), 5, 32) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let mut refs = Vec::new();
+    let next = match append_refs(bytes, count.1, count.0, meta.0.flag, meta.0.tag, &mut refs) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    Some((WasmElemSeg { info: meta.0, refs }, next))
+}
+
+fn append_elements(bytes: &[u8], start: usize, count: u32, out: &mut Vec<WasmElemSeg>) -> Option<usize>
+    requires { start ≤ length bytes.now }
+    ensures exact {
+        let view = λ (i : ℕ). map (λ b. b # 8) (take (length bytes.now - i) (drop i bytes.now)) in
+        let live : Option ℕ → SpecOption ℕ = elim [ None ↦ none | Some f ↦ some f ] in
+        let project : Segment → Element = λ d. ((d.info.flag, d.info.table, d.info.offset, d.info.tag), map live d.refs) in
+        let actual : SpecOption (List Element × List Byte) = elim result [
+          | None ↦ none | Some next ↦ some (map project out.new, view next)
+        ] in
+        actual ≡ extend (map project out.old) (elements count (view start))
+    }
+    ensures cursor { (next : ℕ) → result ≡ Some next → (start ≤ next) × (next ≤ length bytes.now) }
+{
+    if count == 0 {
+        return Some(start);
+    }
+    if count == 1 {
+        let item = match elem_entry(bytes, start) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        out.push(item.0);
+        return Some(item.1);
+    }
+    let left = count / 2;
+    let mid = match append_elements(bytes, start, left, out) {
+        Some(next) => next,
+        None => return None,
+    };
+    append_elements(bytes, mid, count - left, out)
+}
+
+fn element_body(bytes: &[u8]) -> Option<Vec<WasmElemSeg>>
+    ensures { ExactElemSection elements bytes.now 0 (length bytes.now) result }
+{
+    let count = match uleb_prefix(bytes, 0, bytes.len(), 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let mut segments = Vec::new();
+    let next = match append_elements(bytes, count.1, count.0, &mut segments) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    if next != bytes.len() {
+        return None;
+    }
+    Some(segments)
+}
+
+pub fn decode_element_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<WasmElemSeg>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactElemSection elements bytes.now start end result }
+{
+    element_body(&bytes[start..end])
+}
+
+// All modes must name existing functions. Only active segments select a
+// table. An invalid range is an instantiation trap, not a validation error.
+pub fn validate_elements(entries: &[WasmElemSeg], tables: &[WasmTableType], funcs: usize) -> Result<(), DecodeErr> {
+    let mut i: usize = 0;
+    while i < entries.len() {
+        let entry = &entries[i];
+        if active_element(entry.info.flag) {
+            let idx = entry.info.table as usize;
+            if idx >= tables.len() {
+                return Err(DecodeErr::UnknownIndex);
+            }
+            if entry.info.tag != tables[idx].tag {
+                return Err(DecodeErr::TypeMismatch);
+            }
+        }
+        let mut j: usize = 0;
+        while j < entry.refs.len() {
+            if let Some(f) = entry.refs[j] {
+                if f as usize >= funcs {
+                    return Err(DecodeErr::UnknownIndex);
+                }
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+#[total]
+fn fits_initial_table(offset: u32, count: usize, size: u32) -> bool
+    ensures inside { result ≡ true → offset + count ≤ size }
+    ensures outside { result ≡ false → size < offset + count }
+{
+    if offset > size {
+        return false;
+    }
+    count <= (size - offset) as usize
+}
+
+// Keep the ordered active runs as a sparse initial image. No table
+// instruction executes while the corresponding table sockets are open.
+pub fn elements_fit(entries: &[WasmElemSeg], tables: &[WasmTableType]) -> bool {
+    let mut i: usize = 0;
+    while i < entries.len() {
+        let entry = &entries[i];
+        if active_element(entry.info.flag) {
+            let idx = entry.info.table as usize;
+            if idx >= tables.len() {
+                return false;
+            }
+            if !fits_initial_table(entry.info.offset, entry.refs.len(), tables[idx].limits.min_pages) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}

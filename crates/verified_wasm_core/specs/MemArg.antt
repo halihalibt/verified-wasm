@@ -1,0 +1,29 @@
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use memarg-WasmMemArg as WasmMemArg
+from RattleGenerated.Prelude use List, None, Option, Some, drop, take, ◌-◌, ◌≡◌
+from VerifiedWasmSpec.Syntax use MemArg
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use Option as SpecOption, none, some, ◌#◌
+from native.Bool use leb
+from native.List use length
+from std.Bool use cond
+from std.List use map
+
+-- The two immediate fields use the frozen bounded u32 decoder. A valid
+-- alignment exponent is no larger than the instruction's natural alignment.
+abbrev pub ValidMemArg : List ℕ → ℕ → ℕ → Option (WasmMemArg × ℕ) → Type 0
+ValidMemArg raw pos max_align result =
+    let suffix = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let decoded : SpecOption (MemArg × List Byte) = elim result [
+      | None ↦ none
+      | Some (arg, next) ↦ some (record { align = arg.align; offset = arg.offset }, suffix next)
+    ] in
+    decoded ≡ elim (decode_uleb32 (suffix pos)) [
+      | none ↦ none
+      | some (align, tail) ↦ cond (leb align max_align)
+        (elim (decode_uleb32 tail) [
+          | none ↦ none
+          | some (offset, rest) ↦ some (record { align = align; offset = offset }, rest)
+        ]) none
+    ]

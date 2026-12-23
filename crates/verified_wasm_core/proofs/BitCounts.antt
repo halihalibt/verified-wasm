@@ -1,0 +1,86 @@
+-- Interpreter equivalence for all six bit-counting opcodes.
+from RattleGenerated.Prelude use ThisTarget
+mod BitCounts {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Leading {𝓁} as Leading
+use Rattle.verified_wasm_core.crate.proofs.Trailing {𝓁} as Trailing
+use Rattle.verified_wasm_core.crate.proofs.Population {𝓁} as Population
+from Rattle.verified_wasm_core.specs.BitCounts use I32UnopStackStep, I64UnopStackStep
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use LeadingZeros, TrailingZeros, count_ones
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmSpec.Semantics use eval_i32_unop, eval_i64_unop, exec_instr, popcount_bits
+from VerifiedWasmSpec.Syntax use I32UnOp, I64UnOp, U32, U64
+from X86.Arith.Lanes use leadingZeros, trailingZeros
+from X86.Base.Bits use ofNat, toNat
+from X86.Init use ◌#◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+clz_result : (n a out : ℕ) → a < 2 ^ n → LeadingZeros n a out → leadingZeros (a # n) ≡ out
+clz_result n a out small contract =
+    let full : LeadingZeros n (toNat (a # n)) out = rw (toNat-ofNat_of_lt n a small) contract in
+    Leading.leading_exact (a # n) out full.of_zero full.above_one
+
+ctz_result : (n a out : ℕ) → a < 2 ^ n → TrailingZeros n a out → trailingZeros (a # n) ≡ out
+ctz_result n a out small contract =
+    let full : TrailingZeros n (toNat (a # n)) out = rw (toNat-ofNat_of_lt n a small) contract in
+    Trailing.trailing_exact (a # n) out full.of_zero full.zeros full.below_one
+
+popcnt_result : (n a out : ℕ) → a < 2 ^ n → out ≡ count_ones n a → popcount_bits (a # n) ≡ out
+popcnt_result n a out small counted =
+    Population.population_exact (a # n) ∙ ap (count_ones n) (toNat-ofNat_of_lt n a small) ∙ sym counted
+
+pub i32_unop_stack_step : (kind : I32UnOp) (a out : U32)
+    → eval_i32_unop kind a ≡ out → I32UnopStackStep kind a out
+unfolding exec_instr
+i32_unop_stack_step kind a out exact = rw exact refl
+
+pub bitcounts-i32_unop-returns-then-op-eq0 : needs.bitcounts-i32_unop-returns-then-op-eq0-goal
+unfolding eval_i32_unop
+bitcounts-i32_unop-returns-then-op-eq0 it =
+    rw it.if-op-eq0.is
+      (i32_unop_stack_step I32UnOp.clz _ _
+        (ap (ofNat 32) (clz_result 32 _ _ it.ranges.a it.leading_zeros.ensures.value)))
+
+pub bitcounts-i32_unop-returns-then-op-eq1 : needs.bitcounts-i32_unop-returns-then-op-eq1-goal
+unfolding eval_i32_unop
+bitcounts-i32_unop-returns-then-op-eq1 it =
+    rw it.if-op-eq1.is
+      (i32_unop_stack_step I32UnOp.ctz _ _
+        (ap (ofNat 32) (ctz_result 32 _ _ it.ranges.a it.trailing_zeros.ensures.value)))
+
+pub bitcounts-i32_unop-returns : needs.bitcounts-i32_unop-returns-goal
+unfolding eval_i32_unop
+bitcounts-i32_unop-returns it =
+    let op2 : it.args.op ≡ 2 = omega only (it.requires, it.if-op-eq0.is, it.if-op-eq1.is) in
+    rw op2
+      (i32_unop_stack_step I32UnOp.popcnt _ _
+        (ap (ofNat 32) (popcnt_result 32 _ _ it.ranges.a it.count_ones.ensures.value.0)))
+
+pub i64_unop_stack_step : (kind : I64UnOp) (a out : U64)
+    → eval_i64_unop kind a ≡ out → I64UnopStackStep kind a out
+unfolding exec_instr
+i64_unop_stack_step kind a out exact = rw exact refl
+
+pub bitcounts-i64_unop-returns-then-op-eq0 : needs.bitcounts-i64_unop-returns-then-op-eq0-goal
+unfolding eval_i64_unop
+bitcounts-i64_unop-returns-then-op-eq0 it =
+    rw it.if-op-eq0.is
+      (i64_unop_stack_step I64UnOp.clz _ _
+        (ap (ofNat 64) (clz_result 64 _ _ it.ranges.a it.leading_zeros.ensures.value)))
+
+pub bitcounts-i64_unop-returns-then-op-eq1 : needs.bitcounts-i64_unop-returns-then-op-eq1-goal
+unfolding eval_i64_unop
+bitcounts-i64_unop-returns-then-op-eq1 it =
+    rw it.if-op-eq1.is
+      (i64_unop_stack_step I64UnOp.ctz _ _
+        (ap (ofNat 64) (ctz_result 64 _ _ it.ranges.a it.trailing_zeros.ensures.value)))
+
+pub bitcounts-i64_unop-returns : needs.bitcounts-i64_unop-returns-goal
+unfolding eval_i64_unop
+bitcounts-i64_unop-returns it =
+    let op2 : it.args.op ≡ 2 = omega only (it.requires, it.if-op-eq0.is, it.if-op-eq1.is) in
+    rw op2
+      (i64_unop_stack_step I64UnOp.popcnt _ _
+        (ap (ofNat 64) (popcnt_result 64 _ _ it.ranges.a it.count_ones.ensures.value.0)))

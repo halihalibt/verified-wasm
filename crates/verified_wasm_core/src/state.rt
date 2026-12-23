@@ -1,0 +1,184 @@
+//! The interpreter's state and the instructions that only move it: Stage 2 bricks `s2-locals-frame`,
+//! `s2-parametric-ops`, `s2-globals-store` and `s2-mem-size-grow`.
+//!
+//! The frozen semantics keeps typed values in a `Store` and a `Frame`. The interpreter keeps untagged 64-bit slots:
+//! one operand stack and one locals arena for all active calls, and the globals of the instance. `HoldsState` in
+//! `specs/InterpState.antt` relates the two, and every contract below is stated with it. The step
+//! functions in `interp.rt` that call them carry the same relation from one instruction to the next.
+
+use crate::interp::WASM_PAGE_BYTES;
+use crate::types::TrapCode;
+
+ghost {
+    from Rattle.verified_wasm_core.specs.InterpState use
+        MatchesSpecGlobalGet, MatchesSpecGlobalSet, MatchesSpecLocalGet, MatchesSpecLocalSet, MatchesSpecMemGrow,
+        MatchesSpecMemSize, MatchesSpecSelect, OpensLocals, SimulatesCall
+};
+ghost { from Rattle.verified_wasm_core.types use state-ActiveFrame as Activation };
+
+/// A Wasm value at run time: the value's bits without its type, which validation has fixed. A 32-bit value is
+/// zero-extended.
+pub type WasmRuntimeVal = u64;
+
+/// One activation. Its operands are the slots of the operand stack from `stack_base` on, and its parameters and locals
+/// are those of the arena from `locals_base` on. The slots below belong to its callers.
+#[derive(Clone, Copy)]
+pub struct ActiveFrame {
+    pub func_idx: usize,
+    pub pc: usize,
+    pub locals_base: usize,
+    pub stack_base: usize,
+    pub num_results: u8,
+}
+
+/// Pops the top slot of the activation whose operands start at `floor`.
+#[inline]
+#[total]
+pub fn pop_u64(vstack: &mut Vec<u64>, floor: usize) -> Result<u64, TrapCode>
+    ensures popped { (v : ℕ) → result ≡ Ok v → (floor < length vstack.old) × (vstack.old ≡ vstack.new ++ [ v ]) }
+    ensures empty { (t : _) → result ≡ Err t → length vstack.old ≤ floor }
+{
+    if vstack.len() <= floor {
+        return Err(TrapCode::InvalidModule);
+    }
+    match vstack.pop() {
+        Some(v) => Ok(v),
+        None => Err(TrapCode::InvalidModule),
+    }
+}
+
+/// `local.get` on the locals of the running activation.
+#[inline]
+#[total]
+pub fn local_get(locals: &[WasmRuntimeVal], idx: usize) -> Option<WasmRuntimeVal>
+    ensures { MatchesSpecLocalGet locals.now idx result }
+{
+    if idx < locals.len() { Some(locals[idx]) } else { None }
+}
+
+/// `local.set` on the locals of the activation whose locals start at `base`.
+#[inline]
+#[total]
+pub fn local_set(locals: &mut Vec<WasmRuntimeVal>, base: usize, idx: usize, val: WasmRuntimeVal) -> bool
+    ensures { MatchesSpecLocalSet base locals.old idx val locals.new result }
+{
+    match base.checked_add(idx) {
+        Some(pos) => {
+            if pos >= locals.len() {
+                return false;
+            }
+            locals[pos] = val;
+            true
+        }
+        None => false,
+    }
+}
+
+/// The first of two operands if the condition on top of them is not zero, and the second otherwise.
+#[inline]
+#[total]
+pub fn exec_select(v1: WasmRuntimeVal, v2: WasmRuntimeVal, cond: u32) -> WasmRuntimeVal
+    ensures { MatchesSpecSelect v1 v2 cond result }
+{
+    if cond != 0 { v1 } else { v2 }
+}
+
+#[inline]
+#[total]
+pub fn global_get(globals: &[WasmRuntimeVal], idx: usize) -> Option<WasmRuntimeVal>
+    ensures { MatchesSpecGlobalGet globals.now idx result }
+{
+    if idx < globals.len() { Some(globals[idx]) } else { None }
+}
+
+#[inline]
+#[total]
+pub fn global_set(globals: &mut [WasmRuntimeVal], idx: usize, val: WasmRuntimeVal) -> bool
+    ensures { MatchesSpecGlobalSet globals.old idx val globals.new result }
+{
+    if idx >= globals.len() {
+        return false;
+    }
+    globals[idx] = val;
+    true
+}
+
+/// `memory.size`: the number of whole pages.
+#[inline]
+#[total]
+pub fn exec_memory_size(mem: &[u8]) -> u32
+    ensures { MatchesSpecMemSize mem.now result }
+{
+    ((mem.len() / WASM_PAGE_BYTES) & 0xFFFF_FFFF) as u32
+}
+
+/// `memory.grow`: appends zeroed pages and gives the old size, or refuses with `-1` and changes nothing. The limit is
+/// `max_pages`, and never more than the 65536 pages that a 32-bit address reaches.
+pub fn exec_memory_grow(mem: &mut Vec<u8>, delta_pages: u32, max_pages: u32) -> u32
+    ensures { MatchesSpecMemGrow mem.old delta_pages max_pages mem.new result }
+{
+    let pages = mem.len() / WASM_PAGE_BYTES;
+    let delta = delta_pages as usize;
+    let limit = if max_pages < 65536 { max_pages as usize } else { 65536 };
+    if pages > limit || delta > limit - pages {
+        return 0xFFFF_FFFF;
+    }
+    let new_len = mem.len() + delta * WASM_PAGE_BYTES;
+    mem.resize_with_copies(new_len, 0u8);
+    pages as u32
+}
+
+#[inline]
+#[total]
+pub fn low32(x: u64) -> u32
+    ensures low { result ≡ x % 2 ^ 32 }
+{
+    (x & 0xFFFF_FFFF) as u32
+}
+
+/// Declared locals start at zero, the default of every type.
+#[inline]
+pub fn zero_locals(locals: &mut Vec<u64>, count: usize)
+    ensures opens { OpensLocals count locals.old locals.new }
+    ensures keeps { take (length locals.old) locals.new ≡ locals.old }
+{
+    locals.extend_with_copies(0, count);
+}
+
+/// Enters a call: moves the arguments from the operand stack to the arena, zeroes the callee's own locals after them,
+/// and gives the callee's activation, which starts without operands.
+#[inline]
+pub fn enter_call(
+    vstack: &mut Vec<u64>,
+    locals: &mut Vec<u64>,
+    fr: &ActiveFrame,
+    func_idx: usize,
+    params: usize,
+    total_locals: usize,
+    num_results: u8,
+) -> Option<ActiveFrame>
+    ensures { SimulatesCall fr.now params total_locals vstack.old locals.old vstack.new locals.new }
+    ensures frame {
+        fr.now.stack_base + params ≤ length vstack.old
+        → result ≡ Some (record {
+            func_idx = func_idx; pc = 0; locals_base = length locals.old; stack_base = length vstack.new; num_results = num_results
+          })
+    }
+    ensures callers {
+        fr.now.stack_base + params ≤ length vstack.old → vstack.new ≡ take (length vstack.old - params) vstack.old
+    }
+    ensures heights {
+        (entered : Activation) → result ≡ Some entered → (entered.stack_base ≡ length vstack.new) × (length vstack.new ≡ length vstack.old - params)
+    }
+{
+    let height = vstack.len();
+    if height < fr.stack_base || height - fr.stack_base < params {
+        return None;
+    }
+    let stack_base = height - params;
+    let locals_base = locals.len();
+    locals.extend_from_copies(&vstack[stack_base..]);
+    vstack.truncate(stack_base);
+    zero_locals(locals, total_locals.saturating_sub(params));
+    Some(ActiveFrame { func_idx, pc: 0, locals_base, stack_base, num_results })
+}

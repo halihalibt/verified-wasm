@@ -1,0 +1,138 @@
+-- The whole dispatch loop of the interpreter against the frozen `run_metered`: brick `s2-interp-step-engine`.
+--
+-- `Ready` is the relation between the two states in the middle of a run: `HoldsRun` of `specs/ControlRun.antt`, and what the
+-- frozen validation knows there. `StepsRun` says that some operations keep it and don't change what the frozen run gives
+-- in the end, and `RunsOut` says that the loop ends with that. `MatchesSpecRunMetered` is the contract of the entry point:
+-- on a module without imports that the frozen `validate_module` accepts, the receipt and the instance are what `run_metered` gives.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.verified_wasm_core.specs.ControlRun use HoldsRun, LowersModule
+from Rattle.verified_wasm_core.specs.InterpPlain use TrapIs
+from Rattle.verified_wasm_core.specs.InterpState use HoldsSlots
+from Rattle.verified_wasm_core.specs.RunTyping use GlobalsTyped, HaveTypes, SameTypes, StateTyped
+from Rattle.verified_wasm_core.types use
+    control-Flow as Flow, callframe-RuntimeCtrl as RuntimeCtrl, interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame,
+    types-ExecReceipt as ExecReceipt, types-FuncTypeDef as FuncTypeDef, types-TrapCode as TrapCode, types-VerifiedFunc as VerifiedFunc,
+    types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Bool, cond, false, true, ◌≡◌, ◌⊎◌
+from VerifiedWasmSpec.Semantics use ExecOutcome, Frame, Result, Store, Trap, WasmVal, run_metered, run_steps
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, InstrSeq, ValType, WasmModule, eqValType
+from VerifiedWasmSpec.Validation use validate_module
+from VerifiedWasmSpec.X86JitSpec use decode_wasm_val64, encode_wasm_val64
+from X86.Base.Bits use toNat
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, !◌, ◌==◌, ◌#◌, ◌∷◌
+from native.List use get_elem?, length
+from std.List use map, reverse, zip_with
+
+-- The memory and the globals of the instance are those of the frozen store.
+abbrev pub HoldsStore : VerifiedInstance → Store → Type 0
+HoldsStore inst s =
+    HoldsSlots inst.globals s.globals
+    × (let live : Store = record {
+          mem = map (λ b. b # 8) inst.memory; max_pages = cond (inst.max_pages ≤ᵇ 65536) inst.max_pages 65536; globals = s.globals } in
+        s ≡ live)
+
+-- The two states of a run of a valid module. `final` are the result types of the function that was called first.
+abbrev pub Ready : WasmModule → (at : ℕ → ℕ → InstrSeq × List InstrSeq) (final : List ValType) → VerifiedInstance
+    → List ActiveFrame → List RuntimeCtrl → (vstack arena : List ℕ) → Store → Frame → InstrSeq → Type 0
+Ready m at final inst frames ctrls vstack arena s f code =
+    ((op : WasmOp) × HoldsRun m inst at op frames ctrls vstack arena s f code) × GlobalsTyped m s
+    × StateTyped m final (length vstack) (map (λ label. label.stack_base) (reverse ctrls)) f.locals f.stack f.ctrls code
+
+-- The run has ended as `out` says: with the values that the operand stack holds, or with the trap of the code.
+abbrev pub Ends : (final : List ValType) → VerifiedInstance → (vstack : List ℕ) (fuel : ℕ) → Flow → ExecOutcome → Type 0
+Ends final inst vstack fuel flow out =
+    ((values : List WasmVal) × HoldsStore inst out.store
+      × ((let found : Flow × Result (List WasmVal) × ℕ = (flow, out.result, out.rem_fuel) in found) ≡ (Flow.Finished, Result.ok values, fuel))
+      × HoldsSlots vstack values × HaveTypes values final)
+    ⊎ ((code : TrapCode) × (trap : Trap) × HoldsStore inst out.store
+      × ((let found : Flow × Result (List WasmVal) × ℕ = (flow, out.result, out.rem_fuel) in found) ≡ (Flow.Trapped code, Result.trap trap, fuel))
+      × TrapIs code trap)
+
+-- What follows an operation, if `out` is what the frozen run gives in the end: a state from which it gives the same, or the
+-- end of the run.
+abbrev pub Follows : WasmModule → (at : ℕ → ℕ → InstrSeq × List InstrSeq) (final : List ValType) → VerifiedInstance
+    → List ActiveFrame → List RuntimeCtrl → (vstack arena : List ℕ) (fuel : ℕ) → ExecOutcome → Flow → Type 0
+Follows m at final inst frames ctrls vstack arena fuel out flow =
+    ((s : Store) × (f : Frame) × (code : InstrSeq) × Ready m at final inst frames ctrls vstack arena s f code
+      × ((let found : Flow × ExecOutcome = (flow, out) in found) ≡ (Flow.Next, run_steps (suc (2 * fuel + List.length f.ctrls)) m fuel s f code)))
+    ⊎ Ends final inst vstack fuel flow out
+
+-- Some operations of a run of a valid module, or none.
+abbrev pub StepsRun : VerifiedInstance → (frames : List ActiveFrame) (ctrls : List RuntimeCtrl) (vstack arena : List ℕ) (fuel : ℕ)
+    → VerifiedInstance → (frames' : List ActiveFrame) (ctrls' : List RuntimeCtrl) (vstack' arena' : List ℕ) (fuel' : ℕ) → Flow → Type 0
+StepsRun inst frames ctrls vstack arena fuel inst' frames' ctrls' vstack' arena' fuel' flow =
+    (m : WasmModule) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (final : List ValType) (s : Store) (f : Frame) (code : InstrSeq)
+    → validate_module m ≡ true → Ready m at final inst frames ctrls vstack arena s f code
+    → Follows m at final inst' frames' ctrls' vstack' arena' fuel' (run_steps (suc (2 * fuel + List.length f.ctrls)) m fuel s f code) flow
+
+-- The same for the instruction `op` of the running activation `fr`. One unit of fuel has been paid for it.
+abbrev pub StepsInstr : WasmOp → (next : ℕ) → ActiveFrame → VerifiedInstance → (frames : List ActiveFrame) (ctrls : List RuntimeCtrl) (vstack arena : List ℕ)
+    → VerifiedInstance → (frames' : List ActiveFrame) (ctrls' : List RuntimeCtrl) (vstack' arena' : List ℕ) → Flow → Type 0
+StepsInstr op next fr inst frames ctrls vstack arena inst' frames' ctrls' vstack' arena' flow =
+    (m : WasmModule) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (final : List ValType) (s : Store) (f : Frame) (code : InstrSeq) (fuel : ℕ)
+    → elim op [ WasmOp.End ↦ true | WasmOp.ElseJump _ ↦ true | _ ↦ false ] ≡ false → next ≡ fr.pc + 1
+    → get_elem? frames (length frames - 1) ≡ some fr
+    → validate_module m ≡ true → HoldsRun m inst at op frames ctrls vstack arena s f code → GlobalsTyped m s
+    → StateTyped m final (length vstack) (map (λ label. label.stack_base) (reverse ctrls)) f.locals f.stack f.ctrls code
+    → Follows m at final inst' frames' ctrls' vstack' arena' fuel (run_steps (suc (2 * suc fuel + List.length f.ctrls)) m (suc fuel) s f code) flow
+
+-- The loop, from any state of the relation.
+abbrev pub RunsOut : VerifiedInstance → (frames : List ActiveFrame) (ctrls : List RuntimeCtrl) (vstack arena : List ℕ) (fuel : ℕ)
+    → VerifiedInstance → (vstack' : List ℕ) (fuel' : ℕ) → Flow → Type 0
+RunsOut inst frames ctrls vstack arena fuel inst' vstack' fuel' flow =
+    (m : WasmModule) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (final : List ValType) (s : Store) (f : Frame) (code : InstrSeq)
+    → validate_module m ≡ true → Ready m at final inst frames ctrls vstack arena s f code
+    → Ends final inst' vstack' fuel' flow (run_steps (suc (2 * fuel + List.length f.ctrls)) m fuel s f code)
+
+-- The first state of a run is ready for the loop.
+abbrev pub StartsTyped : (idx : ℕ) → VerifiedInstance → (args : List ℕ) → List ActiveFrame → List RuntimeCtrl → (arena : List ℕ) → Type 0
+StartsTyped idx inst args frames ctrls arena =
+    (m : WasmModule) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (body : FuncBody) (ft : FuncType) (vals : List WasmVal) (s : Store) (fuel : ℕ)
+    → validate_module m ≡ true → LowersModule m inst.module.funcs at → List.get? m.funcs idx ≡ some body → List.get? m.types body.type_idx ≡ some ft
+    → HaveTypes vals ft.params → HoldsSlots args vals → HoldsStore inst s → GlobalsTyped m s
+    → (f : Frame) × Ready m at ft.results inst frames ctrls [] arena s f body.body
+      × (run_metered fuel m idx vals s ≡ run_steps (suc (2 * fuel + List.length f.ctrls)) m fuel s f body.body)
+
+-- The receipt has one value, or none if there isn't exactly one. The value has the bits and the type of the frozen one.
+abbrev pub GivesValue : ExecReceipt → List WasmVal → Type 0
+GivesValue receipt values =
+    (ty : ValType) × SameTypes [ receipt.result_type ] [ ty ]
+    × ((let found : Bool × Option ℕ × ValType = (receipt.has_value, some receipt.value_bits, ty) in found)
+      ≡ elim values [
+        | [ value ] ↦ (true, elim value [ WasmVal.vv128 _ ↦ none | v ↦ some (toNat (encode_wasm_val64 v)) ],
+            elim value [
+              | WasmVal.v32 _ ↦ ValType.i32 | WasmVal.v64 _ ↦ ValType.i64 | WasmVal.vf32 _ ↦ ValType.f32 | WasmVal.vf64 _ ↦ ValType.f64
+              | WasmVal.vv128 _ ↦ ValType.v128
+            ])
+        | _ ↦ (false, some 0, ty)
+        ])
+
+-- The receipt is what the frozen run gives.
+abbrev pub ReceiptIs : (fuel : ℕ) → ExecReceipt → ExecOutcome → Type 0
+ReceiptIs fuel receipt out =
+    ((trap : Trap) × TrapIs receipt.trap trap
+      × ((let found : Result (List WasmVal) × (Bool × ℕ) × (ℕ × ℕ) =
+            (out.result, (receipt.has_value, receipt.value_bits), (receipt.fuel_remaining, receipt.fuel_consumed)) in found)
+        ≡ (Result.trap trap, (false, 0), (out.rem_fuel, fuel - out.rem_fuel))))
+    ⊎ ((values : List WasmVal) × GivesValue receipt values
+      × ((let found : Result (List WasmVal) × TrapCode × (ℕ × ℕ) = (out.result, receipt.trap, (receipt.fuel_remaining, receipt.fuel_consumed)) in found)
+        ≡ (Result.ok values, TrapCode.None, (out.rem_fuel, fuel - out.rem_fuel))))
+
+-- A call of the function `idx` of a module that the frozen validation accepts, with one argument for each parameter, on
+-- memory and globals of the declared types. `func` and `sig` are the interpreter's own function and its type. The frozen
+-- arguments are read from the 64 bits of each argument, and no parameter is a v128. The interpreter ends exactly as the
+-- frozen `run_metered` does: with the same value or trap, the same fuel left and the same memory and globals. The trap is
+-- never `InvalidModule`, since `TrapIs` knows no frozen trap with that code.
+abbrev pub MatchesSpecRunMetered : (fuel : ℕ) → VerifiedInstance → (idx : ℕ) (args : List ℕ) → VerifiedInstance → ExecReceipt → Type 0
+MatchesSpecRunMetered fuel inst idx args inst' receipt =
+    (m : WasmModule) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (body : FuncBody) (ft : FuncType) (func : VerifiedFunc) (sig : FuncTypeDef)
+    (s : Store) (out : ExecOutcome)
+    → inst.module.imports.items ≡ [] → validate_module m ≡ true → LowersModule m inst.module.funcs at → List.get? m.funcs idx ≡ some body
+    → List.get? m.types body.type_idx ≡ some ft
+    → get_elem? inst.module.funcs idx ≡ some func → get_elem? inst.module.types func.type_idx ≡ some sig
+    → SameTypes sig.params ft.params → SameTypes sig.results ft.results → List.all ft.params (λ ty. ! (ty == ValType.v128)) ≡ true
+    → length args ≡ length ft.params → HoldsStore inst s → GlobalsTyped m s
+    → run_metered fuel m idx (zip_with (λ ty arg. decode_wasm_val64 ty (arg # 64)) ft.params args) s ≡ out
+    → HoldsStore inst' out.store × ReceiptIs fuel receipt out

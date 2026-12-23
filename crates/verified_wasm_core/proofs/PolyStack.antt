@@ -1,0 +1,160 @@
+from RattleGenerated.Prelude use ThisTarget
+mod PolyStack {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.InitModel {𝓁} use empty, singleton
+from Rattle.verified_wasm_core.crate.proofs.Typecheck {𝓁} use nothing_above
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use from_steps, spec_state, spec_type, to_steps
+from Rattle.verified_wasm_core.specs.Typecheck use MatchesSpecStepSig, Steps
+from Rattle.verified_wasm_core.types use typecheck-PolyStack as Live, types-ValType as Ty
+from VerifiedWasmLemmas.StackPolyAlgebra use pop_list_append, pop_list_on_poly_empty, push_list_append
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.Validation use StackState, poly_stack, pop_list, push_list, step_sig
+from Prim.Native.Nat use ℕ, ◌≤◌
+from X86.Init use List, Option, [], none, some, ◌++◌
+use X86.Std.List
+from native.List use drop, length, take, take-append-drop
+from std.Bool use Bool, cond, false, true
+from std.List use map, map-append, reverse, reverse-append
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A zero-result signature performs just the reversed sequence of pops.
+only_pops : (xs : List ValType) (s : StackState)
+    → step_sig xs [] s ≡ pop_list (reverse xs) s
+unfolding step_sig push_list
+only_pops xs s = finish (pop_list (reverse xs) s)
+  where
+    finish : (r : Option StackState)
+        → (elim r [ none ↦ none | some mid ↦ some (push_list [] mid) ]) ≡ r
+    finish none = refl
+    finish (some mid) = refl
+
+as_pops : (xs : List Ty) (old new : Live) (r : Bool)
+    → Steps xs [] old new r
+    → pop_list (reverse (map spec_type xs)) (spec_state old) ≡ cond r (some (spec_state new)) none
+as_pops xs old new r ran = sym (only_pops (map spec_type xs) (spec_state old)) ∙ from_steps xs [] old new r ran
+
+as_pushes : (xs : List Ty) (old new : Live)
+    → Steps [] xs old new true
+    → some (push_list (map spec_type xs) (spec_state old)) ≡ some (spec_state new)
+unfolding step_sig pop_list
+as_pushes xs old new ran = from_steps [] xs old new true ran
+
+identity : (s : Live) → Steps [] [] s s true
+unfolding step_sig pop_list push_list
+identity s = to_steps [] [] s s true refl
+
+virtual : (xs : List Ty) (s : Live) → s.poly ≡ true → length s.stack ≤ s.base
+    → Steps xs [] s s true
+virtual xs s unreachable bottom =
+    let empty_frame : spec_state s ≡ poly_stack =
+          rw (nothing_above s.stack s.base bottom, unreachable) refl in
+    to_steps xs [] s s true
+      (only_pops (map spec_type xs) (spec_state s) ∙
+        rw empty_frame (pop_list_on_poly_empty (reverse (map spec_type xs))))
+
+-- Every unsuccessful suffix rejects the full call. The failed stack may
+-- contain some unconsumed parameters. It is never reused on this path.
+reject_high : (xs ys : List Ty) (old mid : Live)
+    → Steps ys [] old mid false → Steps (xs ++ ys) [] old mid false
+reject_high xs ys old mid fail =
+    let a = map spec_type xs in
+    let b = map spec_type ys in
+    to_steps (xs ++ ys) [] old mid false
+      (only_pops (map spec_type (xs ++ ys)) (spec_state old) ∙
+        rw (map-append spec_type xs ys, reverse-append a b,
+          pop_list_append (reverse b) (reverse a) (spec_state old), as_pops ys old mid false fail) refl)
+
+join_pops : (xs ys : List Ty) (old mid new : Live) (r : Bool)
+    → Steps ys [] old mid true → Steps xs [] mid new r → Steps (xs ++ ys) [] old new r
+join_pops xs ys old mid new r first second =
+    let a = map spec_type xs in
+    let b = map spec_type ys in
+    to_steps (xs ++ ys) [] old new r
+      (only_pops (map spec_type (xs ++ ys)) (spec_state old) ∙
+        rw (map-append spec_type xs ys, reverse-append a b,
+          pop_list_append (reverse b) (reverse a) (spec_state old), as_pops ys old mid true first)
+          (as_pops xs mid new r second))
+
+join_pushes : (xs ys : List Ty) (old mid new : Live)
+    → Steps [] xs old mid true → Steps [] ys mid new true → Steps [] (xs ++ ys) old new true
+unfolding step_sig pop_list
+join_pushes xs ys old mid new first second =
+    let first_state : push_list (map spec_type xs) (spec_state old) ≡ spec_state mid =
+          cc only (as_pushes xs old mid first) in
+    to_steps [] (xs ++ ys) old new true
+      (rw (map-append spec_type xs ys, push_list_append (map spec_type xs) (map spec_type ys) (spec_state old),
+        first_state) (as_pushes ys mid new second))
+
+-- The two total outcomes of the frozen step_sig, including rejection.
+failed : (xs ys : List Ty) (old new : Live)
+    → Steps xs [] old new false → MatchesSpecStepSig old xs ys new false
+unfolding MatchesSpecStepSig step_sig
+failed xs ys old new fail =
+    to_steps xs ys old new false (rw (as_pops xs old new false fail) refl)
+
+completed : (xs ys : List Ty) (old mid new : Live)
+    → Steps xs [] old mid true → Steps [] ys mid new true → MatchesSpecStepSig old xs ys new true
+unfolding MatchesSpecStepSig step_sig
+completed xs ys old mid new first second =
+    to_steps xs ys old new true (rw (as_pops xs old mid true first) (as_pushes ys mid new second))
+
+pub typecheck-pop_params-returns-then-n-eq0-clause-checked : needs.typecheck-pop_params-returns-then-n-eq0-clause-checked-goal
+typecheck-pop_params-returns-then-n-eq0-clause-checked it =
+    rw (empty it.args.params.now (sym it.len-n.ensures.value ∙ it.if-n-eq0.is), it.end-st)
+      (identity it.args.st.old)
+
+pub typecheck-pop_params-returns-then-n-eq1-clause-checked : needs.typecheck-pop_params-returns-then-n-eq1-clause-checked-goal
+typecheck-pop_params-returns-then-n-eq1-clause-checked it =
+    rw (singleton it.args.params.now it.element-params.value
+        (sym it.len-n.ensures.value ∙ it.if-n-eq1.is) it.element-params.is) it.pop_type.ensures.popped
+
+pub typecheck-pop_params-returns-then-len-base-clause-checked : needs.typecheck-pop_params-returns-then-len-base-clause-checked-goal
+typecheck-pop_params-returns-then-len-base-clause-checked it =
+    rw it.end-st (virtual it.args.params.now it.args.st.old it.if-poly.is
+      (omega only (it.len-len.ensures.value, it.if-len-base.is)))
+
+pub typecheck-pop_params-returns-then-not-pop_params-clause-checked : needs.typecheck-pop_params-returns-then-not-pop_params-clause-checked-goal
+typecheck-pop_params-returns-then-not-pop_params-clause-checked it =
+    let xs = it.args.params.now in
+    let cut = it.cut.result in
+    let rejected = reject_high (take cut xs) (drop cut xs) _ _
+          (rw (it.index.ensures.value, it.if-not-pop_params.is) at it.pop_params.ensures.checked) in
+    rw it.end-st (rw (take-append-drop cut xs) at rejected)
+
+pub typecheck-pop_params-returns-clause-checked : needs.typecheck-pop_params-returns-clause-checked-goal
+typecheck-pop_params-returns-clause-checked it =
+    let xs = it.args.params.now in
+    let cut = it.cut.result in
+    let combined = join_pops (take cut xs) (drop cut xs) _ _ _ _
+          (rw (it.index.ensures.value, it.if-not-pop_params.is) at it.pop_params.ensures.checked)
+          (rw it.index-2.ensures.value at it.pop_params-2.ensures.checked) in
+    rw (take-append-drop cut xs) at combined
+
+pub typecheck-push_results-returns-then-n-eq0-clause-appended : needs.typecheck-push_results-returns-then-n-eq0-clause-appended-goal
+typecheck-push_results-returns-then-n-eq0-clause-appended it =
+    rw (empty it.args.results.now (sym it.len-n.ensures.value ∙ it.if-n-eq0.is), it.end-st)
+      (identity it.args.st.old)
+
+pub typecheck-push_results-returns-then-n-eq1-clause-appended : needs.typecheck-push_results-returns-then-n-eq1-clause-appended-goal
+typecheck-push_results-returns-then-n-eq1-clause-appended it =
+    rw (singleton it.args.results.now it.element-results.value
+        (sym it.len-n.ensures.value ∙ it.if-n-eq1.is) it.element-results.is) it.push_type.ensures.pushed
+
+pub typecheck-push_results-returns-clause-appended : needs.typecheck-push_results-returns-clause-appended-goal
+typecheck-push_results-returns-clause-appended it =
+    let xs = it.args.results.now in
+    let cut = it.cut.result in
+    let combined = join_pushes (take cut xs) (drop cut xs) _ _ _
+          (rw it.index.ensures.value at it.push_results.ensures.appended)
+          (rw it.index-2.ensures.value at it.push_results-2.ensures.appended) in
+    rw (take-append-drop cut xs) at combined
+
+pub typecheck-stack_step_sig-returns-then-not-pop_params : needs.typecheck-stack_step_sig-returns-then-not-pop_params-goal
+typecheck-stack_step_sig-returns-then-not-pop_params it =
+    rw it.end-st (failed _ _ _ _ (rw it.if-not-pop_params.is at it.pop_params.ensures.checked))
+
+pub typecheck-stack_step_sig-returns : needs.typecheck-stack_step_sig-returns-goal
+typecheck-stack_step_sig-returns it =
+    completed _ _ _ _ _ (rw it.if-not-pop_params.is at it.pop_params.ensures.checked)
+      it.push_results.ensures.appended

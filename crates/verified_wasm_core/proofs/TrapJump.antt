@@ -1,0 +1,105 @@
+-- After a positive charge the second rel32 jumps to the Unreachable
+-- exit. With no fuel the earlier JB reaches its own exit instead.
+from RattleGenerated.Prelude use ThisTarget
+mod TrapJump {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in, reaches, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemChunks use small
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use jump, step as step_x86
+from Rattle.verified_wasm_core.crate.proofs.FuelDecode use body, size
+from Rattle.verified_wasm_core.crate.proofs.FuelRun {𝓁} use continue_paid
+from Rattle.verified_wasm_core.specs.FuelStep use Reaches
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth, decode_jmp_rel32, x86_jmp_rel32
+from VerifiedWasmSpec.Semantics use Frame, StepResult, Store, Trap, apply_fuel, exec_instr, step
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, U32, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, MemoryAccess, ModelWp, SandboxRegions, X86MachineState, read_u64_mem
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get
+from X86.Init use List, Nat, addBits, refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌, ◌+◌ as add_bits
+from X86.Proofs.Encode.Address use ofBytes_toBytes, zext_self
+from X86.State.Mode use Regs-mode
+from X86.State.Regs use Gpr
+use X86.Std.List
+from std.Logic use ◌≢◌
+from std.Path use ap, subst, ◌∙◌
+
+abbrev pub exiting : U32 → List Byte
+exiting d = 0xE9 # 8 ∷ Bits.toBytes d
+
+pub width : (d : U32) → List.length (exiting d) ≡ 5
+unfolding Bits.toBytes
+width d = refl
+
+-- Extend the JE field reconstruction in DivRemArrive to a dynamic E9.
+decoded : (d : U32) → DecodesBoth (exiting d) (x86_jmp_rel32 (Bits.sext 64 d))
+unfolding Bits.toBytes
+decoded d =
+    subst (λ x. DecodesBoth (exiting d) (x86_jmp_rel32 (Bits.sext 64 x)))
+      (ofBytes_toBytes 32 refl 32 d ∙ zext_self 32 d) (decode_jmp_rel32 _ _ _ _)
+
+module _ (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq)
+    (sb : SandboxRegions) (before after : List Byte) (field : U32) (fault : Nat) where
+  abbrev start : Nat
+  start = List.length before
+
+  abbrev delta : U32
+  delta = rel32 (start + 19) fault
+
+  abbrev image : List Byte
+  image = before ++ (body field ++ (exiting delta ++ after))
+
+  fetch : List.drop (start + 18) image ≡ exiting delta ++ after
+  unfolding Bits.toBytes
+  fetch = drop_in before (body field ++ (exiting delta ++ after)) 18
+
+  module _ (entry : X86MachineState) (n : Nat) where
+    abbrev ctx : Nat
+    ctx = toNat (get entry.regs.gpr Gpr.rbx)
+
+    abbrev slot : Nat
+    slot = ctx + 24
+
+    abbrev Good : X86MachineState → Type 0
+    Good final =
+        let actual = toNat (read_u64_mem final.mem slot) in
+        (step m (suc n) s f (InstrSeq.scons Instr.unreachable rest) ≡ StepResult.Trapped actual s Trap.Unreachable)
+        × (actual ≡ n) × IsUserState64 final.regs
+        × ((r : Gpr) → r ≢ Gpr.rax → get final.regs.gpr r ≡ get entry.regs.gpr r)
+        × ((p : Nat) → (p < slot) ⊎ (slot + 8 ≤ p) → get final.mem p ≡ get entry.mem p)
+
+    pub run : start + 23 < fault → fault < List.length image → fault < 2 ^ 31 →
+        ctx % 8 ≡ 0 → sb.scratch_base ≤ ctx → ctx + 80 ≤ sb.scratch_base + sb.scratch_cap →
+        toNat (read_u64_mem entry.mem slot) ≡ suc n → Reaches sb image start fault entry Good
+    unfolding ModelWp Regs-mode apply_fuel exec_instr
+    run room inside short aligned lo hi positive =
+        let ip = start + 18 in
+        let target = Bits.ofNat 64 (sb.code_base + fault) in
+        let next = Bits.ofNat 64 (sb.code_base + (ip + List.length (exiting delta))) in
+        let off = Bits.sext 64 delta in
+        let len = width delta in
+        let post : X86MachineState → List MemoryAccess → Type 0 =
+          λ final acc. AllAccessesContained sb acc × Good final in
+        continue_paid sb before (exiting delta ++ after) field entry fault Good
+          (omega only (room, size field)) (omega only inside) aligned lo hi 1 n positive
+          λ cpu valid fits paid charged rip.
+            let ((user, kept), remaining, outside, metered) = charged in
+            let low : sb.code_base + fault < 2 ^ 47 = omega only (valid.code_canonical, fits, inside) in
+            let origin : next ≡ Bits.ofNat 64 (sb.code_base + (start + 19 + 4)) =
+              ap (λ k. Bits.ofNat 64 (sb.code_base + k)) (omega only len) in
+            let linked : add_bits next off ≡ target =
+              ap (λ p. add_bits p off) origin ∙ reaches sb.code_base (start + 19) fault
+                (omega only (short, room)) short low in
+            step_x86 cpu sb image paid.regs paid.mem 0 ip fault (exiting delta) after
+              (x86_jmp_rel32 off) post (omega only (valid.code_canonical, fits))
+              (decoded delta) (omega only len) fetch (omega only room) (omega only inside)
+              (omega only (room, inside, len)) rip
+              (jump sb image cpu paid.regs (record paid.regs { rip = next }) paid.mem
+                (λ r mem trace. ModelWp 0 cpu sb image target (record { regs = r; mem = mem })
+                  (λ final more. post final (trace ++ more))) off target user.long_mode linked
+                (rw (small low) low)
+                (refl, (tt, (metered m s f Instr.unreachable rest, remaining,
+                  still_user paid.regs target paid.regs.gpr paid.regs.flags refl user, kept, outside))))

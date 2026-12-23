@@ -1,0 +1,197 @@
+-- Thread one ordered prefix through both halves, including short-circuit
+-- failure on either side. The top-level cursor must consume the entire slice.
+from RattleGenerated.Prelude use ThisTarget
+mod ImportSection {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.DataBytes {𝓁} use slice_window
+from Rattle.verified_wasm_core.crate.proofs.TableEntry {𝓁} use position
+from Rattle.verified_wasm_core.crate.proofs.ImportViews {𝓁} use project
+from Rattle.verified_wasm_core.specs.ImportSection use ImportEntry, AppendsImports, ExactImportBody
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.types use import_section-WasmImport as Decl
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmLemmas.ImportVectors use import_entry, imports, extend, extend_empty, follow, follow_extend, imports_split
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use List, [], false, none, some, true, ◌++◌, ◌∷◌
+from native.Bool use eqb
+from native.List use length
+from std.List use map, map-append, append-nil
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+split_before : (raw : List ℕ) (start left right : ℕ) (before : List Decl)
+    → follow raw right (extend (map project before) (imports raw left start))
+      ≡ extend (map project before) (imports raw (left + right) start)
+split_before raw start left right before =
+    follow_extend raw (map project before) right (imports raw left start) ∙
+      ap (extend (map project before)) (sym (imports_split raw left right start))
+
+append_left_failed : (raw : List ℕ) (start left right : ℕ) (before after : List Decl)
+    → AppendsImports imports raw start left before after None
+    → AppendsImports imports raw start (left + right) before after None
+append_left_failed raw start left right before after failed =
+    ap (follow raw right) failed ∙ split_before raw start left right before
+
+append_split : (raw : List ℕ) (start mid left right : ℕ)
+    (before between after : List Decl) (result : Option ℕ)
+    → AppendsImports imports raw start left before between (Some mid)
+    → AppendsImports imports raw mid right between after result
+    → AppendsImports imports raw start (left + right) before after result
+append_split raw start mid left right before between after result first later =
+    later ∙ ap (follow raw right) first ∙ split_before raw start left right before
+
+append_zero : (raw : List ℕ) (start : ℕ) (before : List Decl)
+    → AppendsImports imports raw start 0 before before (Some start)
+unfolding imports
+append_zero raw start before =
+    ap (λ vs. some (vs, start)) (sym (append-nil (map project before)))
+
+append_rejected : (raw : List ℕ) (start : ℕ) (before after : List Decl)
+    → ImportEntry import_entry raw start None
+    → AppendsImports imports raw start 1 before after None
+unfolding imports
+append_rejected raw start before after failed =
+    let bad : import_entry raw start ≡ none = sym failed in
+    rw bad refl
+
+append_one : (raw : List ℕ) (start next : ℕ) (before after : List Decl) (g : Decl)
+    → ImportEntry import_entry raw start (Some (g, next))
+    → after ≡ before ++ [ g ]
+    → AppendsImports imports raw start 1 before after (Some next)
+unfolding imports
+append_one raw start next before after g first push =
+    let added = ap (map project) push ∙ map-append project before [ g ] in
+    rw (sym first, added) refl
+
+entry_pair : (p : Decl × ℕ) → p ≡ (p.0, p.1)
+entry_pair (d, next) = refl
+
+pub import_section-append_imports-returns-then-count-eq0-clause-exact :
+    needs.import_section-append_imports-returns-then-count-eq0-clause-exact-goal
+import_section-append_imports-returns-then-count-eq0-clause-exact it =
+    rw (it.if-count-eq0.is, it.end-out)
+      (append_zero it.args.bytes.now it.args.start it.args.out.old)
+
+pub import_section-append_imports-returns-in-None-clause-exact :
+    needs.import_section-append_imports-returns-in-None-clause-exact-goal
+import_section-append_imports-returns-in-None-clause-exact it =
+    rw it.if-count-eq1.is
+      (append_rejected it.args.bytes.now it.args.start it.args.out.old it.args.out.new
+         (rw it.in-None.is at it.import_entry.ensures.exact))
+
+pub import_section-append_imports-returns-then-count-eq1-clause-exact :
+    needs.import_section-append_imports-returns-then-count-eq1-clause-exact-goal
+import_section-append_imports-returns-then-count-eq1-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (entry_pair item) in
+    rw it.if-count-eq1.is
+      (append_one it.args.bytes.now it.args.start item.1 it.args.out.old it.args.out.new item.0
+         (rw eq at it.import_entry.ensures.exact) it.push.ensures.value)
+
+pub import_section-append_imports-returns-in-None-2-clause-exact :
+    needs.import_section-append_imports-returns-in-None-2-clause-exact-goal
+import_section-append_imports-returns-in-None-2-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split (append_left_failed it.args.bytes.now it.args.start left right
+      it.args.out.old it.borrow-append_imports.new (rw it.in-None-append_imports.is at it.append_imports.ensures.exact))
+
+pub import_section-append_imports-returns-clause-exact :
+    needs.import_section-append_imports-returns-clause-exact-goal
+import_section-append_imports-returns-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    let mid = it.in-Some-append_imports.field-0 in
+    rw split (append_split it.args.bytes.now it.args.start mid left right
+      it.args.out.old it.borrow-append_imports.new it.args.out.new it.append_imports-2.result
+      (rw it.in-Some-append_imports.is at it.append_imports.ensures.exact) it.append_imports-2.ensures.exact)
+
+no_count : (raw : List ℕ)
+    → UlebPrefix 5 32 raw 0 (length raw) None
+    → ExactImportBody imports raw None
+no_count raw failed =
+    let bad : decode_uleb32 (view raw 0) ≡ none = sym failed in
+    rw bad refl
+
+rejected : (raw : List ℕ) (count first : ℕ) (after : List Decl)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first)) → first ≤ length raw
+    → AppendsImports imports raw first count [] after None
+    → ExactImportBody imports raw None
+rejected raw count first after head bound failed =
+    let bad : none ≡ imports raw count first =
+        failed ∙ extend_empty (imports raw count first) in
+    rw (sym head, position raw first bound, sym bad) refl
+
+excess : (raw : List ℕ) (count first next : ℕ) (after : List Decl)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first)) → first ≤ length raw
+    → AppendsImports imports raw first count [] after (Some next) → next < length raw
+    → ExactImportBody imports raw None
+excess raw count first next after head bound parsed short =
+    let extra : eqb next (length raw) ≡ false = grind_qf only short in
+    let ok : some (map project after, next) ≡ imports raw count first =
+        parsed ∙ extend_empty (imports raw count first) in
+    rw (sym head, position raw first bound, sym ok, extra) refl
+
+accepted : (raw : List ℕ) (count first : ℕ) (after : List Decl)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first)) → first ≤ length raw
+    → AppendsImports imports raw first count [] after (Some (length raw))
+    → ExactImportBody imports raw (Some after)
+accepted raw count first after head bound parsed =
+    let full : eqb (length raw) (length raw) ≡ true = grind_qf only in
+    let ok : some (map project after, length raw) ≡ imports raw count first =
+        parsed ∙ extend_empty (imports raw count first) in
+    rw (sym head, position raw first bound, sym ok, full) refl
+
+pub import_section-import_body-returns-in-None :
+    needs.import_section-import_body-returns-in-None-goal
+import_section-import_body-returns-in-None it =
+    no_count it.args.bytes.now
+      (rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+
+pub import_section-import_body-returns-in-None-2 :
+    needs.import_section-import_body-returns-in-None-2-goal
+import_section-import_body-returns-in-None-2 it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let where_count = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    rejected it.args.bytes.now count.0 count.1 it.borrow-append_imports.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at where_count.1)
+      (rw (it.in-None-append_imports.is, it.new-table.ensures.value) at it.append_imports.ensures.exact)
+
+pub import_section-import_body-returns-then-next-len :
+    needs.import_section-import_body-returns-then-next-len-goal
+import_section-import_body-returns-then-next-len it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let where_count = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    let next = it.in-Some-append_imports.field-0 in
+    let cursor = it.append_imports.ensures.cursor next it.in-Some-append_imports.is in
+    excess it.args.bytes.now count.0 count.1 next it.borrow-append_imports.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at where_count.1)
+      (rw (it.in-Some-append_imports.is, it.new-table.ensures.value) at it.append_imports.ensures.exact)
+      (omega only (cursor.1, it.if-next-len.is, it.len-2.ensures.value))
+
+pub import_section-import_body-returns :
+    needs.import_section-import_body-returns-goal
+import_section-import_body-returns it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let where_count = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    let consumed = it.in-Some-append_imports.is ∙ ap Some (it.if-next-len.is ∙ it.len-2.ensures.value) in
+    accepted it.args.bytes.now count.0 count.1 it.borrow-append_imports.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at where_count.1)
+      (rw (consumed, it.new-table.ensures.value) at it.append_imports.ensures.exact)
+
+pub import_section-decode_import_section-returns :
+    needs.import_section-decode_import_section-returns-goal
+import_section-decode_import_section-returns it =
+    rw (it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.args.end)
+      at it.import_body.ensures.value

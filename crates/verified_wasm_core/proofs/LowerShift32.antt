@@ -1,0 +1,175 @@
+-- The compiler's chosen suffix, including the MOV after SAR, is the
+-- exact instruction stream for a matching frozen Wasm step.
+from RattleGenerated.Prelude use ThisTarget
+mod LowerShift32 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix
+from Rattle.verified_wasm_core.crate.proofs.ShiftRun32 use
+    Done, Executes, rol, ror, shifted, shl, shr, signed_pair, single
+from Rattle.verified_wasm_core.crate.proofs.X86ShiftDecode use rol32, ror32
+from Rattle.verified_wasm_core.specs.LowerShift32 use SimulatesI32ShiftRotChunkOnX86Model
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as JitFuncState, x86_shift-X86ShiftKind as Kind
+from VerifiedWasmJitProofs.LoweringProofs use model_wp_mono, prove_chunk_sim_via_wp
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    LowGpr, as_bytes, decode_shl32_cl, decode_shr32_cl, x86_shift32_cl
+from VerifiedWasmSpec.Semantics use InstrOutcome, Result, WasmVal, eval_i32_binop, exec_instr
+from VerifiedWasmSpec.Syntax use I32BinOp, Instr, U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    IsUserState64, ModelWp, SandboxRegions, SimulatesChunkOnModel, ValidSandbox, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, [], refl, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Feed use length_append
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.List
+from X86.Syntax.General use ShiftOp
+from std.List use append_assoc, map-append
+from std.Path use ap, ◌∙◌
+
+abbrev bytes : Kind → List Nat
+bytes op = elim op [
+  | Kind.Rol ↦ [ 0xD3, 0xC0 ] | Kind.Ror ↦ [ 0xD3, 0xC8 ]
+  | Kind.Shl ↦ [ 0xD3, 0xE0 ] | Kind.Shr ↦ [ 0xD3, 0xE8 ]
+  | Kind.Sar ↦ [ 0xD3, 0xF8, 0x89, 0xC0 ] ]
+
+abbrev count : Kind → Nat
+count op = elim op [
+  | Kind.Rol ↦ 1 | Kind.Ror ↦ 1 | Kind.Shl ↦ 1 | Kind.Shr ↦ 1 | Kind.Sar ↦ 2 ]
+
+abbrev kind : Kind → I32BinOp
+kind op = elim op [
+  | Kind.Rol ↦ I32BinOp.rotl | Kind.Ror ↦ I32BinOp.rotr | Kind.Shl ↦ I32BinOp.shl
+  | Kind.Shr ↦ I32BinOp.shr_u | Kind.Sar ↦ I32BinOp.shr_s ]
+
+abbrev placed : JitFuncState → Kind → JitFuncState
+placed old op = record { code = old.code ++ bytes op; traps = old.traps; sp = old.sp - 1 }
+
+-- Existence and every legal run, for an arbitrary surrounding image.
+simulate : (op : Kind) (f : U32 → U32 → U32) → Executes (as_bytes (bytes op)) (count op) f →
+    (x y : U64) (sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState) →
+    let body = as_bytes (bytes op) in
+    let ip = Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)) in
+    let word = Bits.zext 64 (f (Bits.zext 32 x) (Bits.zext 32 y)) in
+    SimulatesChunkOnModel sb (before ++ (body ++ after))
+      (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before))
+          × (get st.regs.gpr Gpr.rax ≡ x) × (get st.regs.gpr Gpr.rcx ≡ y))
+      ip
+      (λ final. (get final.regs.gpr Gpr.rax ≡ word)
+          × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax word)
+          × (final.mem ≡ entry.mem) × IsUserState64 final.regs)
+simulate op f execute x y sb before after entry =
+    let body = as_bytes (bytes op) in
+    let ip = Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)) in
+    let out = f (Bits.zext 32 x) (Bits.zext 32 y) in
+    let word = Bits.zext 64 out in
+    prove_chunk_sim_via_wp λ cpu st valid fits usr (same, rip, ax, cx).
+      let wp = execute cpu sb before after st out valid fits usr rip (rw (ax, cx) refl) in
+      (count op, model_wp_mono (count op) st {P = Done st ip word}
+        (λ final acc done.
+          let (_, written, mem, empty, live) = done in
+          let top : get final.regs.gpr Gpr.rax ≡ word =
+            unfold get set in ap (λ g. get g Gpr.rax) written in
+          (rw empty tt,
+           (top, written ∙ ap (λ state. set state.regs.gpr Gpr.rax word) same,
+            mem ∙ ap (λ state. state.mem) same, live))) wp)
+
+-- The actual new buffer includes all previously emitted bytes. The
+-- continuation is arbitrary, so later code can be appended unchanged.
+installed : (op : Kind) (f : U32 → U32 → U32) → Executes (as_bytes (bytes op)) (count op) f →
+    (old new : JitFuncState) → new ≡ placed old op → (x y : U64) →
+    (cpu : CpuModel) (sb : SandboxRegions) (tail : List Byte) (entry : X86MachineState) →
+    let image = as_bytes new.code ++ tail in
+    let stop = Bits.ofNat 64 (sb.code_base + List.length (as_bytes new.code)) in
+    ValidSandbox sb → List.length image ≤ sb.code_len → IsUserState64 entry.regs →
+    entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length (as_bytes old.code)) →
+    get entry.regs.gpr Gpr.rax ≡ x → get entry.regs.gpr Gpr.rcx ≡ y →
+    ModelWp (count op) cpu sb image stop entry (Done entry stop (Bits.zext 64 (f (Bits.zext 32 x) (Bits.zext 32 y))))
+installed op f execute old new built x y cpu sb tail entry =
+    let prefix = as_bytes old.code in
+    let body = as_bytes (bytes op) in
+    let out = f (Bits.zext 32 x) (Bits.zext 32 y) in
+    let exact : as_bytes new.code ≡ prefix ++ body =
+      ap (λ st. as_bytes st.code) built ∙ map-append (Bits.ofNat 8) old.code (bytes op) in
+    rw (exact, length_append prefix body, append_assoc prefix body tail)
+      (λ valid fits user rip ax cx.
+        execute cpu sb prefix tail entry out valid fits user rip (rw (ax, cx) refl))
+
+bridge : (op : Kind) (f : U32 → U32 → U32) →
+    ((a b : U32) → eval_i32_binop (kind op) a b ≡ Result.ok (f a b)) →
+    Executes (as_bytes (bytes op)) (count op) f →
+    (old new : JitFuncState) → new ≡ placed old op →
+    SimulatesI32ShiftRotChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+unfolding exec_instr
+bridge op f semantics execute old new built m s fr rest tl x y =
+    let a = Bits.zext 32 x in
+    let b = Bits.zext 32 y in
+    let suffix = ap (λ state. List.drop (List.length old.code) state.code) built
+      ∙ drop_prefix old.code (bytes op) in
+    let next : exec_instr m (Instr.i32_binop (kind op)) rest s
+        (record fr { stack = WasmVal.v32 b ∷ WasmVal.v32 a ∷ tl })
+        ≡ InstrOutcome.Next s (record fr { stack = WasmVal.v32 (f a b) ∷ tl }) rest =
+      rw (semantics a b) refl in
+    rw suffix (f a b, semantics a b, (λ i. (next i, bytes op, built i)),
+      simulate op f execute x y, installed op f execute old new built x y)
+
+verified : (op : Kind) (old new : JitFuncState) → new ≡ placed old op →
+    SimulatesI32ShiftRotChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+unfolding eval_i32_binop
+verified Kind.Rol = bridge Kind.Rol (shifted ShiftOp.rol) (λ _ _. refl)
+    (single (as_bytes (bytes Kind.Rol)) (x86_shift32_cl ShiftOp.rol Gpr.rax) (shifted ShiftOp.rol)
+      omega (rol32 LowGpr.rax) rol)
+verified Kind.Ror = bridge Kind.Ror (shifted ShiftOp.ror) (λ _ _. refl)
+    (single (as_bytes (bytes Kind.Ror)) (x86_shift32_cl ShiftOp.ror Gpr.rax) (shifted ShiftOp.ror)
+      omega (ror32 LowGpr.rax) ror)
+verified Kind.Shl = bridge Kind.Shl (shifted ShiftOp.shl) (λ _ _. refl)
+    (single (as_bytes (bytes Kind.Shl)) (x86_shift32_cl ShiftOp.shl Gpr.rax) (shifted ShiftOp.shl)
+      omega (decode_shl32_cl LowGpr.rax) shl)
+verified Kind.Shr = bridge Kind.Shr (shifted ShiftOp.shr) (λ _ _. refl)
+    (single (as_bytes (bytes Kind.Shr)) (x86_shift32_cl ShiftOp.shr Gpr.rax) (shifted ShiftOp.shr)
+      omega (decode_shr32_cl LowGpr.rax) shr)
+verified Kind.Sar = bridge Kind.Sar (shifted ShiftOp.sar) (λ _ _. refl) signed_pair
+
+assembled : (op : Kind) (old new : JitFuncState) {out : List Nat} →
+    new ≡ record { code = out; traps = old.traps; sp = old.sp - 1 } →
+    out ≡ old.code ++ bytes op →
+    SimulatesI32ShiftRotChunkOnX86Model op (List.drop (List.length old.code) new.code) old new
+assembled op old new whole appended =
+    verified op old new (whole ∙ λ i. record { code = appended i; traps = old.traps; sp = old.sp - 1 })
+
+pub lower_shift32-lower_i32_shift_rot-returns-in-Rol : needs.lower_shift32-lower_i32_shift_rot-returns-in-Rol-goal
+lower_shift32-lower_i32_shift_rot-returns-in-Rol it =
+    rw it.in-Rol.is (assembled Kind.Rol it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_shift_cl.ensures.value.0 i).0))
+
+pub lower_shift32-lower_i32_shift_rot-returns-in-Ror : needs.lower_shift32-lower_i32_shift_rot-returns-in-Ror-goal
+lower_shift32-lower_i32_shift_rot-returns-in-Ror it =
+    rw it.in-Ror.is (assembled Kind.Ror it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_shift_cl-in-Ror.ensures.value.0 i).0))
+
+pub lower_shift32-lower_i32_shift_rot-returns-in-Shl : needs.lower_shift32-lower_i32_shift_rot-returns-in-Shl-goal
+lower_shift32-lower_i32_shift_rot-returns-in-Shl it =
+    rw it.in-Shl.is (assembled Kind.Shl it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_shift_cl-in-Shl.ensures.value.0 i).0))
+
+pub lower_shift32-lower_i32_shift_rot-returns-in-Shr : needs.lower_shift32-lower_i32_shift_rot-returns-in-Shr-goal
+lower_shift32-lower_i32_shift_rot-returns-in-Shr it =
+    rw it.in-Shr.is (assembled Kind.Shr it.args.st.old it.args.st.new it.end-st
+      (λ i. (it.emit_shift_cl-in-Shr.ensures.value.0 i).0))
+
+append_move : (old : List Nat) {mid new : List Nat} →
+    mid ≡ old ++ [ 0xD3, 0xF8 ] → new ≡ mid ++ [ 0x89, 0xC0 ] →
+    new ≡ old ++ bytes Kind.Sar
+append_move old shift mov =
+    mov ∙ ap (λ prefix. prefix ++ [ 0x89, 0xC0 ]) shift
+      ∙ append_assoc old [ 0xD3, 0xF8 ] [ 0x89, 0xC0 ]
+
+pub lower_shift32-lower_i32_shift_rot-returns-in-Sar : needs.lower_shift32-lower_i32_shift_rot-returns-in-Sar-goal
+lower_shift32-lower_i32_shift_rot-returns-in-Sar it =
+    rw it.in-Sar.is (assembled Kind.Sar it.args.st.old it.args.st.new it.end-st
+      (append_move it.args.st.old.code (λ i. (it.emit_shift_cl-in-Sar.ensures.value.0 i).0)
+        it.extend_from_bytes.ensures.value))

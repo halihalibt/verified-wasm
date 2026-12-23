@@ -1,0 +1,394 @@
+//! Brick `s1-instr-core-decoder`: the binary format of the instructions.
+
+use crate::block_type::{WasmBlockType, decode_blocktype};
+use crate::global_section::global_bits;
+use crate::prefix::uleb_prefix;
+use crate::typecheck::WasmInstr;
+use crate::types::{FloatBinKind, IntBinKind, IntRelKind, IntUnKind, MemLoadKind, MemStoreKind, ValType, WasmOp};
+
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from Rattle.verified_wasm_core.specs.FuncTyping use IsInstr };
+ghost { from Rattle.verified_wasm_core.specs.InstrDecode use AppendsTokens, DecodesToSpecInstrSeq, IsToken, ReadsToken };
+ghost { from Rattle.verified_wasm_core.specs.Typecheck use IsMemInstr };
+ghost { from Rattle.verified_wasm_core.types use block_type-WasmBlockType as LiveBlock, instr_decode-Form as LiveForm, instr_decode-HeaderKind as Heads, instr_decode-IndexKind as Indices, typecheck-WasmInstr as Checked, types-ValType as LiveType, types-WasmOp as Op };
+ghost { from RattleGenerated.Prelude use false, true };
+ghost { from VerifiedWasmLemmas.InstrEncoding use Follow, follow, literal, memarg, read_token, read_tokens };
+ghost { from VerifiedWasmSpec.Syntax use BlockType, Instr, InstrSeq, MemArg, ValType };
+ghost { from X86.Init use List, Option, none, some, ◌#◌ };
+ghost { from native.List use get_elem?, length };
+ghost { from std.Logic use inl, inr };
+
+/// An opcode and what follows it.
+#[derive(Clone, Copy)]
+pub enum Form {
+    /// Nothing follows.
+    Whole(WasmOp),
+    /// An `else` or an `end`.
+    Marker(WasmOp),
+    /// An index follows.
+    Index(IndexKind),
+    Header(HeaderKind),
+    /// A memory argument follows. A float access is one as wide as `kind`.
+    Load { kind: MemLoadKind, float: bool },
+    Store { kind: MemStoreKind, float: bool },
+    /// The number of the memory follows, which is the byte 0.
+    Memory(WasmOp),
+    Const(ValType),
+    Unknown,
+}
+
+#[derive(Clone, Copy)]
+pub enum IndexKind {
+    LocalGet,
+    LocalSet,
+    LocalTee,
+    GlobalGet,
+    GlobalSet,
+    Br,
+    BrIf,
+    Call,
+}
+
+#[derive(Clone, Copy)]
+pub enum HeaderKind {
+    Block,
+    Loop,
+    If,
+}
+
+/// What follows the opcode `b`, as the table `opcodes` of the grammar says.
+fn form(b: u8) -> Form
+    ensures {
+        elim result [
+          | LiveForm.Whole op ↦ (i : Instr) × (follow b ≡ Follow.whole i) × IsInstr (record { op = op; align = 0; float = false; block = none }) i
+          | LiveForm.Marker op ↦ (follow b ≡ Follow.marker) × IsToken (record { op = op; align = 0; float = false; block = none }) (inr b)
+          | LiveForm.Index kind ↦ follow b ≡ Follow.index (elim kind [
+              | Indices.LocalGet ↦ Instr.local_get | Indices.LocalSet ↦ Instr.local_set | Indices.LocalTee ↦ Instr.local_tee
+              | Indices.GlobalGet ↦ Instr.global_get | Indices.GlobalSet ↦ Instr.global_set | Indices.Br ↦ Instr.br
+              | Indices.BrIf ↦ Instr.br_if | Indices.Call ↦ Instr.call
+            ])
+          | LiveForm.Header kind ↦ follow b ≡ Follow.header (elim kind [
+              | Heads.Block ↦ λ bt. Instr.block bt InstrSeq.snil | Heads.Loop ↦ λ bt. Instr.loop bt InstrSeq.snil
+              | Heads.If ↦ λ bt. Instr.if_else bt InstrSeq.snil InstrSeq.snil
+            ])
+          | LiveForm.Load kind float ↦ (make : MemArg → Instr) × (follow b ≡ Follow.access make)
+              × ((align offset : ℕ) → IsMemInstr (Op.MemLoad kind offset) align float (some (make (record { align = align; offset = offset }))))
+          | LiveForm.Store kind float ↦ (make : MemArg → Instr) × (follow b ≡ Follow.access make)
+              × ((align offset : ℕ) → IsMemInstr (Op.MemStore kind offset) align float (some (make (record { align = align; offset = offset }))))
+          | LiveForm.Memory op ↦ (i : Instr) × (follow b ≡ Follow.memory i) × IsMemInstr op 0 false (some i)
+          | LiveForm.Const ty ↦ follow b ≡ Follow.constant (elim ty [
+              | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+              | LiveType.V128 ↦ ValType.v128
+            ])
+          | LiveForm.Unknown ↦ follow b ≡ Follow.absent
+        ]
+    }
+{
+    match b {
+        0x00 => return Form::Whole(WasmOp::Unreachable),
+        0x01 => return Form::Whole(WasmOp::Nop),
+        0x02 => return Form::Header(HeaderKind::Block),
+        0x03 => return Form::Header(HeaderKind::Loop),
+        0x04 => return Form::Header(HeaderKind::If),
+        0x05 => return Form::Marker(WasmOp::ElseJump { end_pc: 0 }),
+        0x0B => return Form::Marker(WasmOp::End),
+        0x0C => return Form::Index(IndexKind::Br),
+        0x0D => return Form::Index(IndexKind::BrIf),
+        0x0F => return Form::Whole(WasmOp::Return { arity: 0 }),
+        0x10 => return Form::Index(IndexKind::Call),
+        0x1A => return Form::Whole(WasmOp::Drop),
+        0x1B => return Form::Whole(WasmOp::Select),
+        0x20 => return Form::Index(IndexKind::LocalGet),
+        0x21 => return Form::Index(IndexKind::LocalSet),
+        0x22 => return Form::Index(IndexKind::LocalTee),
+        0x23 => return Form::Index(IndexKind::GlobalGet),
+        0x24 => return Form::Index(IndexKind::GlobalSet),
+        0x28 => return Form::Load { kind: MemLoadKind::I32Load, float: false },
+        0x29 => return Form::Load { kind: MemLoadKind::I64Load, float: false },
+        0x2A => return Form::Load { kind: MemLoadKind::I32Load, float: true },
+        0x2B => return Form::Load { kind: MemLoadKind::I64Load, float: true },
+        0x2C => return Form::Load { kind: MemLoadKind::I32Load8S, float: false },
+        0x2D => return Form::Load { kind: MemLoadKind::I32Load8U, float: false },
+        0x2E => return Form::Load { kind: MemLoadKind::I32Load16S, float: false },
+        0x2F => return Form::Load { kind: MemLoadKind::I32Load16U, float: false },
+        0x30 => return Form::Load { kind: MemLoadKind::I64Load8S, float: false },
+        0x31 => return Form::Load { kind: MemLoadKind::I64Load8U, float: false },
+        0x32 => return Form::Load { kind: MemLoadKind::I64Load16S, float: false },
+        0x33 => return Form::Load { kind: MemLoadKind::I64Load16U, float: false },
+        0x34 => return Form::Load { kind: MemLoadKind::I64Load32S, float: false },
+        0x35 => return Form::Load { kind: MemLoadKind::I64Load32U, float: false },
+        0x36 => return Form::Store { kind: MemStoreKind::I32Store, float: false },
+        0x37 => return Form::Store { kind: MemStoreKind::I64Store, float: false },
+        0x38 => return Form::Store { kind: MemStoreKind::I32Store, float: true },
+        0x39 => return Form::Store { kind: MemStoreKind::I64Store, float: true },
+        0x3A => return Form::Store { kind: MemStoreKind::I32Store8, float: false },
+        0x3B => return Form::Store { kind: MemStoreKind::I32Store16, float: false },
+        0x3C => return Form::Store { kind: MemStoreKind::I64Store8, float: false },
+        0x3D => return Form::Store { kind: MemStoreKind::I64Store16, float: false },
+        0x3E => return Form::Store { kind: MemStoreKind::I64Store32, float: false },
+        0x3F => return Form::Memory(WasmOp::MemorySize),
+        0x40 => return Form::Memory(WasmOp::MemoryGrow),
+        0x41 => return Form::Const(ValType::I32),
+        0x42 => return Form::Const(ValType::I64),
+        0x43 => return Form::Const(ValType::F32),
+        0x44 => return Form::Const(ValType::F64),
+        0x45 => return Form::Whole(WasmOp::I32Eqz),
+        0x46 => return Form::Whole(WasmOp::I32Rel(IntRelKind::Eq)),
+        0x47 => return Form::Whole(WasmOp::I32Rel(IntRelKind::Ne)),
+        0x48 => return Form::Whole(WasmOp::I32Rel(IntRelKind::LtS)),
+        0x49 => return Form::Whole(WasmOp::I32Rel(IntRelKind::LtU)),
+        0x4A => return Form::Whole(WasmOp::I32Rel(IntRelKind::GtS)),
+        0x4B => return Form::Whole(WasmOp::I32Rel(IntRelKind::GtU)),
+        0x4C => return Form::Whole(WasmOp::I32Rel(IntRelKind::LeS)),
+        0x4D => return Form::Whole(WasmOp::I32Rel(IntRelKind::LeU)),
+        0x4E => return Form::Whole(WasmOp::I32Rel(IntRelKind::GeS)),
+        0x4F => return Form::Whole(WasmOp::I32Rel(IntRelKind::GeU)),
+        0x50 => return Form::Whole(WasmOp::I64Eqz),
+        0x51 => return Form::Whole(WasmOp::I64Rel(IntRelKind::Eq)),
+        0x52 => return Form::Whole(WasmOp::I64Rel(IntRelKind::Ne)),
+        0x53 => return Form::Whole(WasmOp::I64Rel(IntRelKind::LtS)),
+        0x54 => return Form::Whole(WasmOp::I64Rel(IntRelKind::LtU)),
+        0x55 => return Form::Whole(WasmOp::I64Rel(IntRelKind::GtS)),
+        0x56 => return Form::Whole(WasmOp::I64Rel(IntRelKind::GtU)),
+        0x57 => return Form::Whole(WasmOp::I64Rel(IntRelKind::LeS)),
+        0x58 => return Form::Whole(WasmOp::I64Rel(IntRelKind::LeU)),
+        0x59 => return Form::Whole(WasmOp::I64Rel(IntRelKind::GeS)),
+        0x5A => return Form::Whole(WasmOp::I64Rel(IntRelKind::GeU)),
+        0x67 => return Form::Whole(WasmOp::I32Un(IntUnKind::Clz)),
+        0x68 => return Form::Whole(WasmOp::I32Un(IntUnKind::Ctz)),
+        0x69 => return Form::Whole(WasmOp::I32Un(IntUnKind::Popcnt)),
+        0x6A => return Form::Whole(WasmOp::I32Bin(IntBinKind::Add)),
+        0x6B => return Form::Whole(WasmOp::I32Bin(IntBinKind::Sub)),
+        0x6C => return Form::Whole(WasmOp::I32Bin(IntBinKind::Mul)),
+        0x6D => return Form::Whole(WasmOp::I32Bin(IntBinKind::DivS)),
+        0x6E => return Form::Whole(WasmOp::I32Bin(IntBinKind::DivU)),
+        0x6F => return Form::Whole(WasmOp::I32Bin(IntBinKind::RemS)),
+        0x70 => return Form::Whole(WasmOp::I32Bin(IntBinKind::RemU)),
+        0x71 => return Form::Whole(WasmOp::I32Bin(IntBinKind::And)),
+        0x72 => return Form::Whole(WasmOp::I32Bin(IntBinKind::Or)),
+        0x73 => return Form::Whole(WasmOp::I32Bin(IntBinKind::Xor)),
+        0x74 => return Form::Whole(WasmOp::I32Bin(IntBinKind::Shl)),
+        0x75 => return Form::Whole(WasmOp::I32Bin(IntBinKind::ShrS)),
+        0x76 => return Form::Whole(WasmOp::I32Bin(IntBinKind::ShrU)),
+        0x77 => return Form::Whole(WasmOp::I32Bin(IntBinKind::Rotl)),
+        0x78 => return Form::Whole(WasmOp::I32Bin(IntBinKind::Rotr)),
+        0x79 => return Form::Whole(WasmOp::I64Un(IntUnKind::Clz)),
+        0x7A => return Form::Whole(WasmOp::I64Un(IntUnKind::Ctz)),
+        0x7B => return Form::Whole(WasmOp::I64Un(IntUnKind::Popcnt)),
+        0x7C => return Form::Whole(WasmOp::I64Bin(IntBinKind::Add)),
+        0x7D => return Form::Whole(WasmOp::I64Bin(IntBinKind::Sub)),
+        0x7E => return Form::Whole(WasmOp::I64Bin(IntBinKind::Mul)),
+        0x7F => return Form::Whole(WasmOp::I64Bin(IntBinKind::DivS)),
+        0x80 => return Form::Whole(WasmOp::I64Bin(IntBinKind::DivU)),
+        0x81 => return Form::Whole(WasmOp::I64Bin(IntBinKind::RemS)),
+        0x82 => return Form::Whole(WasmOp::I64Bin(IntBinKind::RemU)),
+        0x83 => return Form::Whole(WasmOp::I64Bin(IntBinKind::And)),
+        0x84 => return Form::Whole(WasmOp::I64Bin(IntBinKind::Or)),
+        0x85 => return Form::Whole(WasmOp::I64Bin(IntBinKind::Xor)),
+        0x86 => return Form::Whole(WasmOp::I64Bin(IntBinKind::Shl)),
+        0x87 => return Form::Whole(WasmOp::I64Bin(IntBinKind::ShrS)),
+        0x88 => return Form::Whole(WasmOp::I64Bin(IntBinKind::ShrU)),
+        0x89 => return Form::Whole(WasmOp::I64Bin(IntBinKind::Rotl)),
+        0x8A => return Form::Whole(WasmOp::I64Bin(IntBinKind::Rotr)),
+        0x92 => return Form::Whole(WasmOp::FloatBin(FloatBinKind::F32Add)),
+        0x93 => return Form::Whole(WasmOp::FloatBin(FloatBinKind::F32Sub)),
+        0x94 => return Form::Whole(WasmOp::FloatBin(FloatBinKind::F32Mul)),
+        0x95 => return Form::Whole(WasmOp::FloatBin(FloatBinKind::F32Div)),
+        0x96 => return Form::Whole(WasmOp::FloatBin(FloatBinKind::F32Min)),
+        0x97 => return Form::Whole(WasmOp::FloatBin(FloatBinKind::F32Max)),
+        0x98 => return Form::Whole(WasmOp::F32Copysign),
+        0xA0 => return Form::Whole(WasmOp::FloatBin(FloatBinKind::F64Add)),
+        0xA1 => return Form::Whole(WasmOp::FloatBin(FloatBinKind::F64Sub)),
+        0xA2 => return Form::Whole(WasmOp::FloatBin(FloatBinKind::F64Mul)),
+        0xA3 => return Form::Whole(WasmOp::FloatBin(FloatBinKind::F64Div)),
+        0xA4 => return Form::Whole(WasmOp::FloatBin(FloatBinKind::F64Min)),
+        0xA5 => return Form::Whole(WasmOp::FloatBin(FloatBinKind::F64Max)),
+        0xA6 => return Form::Whole(WasmOp::F64Copysign),
+        0xA7 => return Form::Whole(WasmOp::I32WrapI64),
+        0xAC => return Form::Whole(WasmOp::I64ExtendI32S),
+        0xAD => return Form::Whole(WasmOp::I64ExtendI32U),
+        _ => return Form::Unknown,
+    }
+}
+
+fn indexed(kind: IndexKind, idx: u32) -> WasmOp
+    ensures {
+        let make : (ℕ → Instr) = elim kind [
+          | Indices.LocalGet ↦ Instr.local_get | Indices.LocalSet ↦ Instr.local_set | Indices.LocalTee ↦ Instr.local_tee
+          | Indices.GlobalGet ↦ Instr.global_get | Indices.GlobalSet ↦ Instr.global_set | Indices.Br ↦ Instr.br
+          | Indices.BrIf ↦ Instr.br_if | Indices.Call ↦ Instr.call
+        ] in
+        IsInstr (record { op = result; align = 0; float = false; block = none }) (make idx)
+    }
+{
+    match kind {
+        IndexKind::LocalGet => return WasmOp::LocalGet(idx),
+        IndexKind::LocalSet => return WasmOp::LocalSet(idx),
+        IndexKind::LocalTee => return WasmOp::LocalTee(idx),
+        IndexKind::GlobalGet => return WasmOp::GlobalGet(idx),
+        IndexKind::GlobalSet => return WasmOp::GlobalSet(idx),
+        IndexKind::Br => return WasmOp::Br { target_pc: 0, target_base_sp: 0, arity: 0, depth: idx },
+        IndexKind::BrIf => return WasmOp::BrIf { target_pc: 0, target_base_sp: 0, arity: 0, depth: idx },
+        IndexKind::Call => return WasmOp::Call { func_idx: idx },
+    }
+}
+
+/// The header of a block. A block type that is an index gives `arity` 1 and the index as `base_sp`, until the validator has
+/// looked it up. Otherwise the type is in `block`.
+fn header(kind: HeaderKind, bt: WasmBlockType) -> WasmInstr
+    ensures {
+        let make : (BlockType → Instr) = elim kind [
+          | Heads.Block ↦ λ bt. Instr.block bt InstrSeq.snil | Heads.Loop ↦ λ bt. Instr.loop bt InstrSeq.snil
+          | Heads.If ↦ λ bt. Instr.if_else bt InstrSeq.snil InstrSeq.snil
+        ] in
+        IsToken result (inl (make (elim bt [
+          | LiveBlock.Empty ↦ BlockType.empty
+          | LiveBlock.Value ty ↦ BlockType.val (elim ty [
+              | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+              | LiveType.V128 ↦ ValType.v128
+            ])
+          | LiveBlock.TypeIndex i ↦ BlockType.type_idx i
+        ])))
+    }
+{
+    let (arity, base_sp, block) = match bt {
+        WasmBlockType::Empty => (0, 0, None),
+        WasmBlockType::Value(ty) => (0, 0, Some(ty)),
+        WasmBlockType::TypeIndex(idx) => (1, idx, None),
+    };
+    let op = match kind {
+        HeaderKind::Block => WasmOp::Block { arity, base_sp, end_pc: 0 },
+        HeaderKind::Loop => WasmOp::Loop { arity, base_sp, start_pc: 0, end_pc: 0 },
+        HeaderKind::If => WasmOp::If { arity, base_sp, false_pc: 0, end_pc: 0 },
+    };
+    WasmInstr { op, align: 0, float: false, block }
+}
+
+#[inline(always)]
+fn bare(op: WasmOp) -> WasmInstr
+    ensures { result ≡ record { op = op; align = 0; float = false; block = none } }
+{
+    WasmInstr { op, align: 0, float: false, block: None }
+}
+
+/// The constant of the type `ty` with these bits. No constant of the frozen format is a vector.
+fn constant(ty: ValType, bits: u64) -> WasmOp
+    ensures {
+        IsInstr (record { op = result; align = 0; float = false; block = none }) (literal (elim ty [
+          | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+          | LiveType.V128 ↦ ValType.v128
+        ]) (bits # 64))
+    }
+{
+    match ty {
+        ValType::I32 => return WasmOp::I32Const((bits % 4294967296) as u32),
+        ValType::I64 => return WasmOp::I64Const(bits),
+        ValType::F32 => return WasmOp::F32Const((bits % 4294967296) as u32),
+        ValType::F64 => return WasmOp::F64Const(bits),
+        ValType::V128 => return WasmOp::Unreachable,
+    }
+}
+
+/// The alignment and the offset of an access, and the place after them. The validator checks the alignment.
+fn read_memarg(bytes: &[u8], pos: usize) -> Option<(u32, u32, usize)>
+    requires { pos ≤ length bytes.now }
+    ensures {
+        let found : Option (MemArg × ℕ) = elim result [
+          | none ↦ none
+          | some (align, offset, next) ↦ some (record { align = align; offset = offset }, next)
+        ] in
+        found ≡ memarg bytes.now pos
+    }
+    ensures cursor { (align offset next : ℕ) → result ≡ Some (align, offset, next) → (pos < next) × (next ≤ length bytes.now) }
+{
+    let align = match uleb_prefix(bytes, pos, bytes.len(), 5, 32) {
+        Some(read) => read,
+        None => return None,
+    };
+    let offset = match uleb_prefix(bytes, align.1, bytes.len(), 5, 32) {
+        Some(read) => read,
+        None => return None,
+    };
+    Some((align.0, offset.0, offset.1))
+}
+
+/// The instruction at `pos`, or the header of a block, an `else` or an `end`, and the place after it.
+#[inline(always)]
+pub fn decode_instr(bytes: &[u8], pos: usize) -> Option<(WasmInstr, usize)>
+    requires { pos ≤ length bytes.now }
+    ensures { ReadsToken read_token bytes.now pos result }
+    ensures cursor { (ins : Checked) (next : ℕ) → result ≡ Some (ins, next) → (pos < next) × (next ≤ length bytes.now) }
+{
+    if pos == bytes.len() {
+        return None;
+    }
+    let after = pos + 1;
+    match form(bytes[pos]) {
+        Form::Whole(op) => return Some((bare(op), after)),
+        Form::Marker(op) => return Some((bare(op), after)),
+        Form::Index(kind) => match uleb_prefix(bytes, after, bytes.len(), 5, 32) {
+            Some(read) => return Some((bare(indexed(kind, read.0)), read.1)),
+            None => return None,
+        },
+        Form::Header(kind) => match decode_blocktype(bytes, after) {
+            Some(read) => return Some((header(kind, read.0), read.1)),
+            None => return None,
+        },
+        Form::Load { kind, float } => match read_memarg(bytes, after) {
+            Some((align, offset, next)) => {
+                return Some((WasmInstr { op: WasmOp::MemLoad { kind, offset }, align, float, block: None }, next));
+            }
+            None => return None,
+        },
+        Form::Store { kind, float } => match read_memarg(bytes, after) {
+            Some((align, offset, next)) => {
+                return Some((WasmInstr { op: WasmOp::MemStore { kind, offset }, align, float, block: None }, next));
+            }
+            None => return None,
+        },
+        Form::Memory(op) => {
+            if after == bytes.len() {
+                return None;
+            }
+            if bytes[after] != 0 {
+                return None;
+            }
+            return Some((bare(op), after + 1));
+        }
+        Form::Const(ty) => match global_bits(bytes, after, ty) {
+            Some(read) => return Some((bare(constant(ty, read.0)), read.1)),
+            None => return None,
+        },
+        Form::Unknown => return None,
+    }
+}
+
+/// Reads the tokens from `pos` to the end of the window, and puts one instruction for each at the end of `out`.
+fn read_all(window: &[u8], pos: usize, out: &mut Vec<WasmInstr>) -> bool
+    requires { pos ≤ length window.now }
+    ensures { AppendsTokens read_tokens window.now pos out.old out.new result }
+{
+    if pos == window.len() {
+        return true;
+    }
+    let next = match decode_instr(window, pos) {
+        Some(read) => {
+            out.push(read.0);
+            read.1
+        }
+        None => return false,
+    };
+    read_all(window, next, out)
+}
+
+/// All instructions of the bytes from `pos` to `end`. The place after them is always `end`.
+pub fn decode_instr_seq(bytes: &[u8], pos: usize, end: usize) -> Option<(Vec<WasmInstr>, usize)>
+    requires { (pos ≤ end) × (end ≤ length bytes.now) }
+    ensures { DecodesToSpecInstrSeq read_tokens bytes.now pos end result }
+{
+    let mut out = Vec::with_capacity((end - pos) / 2);
+    if read_all(&bytes[..end], pos, &mut out) {
+        return Some((out, end));
+    }
+    None
+}

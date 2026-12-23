@@ -1,0 +1,201 @@
+-- s2-mem-bulk-copy-fill: copy is a load then a store of the frozen memory, fill is a store of one repeated byte.
+from RattleGenerated.Prelude use ThisTarget
+mod MemBulk {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.core.specs.Sequences.Slice.Bound use end_index, first_index
+from Rattle.verified_wasm_core.crate.proofs.MemBytes use length_map, word_value
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from Rattle.verified_wasm_core.crate.proofs.MemListFacts use clones_same, map_append, write_splice
+from Rattle.verified_wasm_core.crate.proofs.MemInitFacts use drop_add, map_drop, map_take
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from VerifiedWasmSpec.Semantics use Result, Trap, effective_addr, mem_load_bytes, mem_store_bytes
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, leb_iff, ◌≤ᵇ◌
+from X86.Init use Bool, List, [], false, true, ◌#◌, ◌∷◌, ◌++◌
+use X86.Std.BitVec
+use X86.Std.List
+from native.List use drop, length, replicate, take
+from native.Bool use leb-eq-false_iff
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+length_take_drop : (xs : List ℕ) (i n : ℕ) → i + n ≤ length xs → length (take n (drop i xs)) ≡ n
+length_take_drop [] zero zero _ = refl
+length_take_drop [] zero (suc n) fits = absurd (grind only fits)
+length_take_drop [] (suc i) n fits = absurd (grind only fits)
+length_take_drop (x ∷ xs) zero zero _ = refl
+length_take_drop (x ∷ xs) zero (suc n) fits = ap suc (length_take_drop xs zero n (grind only fits))
+length_take_drop (x ∷ xs) (suc i) n fits = length_take_drop xs i n (grind only fits)
+
+length_copies : {A : Type 0} (n : ℕ) (x : A) → length (replicate n x) ≡ n
+unfolding replicate
+length_copies zero _ = refl
+length_copies (suc n) x = ap suc (length_copies n x)
+
+map_copies : (f : ℕ → Byte) (n x : ℕ) → List.map f (replicate n x) ≡ replicate n (f x)
+unfolding replicate
+map_copies f zero _ = refl
+map_copies f (suc n) x = ap (λ rest. f x ∷ rest) (map_copies f n x)
+
+low_byte : (v : ℕ) → (v % 256) # 8 ≡ v # 8
+low_byte v =
+    let twice : v % 256 % 2 ^ 8 ≡ v % 2 ^ 8 = omega in
+    BitVec.ext _ _ (BitVec.toNat_ofNat 8 (v % 256) ∙ twice ∙ sym (BitVec.toNat_ofNat 8 v))
+
+loaded : (old : List ℕ) (at len : ℕ) → at < 4294967296 → at + len ≤ length old
+    → mem_load_bytes (List.map (λ (b : ℕ). b # 8) old) (at # 32) (record { align = 0; offset = 0 }) len
+        ≡ Result.ok (List.map (λ (b : ℕ). b # 8) (take len (drop at old)))
+unfolding mem_load_bytes effective_addr
+loaded old at len small inside =
+    let f = λ (b : ℕ). b # 8 in
+    let ea : BitVec.toNat (at # 32) + 0 ≡ at = omega (word_value 32 at (omega small)) in
+    let room : at + len ≤ List.length (List.map f old) = rw (length_map f old) inside in
+    let fits : (at + len ≤ᵇ List.length (List.map f old)) ≡ true = (leb_iff (at + len) _).1 room in
+    rw (ea, fits) (ap Result.ok (ap (List.take len) (map_drop f old at) ∙ map_take f (drop at old) len))
+
+load_trapped : (old : List ℕ) (at len : ℕ) → at < 4294967296 → length old < at + len
+    → mem_load_bytes (List.map (λ (b : ℕ). b # 8) old) (at # 32) (record { align = 0; offset = 0 }) len
+        ≡ Result.trap Trap.OutOfBoundsMemory
+unfolding mem_load_bytes effective_addr
+load_trapped old at len small over =
+    let ea : BitVec.toNat (at # 32) + 0 ≡ at = omega (word_value 32 at (omega small)) in
+    let no : (at + len ≤ᵇ length old) ≡ false = (leb-eq-false_iff (at + len) _).1 (omega over) in
+    rw (ea, length_map (λ b. b # 8) old, no) refl
+
+stored : (old bytes : List ℕ) (at : ℕ) → at < 4294967296 → at + length bytes ≤ length old
+    → (new : List ℕ) → new ≡ take at old ++ (bytes ++ drop (at + length bytes) old)
+    → mem_store_bytes (List.map (λ (b : ℕ). b # 8) old) (at # 32) (record { align = 0; offset = 0 })
+          (List.map (λ (b : ℕ). b # 8) bytes)
+        ≡ Result.ok (List.map (λ (b : ℕ). b # 8) new)
+unfolding mem_store_bytes effective_addr
+stored old bytes at small inside new shape =
+    let f = λ (b : ℕ). b # 8 in
+    let n = length bytes in
+    let room : at + n ≤ List.length (List.map f old) = rw (length_map f old) inside in
+    let fits : (at + n ≤ᵇ List.length (List.map f old)) ≡ true = (leb_iff (at + n) _).1 room in
+    let ea : BitVec.toNat (at # 32) + 0 ≡ at = omega (word_value 32 at (omega small)) in
+    let room2 : at + List.length (List.map f bytes) ≤ List.length (List.map f old) = rw (length_map f bytes) room in
+    let joined : List.map f new
+        ≡ List.take at (List.map f old)
+            ++ (List.map f bytes ++ List.drop (at + List.length (List.map f bytes)) (List.map f old)) =
+      ap (List.map f) shape ∙ map_append f (take at old) (bytes ++ drop (at + n) old)
+      ∙ ap (λ rest. List.map f (take at old) ++ rest) (map_append f bytes (drop (at + n) old))
+      ∙ ap (λ front. front ++ (List.map f bytes ++ List.map f (drop (at + n) old))) (sym (map_take f old at))
+      ∙ ap (λ back. List.take at (List.map f old) ++ (List.map f bytes ++ back))
+          (sym (map_drop f old (at + n)) ∙ ap (λ k. List.drop (at + k) (List.map f old)) (sym (length_map f bytes))) in
+    rw (ea, length_map f bytes, fits) (ap Result.ok
+      (write_splice (List.map f bytes) (List.map f old) at room2 ∙ sym joined))
+
+store_trapped : (old : List ℕ) (bytes : List Byte) (at : ℕ) → at < 4294967296 → length old < at + List.length bytes
+    → mem_store_bytes (List.map (λ (b : ℕ). b # 8) old) (at # 32) (record { align = 0; offset = 0 }) bytes
+        ≡ Result.trap Trap.OutOfBoundsMemory
+unfolding mem_store_bytes effective_addr
+store_trapped old bytes at small over =
+    let ea : BitVec.toNat (at # 32) + 0 ≡ at = omega (word_value 32 at (omega small)) in
+    let no : (at + List.length bytes ≤ᵇ length old) ≡ false =
+      (leb-eq-false_iff (at + List.length bytes) _).1 (omega over) in
+    rw (ea, length_map (λ b. b # 8) old, no) refl
+
+pub mem_bulk-exec_memory_copy-returns-then-src-size : needs.mem_bulk-exec_memory_copy-returns-then-src-size-goal
+mem_bulk-exec_memory_copy-returns-then-src-size it =
+    let old = it.args.mem.old in
+    let src = it.args.src in
+    let over : length old < src + it.args.len = omega (it.if-src-size.is, it.size.is, it.len.ensures.value) in
+    let model = ap (λ image. elim image [
+          | Result.ok bytes ↦ mem_store_bytes (List.map (λ b. b # 8) old) (it.args.dst # 32)
+              (record { align = 0; offset = 0 }) bytes
+          | Result.trap t ↦ Result.trap t
+        ]) (load_trapped old src it.args.len (omega it.ranges.src) over) in
+    λ i. (TrapCode.OutOfBoundsMemory, model i, List.map (λ (b : ℕ). b # 8) (it.end-mem i))
+
+pub mem_bulk-exec_memory_copy-returns-then-dst-size : needs.mem_bulk-exec_memory_copy-returns-then-dst-size-goal
+mem_bulk-exec_memory_copy-returns-then-dst-size it =
+    let f = λ (b : ℕ). b # 8 in
+    let old = it.args.mem.old in
+    let src = it.args.src in
+    let len = it.args.len in
+    let inside : src + len ≤ length old = omega (it.if-src-size.is, it.size.is, it.len.ensures.value) in
+    let over : length old < it.args.dst + len = omega (it.if-dst-size.is, it.size.is, it.len.ensures.value) in
+    let bytes = take len (drop src old) in
+    let count : List.length (List.map f bytes) ≡ len = length_map f bytes ∙ length_take_drop old src len inside in
+    let over2 : length old < it.args.dst + List.length (List.map f bytes) = omega (over, count) in
+    let model = ap (λ image. elim image [
+          | Result.ok loaded_bytes ↦ mem_store_bytes (List.map f old) (it.args.dst # 32)
+              (record { align = 0; offset = 0 }) loaded_bytes
+          | Result.trap t ↦ Result.trap t
+        ]) (loaded old src len (omega it.ranges.src) inside)
+      ∙ store_trapped old (List.map f bytes) it.args.dst (omega it.ranges.dst) over2 in
+    λ i. (TrapCode.OutOfBoundsMemory, model i, List.map f (it.end-mem i))
+
+pub mem_bulk-exec_memory_copy-returns : needs.mem_bulk-exec_memory_copy-returns-goal
+mem_bulk-exec_memory_copy-returns it =
+    let f = λ (b : ℕ). b # 8 in
+    let old = it.args.mem.old in
+    let src = it.args.src in
+    let dst = it.args.dst in
+    let len = it.args.len in
+    let inside : src + len ≤ length old = omega (it.if-src-size.is, it.size.is, it.len.ensures.value) in
+    let room : dst + len ≤ length old = omega (it.if-dst-size.is, it.size.is, it.len.ensures.value) in
+    let bytes = take len (drop src old) in
+    let count : length bytes ≡ len = length_take_drop old src len inside in
+    let picked = it.copy_within.ensures.value in
+    let start : first_index picked.0 ≡ src = ap first_index picked.2 ∙ it.from.is in
+    let stop : end_index (length old) picked.1 ≡ src + len = ap (end_index (length old)) picked.3 ∙ ap (λ k. k + len) it.from.is in
+    let span : end_index (length old) picked.1 - first_index picked.0 ≡ len = omega (start, stop) in
+    let moved : it.borrow-copy_within.new ≡ take dst old ++ (take len (drop src old) ++ drop (dst + len) old) =
+      picked.6.1
+        ∙ (λ i. take dst old ++ (take (span i) (drop (start i) old) ++ drop (dst + span i) old)) in
+    let shape : it.args.mem.new ≡ take dst old ++ (bytes ++ drop (dst + length bytes) old) =
+      it.end-mem ∙ moved ∙ ap (λ k. take dst old ++ (bytes ++ drop (dst + k) old)) (sym count) in
+    let room2 : dst + length bytes ≤ length old = omega (room, count) in
+    ap (λ image. elim image [
+          | Result.ok loaded_bytes ↦ mem_store_bytes (List.map f old) (dst # 32)
+              (record { align = 0; offset = 0 }) loaded_bytes
+          | Result.trap t ↦ Result.trap t
+        ]) (loaded old src len (omega it.ranges.src) inside)
+      ∙ stored old bytes dst (omega it.ranges.dst) room2 it.args.mem.new shape
+
+pub mem_bulk-exec_memory_fill-returns-then-dst-len : needs.mem_bulk-exec_memory_fill-returns-then-dst-len-goal
+mem_bulk-exec_memory_fill-returns-then-dst-len it =
+    let old = it.args.mem.old in
+    let len = it.args.len in
+    let run = replicate len (it.args.val # 8) in
+    let over : length old < it.args.dst + len = omega (it.if-dst-len.is, it.len.ensures.value) in
+    let over2 : length old < it.args.dst + List.length run = omega (over, length_copies len (it.args.val # 8)) in
+    let model = store_trapped old run it.args.dst (omega it.ranges.dst) over2 in
+    λ i. (TrapCode.OutOfBoundsMemory, model i, List.map (λ (b : ℕ). b # 8) (it.end-mem i))
+
+pub mem_bulk-exec_memory_fill-returns : needs.mem_bulk-exec_memory_fill-returns-goal
+mem_bulk-exec_memory_fill-returns it =
+    let f = λ (b : ℕ). b # 8 in
+    let old = it.args.mem.old in
+    let dst = it.args.dst in
+    let len = it.args.len in
+    let v = it.args.val % 256 in
+    let room : dst + len ≤ length old = omega (it.if-dst-len.is, it.len.ensures.value) in
+    let tail : it.split_at_mut-tail.result.1.old ≡ drop dst old = it.split_at_mut-tail.ensures.rest in
+    let run : it.split_at_mut-run.result.0.old ≡ take len (drop dst old) =
+      it.split_at_mut-run.ensures.front ∙ ap (take len) tail in
+    let run_len : length it.split_at_mut-run.result.0.old ≡ len =
+      ap length run ∙ length_take_drop old dst len room in
+    let grown = it.fill.ensures.value in
+    let filled : it.borrow-fill.new ≡ replicate len v =
+      clones_same _ it.borrow-fill.new grown ∙ ap (λ k. replicate k v) run_len in
+    let front : it.split_at_mut-tail.result.0.new ≡ take dst old =
+      it.end-value-field-0 ∙ it.split_at_mut-tail.ensures.front in
+    let rest : it.split_at_mut-run.result.1.new ≡ drop len (drop dst old) =
+      it.end-value-field-1 ∙ it.split_at_mut-run.ensures.rest ∙ ap (drop len) tail in
+    let back : it.split_at_mut-tail.result.1.new ≡ replicate len v ++ drop len (drop dst old) =
+      it.end-tail ∙ it.split_at_mut-run.ensures.writes_back ∙ (λ i. (it.end-run ∙ filled) i ++ rest i) in
+    let new : it.args.mem.new ≡ take dst old ++ (replicate len v ++ drop len (drop dst old)) =
+      it.end-mem ∙ it.split_at_mut-tail.ensures.writes_back ∙ (λ i. front i ++ back i) in
+    let bytes = replicate len v in
+    let count : length bytes ≡ len = length_copies len v in
+    let shape : it.args.mem.new ≡ take dst old ++ (bytes ++ drop (dst + length bytes) old) =
+      new ∙ ap (λ tail_part. take dst old ++ (bytes ++ tail_part)) (drop_add old dst len)
+        ∙ ap (λ k. take dst old ++ (bytes ++ drop (dst + k) old)) (sym count) in
+    let room2 : dst + length bytes ≤ length old = omega (room, count) in
+    let same : List.map f bytes ≡ replicate len (it.args.val # 8) =
+      map_copies f len v ∙ ap (replicate len) (low_byte it.args.val) in
+    ap (mem_store_bytes (List.map f old) (dst # 32) (record { align = 0; offset = 0 })) (sym same)
+      ∙ stored old bytes dst (omega it.ranges.dst) room2 it.args.mem.new shape

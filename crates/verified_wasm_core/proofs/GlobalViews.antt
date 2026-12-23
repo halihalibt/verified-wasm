@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod GlobalViews {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.TypeViews {𝓁} use vector_view
+from Rattle.verified_wasm_core.types use types-GlobalDef as Decl
+from RattleIntegers.Integer use modulo
+from RattleLemmas.Widths use to_ℤ, w64
+from VerifiedWasmSpec.Syntax use GlobalType, U64
+from X86.Init use ◌#◌
+
+abbrev pub project : Decl → (GlobalType × U64)
+project g = (record { val_type = vector_view g.val_type; mutable = g.mutable }, g.init_bits # 64)
+
+abbrev pub encode : ℕ → U64
+encode n = modulo (to_ℤ w64 n) (2 ^ 64) # 64

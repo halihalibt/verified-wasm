@@ -1,0 +1,180 @@
+-- Specialize the CPU for closed decoding, then transport back to the
+-- original feature map. Vary vendor and the APX switch independently.
+from Rattle.verified_wasm_core.types use jit_float-SseOp as Kind
+from Rattle.verified_wasm_core.crate.proofs.ScalarTables use feature, packet, wanted
+from VerifiedWasmJitProofs.X86EncoderProofs use LowGpr, as_bytes, vendor_pair_decode
+from VerifiedWasmSpec.X86JitSpec use DecodesX86
+from X86.Base.Bits use Byte
+from X86.Config.Config use CpuModel, CpuModel-has, Vendor
+from X86.Config.Feature use Feature, eqFeature
+from X86.Init use Bool, List, Nat, Option, [], false, refl, some, true, if◌then◌else◌, ◌==◌, ◌≡◌
+use X86.Proofs.Unfold
+from X86.Proofs.Encode.Feed use Parser-feed
+from X86.State.Regs use Gpr
+from X86.Syntax.Instr use Instr
+from std.Path use ap, sym
+
+abbrev enabled : Bool → CpuModel → CpuModel
+enabled wide cpu = record cpu { features = λ g. if g == feature wide then true else cpu.features g }
+
+same_bit : (fs : Feature → Bool) (f : Feature) → fs f ≡ true → (g : Feature) (b : Bool) → (g == f) ≡ b
+    → (if b then true else fs g) ≡ fs g
+same_bit fs f has g true same = rw (eqFeature.eq_of_beq g f same) (sym has)
+same_bit fs f has g false same = refl
+
+same_cpu : (wide : Bool) (cpu : CpuModel) → CpuModel-has cpu (feature wide) ≡ true → enabled wide cpu ≡ cpu
+unfolding CpuModel-has
+same_cpu wide cpu has =
+    λ i. record cpu { features = λ g. same_bit cpu.features (feature wide) has g (g == feature wide) refl i }
+
+abbrev pair : Bool → List Byte → CpuModel → Bool → Option (Instr × List Byte) × Option (Instr × List Byte)
+pair wide bytes cpu = vendor_pair_decode bytes (enabled wide cpu)
+
+abbrev Both : Bool → Kind → Nat → Nat → Type 0
+Both wide kind d s =
+    let ins = wanted wide kind d s in
+    pair wide (as_bytes (packet wide kind d s)) ≡ λ _ _. (some (ins, []), some (ins, []))
+
+by_vendor : (wide : Bool) (kind : Kind) (d s : Nat) → Both wide kind d s
+    → (cpu : CpuModel) → DecodesX86 (enabled wide cpu) (as_bytes (packet wide kind d s)) (wanted wide kind d s)
+unfolding vendor_pair_decode pair
+by_vendor wide kind d s both cpu =
+    elim cpu.vendor as (λ v. DecodesX86 (enabled wide (record cpu { vendor = v }))
+        (as_bytes (packet wide kind d s)) (wanted wide kind d s)) [
+      | Vendor.intel ↦ record { out = λ apx. ap (λ it. (it cpu apx).0) both }
+      | Vendor.amd ↦ record { out = λ apx. ap (λ it. (it cpu apx).1) both }
+    ]
+
+-- LowGpr is used solely as the existing eight-case witness for each
+-- ModR/M field. The desired AST names only vector registers.
+mod _ where
+  unfolding Unfold.all vendor_pair_decode pair Parser-feed
+
+  decode_add32 : {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s → Both false Kind.Add d s
+  decode_add32 LowGpr.rax LowGpr.rax = refl
+  decode_add32 LowGpr.rcx LowGpr.rax = refl
+  decode_add32 LowGpr.rdx LowGpr.rax = refl
+  decode_add32 LowGpr.rbx LowGpr.rax = refl
+  decode_add32 LowGpr.rsp LowGpr.rax = refl
+  decode_add32 LowGpr.rbp LowGpr.rax = refl
+  decode_add32 LowGpr.rsi LowGpr.rax = refl
+  decode_add32 LowGpr.rdi LowGpr.rax = refl
+  decode_add32 _ _ = refl
+
+  decode_add64 : {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s → Both true Kind.Add d s
+  decode_add64 LowGpr.rax LowGpr.rax = refl
+  decode_add64 LowGpr.rcx LowGpr.rax = refl
+  decode_add64 LowGpr.rdx LowGpr.rax = refl
+  decode_add64 LowGpr.rbx LowGpr.rax = refl
+  decode_add64 LowGpr.rsp LowGpr.rax = refl
+  decode_add64 LowGpr.rbp LowGpr.rax = refl
+  decode_add64 LowGpr.rsi LowGpr.rax = refl
+  decode_add64 LowGpr.rdi LowGpr.rax = refl
+  decode_add64 _ _ = refl
+
+  decode_sub32 : {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s → Both false Kind.Sub d s
+  decode_sub32 LowGpr.rax LowGpr.rax = refl
+  decode_sub32 LowGpr.rcx LowGpr.rax = refl
+  decode_sub32 LowGpr.rdx LowGpr.rax = refl
+  decode_sub32 LowGpr.rbx LowGpr.rax = refl
+  decode_sub32 LowGpr.rsp LowGpr.rax = refl
+  decode_sub32 LowGpr.rbp LowGpr.rax = refl
+  decode_sub32 LowGpr.rsi LowGpr.rax = refl
+  decode_sub32 LowGpr.rdi LowGpr.rax = refl
+  decode_sub32 _ _ = refl
+
+  decode_sub64 : {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s → Both true Kind.Sub d s
+  decode_sub64 LowGpr.rax LowGpr.rax = refl
+  decode_sub64 LowGpr.rcx LowGpr.rax = refl
+  decode_sub64 LowGpr.rdx LowGpr.rax = refl
+  decode_sub64 LowGpr.rbx LowGpr.rax = refl
+  decode_sub64 LowGpr.rsp LowGpr.rax = refl
+  decode_sub64 LowGpr.rbp LowGpr.rax = refl
+  decode_sub64 LowGpr.rsi LowGpr.rax = refl
+  decode_sub64 LowGpr.rdi LowGpr.rax = refl
+  decode_sub64 _ _ = refl
+
+  decode_mul32 : {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s → Both false Kind.Mul d s
+  decode_mul32 LowGpr.rax LowGpr.rax = refl
+  decode_mul32 LowGpr.rcx LowGpr.rax = refl
+  decode_mul32 LowGpr.rdx LowGpr.rax = refl
+  decode_mul32 LowGpr.rbx LowGpr.rax = refl
+  decode_mul32 LowGpr.rsp LowGpr.rax = refl
+  decode_mul32 LowGpr.rbp LowGpr.rax = refl
+  decode_mul32 LowGpr.rsi LowGpr.rax = refl
+  decode_mul32 LowGpr.rdi LowGpr.rax = refl
+  decode_mul32 _ _ = refl
+
+  decode_mul64 : {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s → Both true Kind.Mul d s
+  decode_mul64 LowGpr.rax LowGpr.rax = refl
+  decode_mul64 LowGpr.rcx LowGpr.rax = refl
+  decode_mul64 LowGpr.rdx LowGpr.rax = refl
+  decode_mul64 LowGpr.rbx LowGpr.rax = refl
+  decode_mul64 LowGpr.rsp LowGpr.rax = refl
+  decode_mul64 LowGpr.rbp LowGpr.rax = refl
+  decode_mul64 LowGpr.rsi LowGpr.rax = refl
+  decode_mul64 LowGpr.rdi LowGpr.rax = refl
+  decode_mul64 _ _ = refl
+
+  decode_div32 : {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s → Both false Kind.Div d s
+  decode_div32 LowGpr.rax LowGpr.rax = refl
+  decode_div32 LowGpr.rcx LowGpr.rax = refl
+  decode_div32 LowGpr.rdx LowGpr.rax = refl
+  decode_div32 LowGpr.rbx LowGpr.rax = refl
+  decode_div32 LowGpr.rsp LowGpr.rax = refl
+  decode_div32 LowGpr.rbp LowGpr.rax = refl
+  decode_div32 LowGpr.rsi LowGpr.rax = refl
+  decode_div32 LowGpr.rdi LowGpr.rax = refl
+  decode_div32 _ _ = refl
+
+  decode_div64 : {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s → Both true Kind.Div d s
+  decode_div64 LowGpr.rax LowGpr.rax = refl
+  decode_div64 LowGpr.rcx LowGpr.rax = refl
+  decode_div64 LowGpr.rdx LowGpr.rax = refl
+  decode_div64 LowGpr.rbx LowGpr.rax = refl
+  decode_div64 LowGpr.rsp LowGpr.rax = refl
+  decode_div64 LowGpr.rbp LowGpr.rax = refl
+  decode_div64 LowGpr.rsi LowGpr.rax = refl
+  decode_div64 LowGpr.rdi LowGpr.rax = refl
+  decode_div64 _ _ = refl
+
+  decode_compare32 : {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s → Both false Kind.Compare d s
+  decode_compare32 LowGpr.rax LowGpr.rax = refl
+  decode_compare32 LowGpr.rcx LowGpr.rax = refl
+  decode_compare32 LowGpr.rdx LowGpr.rax = refl
+  decode_compare32 LowGpr.rbx LowGpr.rax = refl
+  decode_compare32 LowGpr.rsp LowGpr.rax = refl
+  decode_compare32 LowGpr.rbp LowGpr.rax = refl
+  decode_compare32 LowGpr.rsi LowGpr.rax = refl
+  decode_compare32 LowGpr.rdi LowGpr.rax = refl
+  decode_compare32 _ _ = refl
+
+  decode_compare64 : {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s → Both true Kind.Compare d s
+  decode_compare64 LowGpr.rax LowGpr.rax = refl
+  decode_compare64 LowGpr.rcx LowGpr.rax = refl
+  decode_compare64 LowGpr.rdx LowGpr.rax = refl
+  decode_compare64 LowGpr.rbx LowGpr.rax = refl
+  decode_compare64 LowGpr.rsp LowGpr.rax = refl
+  decode_compare64 LowGpr.rbp LowGpr.rax = refl
+  decode_compare64 LowGpr.rsi LowGpr.rax = refl
+  decode_compare64 LowGpr.rdi LowGpr.rax = refl
+  decode_compare64 _ _ = refl
+
+all_cases : (wide : Bool) (kind : Kind) {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s → Both wide kind d s
+all_cases false Kind.Add hd hs = decode_add32 hd hs
+all_cases true Kind.Add hd hs = decode_add64 hd hs
+all_cases false Kind.Sub hd hs = decode_sub32 hd hs
+all_cases true Kind.Sub hd hs = decode_sub64 hd hs
+all_cases false Kind.Mul hd hs = decode_mul32 hd hs
+all_cases true Kind.Mul hd hs = decode_mul64 hd hs
+all_cases false Kind.Div hd hs = decode_div32 hd hs
+all_cases true Kind.Div hd hs = decode_div64 hd hs
+all_cases false Kind.Compare hd hs = decode_compare32 hd hs
+all_cases true Kind.Compare hd hs = decode_compare64 hd hs
+
+pub scalar_decode : (wide : Bool) (kind : Kind) {dst src : Gpr} {d s : Nat} → LowGpr dst d → LowGpr src s
+    → (cpu : CpuModel) → CpuModel-has cpu (feature wide) ≡ true
+    → DecodesX86 cpu (as_bytes (packet wide kind d s)) (wanted wide kind d s)
+scalar_decode wide kind {dst} {src} {d} {s} hd hs cpu has =
+    let checked = by_vendor wide kind d s (all_cases wide kind hd hs) cpu in
+    rw (same_cpu wide cpu has) at checked

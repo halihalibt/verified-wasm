@@ -1,0 +1,73 @@
+-- Unordered, possibly torn accesses. A summary of a piece can be
+-- accumulated across Physical.cut whenever it distributes over separating
+-- the first addressed byte. This works at every width, including cuts
+-- into singleton pieces, and does not enumerate the split patterns.
+from Prim.Native.Nat use ◌+◌, ◌-◌
+from X86.Base.Address use Loc
+from X86.Init use Bool, List, [], Nat, true, false, refl, ◌∷◌, ◌≡◌, ◌||◌
+use X86.Sem.Physical
+from X86.Sem.Physical use Piece
+use X86.Std.List
+from std.Path use ap, sym, ◌∙◌
+
+abbrev pub region : Nat → Loc → Piece
+region k xs = record { offset = k; loc = xs }
+
+abbrev pieces : List (Nat × Loc) → List Piece
+pieces gs = List.map (λ g. region g.0 g.1) gs
+
+-- Merging into the next group preserves the offset of every element.
+abbrev StartsAt : Nat → List (Nat × Loc) → Type 0
+StartsAt k [] = Unit {0}
+StartsAt k (g ∷ gs) = g.0 ≡ k
+
+first_join : (b : Bool) (k x : Nat) (gs : List (Nat × Loc)) → StartsAt k (Physical.join b k x gs)
+unfolding Physical.join
+first_join b k x [] = refl
+first_join true k x (g ∷ gs) = refl
+first_join false k x (g ∷ gs) = refl
+
+first_group : (starts : Nat → Bool) (k : Nat) (xs : Loc) → StartsAt k (Physical.groups starts k xs)
+unfolding Physical.groups
+first_group starts k [] = tt
+first_group starts k (x ∷ xs) = first_join (starts (k + 1)) k x (Physical.groups starts (k + 1) xs)
+
+module _ {A : Type 0} (f : Piece → A) (collect : List Piece → A) (combine : A → A → A)
+    (assoc : (x y z : A) → combine (combine x y) z ≡ combine x (combine y z))
+    (empty : (k : Nat) → collect [] ≡ f (region k []))
+    (cons : (p : Piece) (ps : List Piece) → collect (p ∷ ps) ≡ combine (f p) (collect ps))
+    (split : (k x : Nat) (xs : Loc) → f (region k (x ∷ xs)) ≡ combine (f (region k [ x ])) (f (region (k + 1) xs))) where
+  prepend : (b : Bool) (k x : Nat) (gs : List (Nat × Loc)) → StartsAt (k + 1) gs →
+      collect (pieces (Physical.join b k x gs)) ≡ combine (f (region k [ x ])) (collect (pieces gs))
+  unfolding Physical.join
+  prepend b k x [] _ = cons (region k [ x ]) []
+  prepend true k x (g ∷ gs) _ = cons (region k [ x ]) (pieces (g ∷ gs))
+  prepend false k x ((j, ys) ∷ gs) at_next =
+      let first = region k [ x ] in
+      let tail = region (k + 1) ys in
+      let rest = pieces gs in
+      rw at_next (cons (region k (x ∷ ys)) rest
+        ∙ ap (λ z. combine z (collect rest)) (split k x ys)
+        ∙ assoc (f first) (f tail) (collect rest)
+        ∙ ap (combine (f first)) (sym (cons tail rest)))
+
+  grouped : (starts : Nat → Bool) (k : Nat) (xs : Loc) →
+      collect (pieces (Physical.groups starts k xs)) ≡ f (region k xs)
+  unfolding Physical.groups
+  grouped starts k [] = empty k
+  grouped starts k (x ∷ xs) =
+      prepend (starts (k + 1)) k x (Physical.groups starts (k + 1) xs) (first_group starts (k + 1) xs)
+        ∙ ap (combine (f (region k [ x ]))) (grouped starts (k + 1) xs)
+        ∙ sym (split k x xs)
+
+  pub cut_summary : (starts : Nat → Bool) (k : Nat) (xs : Loc) → collect (Physical.cut starts (region k xs)) ≡ f (region k xs)
+  unfolding Physical.cut
+  cut_summary starts k xs = grouped (λ i. starts (i - k)) k xs
+
+-- In particular, a disjunction over all the bytes of a piece remains
+-- true exactly when it is true for at least one of the resulting pieces.
+pub any_cut : (f : Piece → Bool) → ((k : Nat) → f (region k []) ≡ false) →
+    ((k x : Nat) (xs : Loc) → f (region k (x ∷ xs)) ≡ (f (region k [ x ]) || f (region (k + 1) xs))) →
+    (starts : Nat → Bool) (k : Nat) (xs : Loc) → List.any (Physical.cut starts (region k xs)) f ≡ f (region k xs)
+any_cut f empty split =
+    cut_summary f (λ ps. List.any ps f) ◌||◌ (λ x y z. grind_qf) (λ k. sym (empty k)) (λ _ _. refl) split

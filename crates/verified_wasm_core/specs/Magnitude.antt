@@ -1,0 +1,20 @@
+from Prim.Native.Nat use ℕ, ◌-◌
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Validation use decode_uleb_bounded
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, none, some, ◌#◌
+from native.List use drop, length, take
+from std.List use map
+from std.Path use ◌≡◌
+
+-- Transform the input to the frozen decoder only. The reported cursor
+-- must recover the original, untransformed suffix on either polarity.
+abbrev pub MagnitudePrefix :
+    (Bool → List Byte → List Byte) → List ℕ → ℕ → ℕ → ℕ → Bool → Option (ℕ × ℕ) → Type 0
+MagnitudePrefix signed_stream raw start fuel rem negative result =
+    let suffix = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let decoded : SpecOption (ℕ × List Byte) = elim result [
+      | None ↦ none
+      | Some (n, next) ↦ some (n, suffix next)
+    ] in
+    decoded ≡ decode_uleb_bounded fuel rem (signed_stream negative (suffix start))

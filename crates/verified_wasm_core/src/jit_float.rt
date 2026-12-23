@@ -1,0 +1,391 @@
+//! Baseline JIT lowering of the deterministic float instructions and scalar conversions.
+//! The scalar arithmetic and UCOMIS encodings are verified. Numerical lowering remains open.
+//! The operands arrive in `rax` and `rcx` and the result leaves in `rax`, as for integers.
+
+use crate::types::{FloatBinKind, FloatRelKind, FloatUnKind};
+use crate::x86_enc::{emit_cmp64, emit_jmp_rel32_placeholder, emit_mov32_rr, emit_mov_imm32,
+    emit_mov_imm64, emit_movsxd, emit_movzx_eax_al, emit_shr64_imm8, CondCode, Reg};
+use crate::word_convert::FloatCast;
+use crate::jit::{link_branch, reserve_jcc};
+use crate::jit_divrem::{TrapPadKind, TrapReloc};
+use crate::x86_ops::{AluOp, emit_alu64, emit_mov64};
+
+ghost { from Rattle.verified_wasm_core.specs.ScalarSse use DecodesOnX86ModelSimdFloat };
+ghost { from Rattle.verified_wasm_core.types use jit_float-SseOp as Kind };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+use crate::x86_enc::modrm_checked;
+
+#[derive(Clone, Copy)]
+pub enum SseOp { Add, Sub, Mul, Div, Compare }
+
+#[total]
+fn sse_op(op: u8) -> SseOp
+    ensures {
+        result ≡ cond (eqb op 0x58) Kind.Add
+        (cond (eqb op 0x5C) Kind.Sub
+        (cond (eqb op 0x59) Kind.Mul
+        (cond (eqb op 0x5E) Kind.Div Kind.Compare)))
+    }
+{
+    if op == 0x58 { return SseOp::Add; }
+    if op == 0x5C { return SseOp::Sub; }
+    if op == 0x59 { return SseOp::Mul; }
+    if op == 0x5E { return SseOp::Div; }
+    SseOp::Compare
+}
+
+#[total]
+fn sse_byte(op: SseOp) -> u8
+    ensures {
+        result ≡ elim op [
+        | Kind.Add ↦ 0x58 | Kind.Sub ↦ 0x5C | Kind.Mul ↦ 0x59
+        | Kind.Div ↦ 0x5E | Kind.Compare ↦ 0x2E
+        ]
+    }
+{
+    match op {
+        SseOp::Add => 0x58,
+        SseOp::Sub => 0x5C,
+        SseOp::Mul => 0x59,
+        SseOp::Div => 0x5E,
+        SseOp::Compare => 0x2E,
+    }
+}
+
+#[total]
+fn append_scalar(buf: &mut Vec<u8>, wide: bool, b: u8, m: u8)
+    ensures {
+        buf.new ≡ buf.old ++ cond (eqb b 0x2E)
+        (cond wide [ 0x66, 0x0F, 0x2E, m ] [ 0x0F, 0x2E, m ])
+        (cond wide [ 0xF2, 0x0F, b, m ] [ 0xF3, 0x0F, b, m ])
+    }
+{
+    if b == 0x2E {
+        if wide {
+            buf.extend_from_bytes(&[0x66, 0x0F, 0x2E, m]);
+        } else {
+            buf.extend_from_bytes(&[0x0F, 0x2E, m]);
+        }
+    } else {
+        if wide {
+            buf.extend_from_bytes(&[0xF2, 0x0F, b, m]);
+        } else {
+            buf.extend_from_bytes(&[0xF3, 0x0F, b, m]);
+        }
+    }
+}
+
+/// The four arithmetic selectors are their legacy scalar opcodes.
+/// 0x2E and every other selector encode a quiet unordered comparison.
+#[total]
+pub fn emit_sse_float_op(buf: &mut Vec<u8>, is_f64: bool, op: u8, dst_xmm: u8, src_xmm: u8)
+    requires { (dst_xmm < 8) × (src_xmm < 8) }
+    ensures { DecodesOnX86ModelSimdFloat buf.old buf.new is_f64 op dst_xmm src_xmm }
+{
+    let kind = sse_op(op);
+    let b = sse_byte(kind);
+    let m = modrm_checked(3, dst_xmm, src_xmm);
+    append_scalar(buf, is_f64, b, m);
+}
+
+/// `op xmm0, xmm1` or, with `rm` 0, `op xmm0, xmm0`, on scalars of either width.
+fn emit_scalar(code: &mut Vec<u8>, double: bool, op: u8, rm: u8) {
+    code.push(if double { 0xF2 } else { 0xF3 });
+    code.extend_from_slice(&[0x0F, op, 0xC0 | rm]);
+}
+
+fn emit_to_xmm0(code: &mut Vec<u8>, double: bool) {
+    if double {
+        code.extend_from_slice(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+    } else {
+        code.extend_from_slice(&[0x66, 0x0F, 0x6E, 0xC0]); // movd xmm0, eax
+    }
+}
+
+fn emit_to_xmm1(code: &mut Vec<u8>, double: bool) {
+    if double {
+        code.extend_from_slice(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]); // movq xmm1, rcx
+    } else {
+        code.extend_from_slice(&[0x66, 0x0F, 0x6E, 0xC9]); // movd xmm1, ecx
+    }
+}
+
+/// Moves `xmm0` to `rax`, or the canonical quiet NaN if PF is set. No instruction before `cmovp`
+/// writes the flags.
+pub fn emit_from_xmm0(code: &mut Vec<u8>, double: bool) {
+    if double {
+        code.extend_from_slice(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+        emit_mov_imm64(code, Reg::Rcx, 0x7FF8_0000_0000_0000);
+        code.extend_from_slice(&[0x48, 0x0F, 0x4A, 0xC1]); // cmovp rax, rcx
+    } else {
+        code.extend_from_slice(&[0x66, 0x0F, 0x7E, 0xC0]); // movd eax, xmm0
+        emit_mov_imm32(code, Reg::Rcx, 0x7FC0_0000);
+        code.extend_from_slice(&[0x0F, 0x4A, 0xC1]); // cmovp eax, ecx
+    }
+}
+
+/// SSE4.1 `roundss` / `roundsd xmm0, xmm0, mode`, which does not report an inexact result.
+fn emit_round(code: &mut Vec<u8>, double: bool, mode: u8) {
+    let op: u8 = if double { 0x0B } else { 0x0A };
+    code.extend_from_slice(&[0x66, 0x0F, 0x3A, op, 0xC0, mode | 8]);
+}
+
+/// `minss` gives its second operand if the two are equal, so both orders are taken. For a zero of
+/// each sign their `or` is -0, and for `maxss` their `and` is +0.
+fn emit_extremum(code: &mut Vec<u8>, double: bool, op: u8, merge: u8) {
+    emit_sse_float_op(code, double, 0x2E, 0, 1);
+    code.extend_from_slice(&[0x0F, 0x28, 0xD0]); // movaps xmm2, xmm0
+    emit_scalar(code, double, op, 1); // op xmm0, xmm1
+    emit_scalar(code, double, op, 0x0A); // op xmm1, xmm2
+    code.extend_from_slice(&[0x0F, merge, 0xC1]); // orps / andps xmm0, xmm1
+    emit_from_xmm0(code, double);
+}
+
+/// Sets `eax` to 0 or 1. `seta` and `setae` are false for a NaN, but `sete` needs PF as well.
+fn emit_relation(code: &mut Vec<u8>, double: bool, rel: FloatRelKind) {
+    match rel {
+        FloatRelKind::Lt | FloatRelKind::Le => emit_sse_float_op(code, double, 0x2E, 1, 0),
+        _ => emit_sse_float_op(code, double, 0x2E, 0, 1),
+    }
+    match rel {
+        // sete al; setnp cl; and al, cl
+        FloatRelKind::Eq => {
+            code.extend_from_slice(&[0x0F, 0x94, 0xC0, 0x0F, 0x9B, 0xC1, 0x20, 0xC8]);
+        }
+        // setne al; setp cl; or al, cl
+        FloatRelKind::Ne => {
+            code.extend_from_slice(&[0x0F, 0x95, 0xC0, 0x0F, 0x9A, 0xC1, 0x08, 0xC8]);
+        }
+        FloatRelKind::Lt | FloatRelKind::Gt => code.extend_from_slice(&[0x0F, 0x97, 0xC0]), // seta al
+        FloatRelKind::Le | FloatRelKind::Ge => code.extend_from_slice(&[0x0F, 0x93, 0xC0]), // setae al
+    }
+    emit_movzx_eax_al(code);
+}
+
+fn emit_unary(code: &mut Vec<u8>, double: bool, round_mode: Option<u8>) {
+    emit_to_xmm0(code, double);
+    match round_mode {
+        Some(mode) => emit_round(code, double, mode),
+        None => emit_scalar(code, double, 0x51, 0), // sqrtss / sqrtsd xmm0, xmm0
+    }
+    emit_sse_float_op(code, double, 0x2E, 0, 0);
+    emit_from_xmm0(code, double);
+}
+
+pub fn emit_float_un(code: &mut Vec<u8>, kind: FloatUnKind) {
+    match kind {
+        FloatUnKind::F32Ceil => emit_unary(code, false, Some(2)),
+        FloatUnKind::F32Floor => emit_unary(code, false, Some(1)),
+        FloatUnKind::F32Trunc => emit_unary(code, false, Some(3)),
+        FloatUnKind::F32Nearest => emit_unary(code, false, Some(0)),
+        FloatUnKind::F32Sqrt => emit_unary(code, false, None),
+        FloatUnKind::F64Ceil => emit_unary(code, true, Some(2)),
+        FloatUnKind::F64Floor => emit_unary(code, true, Some(1)),
+        FloatUnKind::F64Trunc => emit_unary(code, true, Some(3)),
+        FloatUnKind::F64Nearest => emit_unary(code, true, Some(0)),
+        FloatUnKind::F64Sqrt => emit_unary(code, true, None),
+    }
+}
+
+/// Move both operands. Return a single arithmetic operation to the main
+/// emitter, or finish a comparison or signed-zero extremum here.
+pub fn prepare_float_bin(code: &mut Vec<u8>, kind: FloatBinKind) -> Option<(bool, u8)> {
+    let double = match kind {
+        FloatBinKind::F32Add | FloatBinKind::F32Sub | FloatBinKind::F32Mul | FloatBinKind::F32Div
+        | FloatBinKind::F32Min | FloatBinKind::F32Max | FloatBinKind::F32Rel(_) => false,
+        _ => true,
+    };
+    emit_to_xmm0(code, double);
+    emit_to_xmm1(code, double);
+    match kind {
+        FloatBinKind::F32Add | FloatBinKind::F64Add => Some((double, 0x58)),
+        FloatBinKind::F32Sub | FloatBinKind::F64Sub => Some((double, 0x5C)),
+        FloatBinKind::F32Mul | FloatBinKind::F64Mul => Some((double, 0x59)),
+        FloatBinKind::F32Div | FloatBinKind::F64Div => Some((double, 0x5E)),
+        FloatBinKind::F32Min | FloatBinKind::F64Min => { emit_extremum(code, double, 0x5D, 0x56); None },
+        FloatBinKind::F32Max | FloatBinKind::F64Max => { emit_extremum(code, double, 0x5F, 0x54); None },
+        FloatBinKind::F32Rel(rel) | FloatBinKind::F64Rel(rel) => { emit_relation(code, double, rel); None },
+    }
+}
+
+// These paths implement scalar conversion for the same subset as the interpreter.
+// The Stage 2 claim does not include an x86 proof for these instructions.
+// RSI points one slot past the operand. Once its value is loaded into RAX,
+// the consumed slot holds the saved MXCSR and the WebAssembly nearest-even
+// mode until the normal continuation overwrites it with the result. Every
+// trap branch precedes this save. No generated call occurs inside the pair.
+fn enter_rounding(code: &mut Vec<u8>) {
+    code.extend_from_slice(&[0x0F, 0xAE, 0x5E, 0xF8]); // stmxcsr [rsi-8]
+    code.extend_from_slice(&[0xC7, 0x46, 0xFC, 0x80, 0x1F, 0, 0]);
+    code.extend_from_slice(&[0x0F, 0xAE, 0x56, 0xFC]); // ldmxcsr [rsi-4]
+}
+
+fn leave_rounding(code: &mut Vec<u8>) {
+    code.extend_from_slice(&[0x0F, 0xAE, 0x56, 0xF8]); // ldmxcsr [rsi-8]
+}
+
+fn cmp_input(code: &mut Vec<u8>, limit: u64, condition: CondCode) -> usize {
+    emit_mov_imm64(code, Reg::Rcx, limit);
+    emit_cmp64(code, Reg::Rax, Reg::Rcx);
+    reserve_jcc(code, condition)
+}
+
+fn here(code: &mut Vec<u8>, field: usize) -> bool {
+    let target = code.len();
+    link_branch(code, field, target)
+}
+
+// Convert the full signed integer directly. For a u64 with the high bit
+// set, round half the number with a sticky low bit and double exactly.
+fn int_as_float(code: &mut Vec<u8>, from64: bool, to64: bool, signed: bool) -> bool {
+    if !from64 {
+        if signed {
+            emit_movsxd(code, Reg::Rax, Reg::Rax);
+        } else {
+            emit_mov32_rr(code, Reg::Rax, Reg::Rax);
+        }
+    }
+    let prefix = if to64 { 0xF2 } else { 0xF3 };
+    enter_rounding(code);
+    if from64 && !signed {
+        let fitting = cmp_input(code, 1u64 << 63, CondCode::Below);
+        emit_mov64(code, Reg::Rdx, Reg::Rax);
+        code.extend_from_slice(&[0x83, 0xE2, 1]); // and edx, 1
+        emit_shr64_imm8(code, Reg::Rax, 1);
+        emit_alu64(code, AluOp::Or, Reg::Rax, Reg::Rdx);
+        code.extend_from_slice(&[prefix, 0x48, 0x0F, 0x2A, 0xC0]); // cvtsi2ss/sd
+        emit_sse_float_op(code, to64, 0x58, 0, 0); // addss/sd xmm0, xmm0
+        let done = emit_jmp_rel32_placeholder(code);
+        if !here(code, fitting) { return false; }
+        code.extend_from_slice(&[prefix, 0x48, 0x0F, 0x2A, 0xC0]);
+        if !here(code, done) { return false; }
+    } else {
+        code.extend_from_slice(&[prefix, 0x48, 0x0F, 0x2A, 0xC0]);
+    }
+    emit_sse_float_op(code, to64, 0x2E, 0, 0);
+    emit_from_xmm0(code, to64);
+    leave_rounding(code);
+    true
+}
+
+// Encode the positive powers of two used as truncation thresholds.
+// Even 2^64 is finite in both formats, leaving the sign bit clear.
+#[total]
+fn power(wide: bool, exp: u32) -> u64
+    requires { exp ≤ 64 }
+    ensures { result < 2 ^ 63 }
+{
+    if wide {
+        return (1023 + exp as u64) * 4503599627370496;
+    }
+    (127 + exp as u64) * 8388608
+}
+
+// Use a 64-bit CVTT destination even for i32. In [2^63, 2^64) subtract
+// 2^63 exactly before the signed conversion, then replace the top bit.
+fn cvtt(code: &mut Vec<u8>, wide: bool, upper: bool) {
+    enter_rounding(code);
+    emit_to_xmm0(code, wide);
+    if upper {
+        emit_mov_imm64(code, Reg::Rcx, power(wide, 63));
+        emit_to_xmm1(code, wide);
+        emit_sse_float_op(code, wide, 0x5C, 0, 1); // subss/sd xmm0, xmm1
+    }
+    code.push(if wide { 0xF2 } else { 0xF3 });
+    code.extend_from_slice(&[0x48, 0x0F, 0x2C, 0xC0]); // cvttss2si/cvttsd2si rax, xmm0
+    if upper {
+        emit_mov_imm64(code, Reg::Rcx, 1u64 << 63);
+        emit_alu64(code, AluOp::Or, Reg::Rax, Reg::Rcx);
+    }
+    leave_rounding(code);
+}
+
+fn saturation_limit(code: &mut Vec<u8>, wide: bool, to64: bool, signed: bool) -> bool {
+    let sign_bit = if wide { 1u64 << 63 } else { 1u64 << 31 };
+    let infinity = if wide { 0x7FF0_0000_0000_0000 } else { 0x7F80_0000 };
+    let top = if to64 { 1u64 << 63 } else { 1u64 << 31 };
+    let minimum = if signed { top } else { 0 };
+    let maximum = if signed { top - 1 } else { top | (top - 1) };
+    emit_mov_imm64(code, Reg::Rdx, sign_bit - 1);
+    emit_alu64(code, AluOp::And, Reg::Rdx, Reg::Rax);
+    emit_mov_imm64(code, Reg::Rcx, infinity);
+    emit_cmp64(code, Reg::Rdx, Reg::Rcx);
+    let nan = reserve_jcc(code, CondCode::Above);
+    emit_mov_imm64(code, Reg::Rcx, sign_bit);
+    emit_cmp64(code, Reg::Rax, Reg::Rcx);
+    emit_mov_imm64(code, Reg::Rax, minimum);
+    emit_mov_imm64(code, Reg::Rdx, maximum);
+    code.extend_from_slice(&[0x48, 0x0F, 0x42, 0xC2]); // cmovb rax, rdx
+    let done = emit_jmp_rel32_placeholder(code);
+    if !here(code, nan) { return false; }
+    emit_mov_imm32(code, Reg::Rax, 0);
+    here(code, done)
+}
+
+// Unsigned comparisons on each sign half order the magnitudes, with
+// infinities and NaNs above all finite magnitudes. The negative signed
+// cutoff is the first representable magnitude >= 2^(N-1) + 1. This is
+// 2^21 fraction steps for binary64 to i32, and one step otherwise.
+fn float_as_int(code: &mut Vec<u8>, traps: &mut Vec<TrapReloc>, wide: bool, to64: bool, signed: bool, sat: bool) -> bool {
+    if !wide { emit_mov32_rr(code, Reg::Rax, Reg::Rax); }
+    let sign_bit = if wide { 1u64 << 63 } else { 1u64 << 31 };
+    let cutoff = if to64 { 64 } else { 32 };
+    let limit = power(wide, if signed { cutoff - 1 } else { cutoff });
+    let neg_limit = if signed {
+        limit + (if wide && !to64 { 2097152 } else { 1 })
+    } else {
+        power(wide, 0)
+    };
+    let negative = cmp_input(code, sign_bit, CondCode::AboveEq);
+    let pos_bad = cmp_input(code, limit, CondCode::AboveEq);
+    let high_done = if to64 && !signed {
+        let low = cmp_input(code, power(wide, 63), CondCode::Below);
+        cvtt(code, wide, true);
+        let done = emit_jmp_rel32_placeholder(code);
+        if !here(code, low) { return false; }
+        Some(done)
+    } else {
+        None
+    };
+    let valid = emit_jmp_rel32_placeholder(code);
+    if !here(code, negative) { return false; }
+    let neg_bad = cmp_input(code, sign_bit | neg_limit, CondCode::AboveEq);
+    if !here(code, valid) { return false; }
+    cvtt(code, wide, false);
+    if !to64 { emit_mov32_rr(code, Reg::Rax, Reg::Rax); }
+    if sat {
+        let done = emit_jmp_rel32_placeholder(code);
+        if !here(code, pos_bad) || !here(code, neg_bad) { return false; }
+        if !saturation_limit(code, wide, to64, signed) || !here(code, done) { return false; }
+    } else {
+        traps.push(TrapReloc { patch_pos: pos_bad, kind: TrapPadKind::IntOverflow });
+        traps.push(TrapReloc { patch_pos: neg_bad, kind: TrapPadKind::IntOverflow });
+    }
+    if let Some(done) = high_done {
+        return here(code, done);
+    }
+    true
+}
+
+pub fn emit_cast(code: &mut Vec<u8>, traps: &mut Vec<TrapReloc>, kind: FloatCast) -> bool {
+    match kind {
+        FloatCast::Truncate { from64, to64, signed, sat } =>
+            float_as_int(code, traps, from64, to64, signed, sat),
+        FloatCast::FromInt { from64, to64, signed } =>
+            int_as_float(code, from64, to64, signed),
+        FloatCast::Resize(to64) => {
+            enter_rounding(code);
+            emit_to_xmm0(code, !to64);
+            emit_scalar(code, !to64, 0x5A, 0); // cvtss2sd or cvtsd2ss
+            emit_sse_float_op(code, to64, 0x2E, 0, 0);
+            emit_from_xmm0(code, to64);
+            leave_rounding(code);
+            true
+        }
+        FloatCast::Reinterpret(wide) => {
+            if !wide { emit_mov32_rr(code, Reg::Rax, Reg::Rax); }
+            true
+        }
+    }
+}

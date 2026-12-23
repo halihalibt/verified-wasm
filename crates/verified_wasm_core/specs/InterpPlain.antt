@@ -1,0 +1,135 @@
+-- The contracts of the instructions that leave the control flow alone: numbers, floats, conversions, memory accesses and
+-- all that only moves the state. `SimulatesPlain` says that a step of the interpreter is one of the frozen `exec_instr`
+-- for each of them, and `Computes` says it for the function that finds the value, whatever the rest of the state is.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Rattle.verified_wasm_core.specs.ControlRun use IsPlain
+from Rattle.verified_wasm_core.specs.InterpState use HasTypes, HoldsSlots, HoldsState
+from Rattle.verified_wasm_core.types use
+    interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame, types-MemStoreKind as MemStoreKind,
+    types-TrapCode as TrapCode, types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Bool, Err, Ok, Result as Actual, cond, false, true, ◌≡◌
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Result, Store, Trap, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr
+from VerifiedWasmSpec.X86JitSpec use vals_match_types
+from X86.Base.Bits use Bits
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Init use List, Option, [], none, some, ◌#◌, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.List use length
+from std.List use map
+
+-- The frozen trap that the code reports. `InvalidModule` reports none: the validation excludes what it stands for.
+abbrev pub TrapIs : TrapCode → Trap → Type 0
+TrapIs code trap =
+    some trap ≡ elim code [
+      | TrapCode.OutOfFuel ↦ some Trap.OutOfFuel
+      | TrapCode.Unreachable ↦ some Trap.Unreachable
+      | TrapCode.DivByZero ↦ some Trap.DivByZero
+      | TrapCode.IntegerOverflow ↦ some Trap.IntegerOverflow
+      | TrapCode.OutOfBoundsMemory ↦ some Trap.OutOfBoundsMemory
+      | TrapCode.IndirectCallFault ↦ some Trap.IndirectCallMismatch
+      | TrapCode.CallStackExhausted ↦ some Trap.CallStackExhausted
+      | _ ↦ none
+    ]
+
+-- A numeric operator on both sides: the frozen one gives the word with the bits of the value, or the trap of the code.
+abbrev pub Agrees : {n : ℕ} → Result (Bits n) → Actual ℕ TrapCode → Type 0
+Agrees {n} spec (Ok value) = spec ≡ Result.ok (value # n)
+Agrees spec (Err code) = (trap : Trap) × TrapIs code trap × (spec ≡ Result.trap trap)
+
+-- The frozen instruction `ins` finds the operands `tops` on top, with the slots `args`, and validation accepts it there.
+pub record Applies (op : WasmOp) (mem args : List ℕ) (ins : Instr) (C : ValCtx) (types : List ValType) (after : StackState)
+    (s : Store) (f : Frame) (tops below : List WasmVal) : Type 0 where
+  pub plain : IsPlain op ins
+  pub accepted : check_instr C ins (record { poly = false; stack = types }) ≡ some after
+  pub typed : vals_match_types f.stack types ≡ true
+  pub operands : (let live : List WasmVal = f.stack in live) ≡ tops ++ below
+  pub slots : HoldsSlots args tops
+  pub memory : (let live : Store = s in live.mem) ≡ map (λ b. b # 8) mem
+
+-- The value that the interpreter computes for `op` from the slots `args`, the top one first, and the memory. The frozen
+-- instruction replaces the operands by one value with the same bits, of the type that validation has for it. Or both trap,
+-- with the same trap.
+abbrev pub Computes : WasmOp → (mem args : List ℕ) → Actual ℕ TrapCode → Type 0
+Computes op mem args (Ok value) =
+    (m : WasmModule) (rest : InstrSeq) (ins : Instr) (C : ValCtx) (types : List ValType) (after : StackState) (s : Store) (f : Frame) (tops below : List WasmVal)
+    → Applies op mem args ins C types after s f tops below
+    → (w : WasmVal) × HoldsSlots [ value ] [ w ] × (vals_match_types (w ∷ below) after.stack ≡ true)
+      × (exec_instr m ins rest s f ≡ InstrOutcome.Next s (record f { stack = w ∷ below }) rest)
+Computes op mem args (Err code) =
+    (m : WasmModule) (rest : InstrSeq) (ins : Instr) (C : ValCtx) (types : List ValType) (after : StackState) (s : Store) (f : Frame) (tops below : List WasmVal)
+    → Applies op mem args ins C types after s f tops below
+    → (trap : Trap) × TrapIs code trap × (exec_instr m ins rest s f ≡ InstrOutcome.Fail s trap)
+
+-- The same for a function that is only called for instructions that take as many operands as there are slots, and leave one
+-- value.
+abbrev pub ComputesFrom : WasmOp → (mem args : List ℕ) → Actual ℕ TrapCode → Type 0
+ComputesFrom op mem args result =
+    elim op [
+      | WasmOp.I32Const _ ↦ some 0 | WasmOp.I64Const _ ↦ some 0 | WasmOp.F32Const _ ↦ some 0 | WasmOp.F64Const _ ↦ some 0
+      | WasmOp.I32Eqz ↦ some 1 | WasmOp.I64Eqz ↦ some 1 | WasmOp.I32Un _ ↦ some 1 | WasmOp.I64Un _ ↦ some 1
+      | WasmOp.I32WrapI64 ↦ some 1 | WasmOp.I64ExtendI32S ↦ some 1 | WasmOp.I64ExtendI32U ↦ some 1 | WasmOp.SignExtend _ ↦ some 1
+      | WasmOp.FloatUn _ ↦ some 1 | WasmOp.FloatConvert _ ↦ some 1 | WasmOp.F32Abs ↦ some 1 | WasmOp.F32Neg ↦ some 1 | WasmOp.F64Abs ↦ some 1 | WasmOp.F64Neg ↦ some 1
+      | WasmOp.MemLoad _ _ ↦ some 1
+      | WasmOp.I32Bin _ ↦ some 2 | WasmOp.I64Bin _ ↦ some 2 | WasmOp.I32Rel _ ↦ some 2 | WasmOp.I64Rel _ ↦ some 2
+      | WasmOp.FloatBin _ ↦ some 2 | WasmOp.F32Copysign ↦ some 2 | WasmOp.F64Copysign ↦ some 2
+      | _ ↦ none
+      ] ≡ some (length args)
+    → Computes op mem args result
+
+-- A store of the slot `value` at the address `base`. It leaves the memory `mem'` and no operand, or both sides trap and the
+-- memory stays.
+abbrev pub Writes : MemStoreKind → (offset : ℕ) → (mem : List ℕ) → (value base : ℕ) → (mem' : List ℕ) → Actual (Unit {0}) TrapCode → Type 0
+Writes kind offset mem value base mem' (Ok _) =
+    (m : WasmModule) (rest : InstrSeq) (ins : Instr) (C : ValCtx) (types : List ValType) (after : StackState) (s : Store) (f : Frame) (tops below : List WasmVal)
+    → Applies (WasmOp.MemStore kind offset) mem [ value, base ] ins C types after s f tops below
+    → (vals_match_types below after.stack ≡ true)
+      × (exec_instr m ins rest s f ≡ InstrOutcome.Next (record s { mem = map (λ b. b # 8) mem' }) (record f { stack = below }) rest)
+Writes kind offset mem value base mem' (Err code) =
+    (m : WasmModule) (rest : InstrSeq) (ins : Instr) (C : ValCtx) (types : List ValType) (after : StackState) (s : Store) (f : Frame) (tops below : List WasmVal)
+    → Applies (WasmOp.MemStore kind offset) mem [ value, base ] ins C types after s f tops below
+    → (trap : Trap) × TrapIs code trap
+      × ((let found : InstrOutcome × List ℕ = (exec_instr m ins rest s f, mem') in found) ≡ (InstrOutcome.Fail s trap, mem))
+
+-- One step of the interpreter at a plain instruction against one of the frozen `exec_instr`, for every state in the
+-- relation in which the frozen `check_instr` accepts the instruction. `callers` are the slots below the operands that the
+-- frame has. There may be more of them than the activation's own base says: those of the blocks around the innermost one.
+-- The checks of the interpreter that answer `InvalidModule` never fire, since no frozen trap has that code.
+abbrev pub SimulatesPlain : WasmOp → ActiveFrame → (inst : VerifiedInstance) (vstack arena : List ℕ)
+    → (inst' : VerifiedInstance) (vstack' arena' : List ℕ) → Option TrapCode → Type 0
+SimulatesPlain op fr inst vstack arena inst' vstack' arena' none =
+    (m : WasmModule) (C : ValCtx) (ins : Instr) (rest : InstrSeq) (s : Store) (f : Frame) (types : List ValType) (after : StackState)
+    (callers caller_locals : List ℕ)
+    → IsPlain op ins → fr.stack_base ≤ length callers → length caller_locals ≡ fr.locals_base
+    → HoldsState callers caller_locals inst vstack arena s f → HasTypes C types s f
+    → check_instr C ins (record { poly = false; stack = types }) ≡ some after
+    → (s' : Store) × (f' : Frame) × (exec_instr m ins rest s f ≡ InstrOutcome.Next s' f' rest)
+      × HoldsState callers caller_locals inst' vstack' arena' s' f' × HasTypes C after.stack s' f'
+SimulatesPlain op fr inst vstack arena inst' vstack' arena' (some code) =
+    (m : WasmModule) (C : ValCtx) (ins : Instr) (rest : InstrSeq) (s : Store) (f : Frame) (types : List ValType) (after : StackState)
+    (callers caller_locals : List ℕ)
+    → IsPlain op ins → fr.stack_base ≤ length callers → length caller_locals ≡ fr.locals_base
+    → HoldsState callers caller_locals inst vstack arena s f → HasTypes C types s f
+    → check_instr C ins (record { poly = false; stack = types }) ≡ some after
+    → (trap : Trap) × TrapIs code trap × (exec_instr m ins rest s f ≡ InstrOutcome.Fail s trap)
+      × HoldsSlots inst'.globals s.globals
+      × (let live : Store = record {
+            mem = map (λ b. b # 8) inst'.memory; max_pages = cond (inst'.max_pages ≤ᵇ 65536) inst'.max_pages 65536; globals = s.globals } in
+          s ≡ live)
+
+-- The same for a function that is only called for instructions that take `n` operands and leave one value.
+abbrev pub SimulatesFrom : (n : ℕ) → WasmOp → ActiveFrame → (inst : VerifiedInstance) (vstack arena : List ℕ)
+    → (inst' : VerifiedInstance) (vstack' arena' : List ℕ) → Option TrapCode → Type 0
+SimulatesFrom n op fr inst vstack arena inst' vstack' arena' result =
+    elim op [
+      | WasmOp.I32Const _ ↦ some 0 | WasmOp.I64Const _ ↦ some 0 | WasmOp.F32Const _ ↦ some 0 | WasmOp.F64Const _ ↦ some 0
+      | WasmOp.I32Eqz ↦ some 1 | WasmOp.I64Eqz ↦ some 1 | WasmOp.I32Un _ ↦ some 1 | WasmOp.I64Un _ ↦ some 1
+      | WasmOp.I32WrapI64 ↦ some 1 | WasmOp.I64ExtendI32S ↦ some 1 | WasmOp.I64ExtendI32U ↦ some 1 | WasmOp.SignExtend _ ↦ some 1
+      | WasmOp.FloatUn _ ↦ some 1 | WasmOp.FloatConvert _ ↦ some 1 | WasmOp.F32Abs ↦ some 1 | WasmOp.F32Neg ↦ some 1 | WasmOp.F64Abs ↦ some 1 | WasmOp.F64Neg ↦ some 1
+      | WasmOp.MemLoad _ _ ↦ some 1
+      | WasmOp.I32Bin _ ↦ some 2 | WasmOp.I64Bin _ ↦ some 2 | WasmOp.I32Rel _ ↦ some 2 | WasmOp.I64Rel _ ↦ some 2
+      | WasmOp.FloatBin _ ↦ some 2 | WasmOp.F32Copysign ↦ some 2 | WasmOp.F64Copysign ↦ some 2
+      | _ ↦ none
+      ] ≡ some n
+    → SimulatesPlain op fr inst vstack arena inst' vstack' arena' result

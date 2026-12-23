@@ -1,0 +1,34 @@
+-- The frozen encoder covers SHL, SHR and SAR for every LowGpr.
+-- Extend the RAX-only CL rotation cases to all eight low registers.
+-- For each case reduce the actual vendor-pair decoder, keeping APX
+-- and all other processor features arbitrary.
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, as_bytes, vendor_pair_decode, x86_shift32_cl, x86_shift64_cl
+from X86.Init use List, Nat, [], addNat, mulNat, refl, ◌*◌, ◌+◌, ◌∷◌
+from X86.Proofs.Encode.Feed use Parser-feed
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr
+from X86.Syntax.General use ShiftOp
+
+mod _ where
+  unfolding Unfold.all vendor_pair_decode Parser-feed
+
+  pub rol32 : {r : Gpr} {n : Nat} → LowGpr r n
+      → DecodesBoth (as_bytes [ 0xD3, 0xC0 + 8 * 0 + n ]) (x86_shift32_cl ShiftOp.rol r)
+  rol32 LowGpr.rax = refl
+  rol32 _ = refl
+
+  pub ror32 : {r : Gpr} {n : Nat} → LowGpr r n
+      → DecodesBoth (as_bytes [ 0xD3, 0xC0 + 8 * 1 + n ]) (x86_shift32_cl ShiftOp.ror r)
+  ror32 LowGpr.rax = refl
+  ror32 _ = refl
+
+  pub rol64 : {r : Gpr} {n : Nat} → LowGpr r n
+      → DecodesBoth (as_bytes [ 0x48, 0xD3, 0xC0 + 8 * 0 + n ]) (x86_shift64_cl ShiftOp.rol r)
+  rol64 LowGpr.rax = refl
+  rol64 _ = refl
+
+  pub ror64 : {r : Gpr} {n : Nat} → LowGpr r n
+      → DecodesBoth (as_bytes [ 0x48, 0xD3, 0xC0 + 8 * 1 + n ]) (x86_shift64_cl ShiftOp.ror r)
+  ror64 LowGpr.rax = refl
+  ror64 _ = refl

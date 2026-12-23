@@ -1,0 +1,144 @@
+-- Parametric instructions with their original metering and data layout.
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.specs.FuelStep use Metered, Reaches, SimulatesSpecFuelTickOnX86Model
+from Rattle.verified_wasm_core.specs.LowerCompare use ComparisonTick, MeteredComparison
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as JitFuncState, jit_divrem-TrapPadKind as Pad, jit_divrem-TrapReloc as Patch
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, StepResult, Store, Trap, WasmVal, exec_instr, step
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, U32, ValType, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    HasSlotVals, IsUserState64, SandboxRegions, SimulatesChunkOnModel, X86MachineState,
+    decode_wasm_val64, encode_wasm_val64, read_u64_mem, val_has_type
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get
+from X86.Init use List, Nat, [], true, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from X86.State.Regs use Gpr
+use X86.Std.List
+from std.List use reverse
+from std.Logic use ◌≢◌
+
+-- At entry the three consumed operands are in registers. At exit the
+-- chosen operand is back in memory immediately above the unchanged tail.
+abbrev pub StoresChoice : List Nat → List WasmVal → WasmVal → WasmVal → U32 → WasmVal → Type 0
+StoresChoice chunk tl x y c out =
+    (sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState) (start : Nat) →
+    SimulatesChunkOnModel sb (before ++ (as_bytes chunk ++ after))
+      (λ st. let addr = start + 8 * List.length (reverse tl) in
+        (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before))
+        × (get st.regs.gpr Gpr.rax ≡ encode_wasm_val64 x)
+        × (get st.regs.gpr Gpr.rdx ≡ encode_wasm_val64 y)
+        × (get st.regs.gpr Gpr.rcx ≡ Bits.zext 64 c)
+        × (sb.scratch_base ≤ start) × (addr + 8 ≤ sb.scratch_base + sb.scratch_cap)
+        × (addr % 8 ≡ 0) × (toNat (get st.regs.gpr Gpr.rsi) ≡ addr)
+        × HasSlotVals st.mem start (reverse tl))
+      (Bits.ofNat 64 (sb.code_base + (List.length before + List.length chunk)))
+      (λ final. let addr = start + 8 * List.length (reverse tl) in
+        IsUserState64 final.regs
+        × (get final.regs.gpr Gpr.rax ≡ encode_wasm_val64 out)
+        × (get final.regs.gpr Gpr.rsi ≡ Bits.ofNat 64 (addr + 8))
+        × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rsi → get final.regs.gpr r ≡ get entry.regs.gpr r)
+        × (read_u64_mem final.mem addr ≡ encode_wasm_val64 out)
+        × HasSlotVals final.mem start (reverse (out ∷ tl))
+        × ((p : Nat) → (p < addr) ⊎ (addr + 8 ≤ p) → get final.mem p ≡ get entry.mem p))
+
+-- The register depth falls by three. The guest stack replaces three
+-- operands by one, whose type and scalar encoding are both recovered.
+abbrev pub SimulatesWasmChunkOnX86Model : Instr → List Nat → JitFuncState → JitFuncState → Type 0
+SimulatesWasmChunkOnX86Model ins chunk old new =
+    (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) (tl : List WasmVal) (x y : WasmVal) (c : U32) →
+    (out : WasmVal)
+    × (let observed : (InstrOutcome × List Nat × JitFuncState) =
+          (exec_instr m ins rest s (record f { stack = WasmVal.v32 c ∷ y ∷ x ∷ tl }), chunk, new) in
+       observed ≡ (InstrOutcome.Next s (record f { stack = out ∷ tl }) rest,
+         [ 0x85, 0xC9, 0x0F, 0x85, 3, 0, 0, 0, 0x48, 0x89, 0xD0,
+            0x48, 0x89, 0x86, 0, 0, 0, 0, 0x48, 0x81, 0xC6, 8, 0, 0, 0 ],
+         record { code = old.code ++ chunk; traps = old.traps; sp = old.sp - 3 }))
+    × ((t : ValType) → val_has_type x t ≡ true → val_has_type y t ≡ true →
+        (val_has_type out t ≡ true)
+        × (t ≢ ValType.v128 → decode_wasm_val64 t (encode_wasm_val64 out) ≡ out))
+    × MeteredComparison m s (record f { stack = WasmVal.v32 c ∷ y ∷ x ∷ tl }) rest ins
+        (record f { stack = out ∷ tl })
+    × ComparisonTick chunk
+    × StoresChoice chunk tl x y c out
+
+abbrev pub MeteredNop : List Nat → List Nat → List Nat → List Patch → List Patch → Type 0
+MeteredNop chunk old new prev next =
+    ((m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) →
+      exec_instr m Instr.nop rest s f ≡ InstrOutcome.Next s f rest)
+    × SimulatesSpecFuelTickOnX86Model chunk prev next old new
+
+-- The two following emitters include the complete tick. Link precisely
+-- the recorded fields in a larger image, then start the run at that tick.
+abbrev pub MeteredDrop : List Nat → List Nat → List Nat → List Patch → List Patch → Type 0
+MeteredDrop chunk old new prev next =
+    (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) (top : WasmVal) →
+    (let observed : (InstrOutcome × List Nat × List Nat × List Patch) =
+       (exec_instr m Instr.drop rest s (record f { stack = top ∷ f.stack }), chunk, new, next) in
+     observed ≡ (InstrOutcome.Next s f rest,
+       [ 0x48, 0x8B, 0x43, 24, 0x48, 0x83, 0xE8, 1, 0x0F, 0x82, 0, 0, 0, 0, 0x48, 0x89, 0x43, 24,
+         0x48, 0x81, 0xEE, 8, 0, 0, 0 ], old ++ chunk,
+       prev ++ [ record { patch_pos = List.length old + 10; kind = Pad.OutOfFuel } ]))
+    × ((sb : SandboxRegions) (before after : List Byte) (trap : Nat) →
+        let start = List.length before in
+        let field = start + 10 in
+        let raw = before ++ (as_bytes chunk ++ after) in
+        let image = List.take field raw ++ (Bits.toBytes (Bits.ofNat 32 (trap + 2 ^ 32 - (field + 4)))
+          ++ List.drop (field + 4) raw) in
+        start ≡ List.length old → start + List.length chunk < trap → trap < List.length raw → trap < 2 ^ 31 →
+        Metered sb image start (start + 18) trap
+        × ((entry : X86MachineState) (base n : Nat) →
+            let ctx = toNat (get entry.regs.gpr Gpr.rbx) in
+            let addr = base + 8 * List.length (reverse f.stack) in
+            let slot = ctx + 24 in
+            ctx % 8 ≡ 0 → sb.scratch_base ≤ ctx → ctx + 80 ≤ base →
+            addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+            toNat (get entry.regs.gpr Gpr.rsi) ≡ addr + 8 →
+            HasSlotVals entry.mem base (reverse (top ∷ f.stack)) →
+            toNat (read_u64_mem entry.mem slot) ≡ suc n →
+            Reaches sb image start (start + List.length chunk) entry (λ final.
+              let actual = toNat (read_u64_mem final.mem slot) in
+              (step m (suc n) s (record f { stack = top ∷ f.stack }) (InstrSeq.scons Instr.drop rest)
+                  ≡ StepResult.Running actual s f rest)
+              × (actual ≡ n) × IsUserState64 final.regs
+              × (get final.regs.gpr Gpr.rsi ≡ Bits.ofNat 64 addr)
+              × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rsi → get final.regs.gpr r ≡ get entry.regs.gpr r)
+              × HasSlotVals final.mem base (reverse f.stack)
+              × ((p : Nat) → (p < slot) ⊎ (slot + 8 ≤ p) → get final.mem p ≡ get entry.mem p))))
+
+abbrev pub MeteredUnreachable : List Nat → List Nat → List Nat → List Patch → List Patch → Type 0
+MeteredUnreachable chunk old new prev next =
+    (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) →
+    (let observed : (InstrOutcome × List Nat × List Nat × List Patch) =
+       (exec_instr m Instr.unreachable rest s f, chunk, new, next) in
+     observed ≡ (InstrOutcome.Fail s Trap.Unreachable,
+       [ 0x48, 0x8B, 0x43, 24, 0x48, 0x83, 0xE8, 1, 0x0F, 0x82, 0, 0, 0, 0, 0x48, 0x89, 0x43, 24,
+         0xE9, 0, 0, 0, 0 ], old ++ chunk,
+       prev ++ [ record { patch_pos = List.length old + 10; kind = Pad.OutOfFuel },
+                 record { patch_pos = List.length old + 19; kind = Pad.Unreachable } ]))
+    × ((sb : SandboxRegions) (before after : List Byte) (empty fault : Nat) →
+        let start = List.length before in
+        let raw = before ++ (as_bytes chunk ++ after) in
+        let first = start + 10 in
+        let second = start + 19 in
+        let tick = List.take first raw ++ (Bits.toBytes (Bits.ofNat 32 (empty + 2 ^ 32 - (first + 4)))
+          ++ List.drop (first + 4) raw) in
+        let image = List.take second tick ++ (Bits.toBytes (Bits.ofNat 32 (fault + 2 ^ 32 - (second + 4)))
+          ++ List.drop (second + 4) tick) in
+        start ≡ List.length old →
+        start + List.length chunk < empty → empty < List.length raw → empty < 2 ^ 31 →
+        start + List.length chunk < fault → fault < List.length raw → fault < 2 ^ 31 →
+        Metered sb image start (start + 18) empty
+        × ((entry : X86MachineState) (n : Nat) →
+            let ctx = toNat (get entry.regs.gpr Gpr.rbx) in
+            let slot = ctx + 24 in
+            ctx % 8 ≡ 0 → sb.scratch_base ≤ ctx → ctx + 80 ≤ sb.scratch_base + sb.scratch_cap →
+            toNat (read_u64_mem entry.mem slot) ≡ suc n →
+            Reaches sb image start fault entry (λ final.
+              let actual = toNat (read_u64_mem final.mem slot) in
+              (step m (suc n) s f (InstrSeq.scons Instr.unreachable rest)
+                  ≡ StepResult.Trapped actual s Trap.Unreachable)
+              × (actual ≡ n) × IsUserState64 final.regs
+              × ((r : Gpr) → r ≢ Gpr.rax → get final.regs.gpr r ≡ get entry.regs.gpr r)
+              × ((p : Nat) → (p < slot) ⊎ (slot + 8 ≤ p) → get final.mem p ≡ get entry.mem p))))

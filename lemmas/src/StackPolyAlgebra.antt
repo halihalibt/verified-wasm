@@ -1,0 +1,77 @@
+from VerifiedWasmSpec.Syntax use ValType, eqValType
+from VerifiedWasmSpec.Validation use StackState, poly_stack, pop_list, pop_one, push_list
+from X86.Init use Bool, List, Option, [], none, refl, some, ◌++◌, ◌∷◌, ◌≡◌
+from std.List use reverse, reverse-cons
+from std.Path use ◌∙◌
+
+abbrev continue_pop : Option StackState → List ValType → Option StackState
+continue_pop r ts = elim r [ none ↦ none | some s ↦ pop_list ts s ]
+
+-- A failed prefix short-circuits the suffix, even on a polymorphic stack.
+pub pop_list_append :
+    (xs ys : List ValType) (st : StackState)
+    → pop_list (xs ++ ys) st ≡
+      (elim (pop_list xs st) [ none ↦ none | some mid ↦ pop_list ys mid ])
+unfolding pop_list
+pop_list_append [] ys st = refl
+pop_list_append (t ∷ xs) ys st = split (pop_one t st) (pop_list_append xs ys)
+  where
+    split : (r : Option StackState)
+        → ((mid : StackState) → pop_list (xs ++ ys) mid ≡ continue_pop (pop_list xs mid) ys)
+        → continue_pop r (xs ++ ys) ≡ continue_pop (continue_pop r xs) ys
+    split none _ = refl
+    split (some mid) ih = ih mid
+
+pub push_list_append :
+    (xs ys : List ValType) (st : StackState)
+    → push_list (xs ++ ys) st ≡ push_list ys (push_list xs st)
+unfolding push_list
+push_list_append [] ys st = refl
+push_list_append (t ∷ xs) ys st =
+    push_list_append xs ys (record st { stack = t ∷ st.stack })
+
+-- Separate underflow from consuming a concrete type, including above a poly base.
+pop_flag :
+    (t : ValType) (p : Bool) (xs : List ValType) (out : StackState)
+    → pop_one t (record { poly = p; stack = xs }) ≡ some out → out.poly ≡ p
+unfolding pop_one
+pop_flag t p [] out h = grind_qf
+pop_flag t p (x ∷ xs) out h = grind_qf
+
+pub pop_one_preserves_poly :
+    (t : ValType) (st out : StackState)
+    → pop_one t st ≡ some out → out.poly ≡ st.poly
+pop_one_preserves_poly t st out h = pop_flag t st.poly st.stack out h
+
+pub pop_list_preserves_poly :
+    (ts : List ValType) (st out : StackState)
+    → pop_list ts st ≡ some out → out.poly ≡ st.poly
+unfolding pop_list
+pop_list_preserves_poly [] st out h = cc
+pop_list_preserves_poly (t ∷ ts) st out h =
+    split (pop_one t st) refl (pop_list_preserves_poly ts) h
+  where
+    split : (r : Option StackState) → pop_one t st ≡ r
+        → ((s u : StackState) → pop_list ts s ≡ some u → u.poly ≡ s.poly)
+        → (elim r [ none ↦ none | some s ↦ pop_list ts s ]) ≡ some out
+        → out.poly ≡ st.poly
+    split none _ _ bad = cc
+    split (some mid) e ih rest = ih mid out rest ∙ pop_one_preserves_poly t st mid e
+
+-- After unreachable, any sequence of requested types can be consumed.
+pub pop_list_on_poly_empty :
+    (ts : List ValType) → pop_list ts poly_stack ≡ some poly_stack
+unfolding pop_list pop_one
+pop_list_on_poly_empty [] = refl
+pop_list_on_poly_empty (t ∷ ts) = pop_list_on_poly_empty ts
+
+-- step_sig and finish_frame both consume signatures in reverse order.
+pub pop_list_reverse_push_list :
+    (ts : List ValType) (st : StackState)
+    → pop_list (reverse ts) (push_list ts st) ≡ some st
+unfolding push_list pop_list pop_one
+pop_list_reverse_push_list [] st = refl
+pop_list_reverse_push_list (t ∷ ts) st =
+    let mid : StackState = record st { stack = t ∷ st.stack } in
+    rw (reverse-cons t ts, pop_list_append (reverse ts) [ t ] (push_list ts mid),
+        pop_list_reverse_push_list ts mid, eqValType.beq_self t) refl

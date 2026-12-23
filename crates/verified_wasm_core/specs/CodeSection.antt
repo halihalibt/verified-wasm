@@ -1,0 +1,60 @@
+-- Compare both acceptance and rejection to the ordered body grammar.
+-- Positions in the mapped result are relative to the same section window.
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.verified_wasm_core.types use local_groups-WasmCodeBody as Body, types-ValType as LiveType
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use List, Option as SpecOption, none, some, ◌#◌, ◌++◌
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use cond
+from std.List use map
+from std.Path use ◌≡◌
+
+abbrev pub AppendsBodies : (List ℕ → ℕ → ℕ → SpecOption (List (List ValType × ℕ × ℕ) × ℕ))
+    → List ℕ → ℕ → ℕ → List Body → List Body → Option ℕ → Type 0
+AppendsBodies rows_at raw start count before after result =
+    let view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let project : (Body → (List ValType × ℕ × ℕ)) = λ row.
+      (map view row.locals, row.expr_start, row.end) in
+    let actual : SpecOption (List (List ValType × ℕ × ℕ) × ℕ) = elim result [
+      | None ↦ none
+      | Some next ↦ some (map project after, next)
+    ] in
+    actual ≡ elim (rows_at raw count start) [
+      | none ↦ none
+      | some (rows, next) ↦ some (map project before ++ rows, next)
+    ]
+
+abbrev pub ExactCodeTable : (List ℕ → ℕ → ℕ → SpecOption (List (List ValType × ℕ × ℕ) × ℕ))
+    → List ℕ → Option (List Body) → Type 0
+ExactCodeTable rows_at raw result =
+    let view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let project : (Body → (List ValType × ℕ × ℕ)) = λ row.
+      (map view row.locals, row.expr_start, row.end) in
+    let input = map (λ b. b # 8) (take (length raw - 0) (drop 0 raw)) in
+    let actual : SpecOption (List (List ValType × ℕ × ℕ)) = elim result [
+      | None ↦ none
+      | Some table ↦ some (map project table)
+    ] in
+    actual ≡ elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (count, rest) ↦ elim (rows_at raw count (length raw - length rest)) [
+          | none ↦ none
+          | some (rows, next) ↦ cond (eqb next (length raw)) (some rows) none
+        ]
+    ]
+
+abbrev pub ExactCodeSection : (List ℕ → ℕ → ℕ → SpecOption (List (List ValType × ℕ × ℕ) × ℕ))
+    → List ℕ → ℕ → ℕ → Option (List Body) → Type 0
+ExactCodeSection rows_at raw start end result =
+    ExactCodeTable rows_at (take (end - start) (drop start raw)) result

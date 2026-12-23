@@ -1,0 +1,155 @@
+-- One register instruction. This adapts DivRemSteps' fetch proof to the
+-- exact CPUID requirement of an instruction on this particular CPU.
+from RattleGenerated.Prelude use ThisTarget
+mod BitcountRun {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.BitcountDecode use bytes, decode_count, filled, machine, need
+from Rattle.verified_wasm_core.crate.proofs.DivEnc {𝓁} use feed_suffix
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use still_user
+from Rattle.verified_wasm_core.crate.proofs.RegBinary use Writes, correct
+from Rattle.verified_wasm_core.types use types-IntUnKind as Kind
+from VerifiedWasmJitProofs.LogicalOps use flag_cases
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use eval_i32_unop, eval_i64_unop, popcount_bits
+from VerifiedWasmSpec.Syntax use I32UnOp, I64UnOp, U64
+from VerifiedWasmSpec.X86JitSpec use
+    DecodesX86, IsUserState64, MemoryAccess, ModelWp, ProgWp, SandboxRegions, ValidSandbox,
+    X86MachineState, fetch_decode_at_rip, x86_64_user_dialect
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel, CpuModel-has
+from X86.Decode.Decoder use decode
+from X86.Init use Bool, List, [], Nat, addBits, eqBits, true, false, refl, ◌++◌, ◌&&◌, ◌==◌, ◌∷◌, ◌≡◌, ◌+◌ as add_bits
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Encode.Address use zext_self
+from X86.Proofs.Encode.Feed use bits, length_append
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Instr use Instr
+from std.Bool use cond
+from std.Path use ap, ◌∙◌
+
+abbrev pub k32 : Kind → I32UnOp
+k32 op = elim op [ Kind.Clz ↦ I32UnOp.clz | Kind.Ctz ↦ I32UnOp.ctz | Kind.Popcnt ↦ I32UnOp.popcnt ]
+
+abbrev pub k64 : Kind → I64UnOp
+k64 op = elim op [ Kind.Clz ↦ I64UnOp.clz | Kind.Ctz ↦ I64UnOp.ctz | Kind.Popcnt ↦ I64UnOp.popcnt ]
+
+abbrev pub word : Bool → Kind → U64 → U64
+word wide op x =
+    cond wide (eval_i64_unop (k64 op) x) (Bits.zext 64 (eval_i32_unop (k32 op) (Bits.zext 32 x)))
+
+-- readGpr and writeGpr each apply zext even at the full register width.
+same_width : (op : Kind) (x : U64) →
+    Bits.zext 64 (word true op (Bits.zext 64 x)) ≡ word true op x
+same_width op x = λ i. zext_self 64 (word true op (zext_self 64 x i)) i
+
+-- Half-zeros reduces to the frozen leadingZeros or trailingZeros, both
+-- defined at zero. Bits.onePositions is the filter used by popcount_bits.
+-- Account for *both* the CPU-defined and the free PF/AF/SF/OF outcomes.
+writes : (wide : Bool) (op : Kind) → Writes (machine wide op) (λ x _. word wide op x)
+unfolding ProgWp Unfold.all eval_i32_unop eval_i64_unop popcount_bits
+writes false Kind.Clz _ _ _ _ _ _ _ done = flag_cases (done _ refl) (λ _ _ _ _ _ _ _ _. done _ refl)
+writes false Kind.Ctz _ _ _ _ _ _ _ done = flag_cases (done _ refl) (λ _ _ _ _ _ _ _ _. done _ refl)
+writes false Kind.Popcnt _ _ _ _ _ _ _ done = done _ refl
+writes true Kind.Clz _ r next _ _ m Post done =
+    let finish = correct r next m Post (same_width Kind.Clz (get r.gpr Gpr.rax)) done in
+    flag_cases (finish _ refl) (λ _ _ _ _ _ _ _ _. finish _ refl)
+writes true Kind.Ctz _ r next _ _ m Post done =
+    let finish = correct r next m Post (same_width Kind.Ctz (get r.gpr Gpr.rax)) done in
+    flag_cases (finish _ refl) (λ _ _ _ _ _ _ _ _. finish _ refl)
+writes true Kind.Popcnt _ r next _ _ m Post done =
+    let finish = correct r next m Post (same_width Kind.Popcnt (get r.gpr Gpr.rax)) done in
+    finish _ refl
+
+-- Width-specific zero behavior, also covered by the execution theorem.
+pub zero32 : (op : Kind) → word false op (Bits.ofNat 64 0) ≡
+    Bits.ofNat 64 (elim op [ Kind.Clz ↦ 32 | Kind.Ctz ↦ 32 | Kind.Popcnt ↦ 0 ])
+unfolding Unfold.all eval_i32_unop popcount_bits
+zero32 Kind.Clz = refl
+zero32 Kind.Ctz = refl
+zero32 Kind.Popcnt = refl
+
+pub zero64 : (op : Kind) → word true op (Bits.ofNat 64 0) ≡
+    Bits.ofNat 64 (elim op [ Kind.Clz ↦ 64 | Kind.Ctz ↦ 64 | Kind.Popcnt ↦ 0 ])
+unfolding Unfold.all eval_i64_unop popcount_bits
+zero64 Kind.Clz = refl
+zero64 Kind.Ctz = refl
+zero64 Kind.Popcnt = refl
+
+fetch_one : (cpu : CpuModel) (sb : SandboxRegions) (code : List Byte) (r : Regs) (m : Contents)
+    (here stop : Nat) (chunk rest : List Byte) (ins : Instr)
+    (Q : X86MachineState → List MemoryAccess → Type 0) →
+    sb.code_base + List.length code < 2 ^ 47 →
+    DecodesX86 cpu chunk ins →
+    0 < List.length chunk →
+    List.drop here code ≡ chunk ++ rest →
+    here < stop → stop ≤ List.length code → here + List.length chunk ≤ List.length code →
+    r.rip ≡ Bits.ofNat 64 (sb.code_base + here) →
+    ProgWp sb code
+      (dispatch ins (record { cpu = cpu; start = r })
+        (record r { rip = Bits.ofNat 64 (sb.code_base + (here + List.length chunk)) })) m
+      (λ r' m' a1. ModelWp 0 cpu sb code (Bits.ofNat 64 (sb.code_base + stop))
+        (record { regs = r'; mem = m' }) (λ final a2. Q final (a1 ++ a2))) →
+    ModelWp 1 cpu sb code (Bits.ofNat 64 (sb.code_base + stop)) (record { regs = r; mem = m }) Q
+unfolding ModelWp fetch_decode_at_rip bits BitVec.add
+fetch_one cpu sb code r m here stop chunk rest ins Q low both positive at_here before inside fits at_rip next =
+    let addr : Bits.toNat r.rip ≡ sb.code_base + here = ap Bits.toNat at_rip ∙ omega only (low, before, inside) in
+    let running : (r.rip == Bits.ofNat 64 (sb.code_base + stop)) ≡ false = rw at_rip (grind_qf only (low, before, inside)) in
+    let in_range : ((sb.code_base ≤ᵇ Bits.toNat r.rip) && (Bits.toNat r.rip <ᵇ sb.code_base + List.length code)) ≡ true =
+      rw addr (grind_qf only (before, inside)) in
+    let off : Bits.toNat r.rip - sb.code_base ≡ here = omega only addr in
+    let apx = r.cr4.osxsave && r.xcr0.apx in
+    let parsed = feed_suffix (decode (x86_64_user_dialect cpu apx)) chunk rest (both.out apx) in
+    let used : List.length (chunk ++ rest) - List.length rest ≡ List.length chunk = omega only (length_append chunk rest) in
+    let ahead : add_bits r.rip (Bits.ofNat 64 (List.length chunk)) ≡ Bits.ofNat 64 (sb.code_base + (here + List.length chunk)) = rw at_rip (BitVec.ext _ _ (omega only (low, before, inside, fits))) in
+    rw (running, in_range, off, at_here, parsed, used, ahead) next
+
+abbrev pub Done : X86MachineState → U64 → U64 → X86MachineState → List MemoryAccess → Type 0
+Done entry ip result final trace =
+    (final.regs.rip ≡ ip) × (get final.regs.gpr Gpr.rax ≡ result)
+    × (final.regs ≡ record entry.regs {
+          rip = ip; gpr = set entry.regs.gpr Gpr.rax result; flags = final.regs.flags })
+    × (final.regs.flags.df ≡ entry.regs.flags.df)
+    × (final.mem ≡ entry.mem) × (trace ≡ []) × IsUserState64 final.regs
+
+cut : (xs ys : List Byte) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+cut [] ys = refl
+cut (_ ∷ xs) ys = cut xs ys
+
+pub execute : (wide : Bool) (op : Kind) (x : U64) (cpu : CpuModel) (sb : SandboxRegions)
+    (before after : List Byte) (entry : X86MachineState) →
+    let body = as_bytes (bytes wide op) in
+    let image = before ++ (body ++ after) in
+    let stop = Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)) in
+    CpuModel-has cpu (need op) ≡ true → ValidSandbox sb → List.length image ≤ sb.code_len →
+    IsUserState64 entry.regs → entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+    get entry.regs.gpr Gpr.rax ≡ x →
+    ModelWp 1 cpu sb image stop entry (Done entry stop (word wide op x))
+unfolding ModelWp
+execute wide op x cpu sb before after entry has valid fits user rip ax =
+    let body = as_bytes (bytes wide op) in
+    let image = before ++ (body ++ after) in
+    let stop = List.length before + List.length body in
+    let ip = Bits.ofNat 64 (sb.code_base + stop) in
+    let inside : stop ≤ List.length image =
+        omega only (length_append before (body ++ after), length_append body after) in
+    let out = word wide op x in
+    let g = set entry.regs.gpr Gpr.rax out in
+    let value : get g Gpr.rax ≡ out = unfold get set in refl in
+    let post = Done entry ip out in
+    let next = λ (r : Regs) (m : Contents) (trace : List MemoryAccess).
+      ModelWp 0 cpu sb image ip (record { regs = r; mem = m }) (λ final more. post final (trace ++ more)) in
+    fetch_one cpu sb image entry.regs entry.mem (List.length before) stop body after (machine wide op) post
+      (omega only (valid.code_canonical, fits)) (decode_count wide op cpu has) (filled wide op) (cut before (body ++ after))
+      (omega only (filled wide op)) inside inside rip
+      (writes wide op cpu entry.regs ip sb image entry.mem next
+         (correct entry.regs ip entry.mem next (ap (word wide op) ax)
+           λ flags df.
+             (refl, (refl, value, refl, df, refl, refl, still_user entry.regs ip g flags df user))))

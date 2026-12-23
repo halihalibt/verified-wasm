@@ -1,0 +1,99 @@
+-- Link the general machine and range theorems to the vector operations of
+-- the running compiler. All offsets, including zero, have an eight-byte form.
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod GuardEaProof {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix, le32_bytes, le32_is_toBytes
+from Rattle.verified_wasm_core.crate.proofs.GuardEaRunProof use guard_ea_run, run
+from Rattle.verified_wasm_core.crate.proofs.GuardPages use fault_page, live_page
+from Rattle.verified_wasm_core.crate.proofs.GuardRange use GuardRegionReserved
+from Rattle.verified_wasm_core.specs.GuardEaRun use AppendsGuardEa, GuardEaChunk
+from VerifiedWasmLemmas.SfiBounds use u32_zero_ext_sum_below_8gib
+from VerifiedWasmJitProofs.LoweringProofs use model_wp_mono
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use WasmVal, effective_addr, encode_store_val
+from VerifiedWasmSpec.Syntax use MemWidth, U32
+use X86.Base.Bits
+from X86.Base.Bits use toNat
+from X86.Init use List, Nat, [], eqNat, true, false, refl, ◌#◌, ◌++◌, ◌==◌, ◌∷◌, ◌≡◌
+use X86.Std.BitVec
+use X86.Std.List
+from std.List use append-nil, append_assoc, map-append
+from std.Path use ap, sym, subst, ◌∙◌
+
+abbrev emitted : Nat → List Nat
+emitted v = [ 0xBA ] ++ (le32_bytes v ++ [ 0x48, 0x01, 0xD0 ])
+
+machine : (v : Nat) → as_bytes (emitted v) ≡
+    (0xBA # 8 ∷ Bits.toBytes (v # 32)) ++ [ 0x48 # 8, 0x01 # 8, 0xD0 # 8 ]
+machine v =
+    let tail = [ 0x48, 0x01, 0xD0 ] in
+    ap (λ bs. 0xBA # 8 ∷ bs) (map-append (Bits.ofNat 8) (le32_bytes v) tail ∙ ap (λ l. l ++ as_bytes tail) (le32_is_toBytes v))
+
+immediate : (v : Nat) → List.map toNat (encode_store_val MemWidth.w32 (WasmVal.v32 (v # 32))) ≡ le32_bytes v
+unfolding encode_store_val
+immediate v =
+    ap (List.map toNat) (sym (le32_is_toBytes v))
+    ∙ rw (toNat-ofNat_of_lt 8 (v % 256) omega, toNat-ofNat_of_lt 8 (v / 256 % 256) omega,
+          toNat-ofNat_of_lt 8 (v / 256 / 256 % 256) omega, toNat-ofNat_of_lt 8 (v / 256 / 256 / 256 % 256) omega) refl
+
+appended : (old : List Nat) (v : Nat) (new : List Nat) → AppendsGuardEa old v new → new ≡ old ++ emitted v
+appended old v new exact = rw (immediate v) at exact
+
+pub jit_guard_ea-emit_guard_page_ea-returns : needs.jit_guard_ea-emit_guard_page_ea-returns-goal
+jit_guard_ea-emit_guard_page_ea-returns it =
+    let old = it.args.buf.old in
+    let field = le32_bytes it.args.offset in
+    rw (immediate it.args.offset, it.extend_from_bytes-3.ensures.value, it.extend_from_bytes-2.ensures.value,
+        it.to_le_bytes.ensures.value, it.extend_from_bytes.ensures.value)
+      (append_assoc (old ++ [ 0xBA ]) field _ ∙ append_assoc old [ 0xBA ] _)
+
+-- Project the two-step execution and its range classification into the
+-- memory and page statements required at every possible image placement.
+simulates : (offset : U32) → GuardEaChunk offset
+    ((0xBA # 8 ∷ Bits.toBytes offset) ++ [ 0x48 # 8, 0x01 # 8, 0xD0 # 8 ])
+unfolding Bits.toBytes effective_addr
+simulates offset sb before after base entry =
+    let sim = (guard_ea_run offset sb before after base entry).0 in
+    let bound = u32_zero_ext_sum_below_8gib _ _ (BitVec.toNat_lt base) (BitVec.toNat_lt offset) in
+    ((λ cpu st valid fits usr pre.
+        let (terminates, every) = sim cpu st valid fits usr pre in
+        (terminates, λ final acc exec.
+          let (contained, p) = every final acc exec in
+          (contained, (p.at_end, p.address, p.exact, rw p.exact bound, p.scratch, p.others,
+           p.frame, p.memory, p.user, λ memory32 mapped canonical code scratch.
+           let arena : GuardRegionReserved sb = record {
+             valid = valid; memory32 = memory32; mapped = mapped; canonical = canonical;
+             code_apart = code; scratch_apart = scratch
+           } in
+           let a = p.reserved arena in
+           (a.host, λ width pos.
+             (a.spans width pos, (λ guest sized align. rw p.exact (a.accesses guest sized align width pos)),
+              λ aligned sized. (fault_page sb arena aligned sized _ width, live_page sb arena aligned sized))))))),
+     λ cpu valid fits usr rip ax.
+       let (trace, wp) = run offset sb before after base entry cpu valid fits usr rip ax in
+       model_wp_mono 2 entry (λ final acc (nil, p).
+           (nil, p.address, trace.mid, trace.final, trace.loaded,
+            trace.mov, trace.mov_ins, trace.mov_size, trace.add, trace.add_ins, trace.add_size,
+            trace.execution, trace.post.address)) wp)
+
+pub jit_guard_ea-emit_guard_page_ea-returns-clause-unnamed-2 :
+    needs.jit_guard_ea-emit_guard_page_ea-returns-clause-unnamed-2-goal
+jit_guard_ea-emit_guard_page_ea-returns-clause-unnamed-2 it =
+    let v = it.args.offset in
+    let old = it.args.buf.old in
+    let exact = appended old v it.args.buf.new (jit_guard_ea-emit_guard_page_ea-returns it) in
+    rw (exact, drop_prefix old (emitted v)) (subst (GuardEaChunk (v # 32)) (sym (machine v)) (simulates (v # 32)))
+
+-- The checked backend specializes an offset of zero to the identity.
+pub jit-emit_sfi_addr_offset-returns : needs.jit-emit_sfi_addr_offset-returns-goal
+jit-emit_sfi_addr_offset-returns it =
+    elim it.if-offset-ne0.branch [
+      | inl w ↦ (let some : (it.args.offset == 0) ≡ false = grind_qf only w.if-offset-ne0.is in
+          rw some (appended it.args.buf.old it.args.offset it.args.buf.new w.emit_guard_page_ea.ensures.value))
+      | inr w ↦ (let zero : (it.args.offset == 0) ≡ true = rw w.if-offset-ne0.is refl in
+          rw zero (w.end-buf ∙ sym (append-nil it.args.buf.old)))
+    ]

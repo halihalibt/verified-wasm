@@ -1,0 +1,248 @@
+-- The state relation of a run in the terms of `specs/RunTyping.antt` and `specs/InterpRun.antt`, and in those that the proofs
+-- use (`proofs/RunTyped.antt`, `proofs/RunModel.antt`). Each is turned into the other.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use heads, injected
+from Rattle.verified_wasm_core.crate.proofs.RunModel use Ends, Follows, Ready, bases
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use Covers, CtrlsOk, SeqOk, StateOk, base_of, ctx_at, types_of
+from Rattle.verified_wasm_core.crate.proofs.RunValues use types_of_take
+from Rattle.verified_wasm_core.specs.InterpRun use Ends as Ended, Follows as Leads, Ready as Reaches
+from Rattle.verified_wasm_core.specs.RunTyping use Continues, ContinuesIn, HaveTypes, Passes, StateTyped
+from Rattle.verified_wasm_core.types use
+    control-Flow as Flow, callframe-RuntimeCtrl as RuntimeCtrl, interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, ExecOutcome, Frame, Store, WasmVal
+from VerifiedWasmSpec.Syntax use FuncType, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use ValCtx, resolve_func_sigs
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.List use drop, length, take, take-append-drop, take_left
+from std.List use map, reverse
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+covers_typed : (outer : List ValType) (saved : List WasmVal) → Covers outer saved → HaveTypes (take (length outer) saved) outer
+covers_typed outer saved (below, h) = types_of_take (length outer) saved ∙ ap (take (length outer)) h ∙ take_left outer below
+
+typed_covers : (outer : List ValType) (saved : List WasmVal) → HaveTypes (take (length outer) saved) outer → Covers outer saved
+typed_covers outer saved h =
+    let all = types_of saved in
+    (drop (length outer) all,
+      sym (take-append-drop (length outer) all) ∙ ap (λ l. l ++ drop (length outer) all) (sym (types_of_take (length outer) saved) ∙ h))
+
+same : {A : Type 0} {a a' : A} {l l' : List A} (P : A → List A → Type 0) → a ∷ l ≡ a' ∷ l' → P a l → P a' l'
+same {a} {a'} {l} {l'} P h p = let (first, others) = heads h in subst (λ x. P a' x) others (subst (λ x. P x l) first p)
+
+nothing : (i : ℕ) (a : CtrlFrame) (l : List CtrlFrame) → drop i [] ≡ a ∷ l → ⊥
+nothing zero a l h = cc only h
+nothing (suc i) a l h = cc only h
+
+mod _ (final : List ValType) where
+
+  no_frames_left : (ctxs : List ValCtx) (fts : List FuncType) (bs : List ℕ) → Continues final [] ctxs fts bs
+  no_frames_left ctxs fts bs i cf outer C arounds ft others base below h = absurd (nothing i cf outer h)
+
+  one_more : (cf : CtrlFrame) (outer : List CtrlFrame) (C : ValCtx) (arounds : List ValCtx) (ft : FuncType) (others : List FuncType) (base : ℕ) (below : List ℕ)
+      → ContinuesIn final cf outer C arounds ft others base below → Continues final outer arounds others below
+      → Continues final (cf ∷ outer) (C ∷ arounds) (ft ∷ others) (base ∷ below)
+  one_more cf outer C arounds ft others base below first rest zero cf' outer' C' arounds' ft' others' base' below' h1 h2 h3 h4 =
+      same (λ c o. ContinuesIn final c o C' arounds' ft' others' base' below') h1
+        (same (λ c o. ContinuesIn final cf outer c o ft' others' base' below') h2
+          (same (λ c o. ContinuesIn final cf outer C arounds c o base' below') h3
+            (same (λ c o. ContinuesIn final cf outer C arounds ft others c o) h4 first)))
+  one_more cf outer C arounds ft others base below first rest (suc i) cf' outer' C' arounds' ft' others' base' below' h1 h2 h3 h4 =
+      rest i cf' outer' C' arounds' ft' others' base' below' h1 h2 h3 h4
+
+  mod _ (m : WasmModule) (sigs : List FuncType) where
+
+    -- The frozen typing of the control frames, with the contexts and the types of the frames around as lists.
+    frames_out : (cfs : List CtrlFrame) (bs : List ℕ) (locals : List ValType) (labels : List (List ValType)) (ret results : List ValType)
+        → CtrlsOk m sigs final cfs bs locals labels ret results
+        → (ft : FuncType) × (arounds : List ValCtx) × (others : List FuncType) × (ft.results ≡ results)
+          × Continues final cfs (ctx_at m sigs locals labels ret ∷ arounds) (ft ∷ others) bs
+    unfolding CtrlsOk
+    frames_out [] bs locals labels ret results h = absurd h
+    frames_out (_ ∷ _) [] locals labels ret results h = absurd h
+    frames_out (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code } ∷ []) (b ∷ bs) locals labels ret results (_, _, _, _, _, _, _, h, _) = absurd h
+    frames_out (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code } ∷ _ ∷ _) (b ∷ []) locals labels ret results (_, _, _, _, _, _, _, h, _) = absurd h
+    frames_out (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code } ∷ cf ∷ cfs) (b ∷ b' ∷ bs) locals labels ret results
+        (outer, labels', results', labels_is, arity_is, covers, seq, h, b_is) =
+        let (ft, arounds, others, ft_is, chain) = frames_out (cf ∷ cfs) (b' ∷ bs) locals labels' ret results' h in
+        let around = ctx_at m sigs locals labels' ret in
+        (record { params = []; results = results }, around ∷ arounds, ft ∷ others, refl,
+          one_more _ (cf ∷ cfs) (ctx_at m sigs locals labels ret) (around ∷ arounds) _ (ft ∷ others) b (b' ∷ bs)
+            (around, ft, outer, rw (labels_is, arity_is, b_is) refl, covers_typed outer saved covers, rw ft_is seq) chain)
+    frames_out (record { kind = CtrlKind.loop_k arity_in arity body; saved_stack = saved; rest_code = code } ∷ []) (b ∷ bs) locals labels ret results
+        (_, _, _, _, _, _, _, _, _, _, h, _) = absurd h
+    frames_out (record { kind = CtrlKind.loop_k arity_in arity body; saved_stack = saved; rest_code = code } ∷ _ ∷ _) (b ∷ []) locals labels ret results
+        (_, _, _, _, _, _, _, _, _, _, h, _) = absurd h
+    frames_out (record { kind = CtrlKind.loop_k arity_in arity body; saved_stack = saved; rest_code = code } ∷ cf ∷ cfs) (b ∷ b' ∷ bs) locals labels ret results
+        (outer, params, labels', results', labels_is, arity_in_is, arity_is, covers, again, seq, h, b_is) =
+        let (ft, arounds, others, ft_is, chain) = frames_out (cf ∷ cfs) (b' ∷ bs) locals labels' ret results' h in
+        let around = ctx_at m sigs locals labels' ret in
+        (record { params = params; results = results }, around ∷ arounds, ft ∷ others, refl,
+          one_more _ (cf ∷ cfs) (ctx_at m sigs locals labels ret) (around ∷ arounds) _ (ft ∷ others) b (b' ∷ bs)
+            (around, ft, outer, rw (labels_is, arity_in_is, arity_is, b_is) refl, covers_typed outer saved covers, again, rw ft_is seq) chain)
+    frames_out (record { kind = CtrlKind.func_k arity held; saved_stack = saved; rest_code = code } ∷ []) (b ∷ bs) locals labels ret results
+        (labels_is, results_is, arity_is, inl (_, saved_is, code_is, ret_is, b_is, bs_is, held_is)) =
+        (record { params = []; results = results }, [], [], refl,
+          one_more _ [] (ctx_at m sigs locals labels ret) [] _ [] b bs
+            (rw (labels_is, results_is, arity_is, saved_is, code_is, ret_is, b_is, bs_is, held_is) refl) (no_frames_left [] [] bs))
+    frames_out (record { kind = CtrlKind.func_k arity held; saved_stack = saved; rest_code = code } ∷ []) (b ∷ bs) locals labels ret results
+        (_, _, _, inr (_, _, _, _, _, _, h, _)) = absurd h
+    frames_out (record { kind = CtrlKind.func_k arity held; saved_stack = saved; rest_code = code } ∷ _ ∷ _) (b ∷ bs) locals labels ret results
+        (_, _, _, inl (h, _, _, _, _, _, _)) = absurd (cc only h)
+    frames_out (record { kind = CtrlKind.func_k arity held; saved_stack = saved; rest_code = code } ∷ _ ∷ _) (b ∷ []) locals labels ret results
+        (_, _, _, inr (_, _, _, _, _, _, h, _)) = absurd h
+    frames_out (record { kind = CtrlKind.func_k arity held; saved_stack = saved; rest_code = code } ∷ cf ∷ cfs) (b ∷ b' ∷ bs) locals labels ret results
+        (labels_is, results_is, arity_is, inr (outer, labels', ret', results', covers, seq, h, b_is)) =
+        let (ft, arounds, others, ft_is, chain) = frames_out (cf ∷ cfs) (b' ∷ bs) (types_of held) labels' ret' results' h in
+        let around = ctx_at m sigs (types_of held) labels' ret' in
+        (record { params = []; results = results }, around ∷ arounds, ft ∷ others, refl,
+          one_more _ (cf ∷ cfs) (ctx_at m sigs locals labels ret) (around ∷ arounds) _ (ft ∷ others) b (b' ∷ bs)
+            (around, ft, outer, rw (labels_is, results_is, arity_is, b_is) refl, refl, covers_typed outer saved covers,
+              rw (ft_is, results_is) seq) chain)
+
+    -- The context has the parts that all functions of the module share.
+    abbrev pub Of : ValCtx → Type 0
+    Of C = C ≡ record C { types = m.types; funcs = sigs; tables = m.tables; mems = m.mems; globals = m.globals }
+
+    whole_ctx : (C : ValCtx) (ret : List ValType) → Of C → C.return_ty ≡ some ret → C ≡ ctx_at m sigs C.locals C.labels ret
+    whole_ctx C ret of returns =
+        of ∙ ap (λ r. record C { types = m.types; funcs = sigs; tables = m.tables; mems = m.mems; globals = m.globals; return_ty = r }) returns
+
+    abbrev Typed : List CtrlFrame → List ℕ → ValCtx → List ValType → Type 0
+    Typed cfs bs C results = (ret : List ValType) × (C.return_ty ≡ some ret) × CtrlsOk m sigs final cfs bs C.locals C.labels ret results
+
+    of_outer : (C a : ValCtx) (labels : List (List ValType)) → C ≡ record a { labels = labels } → Of C → Of a
+    of_outer C a labels is of =
+        let back : record C { labels = a.labels } ≡ a = ap (λ c. record c { labels = a.labels }) is in
+        sym back ∙ ap (λ c. record c { labels = a.labels }) of
+          ∙ ap (λ c. record c { types = m.types; funcs = sigs; tables = m.tables; mems = m.mems; globals = m.globals }) back
+
+    of_caller : (C a : ValCtx) → a ≡ record C { locals = a.locals; labels = a.labels; return_ty = a.return_ty } → Of C → Of a
+    of_caller C a is of =
+        is ∙ ap (λ c. record c { locals = a.locals; labels = a.labels; return_ty = a.return_ty }) of
+          ∙ ap (λ c. record c { types = m.types; funcs = sigs; tables = m.tables; mems = m.mems; globals = m.globals }) (sym is)
+
+    frames_in : (cfs : List CtrlFrame) (cf : CtrlFrame) (bs : List ℕ) (b : ℕ) (C : ValCtx) (arounds : List ValCtx) (ft : FuncType) (others : List FuncType)
+        → Of C → Continues final (cf ∷ cfs) (C ∷ arounds) (ft ∷ others) (b ∷ bs) → Typed (cf ∷ cfs) (b ∷ bs) C ft.results
+    unfolding CtrlsOk
+    frames_in [] cf bs b C arounds ft others of chain =
+        let last = chain zero cf [] C arounds ft others b bs refl refl refl refl in
+        let returns : C.return_ty ≡ some final = ap (λ p. p.1.0.return_ty) last in
+        let labels_is : C.labels ≡ [ final ] = ap (λ p. p.1.0.labels) last in
+        let results_is : ft.results ≡ final = ap (λ p. p.1.1) last in
+        let b_is : b ≡ 0 = ap (λ p. p.2.0) last in
+        let bs_is : bs ≡ [] = ap (λ p. p.2.1) last in
+        (final, returns, subst (λ c. CtrlsOk m sigs final [ c ] (b ∷ bs) C.locals C.labels final ft.results) (sym (ap (λ p. p.0) last))
+          (labels_is, results_is, refl, inl (refl, refl, refl, refl, b_is, bs_is, refl)))
+    frames_in (cf' ∷ cfs) (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code }) [] b C arounds ft others of chain =
+        let (_, _, _, is, _, _) = chain zero _ _ C arounds ft others b [] refl refl refl refl in absurd (cc only (ap (λ p. p.2) is))
+    frames_in (cf' ∷ cfs) (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code }) (b' ∷ bs) b C [] ft others of chain =
+        let (_, _, _, is, _, _) = chain zero _ _ C [] ft others b (b' ∷ bs) refl refl refl refl in absurd (cc only (ap (λ p. p.0.1) is))
+    frames_in (cf' ∷ cfs) (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code }) (b' ∷ bs) b C (a ∷ arounds) ft [] of chain =
+        let (_, _, _, is, _, _) = chain zero _ _ C (a ∷ arounds) ft [] b (b' ∷ bs) refl refl refl refl in absurd (cc only (ap (λ p. p.1.1) is))
+    frames_in (cf' ∷ cfs) (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code }) (b' ∷ bs) b C (a ∷ arounds) ft (o ∷ others) of chain =
+        let (around, next, left, is, typed, seq) = chain zero _ _ C (a ∷ arounds) ft (o ∷ others) b (b' ∷ bs) refl refl refl refl in
+        let a_is : a ≡ around = injected (ap (λ p. p.0.1) is) in
+        let o_is : o ≡ next = injected (ap (λ p. p.1.1) is) in
+        let C_is : C ≡ record a { labels = ft.results ∷ a.labels } = rw a_is (ap (λ p. p.0.0) is) in
+        let (ret, returns, h) = frames_in cfs cf' bs b' a arounds o others (of_outer C a _ C_is of) (λ i. chain (suc i)) in
+        let locals_is : C.locals ≡ a.locals = ap (λ c. c.locals) C_is in
+        let seq' : Passes a code (reverse ft.results ++ left) o.results = rw (a_is, o_is) seq in
+        (ret, ap (λ c. c.return_ty) C_is ∙ returns,
+          (left, a.labels, o.results, ap (λ c. c.labels) C_is, ap (λ p. p.1.0) is, typed_covers left saved typed,
+            subst (λ ls. SeqOk (ctx_at m sigs ls a.labels ret) code (reverse ft.results ++ left) o.results) (sym locals_is)
+              (subst (λ c. Passes c code (reverse ft.results ++ left) o.results) (whole_ctx a ret (of_outer C a _ C_is of) returns) seq'),
+            subst (λ ls. CtrlsOk m sigs final (cf' ∷ cfs) (b' ∷ bs) ls a.labels ret o.results) (sym locals_is) h, sym (injected (ap (λ p. p.2) is))))
+    frames_in (cf' ∷ cfs) (record { kind = CtrlKind.loop_k arity_in arity body; saved_stack = saved; rest_code = code }) [] b C arounds ft others of chain =
+        let (_, _, _, is, _, _, _) = chain zero _ _ C arounds ft others b [] refl refl refl refl in absurd (cc only (ap (λ p. p.2) is))
+    frames_in (cf' ∷ cfs) (record { kind = CtrlKind.loop_k arity_in arity body; saved_stack = saved; rest_code = code }) (b' ∷ bs) b C [] ft others of chain =
+        let (_, _, _, is, _, _, _) = chain zero _ _ C [] ft others b (b' ∷ bs) refl refl refl refl in absurd (cc only (ap (λ p. p.0.1) is))
+    frames_in (cf' ∷ cfs) (record { kind = CtrlKind.loop_k arity_in arity body; saved_stack = saved; rest_code = code }) (b' ∷ bs) b C (a ∷ arounds) ft [] of chain =
+        let (_, _, _, is, _, _, _) = chain zero _ _ C (a ∷ arounds) ft [] b (b' ∷ bs) refl refl refl refl in absurd (cc only (ap (λ p. p.1.1) is))
+    frames_in (cf' ∷ cfs) (record { kind = CtrlKind.loop_k arity_in arity body; saved_stack = saved; rest_code = code }) (b' ∷ bs) b C (a ∷ arounds) ft (o ∷ others) of chain =
+        let (around, next, left, is, typed, again, seq) = chain zero _ _ C (a ∷ arounds) ft (o ∷ others) b (b' ∷ bs) refl refl refl refl in
+        let a_is : a ≡ around = injected (ap (λ p. p.0.1) is) in
+        let o_is : o ≡ next = injected (ap (λ p. p.1.1) is) in
+        let C_is : C ≡ record a { labels = ft.params ∷ a.labels } = rw a_is (ap (λ p. p.0.0) is) in
+        let (ret, returns, h) = frames_in cfs cf' bs b' a arounds o others (of_outer C a _ C_is of) (λ i. chain (suc i)) in
+        let locals_is : C.locals ≡ a.locals = ap (λ c. c.locals) C_is in
+        let here : C.return_ty ≡ some ret = ap (λ c. c.return_ty) C_is ∙ returns in
+        let seq' : Passes a code (reverse ft.results ++ left) o.results = rw (a_is, o_is) seq in
+        (ret, here,
+          (left, ft.params, a.labels, o.results, ap (λ c. c.labels) C_is, ap (λ p. p.1.0.0) is, ap (λ p. p.1.0.1) is, typed_covers left saved typed,
+            subst (λ c. Passes c body (reverse ft.params) ft.results) (whole_ctx C ret of here) again,
+            subst (λ ls. SeqOk (ctx_at m sigs ls a.labels ret) code (reverse ft.results ++ left) o.results) (sym locals_is)
+              (subst (λ c. Passes c code (reverse ft.results ++ left) o.results) (whole_ctx a ret (of_outer C a _ C_is of) returns) seq'),
+            subst (λ ls. CtrlsOk m sigs final (cf' ∷ cfs) (b' ∷ bs) ls a.labels ret o.results) (sym locals_is) h, sym (injected (ap (λ p. p.2) is))))
+    frames_in (cf' ∷ cfs) (record { kind = CtrlKind.func_k arity held; saved_stack = saved; rest_code = code }) [] b C arounds ft others of chain =
+        let (_, _, _, is, _, _, _) = chain zero _ _ C arounds ft others b [] refl refl refl refl in absurd (cc only (ap (λ p. p.2) is))
+    frames_in (cf' ∷ cfs) (record { kind = CtrlKind.func_k arity held; saved_stack = saved; rest_code = code }) (b' ∷ bs) b C [] ft others of chain =
+        let (_, _, _, is, _, _, _) = chain zero _ _ C [] ft others b (b' ∷ bs) refl refl refl refl in absurd (cc only (ap (λ p. p.0.1) is))
+    frames_in (cf' ∷ cfs) (record { kind = CtrlKind.func_k arity held; saved_stack = saved; rest_code = code }) (b' ∷ bs) b C (a ∷ arounds) ft [] of chain =
+        let (_, _, _, is, _, _, _) = chain zero _ _ C (a ∷ arounds) ft [] b (b' ∷ bs) refl refl refl refl in absurd (cc only (ap (λ p. p.1.1) is))
+    frames_in (cf' ∷ cfs) (record { kind = CtrlKind.func_k arity held; saved_stack = saved; rest_code = code }) (b' ∷ bs) b C (a ∷ arounds) ft (o ∷ others) of chain =
+        let (around, next, left, is, held_typed, typed, seq) = chain zero _ _ C (a ∷ arounds) ft (o ∷ others) b (b' ∷ bs) refl refl refl refl in
+        let a_is : a ≡ around = injected (ap (λ p. p.0.1) is) in
+        let o_is : o ≡ next = injected (ap (λ p. p.1.1) is) in
+        let C_is : C ≡ record C { labels = [ ft.results ]; return_ty = some ft.results } = ap (λ p. p.0.0.0) is in
+        let caller : a ≡ record C { locals = a.locals; labels = a.labels; return_ty = a.return_ty } = rw a_is (ap (λ p. p.0.0.1) is) in
+        let of' = of_caller C a caller of in
+        let (ret, returns, h) = frames_in cfs cf' bs b' a arounds o others of' (λ i. chain (suc i)) in
+        let locals_is : types_of held ≡ a.locals = rw a_is held_typed in
+        let seq' : Passes a code (reverse ft.results ++ left) o.results = rw (a_is, o_is) seq in
+        (ft.results, ap (λ c. c.return_ty) C_is,
+          (ap (λ c. c.labels) C_is, refl, ap (λ p. p.1.0) is,
+            inr (left, a.labels, ret, o.results, typed_covers left saved typed,
+              subst (λ ls. SeqOk (ctx_at m sigs ls a.labels ret) code (reverse ft.results ++ left) o.results) (sym locals_is)
+                (subst (λ c. Passes c code (reverse ft.results ++ left) o.results) (whole_ctx a ret of' returns) seq'),
+              subst (λ ls. CtrlsOk m sigs final (cf' ∷ cfs) (b' ∷ bs) ls a.labels ret o.results) (sym locals_is) h, sym (injected (ap (λ p. p.2) is)))))
+
+    -- The typing of a whole state.
+    pub state_in : (n : ℕ) (bs : List ℕ) (locals stack : List WasmVal) (cfs : List CtrlFrame) (code : InstrSeq) → resolve_func_sigs m.types m.funcs ≡ some sigs
+        → StateTyped m final n bs locals stack cfs code → StateOk m sigs final n bs locals stack cfs code
+    state_in n bs locals stack cfs code resolved (inr (over, typed)) =
+        inr (ap (λ p. p.0) over, ap (λ p. p.1) over, typed, ap (λ p. p.2) over, ap (λ p. p.3) over)
+    state_in n [] locals stack cfs code resolved (inl (C, ft, types, cf, outer, arounds, others, is, _, _, _, _, _)) = absurd (cc only (ap (λ p. p.2) is))
+    state_in n (b ∷ bs) locals stack cfs code resolved (inl (C, ft, types, cf, outer, arounds, others, is, sigs_are, locals_typed, typed, seq, chain)) =
+        let sigs_is : C.funcs ≡ sigs = injected (sym sigs_are ∙ resolved) in
+        let of : Of C = ap (λ p. p.0) is ∙ ap (λ g. record C { types = m.types; funcs = g; tables = m.tables; mems = m.mems; globals = m.globals }) sigs_is in
+        let (ret, returns, ctl) = frames_in outer cf bs b C arounds ft others of chain in
+        inl (types, C.labels, ret, ft.results, typed_covers types stack typed,
+          rw locals_typed (subst (λ c. Passes c code types ft.results) (whole_ctx C ret of returns) seq),
+          subst (λ l. CtrlsOk m sigs final l (b ∷ bs) (types_of locals) C.labels ret ft.results) (sym (ap (λ p. p.1) is))
+            (subst (λ ls. CtrlsOk m sigs final (cf ∷ outer) (b ∷ bs) ls C.labels ret ft.results) (sym locals_typed) ctl),
+          sym (injected (ap (λ p. p.2) is)))
+
+    pub state_out : (n : ℕ) (bs : List ℕ) (locals stack : List WasmVal) (cfs : List CtrlFrame) (code : InstrSeq) → resolve_func_sigs m.types m.funcs ≡ some sigs
+        → StateOk m sigs final n bs locals stack cfs code → StateTyped m final n bs locals stack cfs code
+    unfolding CtrlsOk
+    state_out n bs locals stack cfs code resolved (inr (cfs_are, code_is, typed, n_is, bs_are)) = inr (rw (cfs_are, code_is, n_is, bs_are) refl, typed)
+    state_out n bs locals stack [] code resolved (inl (_, _, _, _, _, _, h, _)) = absurd h
+    state_out n [] locals stack (_ ∷ _) code resolved (inl (_, _, _, _, _, _, h, _)) = absurd h
+    state_out n (b ∷ bs) locals stack (cf ∷ outer) code resolved (inl (types, labels, ret, results, covers, seq, ctl, n_is)) =
+        let (ft, arounds, others, ft_is, chain) = frames_out (cf ∷ outer) (b ∷ bs) (types_of locals) labels ret results ctl in
+        inl (ctx_at m sigs (types_of locals) labels ret, ft, types, cf, outer, arounds, others, rw n_is refl, resolved, refl, covers_typed types stack covers,
+          rw ft_is seq, chain)
+
+    mod _ {at : ℕ → ℕ → InstrSeq × List InstrSeq} {inst : VerifiedInstance} {frames : List ActiveFrame} {ctrls : List RuntimeCtrl} {vstack arena : List ℕ}
+        (resolved : resolve_func_sigs m.types m.funcs ≡ some sigs) where
+
+      pub ready_in : {s : Store} {f : Frame} {code : InstrSeq} → Reaches m at final inst frames ctrls vstack arena s f code
+          → Ready m at sigs final inst frames ctrls vstack arena s f code
+      ready_in {s} {f} {code} (run, gl, typed) = (run, gl, state_in (length vstack) (bases (reverse ctrls)) f.locals f.stack f.ctrls code resolved typed)
+
+      pub ready_out : {s : Store} {f : Frame} {code : InstrSeq} → Ready m at sigs final inst frames ctrls vstack arena s f code
+          → Reaches m at final inst frames ctrls vstack arena s f code
+      ready_out {s} {f} {code} (run, gl, ok) = (run, gl, state_out (length vstack) (bases (reverse ctrls)) f.locals f.stack f.ctrls code resolved ok)
+
+      pub ends_out : {fuel : ℕ} {out : ExecOutcome} (flow : Flow) → Ends final inst vstack fuel flow out → Ended final inst vstack fuel flow out
+      ends_out Flow.Next (_, _, h) = absurd h
+      ends_out Flow.Finished (store, left, (values, result_is, held, typed)) = inl (values, store, rw (result_is, left) refl, held, typed)
+      ends_out (Flow.Trapped code) (store, left, (trap, which, result_is)) = inr (code, trap, store, rw (result_is, left) refl, which)
+
+      pub follows_out : {fuel : ℕ} {out : ExecOutcome} (flow : Flow) → Follows m at sigs final inst frames ctrls vstack arena fuel out flow
+          → Leads m at final inst frames ctrls vstack arena fuel out flow
+      follows_out Flow.Next (s, f, code, ready, is) = inl (s, f, code, ready_out ready, rw is refl)
+      follows_out Flow.Finished h = inr (ends_out Flow.Finished h)
+      follows_out (Flow.Trapped code) h = inr (ends_out (Flow.Trapped code) h)

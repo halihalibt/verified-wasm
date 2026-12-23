@@ -1,0 +1,95 @@
+-- A run of tokens: the live `decode_instr_seq` reads what `read_tokens` of the grammar reads.
+from RattleGenerated.Prelude use ThisTarget
+mod InstrRuns {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.specs.InstrDecode use AppendsTokens, IsToken, ReadsToken, StandFor
+from Rattle.verified_wasm_core.types use typecheck-WasmInstr as WasmInstr
+from RattleGenerated.Prelude use None, Some
+from VerifiedWasmLemmas.InstrEncoding use Token, add_token, read_token, read_tokens, tokens_end, tokens_fail, tokens_more
+from X86.Init use Bool, List, Option, false, none, some, true, [], ◌++◌, ◌∷◌
+from native.List use get_elem?, length, length-take_of_le, take
+from std.Bool use cond
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+one_of : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+one_of same = cc only same
+
+more_tokens : (ins : WasmInstr) (token : Token) (body : List WasmInstr) (tokens : List Token) → IsToken ins token → StandFor body tokens
+    → StandFor (ins ∷ body) (token ∷ tokens)
+more_tokens ins token body tokens is each zero one t here there = rw (one_of here, one_of there) at is
+more_tokens ins token body tokens is each (suc k) one t here there = each k one t here there
+
+no_tokens : StandFor [] []
+no_tokens k one t here there = absurd (cc only here)
+
+none_appends : (raw : List ℕ) (p : ℕ) (before : List WasmInstr) → length raw ≤ p → AppendsTokens read_tokens raw p before before true
+none_appends raw p before beyond fuel enough =
+    ([], [], rw (tokens_end fuel raw p beyond, append-nil before) refl, no_tokens)
+
+stops : (raw : List ℕ) (p : ℕ) (before after : List WasmInstr) → p < length raw → read_token raw p ≡ none
+    → AppendsTokens read_tokens raw p before after false
+stops raw p before after inside read zero enough = absurd (omega only (inside, enough))
+stops raw p before after inside read (suc fuel) enough = ([], [], rw (tokens_fail fuel raw p inside read) refl, no_tokens)
+
+abbrev Triple : (found right : Option (List Token) × ℕ × List WasmInstr) → Type 0
+Triple found right = found ≡ right
+
+goes_on : (raw : List ℕ) (p : ℕ) (before after : List WasmInstr) (ins : WasmInstr) (next : ℕ) (done : Bool) → p < length raw
+    → p < next → ReadsToken read_token raw p (Some (ins, next)) → AppendsTokens read_tokens raw next (before ++ ins ∷ []) after done
+    → AppendsTokens read_tokens raw p before after done
+goes_on raw p before after ins next done inside ahead read rest zero enough = absurd (omega only (inside, enough))
+goes_on raw p before after ins next done inside ahead read rest (suc fuel) enough =
+    let (tokens, more, found, stand) = rest fuel (omega only (ahead, enough)) in
+    let same = tokens_more fuel raw p read.0 next inside read.1 ∙ ap (add_token read.0) (ap (λ x. x.0) found) in
+    let count = ap (λ x. suc x.1) found in
+    let joined = ap (λ x. x.2) found in
+    (read.0 ∷ tokens, ins ∷ more, whole done tokens more same count joined, more_tokens ins read.0 more tokens read.2 stand)
+  where
+    whole : (done : Bool) (tokens : List Token) (more : List WasmInstr)
+        → read_tokens (suc fuel) raw p ≡ add_token read.0 (cond done (some tokens) none) → suc (length more) ≡ suc (length tokens)
+        → after ≡ cond done ((before ++ ins ∷ []) ++ more) after
+        → Triple (read_tokens (suc fuel) raw p, length (ins ∷ more), after)
+            (cond done (some (read.0 ∷ tokens)) none, length (read.0 ∷ tokens), cond done (before ++ ins ∷ more) after)
+    whole true tokens more same count joined = λ i. (same i, count i, (joined ∙ append_assoc before (ins ∷ []) more) i)
+    whole false tokens more same count joined = λ i. (same i, count i, after)
+
+pub instr_decode-read_all-returns-then-pos-len : needs.instr_decode-read_all-returns-then-pos-len-goal
+instr_decode-read_all-returns-then-pos-len it =
+    rw it.end-out (none_appends it.args.window.now it.args.pos it.args.out.old (omega only (it.if-pos-len.is, it.len.ensures.value)))
+
+pub instr_decode-read_all-returns-in-None : needs.instr_decode-read_all-returns-in-None-goal
+instr_decode-read_all-returns-in-None it =
+    stops it.args.window.now it.args.pos it.args.out.old it.args.out.new
+      (omega only (it.requires, it.if-pos-len.is, it.len.ensures.value)) (rw it.in-None.is at it.decode_instr.ensures.value)
+
+pair_view : (pair : WasmInstr × ℕ) → pair ≡ (pair.0, pair.1)
+pair_view (a, b) = refl
+
+pub instr_decode-read_all-returns : needs.instr_decode-read_all-returns-goal
+instr_decode-read_all-returns it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (pair_view item) in
+    goes_on it.args.window.now it.args.pos it.args.out.old it.args.out.new item.0 item.1 it.read_all.result
+      (omega only (it.requires, it.if-pos-len.is, it.len.ensures.value)) (it.decode_instr.ensures.cursor item.0 item.1 eq).0
+      (rw eq at it.decode_instr.ensures.value) (rw it.push.ensures.value at it.read_all.ensures.value)
+
+-- The window of the first `end` bytes.
+window : (raw : List ℕ) (end : ℕ) → end ≤ length raw → length (take end raw) ≡ end
+window raw end within = length-take_of_le end raw within
+
+pub instr_decode-decode_instr_seq-returns-then-read_all : needs.instr_decode-decode_instr_seq-returns-then-read_all-goal
+instr_decode-decode_instr_seq-returns-then-read_all it =
+    let whole = window it.args.bytes.now it.args.end it.requires.1 in
+    let run = rw (it.if-read_all.is, it.index.ensures.value, it.with_capacity-out.ensures.value) at it.read_all.ensures.value in
+    let (tokens, more, found, stand) = run it.args.end (omega only whole) in
+    let body = ap (λ x. x.2) found in
+    (tokens, λ i. ((found i).0, (ap length body ∙ ap (λ x. x.1) found) i, it.args.end), rw (sym body) at stand)
+
+pub instr_decode-decode_instr_seq-returns : needs.instr_decode-decode_instr_seq-returns-goal
+instr_decode-decode_instr_seq-returns it =
+    let whole = window it.args.bytes.now it.args.end it.requires.1 in
+    let run = rw (it.if-read_all.is, it.index.ensures.value) at it.read_all.ensures.value in
+    ap (λ x. x.0) (run it.args.end (omega only whole)).2

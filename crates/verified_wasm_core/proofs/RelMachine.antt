@@ -1,0 +1,126 @@
+-- Three local dispatch rules for the comparison lowering. TEST leaves
+-- AF unspecified. Neither the result nor DF relies on a particular choice.
+from Rattle.verified_wasm_core.crate.proofs.DivRemMachine use either
+from Rattle.verified_wasm_core.crate.proofs.RelFlags use holds32, holds64, op32, op64
+from Rattle.verified_wasm_core.crate.proofs.X86EncTables use cond_of
+from Rattle.verified_wasm_core.types use x86_enc-CondCode as Code
+from RattleX86Words.Proofs.Bits use bitwise_rules, same_bits
+from RattleX86Words.Proofs.Words use toNat-and
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    x86_cmp32, x86_cmp64, x86_movzx_eax_al, x86_setcc_al, x86_test32, x86_test64
+from VerifiedWasmSpec.Semantics use eval_i32_relop, eval_i64_relop
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use MemoryAccess, ProgWp, RegTable, SandboxRegions
+from X86.Arith.Scalar use Cond-holds
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+use X86.Base.Table
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, Nat, [], eqBits, refl, ◌#◌, ◌==◌, ◌≡◌
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Encode.Address use zext_self
+use X86.Proofs.Unfold
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+from X86.Syntax.Instr use Instr as MachineOp
+from X86.Syntax.Operand use Cond
+from native.Bits use bit_and_self
+from std.Path use ap, ◌∙◌
+
+abbrev pub Tests : MachineOp → Cond → (RegTable → Type 0) → U32 → Type 1
+Tests ins c inputs out =
+    (cpu : CpuModel) (r : Regs) (next : U64)
+    (sb : SandboxRegions) (code : List Byte) (m : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) →
+    inputs r.gpr →
+    ((flags : Flags) → flags.df ≡ r.flags.df → Bits.ofBool 32 (Cond-holds flags c) ≡ out →
+      Post (record r { rip = next; flags = flags }) m []) →
+    ProgWp sb code (dispatch ins (record { cpu = cpu; start = r }) (record r { rip = next })) m Post
+
+load32 : (x : U64) (a : U32) → x ≡ Bits.zext 64 a → Bits.zext 32 x ≡ a
+unfolding Bits.zext BitVec.setWidth BitVec.ofNat BitVec.toNat
+load32 x a h = rw h (BitVec.ext _ _ (omega (BitVec.toNat_lt a)))
+
+load64 : (x a : U64) → x ≡ a → Bits.zext 64 x ≡ a
+load64 x a h = zext_self 64 x ∙ h
+
+-- As in DivRemMachine.test_self, but TEST is on RAX and we expose
+-- the exact i32 result consumed by SETE and MOVZX.
+test_zero : {n : Nat} (x a : Bits n) → x ≡ a →
+    Bits.ofBool 32 (BitVec.◌&&&◌ x x == 0 # n) ≡ Bits.ofBool 32 (a == 0 # n)
+test_zero x a h = rw (h, toNat-and a a, bit_and_self) refl
+
+pub cmp32 : (c : Code) (a b : U32) →
+    Tests (x86_cmp32 Gpr.rax Gpr.rcx) (cond_of c)
+      (λ g. (get g Gpr.rax ≡ Bits.zext 64 a) × (get g Gpr.rcx ≡ Bits.zext 64 b)) (eval_i32_relop (op32 c) a b)
+unfolding ProgWp Unfold.all
+cmp32 c a b _ r _ _ _ _ _ (ax, cx) done =
+    let x = get r.gpr Gpr.rax in
+    let y = get r.gpr Gpr.rcx in
+    let flags = holds32 c (Bits.zext 32 x) (Bits.zext 32 y) r.flags in
+    done _ refl (flags ∙ λ i. eval_i32_relop (op32 c) (load32 x a ax i) (load32 y b cx i))
+
+pub eqz32 : (a : U32) →
+    Tests (x86_test32 Gpr.rax Gpr.rax) Cond.equal
+      (λ g. get g Gpr.rax ≡ Bits.zext 64 a) (Bits.ofBool 32 (a == 0 # 32))
+unfolding ProgWp Unfold.all
+eqz32 a _ r _ _ _ _ _ ax done =
+    let x = get r.gpr Gpr.rax in
+    let zero = test_zero (Bits.zext 32 x) a (load32 x a ax) in
+    either (λ _ _. done _ refl zero) (done _ refl zero)
+
+pub cmp64 : (c : Code) (a b : U64) →
+    Tests (x86_cmp64 Gpr.rax Gpr.rcx) (cond_of c)
+      (λ g. (get g Gpr.rax ≡ a) × (get g Gpr.rcx ≡ b)) (eval_i64_relop (op64 c) a b)
+unfolding ProgWp Unfold.all
+cmp64 c a b _ r _ _ _ _ _ (ax, cx) done =
+    let x = get r.gpr Gpr.rax in
+    let y = get r.gpr Gpr.rcx in
+    let flags = holds64 c (Bits.zext 64 x) (Bits.zext 64 y) r.flags in
+    done _ refl (flags ∙ λ i. eval_i64_relop (op64 c) (load64 x a ax i) (load64 y b cx i))
+
+pub eqz64 : (a : U64) →
+    Tests (x86_test64 Gpr.rax Gpr.rax) Cond.equal
+      (λ g. get g Gpr.rax ≡ a) (Bits.ofBool 32 (a == 0 # 64))
+unfolding ProgWp Unfold.all
+eqz64 a _ r _ _ _ _ _ ax done =
+    let x = get r.gpr Gpr.rax in
+    let zero = test_zero (Bits.zext 64 x) a (load64 x a ax) in
+    either (λ _ _. done _ refl zero) (done _ refl zero)
+
+abbrev pub written : RegTable → Bool → RegTable
+written g bitValue = set g Gpr.rax (Bits.splice (get g Gpr.rax) 0 (Bits.ofBool 8 bitValue))
+
+abbrev pub extended : RegTable → RegTable
+extended g = set g Gpr.rax (Bits.zext 64 (Bits.zext 32 (Bits.zext 8 (get g Gpr.rax))))
+
+-- Only the low byte of RAX is defined by SETcc. Prove that the following
+-- MOVZX forgets all of the stale high bits and clears the high doubleword.
+low_byte : (x : U64) (bitValue : Bool) →
+    Bits.zext 32 (Bits.zext 8 (Bits.splice x 0 (Bits.ofBool 8 bitValue))) ≡ Bits.ofBool 32 bitValue
+low_byte x bitValue = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+pub finish : (g : RegTable) (bitValue : Bool) (out : U32) → Bits.ofBool 32 bitValue ≡ out →
+    extended (written g bitValue) ≡ set g Gpr.rax (Bits.zext 64 out)
+finish g bitValue out result =
+    let x = get g Gpr.rax in
+    let reread : get (written g bitValue) Gpr.rax ≡ Bits.splice x 0 (Bits.ofBool 8 bitValue) = unfold get set in refl in
+    rw (reread, low_byte x bitValue, result) (Table.ext _ _ λ _. unfold get set in grind_qf)
+
+module _ (cpu : CpuModel) (r : Regs) (ip : U64) (sb : SandboxRegions) (code : List Byte)
+    (m : Contents) (Post : Regs → Contents → List MemoryAccess → Type 0) where
+  abbrev Runs : MachineOp → Type 0
+  Runs ins =
+      ProgWp sb code (dispatch ins (record { cpu = cpu; start = r }) (record r { rip = ip })) m Post
+
+  pub setcc : (c : Cond) →
+      Post (record r { rip = ip; gpr = written r.gpr (Cond-holds r.flags c) }) m [] → Runs (x86_setcc_al c)
+  unfolding Unfold.all ProgWp
+  setcc c done = done
+
+  pub movzx : Post (record r { rip = ip; gpr = extended r.gpr }) m [] → Runs x86_movzx_eax_al
+  unfolding Unfold.all ProgWp
+  movzx done = done

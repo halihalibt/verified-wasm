@@ -1,0 +1,163 @@
+-- The guest's memory in the model against the byte list of the frozen interpreter: a 4-byte read and a 4-byte write.
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.SfiStores use Holds
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use read_bytes_mem
+from VerifiedWasmSpec.Semantics use write_bytes_at
+from X86.Base.Address use Contents, Contents-read
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Base.Table use get
+from X86.Init use List, Nat, eqNat, true, false, refl, if◌then◌else◌, ◌==◌, ◌⊎◌, inl, inr, ◌∷◌, ◌≡◌
+use X86.Std.List
+from std.Path use ap, sym, ◌∙◌
+
+taken : (f : Nat → Byte) (b n len : Nat) → n ≤ len → List.take n (List.map f (List.range' b len)) ≡ List.map f (List.range' b n)
+taken f b zero len fits = refl
+taken f b (suc n) zero fits = absurd omega
+taken f b (suc n) (suc len) fits = ap (λ l. f b ∷ l) (taken f (suc b) n len omega)
+
+slice : (f : Nat → Byte) (b len at n : Nat) → at + n ≤ len →
+    List.take n (List.drop at (List.map f (List.range' b len))) ≡ List.map f (List.range' (b + at) n)
+slice f b len zero n fits = taken f b n len omega ∙ ap (λ k. List.map f (List.range' k n)) omega
+slice f b zero (suc at) n fits = absurd omega
+slice f b (suc len) (suc at) n fits = slice f (suc b) len at n omega ∙ ap (λ k. List.map f (List.range' k n)) omega
+
+-- What the model reads is what the interpreter reads.
+pub reads_slice : (m : Contents) (guest : List Byte) (b len at : Nat) → read_bytes_mem m b len ≡ guest → at + 4 ≤ len →
+    Contents-read m 32 (List.range' (b + at) 4) ≡ Bits.ofBytes 32 (List.take 4 (List.drop at guest))
+unfolding read_bytes_mem Contents-read
+reads_slice m guest b len at holds fits = ap (Bits.ofBytes 32) (sym (slice (get m) b len at 4 fits) ∙ ap (λ l. List.take 4 (List.drop at l)) holds)
+
+pub guest_length : (m : Contents) (b len : Nat) → List.length (read_bytes_mem m b len) ≡ len
+unfolding read_bytes_mem
+guest_length m b zero = refl
+guest_length m b (suc len) = ap suc (guest_length m (suc b) len)
+
+-- Only the bytes from `b` on matter.
+map_above : (f g : Nat → Byte) (b len : Nat) → ((x : Nat) → b ≤ x → f x ≡ g x) → List.map f (List.range' b len) ≡ List.map g (List.range' b len)
+map_above f g b zero same = refl
+map_above f g b (suc len) same = λ i. same b omega i ∷ map_above f g (suc b) len (λ x above. same x omega) i
+
+set_at : (f : Nat → Byte) (b len at : Nat) (v : Byte) →
+    List.set (List.map f (List.range' b len)) at v ≡ List.map (λ x. if x == b + at then v else f x) (List.range' b len)
+set_at f b zero at v = refl
+set_at f b (suc len) zero v = let here : (b == b + 0) ≡ true = grind_qf in
+    rw here (ap (λ l. v ∷ l) (map_above f (λ x. if x == b + 0 then v else f x) (suc b) len
+      (λ x above. let no : (x == b + 0) ≡ false = grind_qf only above in rw no refl)))
+set_at f b (suc len) (suc at) v = let no : (b == b + suc at) ≡ false = grind_qf in
+    let next : (x : Nat) → suc b ≤ x → (if x == suc b + at then v else f x) ≡ (if x == b + suc at then v else f x) =
+      λ x _. (let same : suc b + at ≡ b + suc at = omega in ap (λ n. if x == n then v else f x) same) in
+    rw no (ap (λ l. f b ∷ l) (set_at f (suc b) len at v ∙ map_above _ _ (suc b) len next))
+
+four : (lane : Nat → Byte) (old : Byte) (b at x : Nat) →
+    (if List.contains (List.range' (b + at) 4) x then lane (x - (b + at)) else old)
+    ≡ (if x == b + suc (suc (suc at)) then lane 3 else if x == b + suc (suc at) then lane 2
+        else if x == b + suc at then lane 1 else if x == b + at then lane 0 else old)
+four lane old b at x = grind_qf
+
+-- What the model has after its store is what the interpreter writes.
+pub writes_slice : (m now : Contents) (guest : List Byte) (b len at : Nat) (v : U32) → read_bytes_mem m b len ≡ guest →
+    Holds (b + at) v (List.contains (List.range' (b + at) 4)) m now →
+    read_bytes_mem now b len ≡ write_bytes_at guest at (Bits.toBytes v)
+unfolding read_bytes_mem write_bytes_at Bits.toBytes
+writes_slice m now guest b len at v holds after =
+    rw (← holds, set_at (get m) b len at (Bits.lane v 8 0), set_at _ b len (suc at) (Bits.lane v 8 1), set_at _ b len (suc (suc at)) (Bits.lane v 8 2), set_at _ b len (suc (suc (suc at))) (Bits.lane v 8 3))
+      (map_above _ _ b len λ x _. after x ∙ four (λ k. Bits.lane v 8 k) (get m x) b at x)
+
+pub outside : (m now : Contents) (b len at : Nat) (v : U32) → at + 4 ≤ len →
+    Holds (b + at) v (List.contains (List.range' (b + at) 4)) m now →
+    (x : Nat) → (x < b) ⊎ (b + len ≤ x) → get now x ≡ get m x
+outside m now b len at v fits after x (inl low) = after x ∙ (let none : List.contains (List.range' (b + at) 4) x ≡ false = grind_qf only (low, fits) in rw none refl)
+outside m now b len at v fits after x (inr high) = after x ∙ (let none : List.contains (List.range' (b + at) 4) x ≡ false = grind_qf only (high, fits) in rw none refl)
+
+-- One-byte transfers use the same slicing and single-update laws, with no alignment hypothesis.
+pub reads_slice8 : (m : Contents) (guest : List Byte) (b len at : Nat) → read_bytes_mem m b len ≡ guest → at + 1 ≤ len →
+    Contents-read m 8 (List.range' (b + at) 1) ≡ Bits.ofBytes 8 (List.take 1 (List.drop at guest))
+unfolding read_bytes_mem Contents-read
+reads_slice8 m guest b len at holds fits = ap (Bits.ofBytes 8) (sym (slice (get m) b len at 1 fits) ∙ ap (λ l. List.take 1 (List.drop at l)) holds)
+
+single : (lane : Nat → Byte) (old : Byte) (b at x : Nat) →
+    (if List.contains (List.range' (b + at) 1) x then lane (x - (b + at)) else old)
+    ≡ (if x == b + at then lane 0 else old)
+single lane old b at x = grind_qf
+
+pub writes_slice8 : (m now : Contents) (guest : List Byte) (b len at : Nat) (v : Byte) → read_bytes_mem m b len ≡ guest →
+    Holds (b + at) v (List.contains (List.range' (b + at) 1)) m now →
+    read_bytes_mem now b len ≡ write_bytes_at guest at (Bits.toBytes v)
+unfolding read_bytes_mem write_bytes_at Bits.toBytes
+writes_slice8 m now guest b len at v holds after =
+    rw (← holds, set_at (get m) b len at (Bits.lane v 8 0))
+      (map_above _ _ b len λ x _. after x ∙ single (λ k. Bits.lane v 8 k) (get m x) b at x)
+
+pub outside8 : (m now : Contents) (b len at : Nat) (v : Byte) → at + 1 ≤ len →
+    Holds (b + at) v (List.contains (List.range' (b + at) 1)) m now →
+    (x : Nat) → (x < b) ⊎ (b + len ≤ x) → get now x ≡ get m x
+outside8 m now b len at v fits after x (inl low) = after x ∙ (let none : List.contains (List.range' (b + at) 1) x ≡ false = grind_qf only (low, fits) in rw none refl)
+outside8 m now b len at v fits after x (inr high) = after x ∙ (let none : List.contains (List.range' (b + at) 1) x ≡ false = grind_qf only (high, fits) in rw none refl)
+
+pub reads_slice64 : (m : Contents) (guest : List Byte) (b len at : Nat) → read_bytes_mem m b len ≡ guest → at + 8 ≤ len →
+    Contents-read m 64 (List.range' (b + at) 8) ≡ Bits.ofBytes 64 (List.take 8 (List.drop at guest))
+unfolding read_bytes_mem Contents-read
+reads_slice64 m guest b len at holds fits = ap (Bits.ofBytes 64) (sym (slice (get m) b len at 8 fits) ∙ ap (λ l. List.take 8 (List.drop at l)) holds)
+
+
+-- List.set visits the lanes in increasing address order. Read the
+-- resulting update chain from its last (highest addressed) byte back.
+eight : (lane : Nat → Byte) (old : Byte) (b at x : Nat) →
+    (if List.contains (List.range' (b + at) 8) x then lane (x - (b + at)) else old)
+    ≡ (if x == b + suc (suc (suc (suc (suc (suc (suc at)))))) then lane 7
+        else if x == b + suc (suc (suc (suc (suc (suc at))))) then lane 6
+        else if x == b + suc (suc (suc (suc (suc at)))) then lane 5
+        else if x == b + suc (suc (suc (suc at))) then lane 4
+        else if x == b + suc (suc (suc at)) then lane 3
+        else if x == b + suc (suc at) then lane 2
+        else if x == b + suc at then lane 1
+        else if x == b + at then lane 0 else old)
+eight lane old b at x = grind_qf
+
+pub writes_slice64 : (m now : Contents) (guest : List Byte) (b len at : Nat) (v : U64) → read_bytes_mem m b len ≡ guest →
+    Holds (b + at) v (List.contains (List.range' (b + at) 8)) m now →
+    read_bytes_mem now b len ≡ write_bytes_at guest at (Bits.toBytes v)
+unfolding read_bytes_mem write_bytes_at Bits.toBytes
+writes_slice64 m now guest b len at v holds after =
+    rw (← holds, set_at (get m) b len at (Bits.lane v 8 0),
+        set_at _ b len (suc at) (Bits.lane v 8 1),
+        set_at _ b len (suc (suc at)) (Bits.lane v 8 2),
+        set_at _ b len (suc (suc (suc at))) (Bits.lane v 8 3),
+        set_at _ b len (suc (suc (suc (suc at)))) (Bits.lane v 8 4),
+        set_at _ b len (suc (suc (suc (suc (suc at))))) (Bits.lane v 8 5),
+        set_at _ b len (suc (suc (suc (suc (suc (suc at)))))) (Bits.lane v 8 6),
+        set_at _ b len (suc (suc (suc (suc (suc (suc (suc at))))))) (Bits.lane v 8 7))
+      (map_above _ _ b len λ x _. after x ∙ eight (λ k. Bits.lane v 8 k) (get m x) b at x)
+
+pub outside64 : (m now : Contents) (b len at : Nat) (v : U64) → at + 8 ≤ len →
+    Holds (b + at) v (List.contains (List.range' (b + at) 8)) m now →
+    (x : Nat) → (x < b) ⊎ (b + len ≤ x) → get now x ≡ get m x
+outside64 m now b len at v fits after x (inl low) = after x ∙ (let none : List.contains (List.range' (b + at) 8) x ≡ false = grind_qf only (low, fits) in rw none refl)
+outside64 m now b len at v fits after x (inr high) = after x ∙ (let none : List.contains (List.range' (b + at) 8) x ≡ false = grind_qf only (high, fits) in rw none refl)
+
+-- Read and update the two little-endian lanes.
+pub reads_slice16 : (m : Contents) (guest : List Byte) (b len at : Nat) → read_bytes_mem m b len ≡ guest → at + 2 ≤ len →
+    Contents-read m 16 (List.range' (b + at) 2) ≡ Bits.ofBytes 16 (List.take 2 (List.drop at guest))
+unfolding read_bytes_mem Contents-read
+reads_slice16 m guest b len at holds fits = ap (Bits.ofBytes 16) (sym (slice (get m) b len at 2 fits) ∙ ap (λ l. List.take 2 (List.drop at l)) holds)
+
+two_lanes : (lane : Nat → Byte) (old : Byte) (b at x : Nat) →
+    (if List.contains (List.range' (b + at) 2) x then lane (x - (b + at)) else old)
+    ≡ (if x == b + suc at then lane 1 else if x == b + at then lane 0 else old)
+two_lanes lane old b at x = grind_qf
+
+pub writes_slice16 : (m now : Contents) (guest : List Byte) (b len at : Nat) (v : Bits 16) → read_bytes_mem m b len ≡ guest →
+    Holds (b + at) v (List.contains (List.range' (b + at) 2)) m now →
+    read_bytes_mem now b len ≡ write_bytes_at guest at (Bits.toBytes v)
+unfolding read_bytes_mem write_bytes_at Bits.toBytes
+writes_slice16 m now guest b len at v holds after =
+    rw (← holds, set_at (get m) b len at (Bits.lane v 8 0), set_at _ b len (suc at) (Bits.lane v 8 1))
+      (map_above _ _ b len λ x _. after x ∙ two_lanes (λ k. Bits.lane v 8 k) (get m x) b at x)
+
+pub outside16 : (m now : Contents) (b len at : Nat) (v : Bits 16) → at + 2 ≤ len →
+    Holds (b + at) v (List.contains (List.range' (b + at) 2)) m now →
+    (x : Nat) → (x < b) ⊎ (b + len ≤ x) → get now x ≡ get m x
+outside16 m now b len at v fits after x (inl low) = after x ∙ (let none : List.contains (List.range' (b + at) 2) x ≡ false = grind_qf only (low, fits) in rw none refl)
+outside16 m now b len at v fits after x (inr high) = after x ∙ (let none : List.contains (List.range' (b + at) 2) x ≡ false = grind_qf only (high, fits) in rw none refl)

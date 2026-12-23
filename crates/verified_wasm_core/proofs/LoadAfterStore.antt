@@ -1,0 +1,140 @@
+from RattleGenerated.Prelude use ThisTarget
+mod LoadAfterStore {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LeImm
+use Rattle.verified_wasm_core.crate.proofs.LoadWindow {𝓁} as Load
+use Rattle.verified_wasm_core.crate.proofs.StoreBytes {𝓁} as Bytes
+use Rattle.verified_wasm_core.crate.proofs.StoreWindow {𝓁} as Store
+from Rattle.verified_wasm_core.specs.Loads use MatchesSpecMemLoad32
+from Rattle.verified_wasm_core.specs.Stores use MatchesSpecMemStore32
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmSpec.Semantics use Result, Trap, mem_load_bytes
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, [], ◌#◌, ◌∷◌
+from X86.Proofs.Encode.Address use ofBytes_toBytes, zext_self
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use drop, length, take
+from std.Bool use Bool, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A four-byte overwrite followed by the corresponding slice. Recurse on
+-- the prefix, so no relation between the overwritten bytes is required.
+read_updated : (raw : List ℕ) (start v : ℕ) → start + 4 ≤ length raw
+    → take 4 (drop start (Store.set_bytes raw start (LeImm.le32_bytes v))) ≡ LeImm.le32_bytes v
+unfolding Store.set_bytes
+read_updated [] start v fits = absurd (omega only fits)
+read_updated (_ ∷ []) zero v fits = absurd (omega only fits)
+read_updated (_ ∷ _ ∷ []) zero v fits = absurd (omega only fits)
+read_updated (_ ∷ _ ∷ _ ∷ []) zero v fits = absurd (omega only fits)
+read_updated (_ ∷ _ ∷ _ ∷ _ ∷ rest) zero v fits = refl
+read_updated (_ ∷ raw) (suc start) v fits = read_updated raw start v (omega only fits)
+
+abbrev word_at : List ℕ → ℕ → ℕ → Result (List Byte)
+word_at raw base offset =
+    mem_load_bytes (Load.memory_bytes raw) (base # 32) (record { align = 0; offset = offset }) 4
+
+ok_values : {A : Type 0} {a b : A} → Result.ok a ≡ Result.ok b → b ≡ a
+ok_values {A} {a} h = sym (ap (λ r. elim r [ Result.ok v ↦ v | Result.trap _ ↦ a ]) h)
+
+-- The live store contract relates mapped memory, not the underlying list
+-- of naturals. Transfer that exact equality to the load at an aliasing
+-- address. The sums are natural numbers and may exceed the u32 range.
+saved_word : (before after : List ℕ) (base offset probe delta v : ℕ) (done : Unit {0})
+    → base < 2 ^ 32 → probe < 2 ^ 32 → base + offset ≡ probe + delta
+    → MatchesSpecMemStore32 before base offset v after (Ok done)
+    → word_at after probe delta ≡ Result.ok (Bits.toBytes (v # 32))
+saved_word before after base offset probe delta v done hb hp same saved =
+    go (ltb (length before) (base + offset + 4)) refl
+  where
+    go : (out : Bool) → ltb (length before) (base + offset + 4) ≡ out
+        → word_at after probe delta ≡ Result.ok (Bits.toBytes (v # 32))
+    go true outside =
+        let miss = (ltb-eq-true_iff (length before) (base + offset + 4)).0 outside in
+        let bad = rw (← Bytes.i32_store_bytes_exact v,
+            Store.store_out_of_bounds before (LeImm.le32_bytes v) base offset 0 hb miss) at saved in
+        absurd (cc only bad)
+    go false inside =
+        let fits = (ltb-eq-false_iff (length before) (base + offset + 4)).0 inside in
+        let payload = LeImm.le32_bytes v in
+        let updated = Store.set_bytes before (base + offset) payload in
+        let stored = rw (← Bytes.i32_store_bytes_exact v,
+            Store.store_in_bounds before payload base offset 0 hb fits) at saved in
+        let memory : Load.memory_bytes after ≡ Load.memory_bytes updated = ok_values stored in
+        let size = Store.set_bytes_length before payload (base + offset) fits in
+        let room : probe + delta + 4 ≤ length updated = omega only (same, size, fits) in
+        rw (memory, Load.load_in_bounds updated probe delta 0 4 hp room, ← same,
+          read_updated before (base + offset) v fits, LeImm.le32_is_toBytes v) refl
+
+-- A failed store leaves the whole list unchanged. A subsequent probe of
+-- that same span must fail, even if base and offset are redistributed.
+failed_word : (before after : List ℕ) (base offset probe delta v : ℕ) (e : TrapCode)
+    → base < 2 ^ 32 → probe < 2 ^ 32 → base + offset ≡ probe + delta
+    → MatchesSpecMemStore32 before base offset v after (Err e)
+    → word_at after probe delta ≡ Result.trap Trap.OutOfBoundsMemory
+failed_word before after base offset probe delta v e hb hp same saved =
+    go (ltb (length before) (base + offset + 4)) refl
+  where
+    go : (out : Bool) → ltb (length before) (base + offset + 4) ≡ out
+        → word_at after probe delta ≡ Result.trap Trap.OutOfBoundsMemory
+    go true outside =
+        let miss = (ltb-eq-true_iff (length before) (base + offset + 4)).0 outside in
+        let unchanged : after ≡ before = λ i. (saved i).1 in
+        Load.load_out_of_bounds after probe delta 0 4 hp (rw (unchanged, ← same) miss)
+    go false inside =
+        let fits = (ltb-eq-false_iff (length before) (base + offset + 4)).0 inside in
+        let stored = rw (← Bytes.i32_store_bytes_exact v,
+            Store.store_in_bounds before (LeImm.le32_bytes v) base offset 0 hb fits) at saved in
+        let bad : Result.ok (Load.memory_bytes (Store.set_bytes before (base + offset) (LeImm.le32_bytes v)))
+            ≡ Result.trap Trap.OutOfBoundsMemory = λ i. (stored i).2 in
+        absurd (cc only bad)
+
+read_saved : (after : List ℕ) (probe delta v : ℕ) (read : Actual ℕ TrapCode)
+    → v < 2 ^ 32 → word_at after probe delta ≡ Result.ok (Bits.toBytes (v # 32))
+    → MatchesSpecMemLoad32 after probe delta read → read ≡ Ok v
+read_saved after probe delta v (Ok result) small bytes loaded =
+    let word = ofBytes_toBytes 32 refl 32 (v # 32) ∙ zext_self 32 (v # 32) in
+    let value = rw (bytes, word, toNat-ofNat_of_lt 32 v small) at loaded.0 in
+    rw (ok_values value) refl
+read_saved after probe delta v (Err e) small bytes loaded =
+    let trapped : word_at after probe delta ≡ Result.trap Trap.OutOfBoundsMemory = λ i. (loaded.0 i).1 in
+    absurd (cc only (bytes, trapped))
+
+read_failed : (after : List ℕ) (probe delta : ℕ) (read : Actual ℕ TrapCode)
+    → word_at after probe delta ≡ Result.trap Trap.OutOfBoundsMemory
+    → MatchesSpecMemLoad32 after probe delta read → read ≡ Err TrapCode.OutOfBoundsMemory
+read_failed after probe delta (Ok result) miss loaded =
+    let bad = rw miss at loaded.0 in
+    absurd (cc only bad)
+read_failed after probe delta (Err e) miss loaded =
+    let code : e ≡ TrapCode.OutOfBoundsMemory = λ i. (loaded.0 i).0 in
+    rw code refl
+
+-- Both hypotheses are the actual postconditions of the Rattle helpers.
+-- No bounds premise on the memory window and no success premise on either
+-- call. The second call is a separate observation of the post-store state.
+pub load_after_i32_store :
+    (before after : List ℕ) (base offset probe delta v : ℕ)
+    (write : Actual (Unit {0}) TrapCode) (read : Actual ℕ TrapCode)
+    → base < 2 ^ 32 → probe < 2 ^ 32 → v < 2 ^ 32 → base + offset ≡ probe + delta
+    → MatchesSpecMemStore32 before base offset v after write
+    → MatchesSpecMemLoad32 after probe delta read
+    → read ≡ elim write [ | Ok _ ↦ Ok v | Err e ↦ Err e ]
+load_after_i32_store before after base offset probe delta v (Ok done) read hb hp small same saved loaded =
+    read_saved after probe delta v read small
+      (saved_word before after base offset probe delta v done hb hp same saved) loaded
+load_after_i32_store before after base offset probe delta v (Err e) read hb hp small same saved loaded =
+    let code : e ≡ TrapCode.OutOfBoundsMemory = λ i. (saved i).0 in
+    rw code (read_failed after probe delta read
+      (failed_word before after base offset probe delta v e hb hp same saved) loaded)
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+
+pub loads-exec_i32_load-returns-clause-readback :
+    needs.loads-exec_i32_load-returns-clause-readback-goal
+loads-exec_i32_load-returns-clause-readback it before origin delta value write hb small same stored =
+    load_after_i32_store before it.args.mem.now origin delta it.args.base it.args.offset value
+      write it.read_i32_word.result hb it.ranges.base small same stored it.read_i32_word.ensures.value

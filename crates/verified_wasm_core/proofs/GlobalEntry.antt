@@ -1,0 +1,219 @@
+from RattleGenerated.Prelude use ThisTarget
+mod GlobalEntry {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.ValueType {𝓁} as ValueType
+from Rattle.verified_wasm_core.crate.proofs.TypeViews {𝓁} use vector_view
+from Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} use past
+from Rattle.verified_wasm_core.specs.GlobalSection use GlobalHeader, GlobalBits, GlobalExpr, GlobalEntry as ExactEntry
+from Rattle.verified_wasm_core.specs.ValueType use SupportedValType
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from RattleGenerated.Prelude use None, Some, Option
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmLemmas.GlobalInitializers use tag_for, global_head, header_fields, opcode, immediate, expression, global_entry
+from VerifiedWasmSpec.Syntax use ValType
+from X86.Init use Bool, List, false, none, some, true, ◌#◌
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+view_agrees : (ty : LiveType) → ValueType.to_spec_valtype ty ≡ vector_view ty
+view_agrees LiveType.I32 = refl
+view_agrees LiveType.I64 = refl
+view_agrees LiveType.F32 = refl
+view_agrees LiveType.F64 = refl
+view_agrees LiveType.V128 = refl
+
+classify : (b : ℕ) (floats : Bool) (ty : LiveType) → b < 256 → SupportedValType b floats (Some ty)
+    → tag_for floats b ≡ some (vector_view ty)
+classify b floats ty byte ok =
+    let parsed = ValueType.supported_type_exact b floats (Some ty) ok in
+    rw (toNat-ofNat_of_lt 8 b byte) (sym parsed ∙ ap some (view_agrees ty))
+
+bad_type : (raw : List ℕ) (p b : ℕ) (floats : Bool)
+    → get_elem? raw p ≡ some b → b < 256 → SupportedValType b floats None
+    → GlobalHeader global_head raw p floats None
+bad_type raw p b floats found byte bad =
+    let parsed = ValueType.supported_type_exact b floats None bad in
+    let invalid : tag_for floats b ≡ none = rw (toNat-ofNat_of_lt 8 b byte) (sym parsed) in
+    sym (header_fields floats raw p b none found invalid)
+
+missing_flag : (raw : List ℕ) (p b : ℕ) (floats : Bool) (ty : LiveType)
+    → get_elem? raw p ≡ some b → b < 256 → SupportedValType b floats (Some ty)
+    → length raw ≤ p + 1 → GlobalHeader global_head raw p floats None
+missing_flag raw p b floats ty found byte parsed missing =
+    rw (header_fields floats raw p b (some (vector_view ty)) found (classify b floats ty byte parsed),
+        past raw (p + 1) missing) refl
+
+bad_flag : (raw : List ℕ) (p b flag : ℕ) (floats : Bool) (ty : LiveType)
+    → get_elem? raw p ≡ some b → b < 256 → SupportedValType b floats (Some ty)
+    → get_elem? raw (p + 1) ≡ some flag → 1 < flag → GlobalHeader global_head raw p floats None
+bad_flag raw p b flag floats ty found byte parsed read large =
+    let invalid : leb flag 1 ≡ false = grind_qf only large in
+    rw (header_fields floats raw p b (some (vector_view ty)) found (classify b floats ty byte parsed),
+        read, invalid) refl
+
+good_flag : (raw : List ℕ) (p b flag : ℕ) (floats : Bool) (ty : LiveType)
+    → get_elem? raw p ≡ some b → b < 256 → SupportedValType b floats (Some ty)
+    → get_elem? raw (p + 1) ≡ some flag → flag ≤ 1
+    → GlobalHeader global_head raw p floats (Some (ty, eqb flag 1))
+good_flag raw p b flag floats ty found byte parsed read small =
+    let valid : leb flag 1 ≡ true = grind_qf only small in
+    rw (header_fields floats raw p b (some (vector_view ty)) found (classify b floats ty byte parsed),
+        read, valid) refl
+
+pub global_section-global_header-returns-then-start-len-clause-exact :
+    needs.global_section-global_header-returns-then-start-len-clause-exact-goal
+global_section-global_header-returns-then-start-len-clause-exact it =
+    rw (past it.args.bytes.now it.args.start (omega only (it.if-start-len.is, it.len.ensures.value))) refl
+
+pub global_section-global_header-returns-in-None-clause-exact :
+    needs.global_section-global_header-returns-in-None-clause-exact-goal
+global_section-global_header-returns-in-None-clause-exact it =
+    bad_type it.args.bytes.now it.args.start it.element-bytes.value it.args.floats
+      it.element-bytes.is it.ranges-tag.tag (rw it.in-None.is at it.supported_type.ensures.value)
+
+pub global_section-global_header-returns-then-pos-len-clause-exact :
+    needs.global_section-global_header-returns-then-pos-len-clause-exact-goal
+global_section-global_header-returns-then-pos-len-clause-exact it =
+    missing_flag it.args.bytes.now it.args.start it.element-bytes.value it.args.floats it.in-Some.field-0
+      it.element-bytes.is it.ranges-tag.tag (rw it.in-Some.is at it.supported_type.ensures.value)
+      (omega only (it.pos.is, it.if-pos-len.is, it.len-2.ensures.value))
+
+pub global_section-global_header-returns-then-flag-gt1-clause-exact :
+    needs.global_section-global_header-returns-then-flag-gt1-clause-exact-goal
+global_section-global_header-returns-then-flag-gt1-clause-exact it =
+    bad_flag it.args.bytes.now it.args.start it.element-bytes.value it.element-bytes-2.value
+      it.args.floats it.in-Some.field-0 it.element-bytes.is it.ranges-tag.tag
+      (rw it.in-Some.is at it.supported_type.ensures.value)
+      (rw it.pos.is at it.element-bytes-2.is) (omega only it.if-flag-gt1.is)
+
+pub global_section-global_header-returns-clause-exact :
+    needs.global_section-global_header-returns-clause-exact-goal
+global_section-global_header-returns-clause-exact it =
+    good_flag it.args.bytes.now it.args.start it.element-bytes.value it.element-bytes-2.value
+      it.args.floats it.in-Some.field-0 it.element-bytes.is it.ranges-tag.tag
+      (rw it.in-Some.is at it.supported_type.ensures.value)
+      (rw it.pos.is at it.element-bytes-2.is) (omega only it.if-flag-gt1.is)
+
+abbrev code : LiveType → ℕ
+code = elim [
+  | LiveType.I32 ↦ 65 | LiveType.I64 ↦ 66
+  | LiveType.F32 ↦ 67 | LiveType.F64 ↦ 68 | LiveType.V128 ↦ 0
+]
+
+code_agrees : (ty : LiveType) → code ty ≡ opcode (vector_view ty)
+code_agrees LiveType.I32 = refl
+code_agrees LiveType.I64 = refl
+code_agrees LiveType.F32 = refl
+code_agrees LiveType.F64 = refl
+code_agrees LiveType.V128 = refl
+
+wrong_opcode : (raw : List ℕ) (p b : ℕ) (ty : LiveType)
+    → get_elem? raw p ≡ some b → eqb b (code ty) ≡ false → GlobalExpr expression raw p ty None
+wrong_opcode raw p b ty read wrong = rw (read, sym (code_agrees ty), wrong) refl
+
+right_opcode : (raw : List ℕ) (p b : ℕ) (ty : LiveType) (out : Option (ℕ × ℕ))
+    → get_elem? raw p ≡ some b → eqb b (code ty) ≡ true
+    → GlobalBits immediate raw (p + 1) ty out → GlobalExpr expression raw p ty out
+right_opcode raw p b ty out read right word = rw (read, sym (code_agrees ty), right) word
+
+pub global_section-global_expr-returns-then-start-len :
+    needs.global_section-global_expr-returns-then-start-len-goal
+global_section-global_expr-returns-then-start-len it =
+    rw (past it.args.bytes.now it.args.start (omega only (it.if-start-len.is, it.len.ensures.value))) refl
+
+pub global_section-global_expr-returns-then-tag-opcode :
+    needs.global_section-global_expr-returns-then-tag-opcode-goal
+global_section-global_expr-returns-then-tag-opcode it =
+    wrong_opcode it.args.bytes.now it.args.start it.element-bytes.value it.args.ty it.element-bytes.is
+      (grind_qf only (it.global_opcode-opcode.ensures.value, it.if-tag-opcode.is))
+
+pub global_section-global_expr-returns :
+    needs.global_section-global_expr-returns-goal
+global_section-global_expr-returns it =
+    right_opcode it.args.bytes.now it.args.start it.element-bytes.value it.args.ty it.global_bits.result
+      it.element-bytes.is (grind_qf only (it.global_opcode-opcode.ensures.value, it.if-tag-opcode.is)) it.global_bits.ensures.value
+
+header_pair : (pair : LiveType × Bool) → pair ≡ (pair.0, pair.1)
+header_pair (ty, flag) = refl
+
+no_header : (raw : List ℕ) (start : ℕ) (floats : Bool)
+    → GlobalHeader global_head raw start floats None → ExactEntry global_entry raw start floats None
+no_header raw start floats failed = rw (sym failed) refl
+
+no_word : (raw : List ℕ) (start : ℕ) (floats : Bool) (ty : LiveType) (flag : Bool)
+    → GlobalHeader global_head raw start floats (Some (ty, flag))
+    → GlobalExpr expression raw (start + 2) ty None → ExactEntry global_entry raw start floats None
+no_word raw start floats ty flag head failed = rw (sym head, sym failed) refl
+
+no_end : (raw : List ℕ) (start : ℕ) (floats : Bool) (ty : LiveType) (flag : Bool) (v next : ℕ)
+    → GlobalHeader global_head raw start floats (Some (ty, flag))
+    → GlobalExpr expression raw (start + 2) ty (Some (v, next))
+    → length raw ≤ next → ExactEntry global_entry raw start floats None
+no_end raw start floats ty flag v next head word missing =
+    rw (sym head, sym word, past raw next missing) refl
+
+wrong_end : (raw : List ℕ) (start : ℕ) (floats : Bool) (ty : LiveType) (flag : Bool) (v next b : ℕ)
+    → GlobalHeader global_head raw start floats (Some (ty, flag))
+    → GlobalExpr expression raw (start + 2) ty (Some (v, next))
+    → get_elem? raw next ≡ some b → eqb b 11 ≡ false
+    → ExactEntry global_entry raw start floats None
+wrong_end raw start floats ty flag v next b head word read bad =
+    rw (sym head, sym word, read, bad) refl
+
+complete : (raw : List ℕ) (start : ℕ) (floats : Bool) (ty : LiveType) (flag : Bool) (v next b : ℕ)
+    → GlobalHeader global_head raw start floats (Some (ty, flag))
+    → GlobalExpr expression raw (start + 2) ty (Some (v, next))
+    → get_elem? raw next ≡ some b → eqb b 11 ≡ true
+    → ExactEntry global_entry raw start floats (Some (record { val_type = ty; mutable = flag; init_bits = v }, next + 1))
+complete raw start floats ty flag v next b head word read good =
+    rw (sym head, sym word, read, good) refl
+
+pub global_section-global_entry-returns-in-None-clause-exact :
+    needs.global_section-global_entry-returns-in-None-clause-exact-goal
+global_section-global_entry-returns-in-None-clause-exact it =
+    no_header it.args.bytes.now it.args.start it.args.floats (rw it.in-None.is at it.global_header.ensures.exact)
+
+pub global_section-global_entry-returns-in-None-2-clause-exact :
+    needs.global_section-global_entry-returns-in-None-2-clause-exact-goal
+global_section-global_entry-returns-in-None-2-clause-exact it =
+    let h = it.in-Some.field-0 in
+    let head = it.in-Some.is ∙ ap Some (header_pair h) in
+    no_word it.args.bytes.now it.args.start it.args.floats h.0 h.1
+      (rw head at it.global_header.ensures.exact) (rw it.in-None-global_expr.is at it.global_expr.ensures.value)
+
+pub global_section-global_entry-returns-then-next-len-clause-exact :
+    needs.global_section-global_entry-returns-then-next-len-clause-exact-goal
+global_section-global_entry-returns-then-next-len-clause-exact it =
+    let h = it.in-Some.field-0 in
+    let head = it.in-Some.is ∙ ap Some (header_pair h) in
+    let pair = it.in-Some-global_expr.field-0 in
+    let word = it.in-Some-global_expr.is ∙ ap Some (Prefix.tuple_view pair) in
+    no_end it.args.bytes.now it.args.start it.args.floats h.0 h.1 pair.0 pair.1
+      (rw head at it.global_header.ensures.exact) (rw word at it.global_expr.ensures.value)
+      (omega only (it.if-next-len.is, it.len.ensures.value))
+
+pub global_section-global_entry-returns-then-end-ne11-clause-exact :
+    needs.global_section-global_entry-returns-then-end-ne11-clause-exact-goal
+global_section-global_entry-returns-then-end-ne11-clause-exact it =
+    let h = it.in-Some.field-0 in
+    let head = it.in-Some.is ∙ ap Some (header_pair h) in
+    let pair = it.in-Some-global_expr.field-0 in
+    let word = it.in-Some-global_expr.is ∙ ap Some (Prefix.tuple_view pair) in
+    wrong_end it.args.bytes.now it.args.start it.args.floats h.0 h.1 pair.0 pair.1 it.element-bytes.value
+      (rw head at it.global_header.ensures.exact) (rw word at it.global_expr.ensures.value)
+      it.element-bytes.is (grind_qf only it.if-end-ne11.is)
+
+pub global_section-global_entry-returns-clause-exact :
+    needs.global_section-global_entry-returns-clause-exact-goal
+global_section-global_entry-returns-clause-exact it =
+    let h = it.in-Some.field-0 in
+    let head = it.in-Some.is ∙ ap Some (header_pair h) in
+    let pair = it.in-Some-global_expr.field-0 in
+    let word = it.in-Some-global_expr.is ∙ ap Some (Prefix.tuple_view pair) in
+    complete it.args.bytes.now it.args.start it.args.floats h.0 h.1 pair.0 pair.1 it.element-bytes.value
+      (rw head at it.global_header.ensures.exact) (rw word at it.global_expr.ensures.value)
+      it.element-bytes.is (grind_qf only it.if-end-ne11.is)

@@ -1,0 +1,320 @@
+//! The values and the decoded instructions of fixed-width SIMD.
+use crate::state::low32;
+
+/// A decoded SIMD instruction. It costs one fuel unit, except for `Half`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SimdOp {
+    /// Pushes half of a 16-byte immediate as one slot, at no cost. The instruction that owns it comes next.
+    Half(u64),
+    /// `v128.const`, after the `Half` with its low half. It pushes the high half.
+    Const(u64),
+    /// `i8x16.shuffle`, after two `Half`s with its 16 indices.
+    Shuffle,
+    Drop,
+    Select,
+    /// A load of a whole `v128`, by its opcode after the prefix `0xFD`.
+    Load { kind: u8, offset: u32 },
+    Store { offset: u32 },
+    LoadLane { bits: u8, lane: u8, offset: u32 },
+    StoreLane { bits: u8, lane: u8, offset: u32 },
+    /// Any other instruction, by its opcode after the prefix `0xFD`. `lane` is 0 if it has no lane immediate.
+    Plain { op: u16, lane: u8 },
+}
+
+/// A `v128`. Lane 0 is the lowest part of `lo`.
+#[derive(Clone, Copy)]
+pub struct Vec128 {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+pub fn to_bytes(v: Vec128) -> [u8; 16] {
+    let l = v.lo.to_le_bytes();
+    let h = v.hi.to_le_bytes();
+    [l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7], h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]]
+}
+
+pub fn from_bytes(b: [u8; 16]) -> Vec128 {
+    Vec128 {
+        lo: u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
+        hi: u64::from_le_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]),
+    }
+}
+
+pub fn to_halves(v: Vec128) -> [u16; 8] {
+    [
+        low16(lane(v, 16, 0)), low16(lane(v, 16, 1)), low16(lane(v, 16, 2)), low16(lane(v, 16, 3)),
+        low16(lane(v, 16, 4)), low16(lane(v, 16, 5)), low16(lane(v, 16, 6)), low16(lane(v, 16, 7)),
+    ]
+}
+
+pub fn from_halves(x: [u16; 8]) -> Vec128 {
+    let mut v = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < 8 {
+        v = place(v, 16, i, x[i as usize] as u64);
+        i += 1;
+    }
+    v
+}
+
+pub fn to_words(v: Vec128) -> [u32; 4] {
+    [low32(lane(v, 32, 0)), low32(lane(v, 32, 1)), low32(lane(v, 32, 2)), low32(lane(v, 32, 3))]
+}
+
+pub fn from_words(x: [u32; 4]) -> Vec128 {
+    Vec128 {
+        lo: (x[0] as u64) | (x[1] as u64).wrapping_shl(32),
+        hi: (x[2] as u64) | (x[3] as u64).wrapping_shl(32),
+    }
+}
+
+pub fn low16(x: u64) -> u16 {
+    (x & 0xFFFF) as u16
+}
+
+/// How many lanes of `bits` bits a vector has.
+pub fn lanes(bits: u32) -> u32 {
+    if bits == 0 { 0 } else { 128 / bits }
+}
+
+pub fn mask(bits: u32) -> u64 {
+    if bits >= 64 { u64::MAX } else { 1u64.wrapping_shl(bits).wrapping_sub(1) }
+}
+
+/// Lane `i` of `bits` bits, without its sign.
+pub fn lane(v: Vec128, bits: u32, i: u32) -> u64 {
+    let at = i.wrapping_mul(bits);
+    let half = if at < 64 { v.lo } else { v.hi };
+    half.wrapping_shr(at % 64) & mask(bits)
+}
+
+/// `v` with the low `bits` bits of `x` in lane `i`.
+pub fn place(v: Vec128, bits: u32, i: u32, x: u64) -> Vec128 {
+    let at = i.wrapping_mul(bits);
+    let hole = mask(bits).wrapping_shl(at % 64);
+    let part = (x & mask(bits)).wrapping_shl(at % 64);
+    if at < 64 {
+        Vec128 { lo: (v.lo & (hole ^ u64::MAX)) | part, hi: v.hi }
+    } else {
+        Vec128 { lo: v.lo, hi: (v.hi & (hole ^ u64::MAX)) | part }
+    }
+}
+
+pub fn signed(x: u64, bits: u32) -> i64 {
+    let up = 64u32.wrapping_sub(bits);
+    x.wrapping_shl(up).cast_signed().wrapping_shr(up)
+}
+
+pub fn splat(bits: u32, x: u64) -> Vec128 {
+    let mut v = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < lanes(bits) {
+        v = place(v, bits, i, x);
+        i += 1;
+    }
+    v
+}
+
+pub fn to_signed_halves(v: Vec128) -> [i16; 8] {
+    let x = to_halves(v);
+    [
+        x[0].cast_signed(), x[1].cast_signed(), x[2].cast_signed(), x[3].cast_signed(),
+        x[4].cast_signed(), x[5].cast_signed(), x[6].cast_signed(), x[7].cast_signed(),
+    ]
+}
+
+pub fn from_signed_halves(x: [i16; 8]) -> Vec128 {
+    from_halves([
+        x[0].cast_unsigned(), x[1].cast_unsigned(), x[2].cast_unsigned(), x[3].cast_unsigned(),
+        x[4].cast_unsigned(), x[5].cast_unsigned(), x[6].cast_unsigned(), x[7].cast_unsigned(),
+    ])
+}
+
+pub fn to_signed_words(v: Vec128) -> [i32; 4] {
+    let x = to_words(v);
+    [x[0].cast_signed(), x[1].cast_signed(), x[2].cast_signed(), x[3].cast_signed()]
+}
+
+pub fn from_longs(x: [u64; 2]) -> Vec128 {
+    Vec128 { lo: x[0], hi: x[1] }
+}
+
+pub fn from_signed_longs(x: [i64; 2]) -> Vec128 {
+    Vec128 { lo: x[0].cast_unsigned(), hi: x[1].cast_unsigned() }
+}
+
+// Runs the SIMD instructions on the operand stack, where a `v128` takes two slots with its high half on top.
+// `interp::simd_proved` holds the operations that have a contract.
+use crate::interp::{load_v128, simd_proved};
+use crate::simd_ops::{binary, bitselect, extract, scalar_bits, shift, shuffle, test, unary, widen};
+use crate::state::pop_u64;
+use crate::types::TrapCode;
+
+fn pop_vec(vstack: &mut Vec<u64>, floor: usize) -> Result<Vec128, TrapCode> {
+    let hi = pop_u64(vstack, floor)?;
+    let lo = pop_u64(vstack, floor)?;
+    Ok(Vec128 { lo, hi })
+}
+
+fn push_vec(vstack: &mut Vec<u64>, v: Vec128) {
+    vstack.push(v.lo);
+    vstack.push(v.hi);
+}
+
+/// Where an access of `bytes` bytes starts, if all of it is in memory.
+fn access(mem: &[u8], base: u32, offset: u32, bytes: u32) -> Result<usize, TrapCode> {
+    let start = (base as u64) + (offset as u64);
+    if start + (bytes as u64) > mem.len() as u64 { Err(TrapCode::OutOfBoundsMemory) } else { Ok(start as usize) }
+}
+
+/// Reads the lowest `bytes` bytes of a `v128`, at most 16, and leaves the others zero.
+fn read(mem: &[u8], base: u32, offset: u32, bytes: u32) -> Result<Vec128, TrapCode> {
+    let start = access(mem, base, offset, bytes)?;
+    let mut v = Vec128 { lo: 0, hi: 0 };
+    let mut i: u32 = 0;
+    while i < bytes {
+        let at = start.wrapping_add(i as usize);
+        if at >= mem.len() {
+            return Err(TrapCode::OutOfBoundsMemory);
+        }
+        v = place(v, 8, i, mem[at] as u64);
+        i += 1;
+    }
+    Ok(v)
+}
+
+fn write(mem: &mut [u8], base: u32, offset: u32, bytes: u32, v: Vec128) -> Result<(), TrapCode> {
+    let start = access(mem, base, offset, bytes)?;
+    let mut i: u32 = 0;
+    while i < bytes {
+        let at = start.wrapping_add(i as usize);
+        if at >= mem.len() {
+            return Err(TrapCode::OutOfBoundsMemory);
+        }
+        mem[at] = (lane(v, 8, i) & 0xFF) as u8;
+        i += 1;
+    }
+    Ok(())
+}
+
+/// The loads that fill a whole `v128`, by opcode.
+fn load(mem: &[u8], kind: u8, base: u32, offset: u32) -> Result<Vec128, TrapCode> {
+    match kind {
+        0 => load_v128(mem, base, offset),
+        1..=6 => {
+            let bits = 16u32.wrapping_shl(((kind - 1) / 2) as u32);
+            Ok(widen(read(mem, base, offset, 8)?, bits, false, kind % 2 == 1))
+        }
+        7 => Ok(splat(8, read(mem, base, offset, 1)?.lo)),
+        8 => Ok(splat(16, read(mem, base, offset, 2)?.lo)),
+        9 => Ok(splat(32, read(mem, base, offset, 4)?.lo)),
+        10 => Ok(splat(64, read(mem, base, offset, 8)?.lo)),
+        92 => read(mem, base, offset, 4),
+        _ => read(mem, base, offset, 8),
+    }
+}
+
+/// An instruction with neither a memory access nor a 16-byte immediate.
+fn step_plain(vstack: &mut Vec<u64>, floor: usize, op: u16, index: u8) -> Result<(), TrapCode> {
+    let zero = Vec128 { lo: 0, hi: 0 };
+    let out = match op {
+        15..=20 => {
+            let x = pop_u64(vstack, floor)?;
+            simd_proved(op, index, zero, zero, low32(x)).unwrap_or(splat(scalar_bits(op), x))
+        }
+        23 | 26 | 28 | 30 | 32 | 34 => {
+            let x = pop_u64(vstack, floor)?;
+            let v = pop_vec(vstack, floor)?;
+            simd_proved(op, index, v, zero, low32(x)).unwrap_or(place(v, scalar_bits(op), index as u32, x))
+        }
+        21..=34 => {
+            let v = pop_vec(vstack, floor)?;
+            vstack.push(extract(op, v, index));
+            return Ok(());
+        }
+        82 => {
+            let c = pop_vec(vstack, floor)?;
+            let b = pop_vec(vstack, floor)?;
+            let a = pop_vec(vstack, floor)?;
+            bitselect(a, b, c)
+        }
+        83 | 99 | 100 | 131 | 132 | 163 | 164 | 195 | 196 => {
+            let v = pop_vec(vstack, floor)?;
+            vstack.push(match simd_proved(op, index, v, zero, 0) {
+                Some(r) => r.lo,
+                None => test(op, v) as u64,
+            });
+            return Ok(());
+        }
+        107..=109 | 139..=141 | 171..=173 | 203..=205 => {
+            let count = low32(pop_u64(vstack, floor)?);
+            let v = pop_vec(vstack, floor)?;
+            match simd_proved(op, index, v, zero, count) {
+                Some(r) => r,
+                None => shift(op, v, count),
+            }
+        }
+        77 | 96..=98 | 103..=106 | 116 | 117 | 122 | 124..=129 | 135..=138 | 148 | 160 | 161 | 167..=170
+        | 192 | 193 | 199..=202 | 224..=227 | 236..=239 => {
+            let v = pop_vec(vstack, floor)?;
+            match simd_proved(op, index, v, v, 0) {
+                Some(r) => r,
+                None => unary(op, v),
+            }
+        }
+        _ => {
+            let b = pop_vec(vstack, floor)?;
+            let a = pop_vec(vstack, floor)?;
+            match simd_proved(op, index, a, b, 0) {
+                Some(r) => r,
+                None => binary(op, a, b),
+            }
+        }
+    };
+    push_vec(vstack, out);
+    Ok(())
+}
+
+pub fn step_simd(mem: &mut [u8], vstack: &mut Vec<u64>, floor: usize, op: SimdOp) -> Result<(), TrapCode> {
+    match op {
+        SimdOp::Half(bits) | SimdOp::Const(bits) => vstack.push(bits),
+        SimdOp::Drop => {
+            let _ = pop_vec(vstack, floor)?;
+        }
+        SimdOp::Select => {
+            let c = low32(pop_u64(vstack, floor)?);
+            let b = pop_vec(vstack, floor)?;
+            let a = pop_vec(vstack, floor)?;
+            push_vec(vstack, if c != 0 { a } else { b });
+        }
+        SimdOp::Shuffle => {
+            let picks = pop_vec(vstack, floor)?;
+            let b = pop_vec(vstack, floor)?;
+            let a = pop_vec(vstack, floor)?;
+            push_vec(vstack, shuffle(a, b, picks));
+        }
+        SimdOp::Load { kind, offset } => {
+            let base = low32(pop_u64(vstack, floor)?);
+            push_vec(vstack, load(mem, kind, base, offset)?);
+        }
+        SimdOp::Store { offset } => {
+            let v = pop_vec(vstack, floor)?;
+            let base = low32(pop_u64(vstack, floor)?);
+            write(mem, base, offset, 16, v)?;
+        }
+        SimdOp::LoadLane { bits, lane: index, offset } => {
+            let v = pop_vec(vstack, floor)?;
+            let base = low32(pop_u64(vstack, floor)?);
+            let x = read(mem, base, offset, (bits / 8) as u32)?;
+            push_vec(vstack, place(v, bits as u32, index as u32, x.lo));
+        }
+        SimdOp::StoreLane { bits, lane: index, offset } => {
+            let v = pop_vec(vstack, floor)?;
+            let base = low32(pop_u64(vstack, floor)?);
+            write(mem, base, offset, (bits / 8) as u32, Vec128 { lo: lane(v, bits as u32, index as u32), hi: 0 })?;
+        }
+        SimdOp::Plain { op, lane: index } => return step_plain(vstack, floor, op, index),
+    }
+    Ok(())
+}

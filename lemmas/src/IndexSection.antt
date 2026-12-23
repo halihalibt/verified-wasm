@@ -1,0 +1,128 @@
+-- A section body containing a ULEB32 count and exactly that many ULEB32 indices.
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌<◌, ◌≤◌
+from VerifiedWasmLemmas.IndexVector use decode_indices, decode_indices_append, decode_indices_bounds
+from VerifiedWasmLemmas.UlebPrefix use uleb_append, uleb_cursor_bounds, uleb_prefix_cut
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use length
+from std.List use append-nil
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev complete_vector : Option (List ℕ × List Byte) → Option (List ℕ)
+complete_vector = elim [
+  | none ↦ none
+  | some (indices, rest) ↦ elim rest [ [] ↦ some indices | byte ∷ tail ↦ none ]
+]
+
+abbrev finish : Option (ℕ × List Byte) → Option (List ℕ)
+finish = elim [
+  | none ↦ none
+  | some (count, body) ↦ complete_vector (decode_indices count body)
+]
+
+unfoldable pub decode_index_section : List Byte → Option (List ℕ)
+decode_index_section input = finish (decode_uleb32 input)
+
+pub index_section_complete : (input body : List Byte) (count : ℕ) (indices : List ℕ)
+    → decode_uleb32 input ≡ some (count, body)
+    → decode_indices count body ≡ some (indices, [])
+    → decode_index_section input ≡ some indices
+unfolding decode_index_section
+index_section_complete input body count indices header vector = rw (header, vector) refl
+
+complete_implies_empty : (parsed : Option (List ℕ × List Byte)) (indices : List ℕ)
+    → complete_vector parsed ≡ some indices → parsed ≡ some (indices, [])
+complete_implies_empty none indices complete = absurd (cc only complete)
+complete_implies_empty (some (parsed, [])) indices complete =
+    let same : parsed ≡ indices = cc only complete in
+    ap (λ xs. some (xs, [])) same
+complete_implies_empty (some (parsed, b ∷ tail)) indices complete = absurd (cc only complete)
+
+abbrev Parts : List Byte → List ℕ → Type 0
+Parts input indices =
+    (body : List Byte) × (decode_uleb32 input ≡ some (length indices, body))
+      × (decode_indices (length indices) body ≡ some (indices, []))
+
+header_parts : (input : List Byte) (indices : List ℕ) (header : Option (ℕ × List Byte))
+    → decode_uleb32 input ≡ header → finish header ≡ some indices → Parts input indices
+header_parts input indices none parsed complete = absurd (cc only complete)
+header_parts input indices (some (count, body)) parsed complete =
+    let vector = complete_implies_empty (decode_indices count body) indices complete in
+    let (size, _, _) = decode_indices_bounds count body indices [] vector in
+    (body, parsed ∙ ap (λ n. some (n, body)) (sym size),
+      ap (λ n. decode_indices n body) size ∙ vector)
+
+-- Recover the count, the remaining body, and its exactly consumed vector.
+pub index_section_parts : (input : List Byte) (indices : List ℕ)
+    → decode_index_section input ≡ some indices
+    → (body : List Byte) × (decode_uleb32 input ≡ some (length indices, body))
+      × (decode_indices (length indices) body ≡ some (indices, []))
+unfolding decode_index_section
+index_section_parts input indices complete = header_parts input indices (decode_uleb32 input) refl complete
+
+-- Any complete encoding of the count can be concatenated with the vector body.
+pub index_section_build : (header body : List Byte) (indices : List ℕ)
+    → decode_uleb32 header ≡ some (length indices, [])
+    → decode_indices (length indices) body ≡ some (indices, [])
+    → decode_index_section (header ++ body) ≡ some indices
+index_section_build header body indices parsed vector =
+    index_section_complete (header ++ body) body (length indices) indices
+      (uleb_append 5 32 header body (length indices) [] parsed) vector
+
+-- Invert a successful parse into the original count bytes and vector body.
+pub index_section_cut : (input : List Byte) (indices : List ℕ)
+    → decode_index_section input ≡ some indices
+    → (header : List Byte) × (body : List Byte) × (input ≡ header ++ body)
+      × (decode_uleb32 header ≡ some (length indices, []))
+      × (decode_indices (length indices) body ≡ some (indices, []))
+index_section_cut input indices complete =
+    let (body, parsed, vector) = index_section_parts input indices complete in
+    let (header, original, _, _, stable) = uleb_prefix_cut 5 32 input (length indices) body parsed in
+    let count = ap decode_uleb32 (sym (append-nil header)) ∙ stable [] in
+    (header, body, original, count, vector)
+
+-- Each count or index contributes at least one and at most five bytes, including padded encodings.
+pub index_section_bounds : (input : List Byte) (indices : List ℕ)
+    → decode_index_section input ≡ some indices
+    → (suc (length indices) ≤ length input) × (length input ≤ 5 * suc (length indices))
+index_section_bounds input indices complete =
+    let (body, parsed, vector) = index_section_parts input indices complete in
+    let (header_nonempty, header_bound) = uleb_cursor_bounds 5 32 input (length indices) body parsed in
+    let (_, body_min, body_max) = decode_indices_bounds (length indices) body indices [] vector in
+    (omega only (header_nonempty, body_min), omega only (header_bound, body_max))
+
+pub index_section_trailing : (input : List Byte) (b : Byte) (tail : List Byte) (indices : List ℕ)
+    → decode_index_section input ≡ some indices
+    → decode_index_section (input ++ (b ∷ tail)) ≡ none
+unfolding decode_index_section
+index_section_trailing input b tail indices complete =
+    let (body, parsed, vector) = index_section_parts input indices complete in
+    let header = uleb_append 5 32 input (b ∷ tail) (length indices) body parsed in
+    let extended = decode_indices_append (length indices) body (b ∷ tail) indices [] vector in
+    rw (header, extended) refl
+
+pub index_section_truncated : (input : List Byte) (b : Byte) (tail : List Byte) (indices : List ℕ)
+    → decode_index_section (input ++ (b ∷ tail)) ≡ some indices
+    → decode_index_section input ≡ none
+index_section_truncated input b tail indices complete = go (decode_index_section input) refl
+  where
+    go : (parsed : Option (List ℕ)) → decode_index_section input ≡ parsed
+        → decode_index_section input ≡ none
+    go none failed = failed
+    go (some earlier) shorter = absurd (cc only (complete, index_section_trailing input b tail earlier shorter))
+
+-- Each entry needs at least one byte, so this check can reject before growing a vector.
+pub index_section_short_body : (input body : List Byte) (count : ℕ)
+    → decode_uleb32 input ≡ some (count, body) → length body < count
+    → decode_index_section input ≡ none
+index_section_short_body input body count parsed short = go (decode_index_section input) refl
+  where
+    go : (out : Option (List ℕ)) → decode_index_section input ≡ out → decode_index_section input ≡ none
+    go none failed = failed
+    go (some indices) complete =
+        let (actual_body, actual_header, vector) = index_section_parts input indices complete in
+        let same_count : count ≡ length indices = cc only (parsed, actual_header) in
+        let same_body : body ≡ actual_body = cc only (parsed, actual_header) in
+        let (_, lower, _) = decode_indices_bounds (length indices) actual_body indices [] vector in
+        absurd (omega only (short, same_count, ap length same_body, lower))

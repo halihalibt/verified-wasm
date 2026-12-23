@@ -1,0 +1,72 @@
+//! Little-endian store. Check the complete memory span before the first write.
+use crate::types::TrapCode;
+pub type WasmTrap = TrapCode;
+
+ghost { from Rattle.verified_wasm_core.specs.Stores use MatchesSpecMemStore32, StoresBits };
+
+#[total]
+pub fn exec_i32_store(mem: &mut [u8], base: u32, offset: u32, val: u32) -> Result<(), WasmTrap>
+    ensures { MatchesSpecMemStore32 mem.old base offset val mem.new result }
+{
+    let addr = (base as u64) + (offset as u64);
+    if addr + 4 > mem.len() as u64 {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let i = addr as usize;
+    let bytes = val.to_le_bytes();
+    mem[i] = bytes[0];
+    mem[i + 1] = bytes[1];
+    mem[i + 2] = bytes[2];
+    mem[i + 3] = bytes[3];
+    Ok(())
+}
+
+/// The stores of 8, 16 and 64 bits. The narrow ones take the low bits of an operand of either width.
+#[total]
+pub fn exec_store8(mem: &mut [u8], base: u32, offset: u32, val: u8) -> Result<(), WasmTrap>
+    ensures { StoresBits 8 mem.old base offset val mem.new result }
+{
+    let addr = (base as u64) + (offset as u64);
+    if addr + 1 > mem.len() as u64 {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let i = addr as usize;
+    mem[i] = val;
+    Ok(())
+}
+
+#[total]
+pub fn exec_store16(mem: &mut [u8], base: u32, offset: u32, val: u16) -> Result<(), WasmTrap>
+    ensures { StoresBits 16 mem.old base offset val mem.new result }
+{
+    let addr = (base as u64) + (offset as u64);
+    if addr + 2 > mem.len() as u64 {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let i = addr as usize;
+    let bytes = val.to_le_bytes();
+    mem[i] = bytes[0];
+    mem[i + 1] = bytes[1];
+    Ok(())
+}
+
+#[total]
+pub fn exec_i64_store(mem: &mut [u8], base: u32, offset: u32, val: u64) -> Result<(), WasmTrap>
+    ensures { StoresBits 64 mem.old base offset val mem.new result }
+{
+    let addr = (base as u64) + (offset as u64);
+    if addr + 8 > mem.len() as u64 {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let i = addr as usize;
+    let bytes = val.to_le_bytes();
+    mem[i] = bytes[0];
+    mem[i + 1] = bytes[1];
+    mem[i + 2] = bytes[2];
+    mem[i + 3] = bytes[3];
+    mem[i + 4] = bytes[4];
+    mem[i + 5] = bytes[5];
+    mem[i + 6] = bytes[6];
+    mem[i + 7] = bytes[7];
+    Ok(())
+}

@@ -1,0 +1,108 @@
+-- Where the operands and the open blocks are after each control step: the clauses `heights` of `control.rt` and `interp.rt`.
+-- `RunSteps.antt` compares them with the heights that the frozen typing keeps.
+from RattleGenerated.Prelude use ThisTarget
+mod RunHeights {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.ControlBranch use blocks, first_left, popped_label, unwound, unwound_at
+from Rattle.verified_wasm_core.crate.proofs.ControlOps {𝓁} use skipped_to
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use injected
+from Rattle.verified_wasm_core.crate.proofs.RunModel use LeavesAt, bases, heights
+from Rattle.verified_wasm_core.types use callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.Bool use leb
+from native.List use drop, get_elem?, length, length-append, length-drop, length-take_of_le, take
+from std.Bool use Bool, cond, false, true
+from std.List use reverse, reverse-append
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pushed : (ctrls : List RuntimeCtrl) (label : RuntimeCtrl) → bases (reverse (ctrls ++ [ label ])) ≡ label.stack_base ∷ bases (reverse ctrls)
+pushed ctrls label = ap bases (reverse-append ctrls [ label ])
+
+pub callframe-enter_block-returns-clause-heights : needs.callframe-enter_block-returns-clause-heights-goal
+callframe-enter_block-returns-clause-heights it = ap (λ l. bases (reverse l)) it.push.ensures.value ∙ pushed it.args.ctrls.old _
+
+pub callframe-enter_loop-returns-clause-heights : needs.callframe-enter_loop-returns-clause-heights-goal
+callframe-enter_loop-returns-clause-heights it = ap (λ l. bases (reverse l)) it.push.ensures.value ∙ pushed it.args.ctrls.old _
+
+pub next_drop : (k : ℕ) (labels rest : List RuntimeCtrl) (label : RuntimeCtrl) → drop k labels ≡ label ∷ rest → drop (suc k) labels ≡ rest
+next_drop zero [] rest label h = absurd (cc only h)
+next_drop zero (first ∷ labels) rest label h = cc only h
+next_drop (suc k) [] rest label h = absurd (cc only h)
+next_drop (suc k) (first ∷ labels) rest label h = next_drop k labels rest label h
+
+leaves_block : (kind : LabelKind) (a b : List RuntimeCtrl) → elim kind [ LabelKind.Loop ↦ true | _ ↦ false ] ≡ false → elim kind [ LabelKind.Loop ↦ a | _ ↦ b ] ≡ b
+leaves_block LabelKind.Loop a b h = absurd (cc only h)
+leaves_block LabelKind.Block a b _ = refl
+leaves_block LabelKind.Func a b _ = refl
+
+none_there : {A B : Type 0} (value : Option A) (x : A) → value ≡ none → value ≡ some x → B
+none_there value x a b = absurd (cc only (a, b))
+
+slid_long : (stack : List ℕ) (base arity : ℕ) → base + arity ≤ length stack → length (take base stack ++ drop (length stack - arity) stack) ≡ base + arity
+slid_long stack base arity room =
+    length-append (take base stack) (drop (length stack - arity) stack)
+      ∙ omega only (length-take_of_le base stack (omega only room), length-drop (length stack - arity) stack, room)
+
+pub callframe-unwind_br-returns-clause-heights : needs.callframe-unwind_br-returns-clause-heights-goal
+callframe-unwind_br-returns-clause-heights it pc pc_is =
+    let depth = it.args.depth in
+    let label = it.in-Some.field-0 in
+    let labels = reverse it.args.ctrls.old in
+    let rest = reverse it.borrow-pop.new in
+    let first : reverse it.borrow-skip_labels.new ≡ label ∷ rest =
+      popped_label it.borrow-skip_labels.new it.borrow-pop.new label (sym it.pop-label.ensures.last ∙ it.in-Some.is) it.pop-label.ensures.rest in
+    let found : unwound depth labels ≡ some (label, rest) =
+      skipped_to depth it.args.ctrls.old it.borrow-skip_labels.new it.skip_labels.result true it.skip_labels.ensures.value it.if-not-skip_labels.is
+        ∙ ap (λ l. first_left (some l)) first in
+    let (there, from_there) = unwound_at depth labels rest label found in
+    let after : rest ≡ drop (suc depth) labels = sym (next_drop depth labels rest label from_there) in
+    let same : reverse it.args.ctrls.new ≡ elim label.kind [ LabelKind.Loop ↦ drop depth labels | _ ↦ drop (suc depth) labels ] =
+      elim it.after-match-kind.branch [
+        | inl way ↦ ap reverse way.push.ensures.value ∙ reverse-append it.borrow-pop.new [ label ] ∙ sym from_there ∙ rw way.in-Loop.is refl
+        | inr way ↦ ap reverse way.end-ctrls ∙ after ∙ elim way.in_default.is [ inl w ↦ rw w.is refl | inr w ↦ rw w.is refl ]
+      ] in
+    (label, there, λ room.
+      let high : length it.args.stack.new ≡ label.stack_base + label.arity =
+        ap length (it.slide_down.ensures.value room) ∙ slid_long it.args.stack.old label.stack_base label.arity room in
+      cc only (high, ap bases same))
+
+func_there : (labels : List RuntimeCtrl) (label : RuntimeCtrl) → get_elem? labels (blocks labels) ≡ some label
+    → elim label.kind [ LabelKind.Loop ↦ true | _ ↦ false ] ≡ false
+func_there [] label h = absurd (cc only h)
+func_there (record { kind = LabelKind.Func; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) label h = rw (sym (injected h)) refl
+func_there (record { kind = LabelKind.Block; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) label h = func_there labels label h
+func_there (record { kind = LabelKind.Loop; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) label h = func_there labels label h
+
+pub control-unwind_return-returns-clause-heights : needs.control-unwind_return-returns-clause-heights-goal
+control-unwind_return-returns-clause-heights it pc pc_is =
+    let label = it.in-Some-pop_func.field-0 in
+    let labels = reverse it.args.ctrls.old in
+    let there : get_elem? labels (blocks labels) ≡ some label = sym it.pop_func-label.ensures.found ∙ it.in-Some-pop_func.is in
+    let done : it.keep_results.result ≡ true =
+      elim it.if-keep_results.branch [ inl way ↦ way.if-keep_results.is | inr way ↦ none_there it.if-keep_results.value pc way.value-is pc_is ] in
+    let same : bases (reverse it.args.ctrls.new) ≡ bases (drop (suc (blocks labels)) labels) = ap bases (it.pop_func-label.ensures.left label it.in-Some-pop_func.is) in
+    let left = ap bases (leaves_block label.kind (drop (blocks labels) labels) (drop (suc (blocks labels)) labels) (func_there labels label there)) in
+    (label, there, cc only (it.keep_results.ensures.height done, same, left))
+
+pub interp-step_end-returns-clause-unnamed-2 : needs.interp-step_end-returns-clause-unnamed-2-goal
+interp-step_end-returns-clause-unnamed-2 it label labels ctrls_are goes =
+    let top = it.in-Some.field-0.now in
+    let seen = (rw it.in-Some.is at it.last-label.ensures.value).1 in
+    let last_is : get_elem? it.args.ctrls.old (length it.args.ctrls.old - 1) ≡ some top = cc only (seen, it.deref.ensures.value) in
+    let first = popped_label it.args.ctrls.old it.args.ctrls.new top last_is it.leave_label.ensures.rest in
+    let label_is : top ≡ label = cc only (first, ctrls_are) in
+    let labels_are : reverse it.args.ctrls.new ≡ labels = cc only (first, ctrls_are) in
+    let high = it.keep_results.ensures.height it.if-not-keep_results.is in
+    cc only (rw label_is at high, ap bases labels_are)
+
+pub interp-step_call-returns-clause-unnamed-2 : needs.interp-step_call-returns-clause-unnamed-2-goal
+interp-step_call-returns-clause-unnamed-2 it func func_is goes =
+    let (base, high) = it.enter_call-entered.ensures.heights it.in-Some-enter_call.field-0 it.in-Some-enter_call.is in
+    let same : it.element-value.value ≡ func = cc only (func_is, it.element-value.is, it.deref.ensures.value, it.callee.is) in
+    let params : it.params.result ≡ func.num_params = it.params.is ∙ ap (λ f. f.num_params) same in
+    let left : length it.args.vstack.new ≡ length it.args.vstack.old - func.num_params = high ∙ ap (λ n. length it.args.vstack.old - n) params in
+    let opened = ap (λ l. bases (reverse l)) it.open_func.ensures.label ∙ pushed it.args.ctrls.old _ in
+    cc only (left, opened, base)

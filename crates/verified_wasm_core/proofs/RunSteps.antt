@@ -1,0 +1,309 @@
+-- The contracts `StepsInstr` and `StepsRun` of `step_instr` and `step_run`: one operation of a run of a valid module.
+from RattleGenerated.Prelude use ThisTarget
+mod RunSteps {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last
+from Rattle.verified_wasm_core.crate.proofs.ControlBranch use last_set, popped_label, top_set
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use heads, injected
+from Rattle.verified_wasm_core.crate.proofs.ControlRun use function_at, within
+from Rattle.verified_wasm_core.crate.proofs.RunControls {𝓁} use
+    block_follows, br_follows, br_if_follows, call_follows, if_follows, jump_follows, loop_follows, marker_follows, return_follows
+from Rattle.verified_wasm_core.crate.proofs.RunInstr {𝓁} use needs_fuel, steps, steps_alone
+from Rattle.verified_wasm_core.crate.proofs.RunOutcomes use traps
+from Rattle.verified_wasm_core.crate.proofs.RunBridge use follows_out, state_in
+from Rattle.verified_wasm_core.crate.proofs.RunModel use bases
+from Rattle.verified_wasm_core.crate.proofs.RunSound use valid_module_funcs
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use outcome
+from Rattle.verified_wasm_core.specs.ControlRun use HoldsRun, Unfolds
+from Rattle.verified_wasm_core.specs.ControlFrames use GoesOnAt
+from Rattle.verified_wasm_core.specs.InterpPlain use SimulatesPlain
+from Rattle.verified_wasm_core.specs.InterpRun use Ends, Follows, Ready, StepsRun
+from Rattle.verified_wasm_core.types use
+    simd_vec-SimdOp as SimdOp, control-Flow as Flow, callframe-RuntimeCtrl as RuntimeCtrl, interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame,
+    types-TrapCode as TrapCode, types-VerifiedFunc as VerifiedFunc, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Semantics use CtrlFrame, ExecOutcome, Frame, StepResult, Store, Trap, step
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, ValType, WasmModule
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use get_elem?, length, length-append, set, take
+from std.Bool use Bool, false, true
+from std.List use reverse, reverse-append
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The frozen instruction set has no `br_table`, so no function with one stands for a frozen one.
+no_table : {m : WasmModule} {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {idx pc : ℕ} {code : InstrSeq} {cfs : List CtrlFrame}
+    (first count : ℕ) → Unfolds m funcs at idx pc (WasmOp.BrTable first count) code cfs → ⊥
+no_table first count (_, _, _, _, plain, _) = elim plain [
+      | inl h ↦ cc only h
+      | inr (inl h) ↦ cc only h
+      | inr (inr (inl (_, _, h))) ↦ cc only h
+      | inr (inr (inr h)) ↦ cc only h
+    ]
+
+pub interp-step_instr-returns : needs.interp-step_instr-returns-goal
+interp-step_instr-returns it m at final s f code fuel marker next_is top_is valid run gl typed =
+    let (sigs, resolved, funcs) = valid_module_funcs m valid in
+    let ok = state_in final m sigs (length it.args.vstack.old) (bases (reverse it.args.ctrls.old)) f.locals f.stack f.ctrls code resolved typed in
+    let below = reverse (take (length it.args.frames.old - 1) it.args.frames.old) in
+    let tops : reverse it.args.frames.old ≡ it.args.fr ∷ below = popped_label it.args.frames.old _ it.args.fr top_is refl in
+    let goes : (fr : ActiveFrame) (waiting : List ActiveFrame) → reverse it.args.frames.old ≡ fr ∷ waiting → it.args.next ≡ fr.pc + 1 =
+      λ fr waiting h. next_is ∙ ap (λ a. a.pc + 1) (heads (sym tops ∙ h)).0 in
+    follows_out final m sigs {inst = it.args.inst.new} resolved it.match-op.value (elim it.match-op.branch [
+      | inl way ↦ rw (way.end-inst, way.value-is) (block_follows {inst = it.args.inst.old} sigs final way.step_block.result fuel funcs gl ok way.in-Block.arity way.in-Block.base_sp way.in-Block.end_pc
+          (rw way.in-Block.is at run) (way.step_block.ensures.value way.in-Block.base_sp goes) way.step_block.ensures.unnamed-2)
+      | inr (inl way) ↦ rw (way.end-inst, way.value-is) (loop_follows {inst = it.args.inst.old} sigs final way.step_loop.result fuel funcs gl ok
+          way.in-Loop.arity way.in-Loop.base_sp way.in-Loop.start_pc way.in-Loop.end_pc
+          (rw way.in-Loop.is at run) (way.step_loop.ensures.value way.in-Loop.base_sp way.in-Loop.end_pc goes) way.step_loop.ensures.unnamed-2)
+      | inr (inr (inl way)) ↦ rw (way.end-inst, way.value-is) (if_follows {inst = it.args.inst.old} sigs final way.step_if.result fuel funcs gl ok
+          way.in-If.arity way.in-If.base_sp way.in-If.false_pc way.in-If.end_pc
+          (rw way.in-If.is at run) (way.step_if.ensures.value way.in-If.base_sp goes) way.step_if.ensures.unnamed-2)
+      | inr (inr (inr (inl way))) ↦ rw (way.end-inst, way.value-is) (br_follows {inst = it.args.inst.old} sigs final way.step_br.result fuel funcs gl ok
+          way.in-Br.target_pc way.in-Br.target_base_sp way.in-Br.arity way.in-Br.depth
+          (rw way.in-Br.is at run) (way.step_br.ensures.value way.in-Br.target_pc way.in-Br.target_base_sp way.in-Br.arity) way.step_br.ensures.unnamed-2)
+      | inr (inr (inr (inr (inl way)))) ↦ rw (way.end-inst, way.value-is) (br_if_follows {inst = it.args.inst.old} sigs final way.step_br_if.result fuel funcs gl ok
+          way.in-BrIf.target_pc way.in-BrIf.target_base_sp way.in-BrIf.arity way.in-BrIf.depth
+          (rw way.in-BrIf.is at run) (way.step_br_if.ensures.value way.in-BrIf.target_pc way.in-BrIf.target_base_sp way.in-BrIf.arity goes) way.step_br_if.ensures.unnamed-2)
+      | inr (inr (inr (inr (inr (inl way))))) ↦
+          let (own, _, _, _, place, _, _, _) = run.1 in
+          let unfolds = run.0.1 own.func_idx own.pc it.args.op code f.ctrls place in
+          absurd (no_table {m = m} {funcs = it.args.inst.old.module.funcs} {at = at} {idx = own.func_idx} {pc = own.pc} way.in-BrTable.first way.in-BrTable.count (rw way.in-BrTable.is at unfolds))
+      | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ rw (way.end-inst, way.value-is) (return_follows {inst = it.args.inst.old} sigs final way.step_return.result fuel funcs gl ok
+          way.in-Return.arity (rw way.in-Return.is at run) (way.step_return.ensures.value way.in-Return.arity) way.step_return.ensures.unnamed-2)
+      | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ rw (way.end-inst, way.value-is) (call_follows {inst = it.args.inst.old} sigs final way.step_call.result fuel funcs gl ok
+          way.in-Call.func_idx (rw way.in-Call.is at run) (way.step_call.ensures.value goes) way.step_call.ensures.unnamed-2)
+      | inr (inr (inr (inr (inr (inr (inr (inr way))))))) ↦
+          let alone : steps_alone it.args.op ≡ true = grind only (marker, way.in_default.is) in
+          let (held, changed) = (rw way.in-Some.is at way.last_mut-top.ensures.value).1 in
+          let (kept, module_is, _) = way.step_rare.ensures.value in
+          let there : get_elem? it.args.frames.old (length it.args.frames.old - 1) ≡ some way.in-Some.field-0.old = cc only (held, way.deref_mut.ensures.before) in
+          let same : way.in-Some.field-0.old ≡ it.args.fr = injected (sym there ∙ top_is) in
+          let frames_are : it.args.frames.new ≡ set it.args.frames.old (length it.args.frames.old - 1) (record it.args.fr { pc = it.args.fr.pc + 1 }) =
+            cc only (changed, way.deref_mut.ensures.before, way.deref_mut.ensures.after, way.end-top, same, next_is) in
+          let done = steps {frames' = it.args.frames.new} sigs final alone run gl ok tops (ap reverse frames_are ∙ top_set it.args.frames.old it.args.fr _ top_is) module_is way.step_rare.result fuel kept in
+          elim way.match-step_rare.branch [
+            | inl end ↦ rw (way.end-ctrls, way.value-is, end.value-is) (rw end.in-None-step_rare.is at done)
+            | inr end ↦ rw (way.end-ctrls, way.value-is, end.value-is) (rw end.in-Some-step_rare.is at done)
+          ]
+    ])
+
+-- The frozen code that a function stands for has no instruction for the operations on v128.
+no_vector : {m : WasmModule} {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {idx pc : ℕ} {code : InstrSeq} {cfs : List CtrlFrame}
+    (simd : SimdOp) → Unfolds m funcs at idx pc (WasmOp.Simd simd) code cfs → ⊥
+no_vector simd (_, _, _, _, plain, _) = elim plain [
+      | inl h ↦ cc only h
+      | inr (inl h) ↦ cc only h
+      | inr (inr (inl (_, _, h))) ↦ cc only h
+      | inr (inr (inr h)) ↦ cc only h
+    ]
+
+-- The interpreter finds the operation at the place where the run is.
+found : {m : WasmModule} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {op : WasmOp} {inst : VerifiedInstance} {frames : List ActiveFrame}
+    {ctrls : List RuntimeCtrl} {vstack arena : List ℕ} {s : Store} {f : Frame} {code : InstrSeq} (fr : ActiveFrame)
+    → HoldsRun m inst at op frames ctrls vstack arena s f code → get_elem? frames (length frames - 1) ≡ some fr
+    → (func : VerifiedFunc) × (get_elem? inst.module.funcs fr.func_idx ≡ some func) × (get_elem? func.ops fr.pc ≡ some op)
+      × (fr.func_idx < length inst.module.funcs) × (fr.pc < length func.ops) × Unfolds m inst.module.funcs at fr.func_idx fr.pc op code f.ctrls
+found {m} {at} {op} {inst} {frames} {f} {code} fr run top_is =
+    let (own, waiting, frames_are, _, place', _, _, _) = run.1 in
+    let same : own ≡ fr = (heads (sym frames_are ∙ popped_label frames _ fr top_is refl)).0 in
+    let place : GoesOnAt inst.module.funcs at fr.func_idx fr.pc op code f.ctrls = rw same at place' in
+    let (func, func_is, inside_it) = function_at {funcs = inst.module.funcs} {at = at} {idx = fr.func_idx} {pc = fr.pc} place in
+    (func, func_is, cc only (place, func_is), within inst.module.funcs fr.func_idx func func_is, inside_it, run.0.1 fr.func_idx fr.pc op code f.ctrls place)
+
+pub interp-step_run-returns-then-func_idx-len : needs.interp-step_run-returns-then-func_idx-len-goal
+interp-step_run-returns-then-func_idx-len it top_is m at final s f code valid ((op, run), gl, typed) =
+    let (func, _, _, there, _, _) = found {m = m} {inst = it.args.inst.old} it.args.fr run top_is in
+    absurd (omega only (there, it.len.ensures.value, it.if-func_idx-len.is))
+
+pub interp-step_run-returns-then-pc-len : needs.interp-step_run-returns-then-pc-len-goal
+interp-step_run-returns-then-pc-len it top_is m at final s f code valid ((op, run), gl, typed) =
+    let (func, func_is, _, _, there, _) = found {m = m} {inst = it.args.inst.old} it.args.fr run top_is in
+    let same : it.element-value.value ≡ func = injected (sym it.element-value.is ∙ ap (λ l. get_elem? l it.args.fr.func_idx) it.deref.ensures.value ∙ func_is) in
+    absurd (omega only (rw (sym same) at there, it.len-2.ensures.value, it.if-pc-len.is))
+
+-- Without fuel, the frozen run traps at an instruction.
+starved : (m : WasmModule) (fuel : ℕ) (s : Store) (f : Frame) (ins : Instr) (rest : InstrSeq) → fuel ≡ 0
+    → step m fuel s f (InstrSeq.scons ins rest) ≡ StepResult.Trapped 0 s Trap.OutOfFuel
+unfolding step
+starved m fuel s f ins rest h = rw h refl
+
+pub interp-step_run-returns-then-not-paid : needs.interp-step_run-returns-then-not-paid-goal
+interp-step_run-returns-then-not-paid it top_is m at final s f code valid ((op, run), gl, typed) =
+    let fr = it.args.fr in
+    let (func, func_is, op_is, _, _, unfolds) = found {m = m} {inst = it.args.inst.old} fr run top_is in
+    let same : it.element-value-2.value ≡ func = injected (sym it.element-value-2.is ∙ ap (λ l. get_elem? l fr.func_idx) it.deref-2.ensures.value ∙ func_is) in
+    let read : it.element-value-3.value ≡ op =
+      injected (sym it.element-value-3.is ∙ ap (λ l. get_elem? l fr.pc) (it.deref-op.ensures.value ∙ ap (λ v. v.ops) same) ∙ op_is) in
+    let marked : elim it.element-value-3.value [ WasmOp.End ↦ true | WasmOp.ElseJump _ ↦ true | _ ↦ false ] ≡ false = grind only it.match-op.branch in
+    let marker : elim op [ WasmOp.End ↦ true | WasmOp.ElseJump _ ↦ true | _ ↦ false ] ≡ false = rw read at marked in
+    let (ins, rest, code_is) = needs_fuel {m = m} {funcs = it.args.inst.old.module.funcs} {at = at} {idx = fr.func_idx} {pc = fr.pc} {code = code} {cfs = f.ctrls} op marker unfolds in
+    let (empty, _) = it.fuel_tick-paid.ensures.value.1 it.if-not-paid.is in
+    let out = traps m it.args.fuel.old 0 s s f (InstrSeq.scons ins rest) Trap.OutOfFuel (starved m it.args.fuel.old s f ins rest empty) in
+    rw (code_is, out, it.end-inst, it.end-fuel) (inr (inr (TrapCode.OutOfFuel, Trap.OutOfFuel, (run.3, run.4), rw empty refl, refl)))
+
+pub interp-step_run-returns : needs.interp-step_run-returns-goal
+interp-step_run-returns it top_is m at final s f code valid ((op, run), gl, typed) =
+    let (sigs, resolved, funcs) = valid_module_funcs m valid in
+    let ok = state_in final m sigs (length it.args.vstack.old) (bases (reverse it.args.ctrls.old)) f.locals f.stack f.ctrls code resolved typed in
+    let fr = it.args.fr in
+    let (func, func_is, op_is, _, _, unfolds) = found {m = m} {inst = it.args.inst.old} fr run top_is in
+    let same : it.element-value-2.value ≡ func = injected (sym it.element-value-2.is ∙ ap (λ l. get_elem? l fr.func_idx) it.deref-2.ensures.value ∙ func_is) in
+    let read : op ≡ it.element-value-3.value =
+      sym (injected (sym it.element-value-3.is ∙ ap (λ l. get_elem? l fr.pc) (it.deref-op.ensures.value ∙ ap (λ v. v.ops) same) ∙ op_is)) in
+    let run' : HoldsRun m it.args.inst.old at it.element-value-3.value it.args.frames.old it.args.ctrls.old it.args.vstack.old it.args.locals.old s f code = rw read at run in
+    let below = reverse (take (length it.args.frames.old - 1) it.args.frames.old) in
+    let tops : reverse it.args.frames.old ≡ fr ∷ below = popped_label it.args.frames.old _ fr top_is refl in
+    let goes : (own : ActiveFrame) (waiting : List ActiveFrame) → reverse it.args.frames.old ≡ own ∷ waiting → it.next.result ≡ own.pc + 1 =
+      λ own waiting h. it.next.is ∙ ap (λ a. a.pc + 1) (heads (sym tops ∙ h)).0 in
+    elim it.after-match-op.branch [
+      | inl way ↦ rw (way.end-inst, it.end-fuel, way.fuel-is, way.value-is) (follows_out final m sigs {inst = it.args.inst.old} resolved way.step_end.result (marker_follows {inst = it.args.inst.old} sigs final way.step_end.result it.args.fuel.old gl ok funcs
+          (rw way.in-End.is at run') (way.step_end.ensures.value goes) way.step_end.ensures.unnamed-2))
+      | inr (inl way) ↦ rw (way.end-inst, it.end-fuel, way.fuel-is, way.value-is) (follows_out final m sigs {inst = it.args.inst.old} resolved way.step_else_jump.result (jump_follows {inst = it.args.inst.old} sigs final way.step_else_jump.result it.args.fuel.old gl ok
+          way.in-ElseJump.end_pc (rw way.in-ElseJump.is at run') way.step_else_jump.ensures.value way.step_else_jump.ensures.unnamed-2))
+      | inr (inr (inl way)) ↦ absurd (no_vector {m = m} {funcs = it.args.inst.old.module.funcs} {at = at} {idx = fr.func_idx} {pc = fr.pc} {code = code} {cfs = f.ctrls} way.in-Simd.field-0 (rw (read ∙ way.in-Simd.is) at unfolds))
+      | inr (inr (inr way)) ↦
+          let (_, left) = way.fuel_tick-paid.ensures.value.0 way.if-not-paid.is in
+          let paid : it.args.fuel.old ≡ suc way.fuel_tick-paid.result.1 = omega only left in
+          rw (it.end-fuel, way.fuel-is, way.value-is, paid) (way.step_instr.ensures.value m at final s f code way.fuel_tick-paid.result.1
+            (grind only way.match-op.branch) it.next.is top_is valid run' gl typed)
+    ]
+
+mod _ {m : WasmModule} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {final : List ValType} {inst : VerifiedInstance} {frames : List ActiveFrame}
+    {ctrls : List RuntimeCtrl} {vstack arena : List ℕ} {fuel : ℕ} {out : ExecOutcome} where
+
+  -- After operations that go on, the state that they lead to.
+  goes_on : Follows m at final inst frames ctrls vstack arena fuel out Flow.Next
+      → (s : Store) × (f : Frame) × (code : InstrSeq) × Ready m at final inst frames ctrls vstack arena s f code × (out ≡ outcome m fuel s f code)
+  goes_on (inl (s, f, code, ready, is)) = (s, f, code, ready, ap (λ p. p.1) is)
+  goes_on (inr (inl (values, store, is, held, typed))) = absurd (cc only (ap (λ p. p.0) is))
+  goes_on (inr (inr (code, trap, store, is, which))) = absurd (cc only (ap (λ p. p.0) is))
+
+  stops : (flow : Flow) → (flow ≡ Flow.Next → ⊥) → Follows m at final inst frames ctrls vstack arena fuel out flow → Ends final inst vstack fuel flow out
+  stops flow never (inl (s, f, code, ready, is)) = absurd (never (ap (λ p. p.0) is))
+  stops flow never (inr ends) = ends
+
+last_is : {A : Type 0} (below : List A) (last : A) → get_elem? (below ++ [ last ]) (length (below ++ [ last ]) - 1) ≡ some last
+last_is [] last = refl
+last_is (x ∷ below) last =
+    let long : suc (length (below ++ [ last ])) - 1 ≡ suc (length (below ++ [ last ]) - 1) = omega only (length-append below [ last ]) in
+    ap (get_elem? (x ∷ below ++ [ last ])) long ∙ last_is below last
+
+-- What the operations that `step_plain` leaves out are not.
+alone_is : (op : WasmOp) → elim op [
+      | WasmOp.Block _ _ _ ↦ true | WasmOp.Loop _ _ _ _ ↦ true | WasmOp.If _ _ _ _ ↦ true | WasmOp.ElseJump _ ↦ true | WasmOp.End ↦ true
+      | WasmOp.Br _ _ _ _ ↦ true | WasmOp.BrIf _ _ _ _ ↦ true | WasmOp.BrTable _ _ ↦ true | WasmOp.Return _ ↦ true | WasmOp.Call _ ↦ true
+      | WasmOp.Simd simd ↦ elim simd [ SimdOp.Half _ ↦ true | _ ↦ false ] | _ ↦ false
+    ] ≡ false → steps_alone op ≡ true
+alone_is op h = grind only h
+
+-- One operation that leaves the control flow alone, at the place of the last activation.
+one_plain : {inst inst' : VerifiedInstance} {vstack vstack' arena arena' : List ℕ} (fr : ActiveFrame) (op : WasmOp) (went : Option TrapCode) (fuel : ℕ)
+    (below : List ActiveFrame) (ctrls : List RuntimeCtrl) (func : VerifiedFunc)
+    → get_elem? inst.module.funcs fr.func_idx ≡ some func → get_elem? func.ops fr.pc ≡ some op → steps_alone op ≡ true
+    → SimulatesPlain op fr inst vstack arena inst' vstack' arena' went → inst'.module ≡ inst.module
+    → StepsRun inst (below ++ [ fr ]) ctrls vstack arena (suc fuel) inst' (below ++ [ record fr { pc = fr.pc + 1 } ]) ctrls vstack' arena' fuel
+        (elim went [ none ↦ Flow.Next | some trap ↦ Flow.Trapped trap ])
+one_plain {inst = inst} {inst' = inst'} {vstack = vstack} {arena = arena} fr op went fuel below ctrls func func_is op_is alone kept module_is m at final s f code valid ((op', run), gl, typed) =
+    let (sigs, resolved, funcs) = valid_module_funcs m valid in
+    let ok = state_in final m sigs (length vstack) (bases (reverse ctrls)) f.locals f.stack f.ctrls code resolved typed in
+    let (func', func'_is, op'_is, _, _, _) = found {m = m} {inst = inst} fr run (last_is below fr) in
+    let same : func' ≡ func = injected (sym func'_is ∙ func_is) in
+    let read : op' ≡ op = injected (sym op'_is ∙ ap (λ v. get_elem? v.ops fr.pc) same ∙ op_is) in
+    let run' : HoldsRun m inst at op (below ++ [ fr ]) ctrls vstack arena s f code = rw read at run in
+    follows_out final m sigs {inst = inst'} resolved _
+      (steps {frames' = below ++ [ record fr { pc = fr.pc + 1 } ]} sigs final alone run' gl ok (reverse-append below [ fr ]) (reverse-append below _) module_is went fuel kept)
+
+pub interp-run_plain-returns-in-Some : needs.interp-run_plain-returns-in-Some-goal
+interp-run_plain-returns-in-Some it more below ctrls =
+    let op = it.element-value-3.value in
+    let alone : steps_alone op ≡ true = alone_is op (sym it.step_plain.ensures.unnamed-3 ∙ ap (λ r. elim r [ none ↦ true | some _ ↦ false ]) it.in-Some.is) in
+    let kept = rw (it.in-Some.is, it.in-Some-step_plain.is) at it.step_plain.ensures.value in
+    let paid : it.args.left + more ≡ suc (it.args.left - 1 + more) = omega only it.if-left-eq0.is in
+    let left_is : it.args.left + it.args.pc + more - (it.args.pc + 1) ≡ it.args.left - 1 + more = omega only it.if-left-eq0.is in
+    rw (it.end-inst, it.end-vstack, it.end-locals, it.in-Some-step_plain.is, left_is, paid)
+      (one_plain {inst' = it.borrow-step_plain-2.new} (record it.args.fr.now { pc = it.args.pc }) op (some it.in-Some-step_plain.field-0) (it.args.left - 1 + more) below ctrls it.element-value-2.value
+        (cc only (it.element-value-2.is, it.deref-2.ensures.value)) (cc only (it.element-value-3.is, it.deref-op.ensures.value)) alone kept it.step_plain.ensures.unnamed-4.0)
+
+pub interp-run_plain-returns : needs.interp-run_plain-returns-goal
+interp-run_plain-returns it more below ctrls m at final s f code valid ready =
+    let op = it.element-value-3.value in
+    let alone : steps_alone op ≡ true = alone_is op (sym it.step_plain.ensures.unnamed-3 ∙ ap (λ r. elim r [ none ↦ true | some _ ↦ false ]) it.in-Some.is) in
+    let kept = rw (it.in-Some.is, it.in-None.is) at it.step_plain.ensures.value in
+    let paid : it.args.left + more ≡ suc (it.args.left - 1 + more) = omega only it.if-left-eq0.is in
+    let first = one_plain {inst' = it.borrow-step_plain-2.new} (record it.args.fr.now { pc = it.args.pc }) op none (it.args.left - 1 + more) below ctrls it.element-value-2.value
+      (cc only (it.element-value-2.is, it.deref-2.ensures.value)) (cc only (it.element-value-3.is, it.deref-op.ensures.value)) alone kept it.step_plain.ensures.unnamed-4.0
+      m at final s f code valid ready in
+    let (s', f', code', ready', is) = goes_on {inst = it.borrow-step_plain-2.new} first in
+    let left_is : it.args.left + it.args.pc + more - it.run_plain.result.0 ≡ it.args.left - 1 + (it.args.pc + 1) + more - it.run_plain.result.0 =
+      omega only it.if-left-eq0.is in
+    rw (left_is, paid, is) (it.run_plain.ensures.value more below ctrls m at final s' f' code' valid ready')
+
+-- The operations that `run_plain` has run, with the place written back to the last activation.
+after_plain : {inst inst' : VerifiedInstance} {frames : List ActiveFrame} {ctrls : List RuntimeCtrl} {vstack vstack' arena arena' : List ℕ}
+    (fr : ActiveFrame) (share fuel pc : ℕ) (flow : Flow) → get_elem? frames (length frames - 1) ≡ some fr → share ≤ fuel → fr.pc ≤ pc → pc ≤ fr.pc + share
+    → ((more : ℕ) (below : List ActiveFrame) (ctrls : List RuntimeCtrl)
+        → StepsRun inst (below ++ [ fr ]) ctrls vstack arena (share + more)
+            inst' (below ++ [ record fr { pc = pc } ]) ctrls vstack' arena' (share + fr.pc + more - pc) flow)
+    → StepsRun inst frames ctrls vstack arena fuel inst' (set frames (length frames - 1) (record fr { pc = pc })) ctrls vstack' arena' (fuel - (pc - fr.pc)) flow
+after_plain {frames = frames} {ctrls = ctrls} fr share fuel pc flow top_is enough low high run =
+    let n = length frames - 1 in
+    let whole : frames ≡ take n frames ++ [ fr ] = with_last frames n omega top_is in
+    let all : share + (fuel - share) ≡ fuel = omega only enough in
+    let left : share + fr.pc + (fuel - share) - pc ≡ fuel - (pc - fr.pc) = omega only (enough, low, high) in
+    rw (sym whole, sym (last_set frames fr (record fr { pc = pc }) top_is), all, left) at (run (fuel - share) (take n frames) ctrls)
+
+pub interp-step_far-returns-in-Some : needs.interp-step_far-returns-in-Some-goal
+interp-step_far-returns-in-Some it m at final s f code valid ready =
+    let fr = it.in-Some.field-0.now in
+    let pc = it.run_plain-pc.result.0 in
+    let seen = (rw it.in-Some.is at it.last-fr.ensures.value).1 in
+    let top_is : get_elem? it.args.frames.old (length it.args.frames.old - 1) ≡ some fr = cc only (seen, it.deref.ensures.value) in
+    let share_is : it.if-all-gt4095.share ≤ it.args.fuel.old =
+      elim it.if-all-gt4095.branch [ inl way ↦ omega only (way.if-all-gt4095.is, way.share-is) | inr way ↦ omega only way.share-is ] in
+    let (low, high) = it.run_plain-pc.ensures.unnamed-3 in
+    let first = after_plain {inst = it.args.inst.old} {inst' = it.borrow-run_plain-2.new} fr it.if-all-gt4095.share it.args.fuel.old pc _ top_is share_is low high it.run_plain-pc.ensures.value m at final s f code valid ready in
+    rw (it.end-inst, it.end-vstack, it.end-fuel) (inr (stops {inst = it.borrow-run_plain-2.new} (Flow.Trapped it.in-Some-trap.field-0) (λ h. cc only h) (rw it.in-Some-trap.is at first)))
+
+pub interp-step_far-returns : needs.interp-step_far-returns-goal
+interp-step_far-returns it m at final s f code valid ready =
+    let fr = it.in-Some.field-0.now in
+    let pc = it.run_plain-pc.result.0 in
+    let old = it.args.frames.old in
+    let seen = (rw it.in-Some.is at it.last-fr.ensures.value).1 in
+    let top_is : get_elem? old (length old - 1) ≡ some fr = cc only (seen, it.deref.ensures.value) in
+    let share_is : it.if-all-gt4095.share ≤ it.args.fuel.old =
+      elim it.if-all-gt4095.branch [ inl way ↦ omega only (way.if-all-gt4095.is, way.share-is) | inr way ↦ omega only way.share-is ] in
+    let (low, high) = it.run_plain-pc.ensures.unnamed-3 in
+    let first = after_plain {inst = it.args.inst.old} {inst' = it.borrow-run_plain-2.new} fr it.if-all-gt4095.share it.args.fuel.old pc _ top_is share_is low high it.run_plain-pc.ensures.value m at final s f code valid ready in
+    let (held, changed) = (rw it.in-Some-last_mut.is at it.last_mut-top.ensures.value).1 in
+    let was : get_elem? old (length old - 1) ≡ some it.in-Some-last_mut.field-0.old = cc only (held, it.deref_mut.ensures.before) in
+    let same : it.in-Some-last_mut.field-0.old ≡ fr = injected (sym was ∙ top_is) in
+    let now : it.borrow-deref_mut.new ≡ set old (length old - 1) (record fr { pc = pc }) =
+      cc only (changed, it.deref_mut.ensures.before, it.deref_mut.ensures.after, it.end-top, same) in
+    let here : get_elem? it.borrow-deref_mut.new (length it.borrow-deref_mut.new - 1) ≡ some (record fr { pc = pc }) =
+      rw (now ∙ last_set old fr _ top_is) (last_is (take (length old - 1) old) (record fr { pc = pc })) in
+    let (s', f', code', ready', is) = goes_on {inst = it.borrow-run_plain-2.new} (rw (it.in-None-trap.is, sym now) at first) in
+    rw is (it.step_run.ensures.value here m at final s' f' code' valid ready')
+
+pub interp-run_some-returns : needs.interp-run_some-returns-goal
+interp-run_some-returns it m at final s f code valid ready =
+    let first = it.step_far-flow.ensures.value m at final s f code valid ready in
+    let next : it.step_far-flow.result ≡ Flow.Next = elim it.matches!match-flow.branch [
+      | inl way ↦ way.matches!in-Next.is
+      | inr way ↦ absurd (cc only (way.value-is, it.if-not-matches.is))
+      ] in
+    let (s', f', code', ready', is) = goes_on {inst = it.borrow-step_far-2.new} (rw next at first) in
+    rw is (it.run_some.ensures.value m at final s' f' code' valid ready')
+
+pub interp-run-returns : needs.interp-run-returns-goal
+interp-run-returns it m at final s f code valid ready =
+    let first = it.run_some.ensures.value m at final s f code valid ready in
+    elim it.match-run_some.branch [
+      | inl way ↦
+          let (s', f', code', ready', is) = goes_on {inst = it.borrow-run_some-2.new} (rw way.in-Next.is at first) in
+          rw (way.value-is, is) (way.run.ensures.value m at final s' f' code' valid ready')
+      | inr way ↦
+          let never : it.run_some.result ≡ Flow.Next → ⊥ = λ h. elim way.in_default.is [ inl end ↦ cc only (end.is, h) | inr end ↦ cc only (end.is, h) ] in
+          rw (way.end-inst, way.end-vstack, way.end-fuel, way.value-is) (stops {inst = it.borrow-run_some-2.new} it.run_some.result never first)
+    ]

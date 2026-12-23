@@ -1,0 +1,26 @@
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use local_groups-WasmCodeBody as Body, types-ValType as LiveType
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Syntax use ValType
+from X86.Init use List, Option as SpecOption, none, some
+from std.List use map
+from std.Path use ◌≡◌
+
+-- Absolute positions are relative to the same section slice, including the
+-- first instruction byte and the exclusive end of the declared body.
+abbrev pub CodeEntry :
+    (List ℕ → ℕ → SpecOption ((List ValType × ℕ × ℕ) × ℕ))
+    → List ℕ → ℕ → Option (Body × ℕ) → Type 0
+CodeEntry parse raw start result =
+    let view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32
+      | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32
+      | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let expected : SpecOption ((List ValType × ℕ × ℕ) × ℕ) = parse raw start in
+    (elim result [
+      | None ↦ none
+      | Some (row, next) ↦ some ((map view row.locals, row.expr_start, row.end), next)
+    ]) ≡ expected

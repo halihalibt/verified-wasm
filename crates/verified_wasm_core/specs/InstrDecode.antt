@@ -1,0 +1,61 @@
+-- The decoder of a function body: brick `s1-instr-core-decoder`.
+--
+-- The grammar comes in as a parameter. `VerifiedWasmLemmas.InstrEncoding` has it: `read_token` reads one instruction of the
+-- binary format, or the header of a block, or a marker, and `read_tokens` reads a run of them. A token is a frozen
+-- instruction, where a header stands for a block with nothing in it, or the opcode of the marker `else` or `end`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.verified_wasm_core.specs.FuncTyping use IsBlockOf, IsInstr
+from Rattle.verified_wasm_core.types use typecheck-WasmInstr as WasmInstr, types-ValType as LiveType, types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Bool, false, true, ◌≡◌, ◌⊎◌
+from VerifiedWasmSpec.Syntax use BlockType, Instr, InstrSeq, ValType
+from X86.Init use List, Option, none, some, ◌++◌
+from native.List use get_elem?, length, take
+from std.Bool use cond
+from std.Logic use inl, inr
+
+-- The live instruction, as the decoder gives it, stands for the token. Until the validator has looked up a block type that is
+-- an index, `arity` is 1 and the index is in `base`. Otherwise `arity` is 0 and the type is in `block`.
+abbrev pub IsToken : WasmInstr → Instr ⊎ ℕ → Type 0
+IsToken ins (inr mark) =
+    (let closes : Option (Instr ⊎ ℕ) = elim ins.op [ WasmOp.ElseJump _ ↦ some (inr 5) | WasmOp.End ↦ some (inr 11) | _ ↦ none ] in closes)
+    ≡ some (inr mark)
+IsToken ins (inl i) =
+    IsInstr ins i ⊎ ((bt : BlockType) × IsBlockOf ins bt × (some i ≡ elim ins.op [
+      | WasmOp.Block arity base _ ↦ some (Instr.block (elim arity [ zero ↦ bt | suc _ ↦ BlockType.type_idx base ]) InstrSeq.snil)
+      | WasmOp.Loop arity base _ _ ↦ some (Instr.loop (elim arity [ zero ↦ bt | suc _ ↦ BlockType.type_idx base ]) InstrSeq.snil)
+      | WasmOp.If arity base _ _ ↦ some (Instr.if_else (elim arity [ zero ↦ bt | suc _ ↦ BlockType.type_idx base ]) InstrSeq.snil InstrSeq.snil)
+      | _ ↦ none
+    ]))
+
+-- One token: the decoder refuses exactly what the grammar refuses, and otherwise both give the same instruction and the same
+-- position after it.
+abbrev pub ReadsToken : (List ℕ → ℕ → Option ((Instr ⊎ ℕ) × ℕ)) → List ℕ → ℕ → Option (WasmInstr × ℕ) → Type 0
+ReadsToken read_token raw pos none = (let found : Option ((Instr ⊎ ℕ) × ℕ) = read_token raw pos in found) ≡ none
+ReadsToken read_token raw pos (some (ins, next)) =
+    (token : _) × ((let found : Option ((Instr ⊎ ℕ) × ℕ) = read_token raw pos in found) ≡ some (token, next)) × IsToken ins token
+
+-- Each live instruction of `body` stands for the token at the same place.
+abbrev pub StandFor : List WasmInstr → List (Instr ⊎ ℕ) → Type 0
+StandFor body tokens =
+    (k : ℕ) (ins : WasmInstr) (token : Instr ⊎ ℕ) → get_elem? body k ≡ some ins → get_elem? tokens k ≡ some token → IsToken ins token
+
+-- A run of tokens from `pos` to the end of `raw`: if the grammar has one, the decoder is `done` and has put one live instruction
+-- for each token behind `before`. `fuel` is any bound on the number of bytes that are left.
+abbrev pub AppendsTokens : (ℕ → List ℕ → ℕ → Option (List (Instr ⊎ ℕ))) → List ℕ → ℕ → (before after : List WasmInstr) → Bool → Type 0
+AppendsTokens read_tokens raw pos before after done =
+    (fuel : ℕ) → length raw ≤ pos + fuel
+    → (tokens : _) × (more : List WasmInstr)
+      × ((let found : Option (List (Instr ⊎ ℕ)) × ℕ × List WasmInstr = (read_tokens fuel raw pos, length more, after) in found)
+          ≡ (cond done (some tokens) none, length tokens, cond done (before ++ more) after))
+      × StandFor more tokens
+
+-- The whole body, from `pos` to `end`: the decoder refuses exactly the bytes that are no run of tokens, and otherwise it has
+-- one live instruction for each token, in their order, and says that it has read up to `end`.
+abbrev pub DecodesToSpecInstrSeq : (ℕ → List ℕ → ℕ → Option (List (Instr ⊎ ℕ))) → List ℕ → (pos end : ℕ) → Option (List WasmInstr × ℕ) → Type 0
+DecodesToSpecInstrSeq read_tokens raw pos end none =
+    (let found : Option (List (Instr ⊎ ℕ)) = read_tokens end (take end raw) pos in found) ≡ none
+DecodesToSpecInstrSeq read_tokens raw pos end (some (body, next)) =
+    (tokens : _)
+    × ((let found : Option (List (Instr ⊎ ℕ)) × ℕ × ℕ = (read_tokens end (take end raw) pos, length body, next) in found)
+        ≡ (some tokens, length tokens, end))
+    × StandFor body tokens

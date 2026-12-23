@@ -1,0 +1,284 @@
+//! Decode the count and every descriptor inside one bounded section.
+//! The table retains declaration order. Index-space validation needs the
+//! rest of the module and remains in decode_and_validate_module.
+use crate::byte_cursor::read_byte;
+use crate::prefix::uleb_prefix;
+use crate::types::{ExportDef, ExportKind, VerifiedModule};
+use crate::utf8_name::decode_name;
+
+ghost { from VerifiedWasmLemmas.Utf8Scan use utf8_run };
+ghost { from Rattle.verified_wasm_core.types use types-ExportDef as Export, types-ExportKind as Kind };
+ghost { from Rattle.verified_wasm_core.specs.ExportSection use ExportEntry, AppendsExports, ExportBody, ExactExportSection };
+ghost { from native.List use get_elem? };
+ghost { from Rattle.verified_wasm_core.specs.ExportLookup use LookupRows, MatchesSpecExportLookup };
+ghost { from VerifiedWasmLemmas.ExportLookup use lookup };
+ghost { from X86.Init use some, ◌#◌, [], ◌∷◌ };
+ghost { from std.List use map };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+
+pub type WasmExport = ExportDef;
+
+// Compare the complete original byte vectors, including embedded zeroes.
+// The recursive calls borrow slices and allocate no intermediate names.
+pub fn same_name(a: &[u8], b: &[u8]) -> bool
+    ensures {
+        let property : Type 0 = a.now ≡ b.now in
+        (result ≡ true → property) × (property → result ≡ true)
+    }
+    ensures bytes {
+        let octets = λ (xs : List ℕ). map (λ n. n # 8) xs in
+        let same : Type 0 = octets a.now ≡ octets b.now in
+        (result ≡ true → same) × (same → result ≡ true)
+    }
+{
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    if n == 0 {
+        return true;
+    }
+    if n == 1 {
+        let x = a[0];
+        let y = b[0];
+        if x == y {
+            return true;
+        }
+        return false;
+    }
+    let cut = n / 2;
+    if !same_name(&a[0..cut], &b[0..cut]) {
+        return false;
+    }
+    same_name(&a[cut..], &b[cut..])
+}
+
+fn names_differ(a: &ExportDef, b: &ExportDef) -> bool
+    ensures {
+        let property : Type 0 = a.now.name ≢ b.now.name in
+        (result ≡ true → property) × (property → result ≡ true)
+    }
+{
+    if same_name(&a.name, &b.name) {
+        return false;
+    }
+    true
+}
+
+fn fresh(table: &[ExportDef], current: &ExportDef, first: usize, count: usize) -> bool
+    requires { first + count ≤ length table.now }
+    ensures {
+        let property : Type 0 = (i : ℕ) → first ≤ i → i < first + count →
+            (a : Export) → get_elem? table.now i ≡ some a → a.name ≢ current.now.name in
+        (result ≡ true → property) × (property → result ≡ true)
+    }
+{
+    if count == 0 {
+        return true;
+    }
+    if count == 1 {
+        return names_differ(&table[first], current);
+    }
+    let cut = count / 2;
+    if !fresh(table, current, first, cut) {
+        return false;
+    }
+    fresh(table, current, first + cut, count - cut)
+}
+
+// Split only the range of later indices. Each one still sees the entire
+// earlier prefix, so pairs spanning a split are tested exactly once.
+fn unique_export_names(table: &[ExportDef], first: usize, count: usize) -> bool
+    requires { first + count ≤ length table.now }
+    ensures {
+        let property : Type 0 = (j : ℕ) → first ≤ j → j < first + count →
+            (b : Export) → get_elem? table.now j ≡ some b →
+            (i : ℕ) → 0 ≤ i → i < 0 + j →
+            (a : Export) → get_elem? table.now i ≡ some a → a.name ≢ b.name in
+        (result ≡ true → property) × (property → result ≡ true)
+    }
+{
+    if count == 0 {
+        return true;
+    }
+    if count == 1 {
+        return fresh(table, &table[first], 0, first);
+    }
+    let cut = count / 2;
+    if !unique_export_names(table, first, cut) {
+        return false;
+    }
+    unique_export_names(table, first + cut, count - cut)
+}
+
+fn export_kind(tag: u8) -> Option<ExportKind>
+    ensures {
+        result ≡ cond (eqb tag 0) (Some Kind.Func)
+          (cond (eqb tag 1) (Some Kind.Table)
+            (cond (eqb tag 2) (Some Kind.Mem)
+              (cond (eqb tag 3) (Some Kind.Global) None)))
+    }
+{
+    if tag == 0 {
+        return Some(ExportKind::Func);
+    }
+    if tag == 1 {
+        return Some(ExportKind::Table);
+    }
+    if tag == 2 {
+        return Some(ExportKind::Mem);
+    }
+    if tag == 3 {
+        return Some(ExportKind::Global);
+    }
+    None
+}
+
+fn export_entry(bytes: &[u8], start: usize) -> Option<(ExportDef, usize)>
+    requires { start ≤ length bytes.now }
+    ensures { ExportEntry utf8_run bytes.now start result }
+    ensures { (e : Export) (next : ℕ) → result ≡ Some (e, next) → (start < next) × (next ≤ length bytes.now) }
+{
+    let name = match decode_name(bytes, start) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let tag = match read_byte(bytes, name.1) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let kind = match export_kind(tag.0) {
+        Some(value) => value,
+        None => return None,
+    };
+    let index = match uleb_prefix(bytes, tag.1, bytes.len(), 5, 32) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((ExportDef { name: name.0, kind, index: index.0 }, index.1))
+}
+
+fn append_exports(bytes: &[u8], start: usize, count: u32, out: &mut Vec<WasmExport>) -> Option<usize>
+    requires { start ≤ length bytes.now }
+    ensures { AppendsExports utf8_run bytes.now start count out.old out.new result }
+    ensures { (next : ℕ) → result ≡ Some next → (start ≤ next) × (next ≤ length bytes.now) }
+{
+    if count == 0 {
+        return Some(start);
+    }
+    if count == 1 {
+        let item = match export_entry(bytes, start) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        out.push(item.0);
+        return Some(item.1);
+    }
+    let left = count / 2;
+    let mid = match append_exports(bytes, start, left, out) {
+        Some(next) => next,
+        None => return None,
+    };
+    append_exports(bytes, mid, count - left, out)
+}
+
+fn export_body(bytes: &[u8]) -> Option<Vec<WasmExport>>
+    ensures { ExportBody utf8_run bytes.now result }
+{
+    let count = match uleb_prefix(bytes, 0, bytes.len(), 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let mut table = Vec::new();
+    let next = match append_exports(bytes, count.1, count.0, &mut table) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    if next != bytes.len() {
+        return None;
+    }
+    Some(table)
+}
+
+pub fn decode_export_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<WasmExport>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactExportSection utf8_run bytes.now start end result }
+{
+    let table = match export_body(&bytes[start..end]) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    if !unique_export_names(&table, 0, table.len()) {
+        return None;
+    }
+    Some(table)
+}
+
+// Closed-module C ABI lookup preserves spelling and the original function index.
+fn lookup_one(row: &ExportDef, name: &[u8]) -> Option<usize>
+    ensures { LookupRows lookup (row.now ∷ []) name.now result }
+{
+    match row.kind {
+        ExportKind::Func => {
+            if same_name(&row.name, name) {
+                let index = row.index as usize;
+                return Some(index);
+            }
+            return None;
+        }
+        ExportKind::Table => return None,
+        ExportKind::Mem => return None,
+        ExportKind::Global => return None,
+    }
+}
+
+// Search the left half first. The recursion depth is logarithmic in
+// the number of exports. Both subcalls borrow the original table.
+fn search(rows: &[ExportDef], name: &[u8]) -> Option<usize>
+    ensures { LookupRows lookup rows.now name.now result }
+{
+    let n = rows.len();
+    if n == 0 {
+        return None;
+    }
+    if n == 1 {
+        return lookup_one(&rows[0], name);
+    }
+    let cut = n / 2;
+    match search(&rows[0..cut], name) {
+        Some(idx) => return Some(idx),
+        None => return search(&rows[cut..], name),
+    }
+}
+
+pub fn find_exported_func(mod_ref: &VerifiedModule, name: &[u8]) -> Option<usize>
+    ensures { MatchesSpecExportLookup lookup mod_ref.now name.now result }
+{
+    let imports = mod_ref.imports.items.len();
+    if imports != 0 {
+        return None;
+    }
+    search(&mod_ref.exports, name)
+}
+
+// A start function can also be exported. Bind its first public name
+// through the same resolver used by ABI calls and check that both routes
+// select the same function. A private start only has the index route.
+pub fn start_binding(module: &VerifiedModule, start: u32) -> Option<usize> {
+    let mut i: usize = 0;
+    while i < module.exports.len() {
+        let row = &module.exports[i];
+        if row.kind == ExportKind::Func && row.index == start {
+            let Some(bound) = find_exported_func(module, &row.name) else {
+                return None;
+            };
+            if bound != start as usize {
+                return None;
+            }
+            return Some(bound);
+        }
+        i += 1;
+    }
+    Some(start as usize)
+}

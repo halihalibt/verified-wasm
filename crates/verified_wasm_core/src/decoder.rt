@@ -1,105 +1,331 @@
 //! Stage 1 Bricks `s1-magic-version` .. `s1-data-section`:
-//! Verified W3C WebAssembly Binary Module Section Decoder.
+//! Module framing and section decoding for the supported Wasm subset.
 
+use crate::framing::{check_magic_header, check_section_order, next_section};
+use crate::data_section::decode_data_section;
+use crate::import_context::{ImportContext, empty_imports, index_imports, check_memory, import_error};
+use crate::import_section::decode_import_section;
+use crate::import_context::{data_offset, global_expressions, element_expressions};
+use crate::export_section::decode_export_section;
+use crate::function_section::decode_func_section;
+use crate::table_section::decode_table_section;
+use crate::element_section::WasmElemSeg;
+use crate::type_section::{decode_signature_table, decode_type_section};
+use crate::local_groups::{WasmCodeBody, code_table, decode_code_section, decode_CompressedLocals, decode_compressed_locals};
+use crate::limits::{decode_limits, WasmLimits};
+use crate::prefix::uleb_prefix;
+use crate::wide_leb::decode_u64_leb;
+use crate::signed_wide::join_tail;
 use crate::leb128::{
-    decode_s32_leb128, decode_s64_leb128, decode_u32_leb128, read_slice, read_u32_le, read_u64_le,
+    decode_u32_leb128, read_slice, read_u32_le, read_u64_le,
     read_u8,
 };
 use crate::types::{
-    DataSegmentDef, DecodeErr, EngineConfig, ExportDef, ExportKind, FuncTypeDef, GlobalDef,
-    MemLimits, ValType,
+    DataSegmentDef, DecodeErr, EngineConfig, ExportDef, FuncTypeDef, GlobalDef,
+    MemLimits, ValType, WasmTableType,
 };
 
-#[derive(Drop)]
-pub struct RawCodeBody<'a> {
-    pub locals: Vec<ValType>,
-    pub expr_bytes: &'a [u8],
-}
+ghost { from VerifiedWasmLemmas.SignedImmediate use parse_s32 };
+ghost { from VerifiedWasmSpec.Validation use decode_uleb32 };
+ghost { from Rattle.verified_wasm_core.specs.DataSection use ExactDataSection };
+ghost { from X86.Base.Bits use Byte };
+ghost { from X86.Init use List, some, ◌#◌ };
+ghost { from Prim.Native.Nat use suc };
+ghost { from Rattle.verified_wasm_core.types use types-ValType as LiveType };
+ghost { from VerifiedWasmLemmas.CodeBodies use bodies, find_code, read_functions };
+ghost { from VerifiedWasmSpec.Syntax use FuncType, ValType };
+ghost { from std.List use map };
+ghost { from Rattle.verified_wasm_core.specs.DataCount use ExactDataCount, CountConsistent };
+ghost { from Rattle.verified_wasm_core.specs.MemorySection use ExactMemorySection };
+ghost { from Rattle.verified_wasm_core.specs.StartSection use UlebFills, ValidStartFunc };
 
 #[derive(Drop)]
 pub struct RawModule<'a> {
     pub types: Vec<FuncTypeDef>,
+    pub imports: ImportContext,
     pub func_type_indices: Vec<u32>,
+    pub tables: Vec<WasmTableType>,
+    pub elements: Vec<WasmElemSeg>,
     pub memory: Option<MemLimits>,
     pub globals: Vec<GlobalDef>,
     pub exports: Vec<ExportDef>,
-    pub codes: Vec<RawCodeBody<'a>>,
+    pub code_section: &'a [u8],
+    pub codes: Vec<WasmCodeBody>,
+    pub rejected_code: bool,
     pub datas: Vec<DataSegmentDef>,
+    pub declared_data: Option<u32>,
+    pub passive_data: bool,
+    pub start: Option<u32>,
 }
 
-pub fn decode_valtype(b: u8, cfg: EngineConfig) -> Result<ValType, DecodeErr> {
-    match b {
-        0x7F => Ok(ValType::I32),
-        0x7E => Ok(ValType::I64),
-        0x7D => {
-            if cfg.wasm_floats_enabled {
-                Ok(ValType::F32)
+// A rejected prefix is truncated exactly when fewer than five bytes
+// remain. A terminal among the first four bytes always decodes.
+pub fn decode_i32_immediate(bytes: &[u8], pos: usize) -> Result<(i32, usize), DecodeErr> {
+    if pos > bytes.len() {
+        return Err(DecodeErr::UnexpectedEof);
+    }
+    match crate::signed_leb::decode_s32_leb(bytes, pos) {
+        Some(pair) => Ok(pair),
+        None => {
+            if bytes.len() - pos < 5 {
+                Err(DecodeErr::UnexpectedEof)
             } else {
-                Err(DecodeErr::FloatsDisabled)
+                Err(DecodeErr::OverlongLeb128)
             }
         }
-        0x7C => {
-            if cfg.wasm_floats_enabled {
-                Ok(ValType::F64)
-            } else {
-                Err(DecodeErr::FloatsDisabled)
-            }
-        }
-        0x7B => Err(DecodeErr::UnverifiedStubSocket(401)),
-        _ => Err(DecodeErr::InvalidTypeByte),
     }
 }
 
+/// Retain the public, feature-aware decoder entry point.
+pub fn decode_valtype(b: u8, cfg: EngineConfig) -> Result<ValType, DecodeErr> {
+    decode_enabled_valtype(b, cfg)
+}
+
+pub fn decode_enabled_valtype(b: u8, cfg: EngineConfig) -> Result<ValType, DecodeErr> {
+    let ty = match crate::value_type::decode_valtype(b) {
+        Some(ty) => ty,
+        None => return Err(DecodeErr::InvalidTypeByte),
+    };
+    enabled_valtype(ty, cfg)
+}
+
+pub fn enabled_valtype(ty: ValType, cfg: EngineConfig) -> Result<ValType, DecodeErr> {
+    match ty {
+        ValType::V128 => Err(DecodeErr::UnverifiedStubSocket(401)),
+        ValType::F32 | ValType::F64 => {
+            if cfg.wasm_floats_enabled { Ok(ty) } else { Err(DecodeErr::FloatsDisabled) }
+        }
+        ValType::I32 | ValType::I64 => Ok(ty),
+    }
+}
+
+// Keep the established error code after rejection. Only decode_name can
+// admit a name, and no bytes past the section are visible on either path.
+fn name_error(bytes: &[u8], pos: usize) -> DecodeErr {
+    let (n, start) = match decode_u32_leb128(bytes, pos) {
+        Err(err) => return err,
+        Ok(pair) => pair,
+    };
+    match read_slice(bytes, start, n as usize) {
+        Err(err) => err,
+        Ok(_) => DecodeErr::InvalidUtf8Export,
+    }
+}
+
+// Only rejection reaches this code. Collect each name before its tag and
+// index, so a duplicate takes precedence over a malformed descriptor.
+fn export_prefix(bytes: &[u8], names: &mut Vec<Vec<u8>>) -> Result<(), DecodeErr> {
+    let (count, mut pos) = decode_u32_leb128(bytes, 0)?;
+    let mut i: u32 = 0;
+    while i < count {
+        if pos > bytes.len() {
+            return Err(DecodeErr::UnexpectedEof);
+        }
+        let (name, at) = match crate::utf8_name::decode_name(bytes, pos) {
+            Some(pair) => pair,
+            None => return Err(name_error(bytes, pos)),
+        };
+        names.push(name);
+        let (tag, start) = match crate::byte_cursor::read_byte(bytes, at) {
+            Some(pair) => pair,
+            None => return Err(DecodeErr::UnexpectedEof),
+        };
+        if tag > 3 {
+            return Err(DecodeErr::InvalidTypeByte);
+        }
+        let (_, next) = decode_u32_leb128(bytes, start)?;
+        pos = next;
+        i += 1;
+    }
+    if pos != bytes.len() {
+        return Err(DecodeErr::SectionOrderOrBounds);
+    }
+    Ok(())
+}
+
+fn export_error(bytes: &[u8]) -> DecodeErr {
+    let mut names = Vec::new();
+    let err = match export_prefix(bytes, &mut names) {
+        // A complete parse can only have failed the uniqueness check.
+        Ok(()) => return DecodeErr::DuplicateExport,
+        Err(err) => err,
+    };
+    // A structural failure bypassed that check. Compare just the prefix
+    // of successfully read names, in the same order as the decoder.
+    let mut j: usize = 0;
+    while j < names.len() {
+        let mut i: usize = 0;
+        while i < j {
+            if names[i].as_slice() == names[j].as_slice() {
+                return DecodeErr::DuplicateExport;
+            }
+            i += 1;
+        }
+        j += 1;
+    }
+    err
+}
+
+// Reproduce the first decoder error without rebuilding the local vector.
+// The proved path is the only one that can accept a declaration sequence.
+fn locals_error(body: &[u8], cfg: EngineConfig) -> DecodeErr {
+    let (count, mut cursor) = match decode_u32_leb128(body, 0) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let mut budget: u32 = 4096;
+    let mut i: u32 = 0;
+    while i < count {
+        let (n, tag_pos) = match decode_u32_leb128(body, cursor) {
+            Ok(v) => v,
+            Err(err) => return err,
+        };
+        let (tag, next) = match read_u8(body, tag_pos) {
+            Ok(v) => v,
+            Err(err) => return err,
+        };
+        if let Err(err) = decode_enabled_valtype(tag, cfg) {
+            return err;
+        }
+        if n > budget {
+            return DecodeErr::TooManyLocals;
+        }
+        budget -= n;
+        cursor = next;
+        i += 1;
+    }
+    DecodeErr::SectionOrderOrBounds
+}
+
 pub fn verify_magic_and_version(bytes: &[u8]) -> Result<usize, DecodeErr> {
-    let (hdr, pos) = read_slice(bytes, 0, 8)?;
-    if hdr.len() >= 8
-        && hdr[0] == 0x00
-        && hdr[1] == 0x61
-        && hdr[2] == 0x73
-        && hdr[3] == 0x6D
-        && hdr[4] == 0x01
-        && hdr[5] == 0x00
-        && hdr[6] == 0x00
-        && hdr[7] == 0x00
-    {
-        Ok(pos)
+    // Brick `s1-magic-version` decides the header; a short module keeps
+    // the historical UnexpectedEof, a wrong header BadMagicOrVersion.
+    if check_magic_header(bytes) {
+        Ok(8)
+    } else if bytes.len() < 8 {
+        Err(DecodeErr::UnexpectedEof)
     } else {
         Err(DecodeErr::BadMagicOrVersion)
     }
 }
 
-fn decode_limits(bytes: &[u8], pos: usize, max_cap: u32) -> Result<(MemLimits, usize), DecodeErr> {
-    let (flags, p1) = read_u8(bytes, pos)?;
-    let (min_pages, p2) = decode_u32_leb128(bytes, p1)?;
-    if min_pages > max_cap || min_pages > 65536 {
-        return Err(DecodeErr::MemoryLimitInvalid);
-    }
-    match flags {
-        0x00 => Ok((
-            MemLimits {
-                min_pages,
-                max_pages: None,
-            },
-            p2,
-        )),
-        0x01 => {
-            let (hi, p3) = decode_u32_leb128(bytes, p2)?;
-            if hi < min_pages || hi > max_cap || hi > 65536 {
-                return Err(DecodeErr::MemoryLimitInvalid);
-            }
-            Ok((
-                MemLimits {
-                    min_pages,
-                    max_pages: Some(hi),
-                },
-                p3,
-            ))
+// The checked decoder returns None for every kind of failure. Recover the
+// existing decoder error code without a second acceptance path.
+fn limits_error(bytes: &[u8], pos: usize, max_cap: u32) -> DecodeErr {
+    let (flags, p1) = match read_u8(bytes, pos) {
+        Err(err) => return err,
+        Ok(v) => v,
+    };
+    let (lo, p2) = match decode_u32_leb128(bytes, p1) {
+        Err(err) => return err,
+        Ok(v) => v,
+    };
+    if lo <= max_cap && flags == 1 {
+        if let Err(err) = decode_u32_leb128(bytes, p2) {
+            return err;
         }
-        _ => Err(DecodeErr::MemoryLimitInvalid),
+    }
+    DecodeErr::MemoryLimitInvalid
+}
+
+/// Section 5 has zero or one memory and must consume the entire payload.
+pub fn decode_memory_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<WasmLimits>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactMemorySection bytes.now start end result }
+{
+    let section = &bytes[0..end];
+    let count_read = match uleb_prefix(section, start, section.len(), 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let mut memories = Vec::new();
+    if count_read.0 == 0 {
+        if count_read.1 != end {
+            return None;
+        }
+        return Some(memories);
+    }
+    if count_read.0 != 1 {
+        return None;
+    }
+    let entry = match decode_limits(section, count_read.1, 65536) {
+        Some(decoded) => decoded,
+        None => return None,
+    };
+    if entry.1 != end {
+        return None;
+    }
+    memories.push(entry.0);
+    Some(memories)
+}
+
+// Preserve the decoder's error order on rejection, including configured
+// capacity violations encountered before any trailing bytes.
+fn memory_section_error(bytes: &[u8], cap: u32) -> DecodeErr {
+    let (count, next) = match decode_u32_leb128(bytes, 0) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    if count > 1 {
+        return DecodeErr::MemoryLimitInvalid;
+    }
+    if count == 1 {
+        if next > bytes.len() {
+            return DecodeErr::UnexpectedEof;
+        }
+        if let None = decode_limits(bytes, next, cap) {
+            return limits_error(bytes, next, cap);
+        }
+    }
+    DecodeErr::SectionOrderOrBounds
+}
+
+ghost { from Rattle.verified_wasm_core.specs.SignedWide use MatchesSleb64 };
+
+/// Decode the signed quotient from the frozen unsigned prefix after the
+/// low seven bits. The cursor is reconstructed from that prefix's suffix.
+pub fn decode_s64_leb(bytes: &[u8], pos: usize) -> Option<(i64, usize)>
+    requires { pos ≤ length bytes.now }
+    ensures { MatchesSleb64 bytes.now pos result }
+{
+    if pos == bytes.len() {
+        return None;
+    }
+    let b = bytes[pos];
+    if b < 128 {
+        if b < 64 {
+            return Some(((b as u64).cast_signed(), pos + 1));
+        }
+        let one = 18446744073709551615u64 - (127 - (b as u64));
+        return Some((one.cast_signed(), pos + 1));
+    }
+    let pair = match decode_u64_leb(bytes, pos + 1) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let groups = pair.1 - (pos + 1);
+    join_tail((b % 128) as u64, pair.0, groups, pair.1)
+}
+
+/// Isolate this field so an unterminated tenth group cannot look into the
+/// next field. Any terminal before the tenth byte is legal for signed i64.
+pub fn decode_s64_leb128(bytes: &[u8], pos: usize) -> Result<(i64, usize), DecodeErr> {
+    if pos >= bytes.len() {
+        return Err(DecodeErr::UnexpectedEof);
+    }
+    let limit = if bytes.len() - pos < 10 { bytes.len() } else { pos + 10 };
+    match decode_s64_leb(&bytes[0..limit], pos) {
+        Some(parsed) => Ok(parsed),
+        None => {
+            if limit - pos < 10 {
+                return Err(DecodeErr::UnexpectedEof);
+            }
+            Err(DecodeErr::OverlongLeb128)
+        }
     }
 }
 
-fn decode_const_init_expr(
+pub fn decode_const_init_expr(
     bytes: &[u8],
     pos: usize,
     expected: ValType,
@@ -108,7 +334,7 @@ fn decode_const_init_expr(
     let (op, p1) = read_u8(bytes, pos)?;
     let (bits, p2) = match (op, expected) {
         (0x41, ValType::I32) => {
-            let (v, p) = decode_s32_leb128(bytes, p1)?;
+            let (v, p) = decode_i32_immediate(bytes, p1)?;
             (v.cast_unsigned() as u64, p)
         }
         (0x42, ValType::I64) => {
@@ -130,6 +356,335 @@ fn decode_const_init_expr(
     Ok((bits, p3))
 }
 
+// Replay only after the checked parser rejects. Preserve the first error
+// in wire order, including disabled types before a missing mutability byte.
+fn global_section_error(bytes: &[u8], cfg: EngineConfig) -> DecodeErr {
+    let (mut count, mut pos) = match decode_u32_leb128(bytes, 0) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    while count > 0 {
+        let (tag, flag) = match read_u8(bytes, pos) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let ty = match decode_enabled_valtype(tag, cfg) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let (mutable, expr) = match read_u8(bytes, flag) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        if mutable > 1 {
+            return DecodeErr::InvalidTypeByte;
+        }
+        pos = match decode_const_init_expr(bytes, expr, ty, cfg) {
+            Ok(pair) => pair.1,
+            Err(e) => return e,
+        };
+        count -= 1;
+    }
+    DecodeErr::SectionOrderOrBounds
+}
+
+/// The ULEB128 number of at most `fuel` bytes and `rem` bits that fills `bytes[start..end]` exactly.
+fn uleb_filling(bytes: &[u8], start: usize, end: usize, fuel: u32, rem: u32) -> Option<u32>
+    requires { (start ≤ end) × (end ≤ length bytes.now) × (rem ≤ 32) }
+    ensures exact { UlebFills fuel rem bytes.now start end result }
+    ensures bounded { (idx : ℕ) → result ≡ Some idx → idx < 2 ^ rem }
+{
+    if fuel == 0 || start == end {
+        return None;
+    }
+    let b = bytes[start];
+    let payload = (b % 128) as u32;
+    if b < 128 {
+        if start + 1 != end || (payload as u64) >> rem != 0 {
+            return None;
+        }
+        return Some(payload);
+    }
+    if rem <= 7 {
+        return None;
+    }
+    match uleb_filling(bytes, start + 1, end, fuel - 1, rem - 7) {
+        Some(high) => Some(payload + 128 * high),
+        None => None,
+    }
+}
+
+/// Brick `s1-start-section`: the body of Section 8 is one ULEB128 `u32` function index and nothing else.
+/// `decode_and_validate_module` then checks that the function exists and has type `[] -> []`.
+pub fn decode_start_section(bytes: &[u8], start: usize, end: usize) -> Option<u32>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ValidStartFunc bytes.now start end result }
+{
+    uleb_filling(bytes, start, end, 5, 32)
+}
+
+// Classify a rejected section without allocating an output vector.
+fn function_section_error(bytes: &[u8]) -> DecodeErr {
+    let (mut left, mut pos) = match decode_u32_leb128(bytes, 0) {
+        Ok(pair) => pair,
+        Err(err) => return err,
+    };
+    while left > 0 {
+        match decode_u32_leb128(bytes, pos) {
+            Ok(pair) => pos = pair.1,
+            Err(err) => return err,
+        }
+        left -= 1;
+    }
+    DecodeErr::SectionOrderOrBounds
+}
+
+// Walk a rejected type section in wire order without allocating vectors.
+// In particular, a disabled parameter precedes a bad result count, and a
+// multi-result count is rejected before the first result tag is inspected.
+fn type_section_error(bytes: &[u8], cfg: EngineConfig) -> DecodeErr {
+    let (mut entries, mut cur) = match decode_u32_leb128(bytes, 0) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    while entries > 0 {
+        let (form, next) = match read_u8(bytes, cur) {
+            Ok(v) => v,
+            Err(err) => return err,
+        };
+        if form != 0x60 {
+            return DecodeErr::InvalidTypeByte;
+        }
+        cur = next;
+        let mut vector: u32 = 0;
+        while vector < 2 {
+            let (mut tags, pos) = match decode_u32_leb128(bytes, cur) {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+            if vector == 1 && tags > 1 {
+                return DecodeErr::UnverifiedStubSocket(135);
+            }
+            cur = pos;
+            while tags > 0 {
+                let (tag, after) = match read_u8(bytes, cur) {
+                    Ok(v) => v,
+                    Err(err) => return err,
+                };
+                if let Err(err) = decode_enabled_valtype(tag, cfg) {
+                    return err;
+                }
+                tags -= 1;
+                cur = after;
+            }
+            vector += 1;
+        }
+        entries -= 1;
+    }
+    DecodeErr::SectionOrderOrBounds
+}
+
+/// Section 12 reuses the whole-input unsigned decoder. The declaration
+/// precedes section 11 and must be checked only after collecting the data.
+pub fn decode_datacount_section(bytes: &[u8], start: usize, end: usize) -> Option<u32>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactDataCount bytes.now start end result }
+{
+    uleb_filling(bytes, start, end, 5, 32)
+}
+
+fn matches_data_count(declared: u32, chunks: &[DataSegmentDef]) -> bool
+    ensures consistency { CountConsistent declared (length chunks.now) result }
+    ensures prefix {
+        (raw : List ℕ) (start end : ℕ) →
+        ExactDataSection parse_s32 raw start end (Some chunks.now) →
+        (n : ℕ) × (body : List Byte)
+          × ((decode_uleb32 (map (λ b. b # 8) (take (end - start) (drop start raw))) ≡ some (n, body))
+            × (result ≡ eqb declared n))
+    }
+{
+    let count = declared as usize;
+    if count != chunks.len() {
+        return false;
+    }
+    true
+}
+
+// A mixed vector is never installed. Walk the complete section so that
+// invalid lengths, indices and DataCount are diagnosed before fallback.
+fn data_expressions(
+    bytes: &[u8], cfg: EngineConfig, imports: &mut ImportContext,
+    globals: &[GlobalDef], datas: &mut Vec<DataSegmentDef>,
+) -> Result<(u32, bool, bool), DecodeErr> {
+    let before = imports.bindings.len();
+    let (count, mut pos) = decode_u32_leb128(bytes, 0)?;
+    let mut remaining = count;
+    let mut passive = false;
+    let mut active = false;
+    while remaining > 0 {
+        let (mode, next) = decode_u32_leb128(bytes, pos)?;
+        pos = next;
+        let mut offset = 0u32;
+        if mode == 1 {
+            passive = true;
+        } else {
+            active = true;
+            if mode == 2 {
+                let (index, after) = decode_u32_leb128(bytes, pos)?;
+                if index != 0 {
+                    return Err(DecodeErr::UnknownIndex);
+                }
+                pos = after;
+            } else if mode != 0 {
+                return Err(DecodeErr::SectionOrderOrBounds);
+            }
+            if remaining > count { return Err(DecodeErr::SectionOrderOrBounds); }
+            let ordinal = (count - remaining) as usize;
+            let (value, end) = data_offset(bytes, pos, cfg, ordinal, imports, globals)?;
+            offset = value;
+            pos = end;
+        }
+        let (size, body) = decode_u32_leb128(bytes, pos)?;
+        let (payload, after) = read_slice(bytes, body, size as usize)?;
+        if !passive && !imports.items.is_empty() {
+            let mut data = Vec::new();
+            data.extend_from_slice(payload);
+            datas.push(DataSegmentDef { offset, bytes: data });
+        }
+        pos = after;
+        remaining -= 1;
+    }
+    if (!passive && imports.bindings.len() == before) || pos != bytes.len() {
+        return Err(DecodeErr::SectionOrderOrBounds);
+    }
+    // Passive vectors are deferred as a whole. Discard partial active
+    // projections and all their unresolved offsets, retaining earlier
+    // global and element bindings and the complete DataCount summary.
+    if passive {
+        while imports.bindings.len() > before {
+            let _ = imports.bindings.pop();
+        }
+    }
+    Ok((count, active, passive))
+}
+
+// Decode the 0xFC subopcode. Only memory operations have additional immediates.
+pub fn decode_bulk_reference(
+    expr: &[u8], pos: usize, declared: Option<u32>, has_mem: bool, cfg: EngineConfig,
+) -> Result<(u32, usize), DecodeErr> {
+    let (sub, start) = decode_u32_leb128(expr, pos)?;
+    if sub <= 7 {
+        if !cfg.wasm_floats_enabled {
+            return Err(DecodeErr::FloatsDisabled);
+        }
+        return Ok((sub, start));
+    }
+    if sub > 17 {
+        return Err(DecodeErr::InvalidTypeByte);
+    }
+    if sub == 10 || sub == 11 {
+        let (first, mut end) = read_u8(expr, start)?;
+        if sub == 10 {
+            let (second, after) = read_u8(expr, end)?;
+            if second != 0 {
+                return Err(DecodeErr::UnknownIndex);
+            }
+            end = after;
+        }
+        if first != 0 || !has_mem {
+            return Err(DecodeErr::UnknownIndex);
+        }
+        return Ok((sub, end));
+    }
+    if sub > 11 {
+        return Err(DecodeErr::UnverifiedStubSocket(111));
+    }
+    let (index, mut end) = decode_u32_leb128(expr, start)?;
+    if sub == 8 {
+        let (reserved, next) = read_u8(expr, end)?;
+        if reserved != 0 {
+            return Err(DecodeErr::UnknownIndex);
+        }
+        end = next;
+    }
+    let Some(count) = declared else {
+        return Err(DecodeErr::SectionOrderOrBounds);
+    };
+    if index >= count || (sub == 8 && !has_mem) {
+        return Err(DecodeErr::UnknownIndex);
+    }
+    Ok((sub, end))
+}
+
+// Preserve the existing DecodeErr order for rejected sections. In
+// particular, the first malformed instruction can precede a missing
+// delimiter in a later body. Replay cannot turn rejection into success.
+fn diagnose_code(sec_bytes: &[u8], cfg: EngineConfig) -> Result<Vec<WasmCodeBody>, DecodeErr> {
+    let mut sp: usize = 0;
+    let mut codes = Vec::new();
+    let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
+    sp = np;
+    let mut i: u32 = 0;
+    while i < count {
+        let (body_size, p_bs) = decode_u32_leb128(sec_bytes, sp)?;
+        let (body_bytes, next_body) = read_slice(sec_bytes, p_bs, body_size as usize)?;
+        let parsed = if cfg.wasm_floats_enabled {
+            decode_CompressedLocals(body_bytes, 0, body_bytes.len())
+        } else {
+            decode_compressed_locals(body_bytes, 0, body_bytes.len(), false)
+        };
+        let Some((locals, bp)) = parsed else {
+            return Err(locals_error(body_bytes, cfg));
+        };
+        if bp > body_bytes.len() {
+            return Err(DecodeErr::UnexpectedEof);
+        }
+        if p_bs > next_body || bp > next_body - p_bs {
+            return Err(DecodeErr::UnexpectedEof);
+        }
+        codes.push(WasmCodeBody { locals, expr_start: p_bs + bp, end: next_body });
+        sp = next_body;
+        i += 1;
+    }
+    if sp != sec_bytes.len() {
+        return Err(DecodeErr::SectionOrderOrBounds);
+    }
+    Ok(codes)
+}
+
+/// The place of the contents of the code section, looked for from the section header at `pos` on. Without a code section it is
+/// `Some(None)`.
+fn locate_code(bytes: &[u8], pos: usize) -> Option<Option<(usize, usize)>>
+    ensures { (fuel : ℕ) → length bytes.now ≤ pos + fuel → find_code (suc fuel) bytes.now pos ≡ result }
+    ensures { (start end : ℕ) → result ≡ some (some (start, end)) → (start ≤ end) × (end ≤ length bytes.now) }
+{
+    if pos >= bytes.len() {
+        return Some(None);
+    }
+    let Some((id, start, end, next)) = next_section(bytes, pos) else { return None };
+    if id == 10 {
+        return Some(Some((start, end)));
+    }
+    locate_code(bytes, next)
+}
+
+/// The code entries of a module, and the place of the section that they are in. The decoder above goes through all sections in
+/// one loop. This function reads the code section alone, and its contract says which bytes the entries come from.
+pub fn code_entries(bytes: &[u8], floats: bool) -> Option<(Vec<WasmCodeBody>, usize, usize)>
+    ensures {
+        (rows : _) (start end : ℕ) → result ≡ some (rows, start, end) → (start ≤ end) × (end ≤ length bytes.now)
+          × ((types : List FuncType) → read_functions floats types bytes.now ≡ bodies types (drop start (take end bytes.now)) (map (λ row. (map (λ ty. elim ty [
+                | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                | LiveType.V128 ↦ ValType.v128
+              ]) row.locals, row.expr_start, row.end)) rows))
+    }
+{
+    let Some(found) = locate_code(bytes, 8) else { return None };
+    let Some((start, end)) = found else { return Some((Vec::new(), 0, 0)) };
+    let Some(rows) = code_table(&bytes[start..end], floats) else { return None };
+    Some((rows, start, end))
+}
+
 pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawModule<'a>, DecodeErr> {
     if cfg.max_memory_pages > 65536 {
         return Err(DecodeErr::MemoryLimitInvalid);
@@ -138,19 +693,51 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
     let mut last_sec_id: u8 = 0;
 
     let mut types = Vec::new();
+    let mut imports = empty_imports();
     let mut func_type_indices = Vec::new();
+    let mut tables = Vec::new();
+    let mut elements = Vec::new();
     let mut memory: Option<MemLimits> = None;
     let mut globals = Vec::new();
     let mut exports: Vec<ExportDef> = Vec::new();
     let mut codes = Vec::new();
+    let mut code_section = bytes;
+    let mut rejected_code = false;
     let mut datas = Vec::new();
+    let mut passive_data = false;
+    let mut total_segments: u32 = 0;
+    let mut mixed_active = false;
+    let mut declared_data: Option<u32> = None;
+    let mut start: Option<u32> = None;
 
     while pos < bytes.len() {
-        let (sec_id, p1) = read_u8(bytes, pos)?;
-        let (sec_len_u32, p2) = decode_u32_leb128(bytes, p1)?;
-        let sec_len = sec_len_u32 as usize;
-        let (sec_bytes, sec_end) = read_slice(bytes, p2, sec_len)?;
-        pos = sec_end;
+        // Brick `s1-section-framing` frames the section; on rejection
+        // the legacy reads below reproduce the precise DecodeErr
+        // (UnexpectedEof vs OverlongLeb128) for the same bytes.
+        let (sec_id, sec_start, sec_end, sec_next) = match next_section(bytes, pos) {
+            Some(framed) => framed,
+            None => {
+                let (_id, p1) = read_u8(bytes, pos)?;
+                let (sec_len_u32, p2) = decode_u32_leb128(bytes, p1)?;
+                let (_slice, _end) = read_slice(bytes, p2, sec_len_u32 as usize)?;
+                return Err(DecodeErr::SectionOrderOrBounds);
+            }
+        };
+        if sec_start > sec_end || sec_end > bytes.len() {
+            return Err(DecodeErr::SectionOrderOrBounds);
+        }
+        let sec_bytes = &bytes[sec_start..sec_end];
+        pos = sec_next;
+
+        // Brick `s1-section-ordering` advances the order state; its
+        // rank puts DataCount (12) between Element (9) and Code (10).
+        if last_sec_id > 12 {
+            return Err(DecodeErr::SectionOrderOrBounds);
+        }
+        match check_section_order(last_sec_id, sec_id) {
+            Some(new_last) => last_sec_id = new_last,
+            None => return Err(DecodeErr::SectionOrderOrBounds),
+        }
 
         if sec_id == 0 {
             // Custom section: verify name length fits inside section payload
@@ -162,207 +749,162 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
             continue;
         }
 
-        if sec_id > 12 {
-            return Err(DecodeErr::SectionOrderOrBounds);
-        }
-        // DataCount (12) in W3C Core 2.0 appears between Export/Element (9) and Code (10)
-        let order_rank = match sec_id {
-            12 => 10,
-            10 => 11,
-            11 => 12,
-            other => other,
-        };
-        if order_rank <= last_sec_id {
-            return Err(DecodeErr::SectionOrderOrBounds);
-        }
-        last_sec_id = order_rank;
-
         let mut sp: usize = 0;
         match sec_id {
             1 => {
-                let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
-                sp = np;
-                let mut i: u32 = 0;
-                while i < count {
-                    let (form, p_form) = read_u8(sec_bytes, sp)?;
-                    if form != 0x60 {
-                        return Err(DecodeErr::InvalidTypeByte);
-                    }
-                    let (p_cnt, mut cur) = decode_u32_leb128(sec_bytes, p_form)?;
-                    let mut params = Vec::new();
-                    let mut pi: u32 = 0;
-                    while pi < p_cnt {
-                        let (tb, nx) = read_u8(sec_bytes, cur)?;
-                        params.push(decode_valtype(tb, cfg)?);
-                        cur = nx;
-                        pi += 1;
-                    }
-                    let (r_cnt, mut cur2) = decode_u32_leb128(sec_bytes, cur)?;
-                    if r_cnt > 1 {
-                        return Err(DecodeErr::UnverifiedStubSocket(135));
-                    }
-                    let mut results = Vec::new();
-                    let mut ri: u32 = 0;
-                    while ri < r_cnt {
-                        let (tb, nx) = read_u8(sec_bytes, cur2)?;
-                        results.push(decode_valtype(tb, cfg)?);
-                        cur2 = nx;
-                        ri += 1;
-                    }
-                    types.push(FuncTypeDef { params, results });
-                    sp = cur2;
-                    i += 1;
-                }
+                let table = if cfg.wasm_floats_enabled {
+                    decode_type_section(sec_bytes, 0, sec_bytes.len())
+                } else {
+                    decode_signature_table(sec_bytes, 0, sec_bytes.len(), false)
+                };
+                types = match table {
+                    Some(v) => v,
+                    None => return Err(type_section_error(sec_bytes, cfg)),
+                };
+                sp = sec_bytes.len();
             }
-            2 => return Err(DecodeErr::UnverifiedStubSocket(102)),
+            2 => {
+                let Some(items) = decode_import_section(sec_bytes, 0, sec_bytes.len()) else {
+                    return Err(import_error(sec_bytes));
+                };
+                imports.items = items;
+                memory = index_imports(&mut imports, cfg, types.len(),
+                    &mut func_type_indices, &mut tables, &mut globals)?;
+                sp = sec_bytes.len();
+            }
             3 => {
-                let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
-                sp = np;
-                let mut i: u32 = 0;
-                while i < count {
-                    let (tidx, nx) = decode_u32_leb128(sec_bytes, sp)?;
-                    func_type_indices.push(tidx);
-                    sp = nx;
-                    i += 1;
+                let defined = match decode_func_section(sec_bytes, 0, sec_bytes.len()) {
+                    Some(indices) => indices,
+                    None => return Err(function_section_error(sec_bytes)),
+                };
+                if func_type_indices.is_empty() {
+                    func_type_indices = defined;
+                } else {
+                    let mut i: usize = 0;
+                    while i < defined.len() {
+                        func_type_indices.push(defined[i]);
+                        i += 1;
+                    }
                 }
+                sp = sec_bytes.len();
             }
-            4 => return Err(DecodeErr::UnverifiedStubSocket(104)),
+            4 => {
+                let defined = match decode_table_section(sec_bytes, 0, sec_bytes.len()) {
+                    Some(entries) => entries,
+                    None => return Err(DecodeErr::SectionOrderOrBounds),
+                };
+                if tables.is_empty() {
+                    tables = defined;
+                } else {
+                    let mut i: usize = 0;
+                    while i < defined.len() {
+                        tables.push(defined[i]);
+                        i += 1;
+                    }
+                }
+                sp = sec_bytes.len();
+            }
             5 => {
-                let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
-                sp = np;
-                if count > 1 {
-                    return Err(DecodeErr::MemoryLimitInvalid);
-                }
-                if count == 1 {
-                    let (lim, nx) = decode_limits(sec_bytes, sp, cfg.max_memory_pages)?;
+                let mut entries = match decode_memory_section(sec_bytes, 0, sec_bytes.len()) {
+                    Some(v) => v,
+                    None => return Err(memory_section_error(sec_bytes, cfg.max_memory_pages)),
+                };
+                if let Some(lim) = entries.pop() {
+                    if memory.is_some() { return Err(DecodeErr::MemoryLimitInvalid); }
+                    check_memory(lim, cfg.max_memory_pages)?;
                     memory = Some(lim);
-                    sp = nx;
                 }
+                sp = sec_bytes.len();
             }
             6 => {
-                let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
-                sp = np;
-                let mut i: u32 = 0;
-                while i < count {
-                    let (tb, p_tb) = read_u8(sec_bytes, sp)?;
-                    let val_type = decode_valtype(tb, cfg)?;
-                    let (mut_b, p_mut) = read_u8(sec_bytes, p_tb)?;
-                    if mut_b > 1 {
-                        return Err(DecodeErr::InvalidTypeByte);
+                let table = if cfg.wasm_floats_enabled {
+                    crate::global_section::decode_global_section(sec_bytes, 0, sec_bytes.len())
+                } else {
+                    crate::global_section::decode_global_table(sec_bytes, 0, sec_bytes.len(), false)
+                };
+                match table {
+                    Some(defined) => {
+                        if globals.is_empty() {
+                            globals = defined;
+                        } else {
+                            let mut i: usize = 0;
+                            while i < defined.len() {
+                                globals.push(defined[i]);
+                                i += 1;
+                            }
+                        }
                     }
-                    let (init_bits, nx) = decode_const_init_expr(sec_bytes, p_mut, val_type, cfg)?;
-                    globals.push(GlobalDef {
-                        val_type,
-                        mutable: mut_b == 1,
-                        init_bits,
-                    });
-                    sp = nx;
-                    i += 1;
+                    None => {
+                        if imports.items.is_empty() { return Err(global_section_error(sec_bytes, cfg)); }
+                        global_expressions(sec_bytes, cfg, &mut imports, &mut globals)?;
+                    }
                 }
+                sp = sec_bytes.len();
             }
             7 => {
-                let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
-                sp = np;
-                let mut i: u32 = 0;
-                while i < count {
-                    let (nlen, p_n) = decode_u32_leb128(sec_bytes, sp)?;
-                    let (nslice, p_after_n) = read_slice(sec_bytes, p_n, nlen as usize)?;
-                    if core::str::from_utf8(nslice).is_err() {
-                        return Err(DecodeErr::InvalidUtf8Export);
-                    }
-                    // Reject duplicate export names per W3C Core §3.4.10
-                    let mut ei: usize = 0;
-                    while ei < exports.len() {
-                        if exports[ei].name.as_slice() == nslice {
-                            return Err(DecodeErr::DuplicateExport);
-                        }
-                        ei += 1;
-                    }
-                    let (kd, p_k) = read_u8(sec_bytes, p_after_n)?;
-                    let kind = match kd {
-                        0x00 => ExportKind::Func,
-                        0x01 => ExportKind::Table,
-                        0x02 => ExportKind::Mem,
-                        0x03 => ExportKind::Global,
-                        _ => return Err(DecodeErr::InvalidTypeByte),
-                    };
-                    let (idx, nx) = decode_u32_leb128(sec_bytes, p_k)?;
-                    let mut name_vec = Vec::new();
-                    name_vec.extend_from_slice(nslice);
-                    exports.push(ExportDef {
-                        name: name_vec,
-                        kind,
-                        index: idx,
-                    });
-                    sp = nx;
-                    i += 1;
-                }
+                let Some(table) = decode_export_section(sec_bytes, 0, sec_bytes.len()) else {
+                    return Err(export_error(sec_bytes));
+                };
+                exports = table;
+                sp = sec_bytes.len();
             }
-            8 => return Err(DecodeErr::UnverifiedStubSocket(108)),
-            9 => return Err(DecodeErr::UnverifiedStubSocket(109)),
+            8 => {
+                let Some(func_idx) = decode_start_section(sec_bytes, 0, sec_bytes.len()) else {
+                    return Err(DecodeErr::SectionOrderOrBounds);
+                };
+                start = Some(func_idx);
+                sp = sec_bytes.len();
+            }
+            9 => {
+                let entries = match crate::element_section::decode_element_section(sec_bytes, 0, sec_bytes.len()) {
+                    Some(entries) => entries,
+                    None => {
+                        if imports.items.is_empty() { return Err(DecodeErr::SectionOrderOrBounds); }
+                        element_expressions(sec_bytes, &mut imports, &globals)?
+                    }
+                };
+                crate::element_section::validate_elements(&entries, &tables, func_type_indices.len())?;
+                elements = entries;
+                sp = sec_bytes.len();
+            }
             10 => {
-                let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
-                sp = np;
-                let mut i: u32 = 0;
-                while i < count {
-                    let (body_size, p_bs) = decode_u32_leb128(sec_bytes, sp)?;
-                    let (body_bytes, next_body) = read_slice(sec_bytes, p_bs, body_size as usize)?;
-                    let (decl_cnt, mut bp) = decode_u32_leb128(body_bytes, 0)?;
-                    let mut locals = Vec::new();
-                    let mut total_l: u32 = 0;
-                    let mut di: u32 = 0;
-                    while di < decl_cnt {
-                        let (rep, p_rep) = decode_u32_leb128(body_bytes, bp)?;
-                        let (tb, p_lt) = read_u8(body_bytes, p_rep)?;
-                        let vt = decode_valtype(tb, cfg)?;
-                        let Some(new_total) = total_l.checked_add(rep) else {
-                            return Err(DecodeErr::TooManyLocals);
-                        };
-                        if new_total > 4096 {
-                            return Err(DecodeErr::TooManyLocals);
-                        }
-                        total_l = new_total;
-                        let mut r: u32 = 0;
-                        while r < rep {
-                            locals.push(vt);
-                            r += 1;
-                        }
-                        bp = p_lt;
-                        di += 1;
+                code_section = sec_bytes;
+                let parsed = if cfg.wasm_floats_enabled {
+                    decode_code_section(sec_bytes, 0, sec_bytes.len())
+                } else {
+                    code_table(sec_bytes, false)
+                };
+                codes = match parsed {
+                    Some(rows) => rows,
+                    None => {
+                        rejected_code = true;
+                        diagnose_code(sec_bytes, cfg)?
                     }
-                    if bp > body_bytes.len() {
-                        return Err(DecodeErr::UnexpectedEof);
-                    }
-                    let expr_bytes = &body_bytes[bp..];
-                    codes.push(RawCodeBody { locals, expr_bytes });
-                    sp = next_body;
-                    i += 1;
-                }
+                };
+                sp = sec_bytes.len();
             }
             11 => {
-                let (count, np) = decode_u32_leb128(sec_bytes, sp)?;
-                sp = np;
-                let mut i: u32 = 0;
-                while i < count {
-                    let (mode, p_m) = decode_u32_leb128(sec_bytes, sp)?;
-                    if mode != 0 {
-                        return Err(DecodeErr::UnverifiedStubSocket(111));
+                match decode_data_section(sec_bytes, 0, sec_bytes.len()) {
+                    Some(decoded) => { datas = decoded; }
+                    None => {
+                        let (total, active, passive) = data_expressions(
+                            sec_bytes, cfg, &mut imports, &globals, &mut datas)?;
+                        if passive { datas = Vec::new(); }
+                        passive_data = passive;
+                        total_segments = total;
+                        mixed_active = active;
                     }
-                    let (off_u64, p_off) =
-                        decode_const_init_expr(sec_bytes, p_m, ValType::I32, cfg)?;
-                    let (dlen, p_dl) = decode_u32_leb128(sec_bytes, p_off)?;
-                    let (dslice, nx) = read_slice(sec_bytes, p_dl, dlen as usize)?;
-                    let mut dvec = Vec::new();
-                    dvec.extend_from_slice(dslice);
-                    datas.push(DataSegmentDef {
-                        offset: (off_u64 & 0xFFFF_FFFF) as u32,
-                        bytes: dvec,
-                    });
-                    sp = nx;
-                    i += 1;
                 }
+                sp = sec_bytes.len();
             }
-            12 => return Err(DecodeErr::UnverifiedStubSocket(112)),
+            12 => {
+                let Some(count) = decode_datacount_section(sec_bytes, 0, sec_bytes.len()) else {
+                    let _ = decode_u32_leb128(sec_bytes, 0)?;
+                    return Err(DecodeErr::SectionOrderOrBounds);
+                };
+                declared_data = Some(count);
+                sp = sec_bytes.len();
+            }
             _ => return Err(DecodeErr::SectionOrderOrBounds),
         }
 
@@ -371,17 +913,39 @@ pub fn decode_raw_module<'a>(bytes: &'a [u8], cfg: EngineConfig) -> Result<RawMo
         }
     }
 
-    if func_type_indices.len() != codes.len() {
+    if imports.functions > func_type_indices.len() || func_type_indices.len() - imports.functions != codes.len() {
         return Err(DecodeErr::CodeCountMismatch);
     }
 
+    if let Some(count) = declared_data {
+        if passive_data {
+            if count != total_segments {
+                return Err(DecodeErr::SectionOrderOrBounds);
+            }
+        } else if !matches_data_count(count, &datas) {
+            return Err(DecodeErr::SectionOrderOrBounds);
+        }
+    }
+
+    if mixed_active && memory.is_none() {
+        return Err(DecodeErr::UnknownIndex);
+    }
+
     Ok(RawModule {
+        imports,
         types,
         func_type_indices,
+        tables,
+        elements,
         memory,
         globals,
         exports,
         codes,
+        code_section,
+        rejected_code,
         datas,
+        declared_data,
+        passive_data,
+        start,
     })
 }

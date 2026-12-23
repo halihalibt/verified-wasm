@@ -1,0 +1,286 @@
+-- From the emitted bytes, linked, to what the specification says of the interpreter's bounds check and of its steps.
+from RattleGenerated.Prelude use ThisTarget
+mod SfiStep {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use le32_bytes, le32_is_toBytes
+from Rattle.verified_wasm_core.crate.proofs.DivRemLink use patch, patch_in
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.SfiWidths use
+    Access, Payload, operand, access_type, access_kind, access_width, read_suffix, write_suffix, encoded, encoded_width
+from Rattle.verified_wasm_core.crate.proofs.SfiAccess16 use load16_passes, store16_passes
+from Rattle.verified_wasm_core.crate.proofs.SfiAccess64 use load64_passes, store64_passes
+from Rattle.verified_wasm_core.crate.proofs.SfiAccess use guard_passes, leaves_for, load_fits, load_over, load_passes, ok_not_trap, store_passes, load8_passes, store8_passes
+from Rattle.verified_wasm_core.crate.proofs.SfiReach use access_bytes, guard_at
+from Rattle.verified_wasm_core.crate.proofs.SfiGuard use guard_bytes
+from Rattle.verified_wasm_core.specs.SfiLowering use FollowsBoundsCheck, ReachesFromGuestAccess
+from Rattle.verified_wasm_core.types use jit_divrem-TrapPadKind as TrapPadKind, jit_divrem-TrapReloc as TrapReloc
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Result, Trap, WasmVal, decode_load_val, encode_store_val, mem_byte_width, eqTrap, effective_addr, mem_load_bytes, mem_store_bytes, write_bytes_at
+from VerifiedWasmSpec.Syntax use MemArg, MemWidth, U32, ValType
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions, X86MachineState, encode_wasm_val64, read_bytes_mem, val_has_type
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte, toNat
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Base.Table use get
+from X86.State.Regs use Gpr
+from X86.Proofs.Basics use by_cases
+from X86.Init use ◌⊎◌, Bool, List, Nat, [], eqNat, false, true, refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Feed use length_append
+use X86.Std.BitVec
+use X86.Std.List
+from std.Bool use cond
+from std.List use map-append
+from std.Path use ap, sym, ◌∙◌
+
+-- The bytes as they are emitted, with zeros for the displacement of the trap jump: 30, or 38 with an offset, and `rest`.
+abbrev pub access_code : (zero_offset : Bool) (offset width : Nat) (rest : List Nat) → List Nat
+access_code zero_offset offset width rest =
+    cond zero_offset [] ([ 0xBA ] ++ (le32_bytes offset ++ [ 0x48, 0x01, 0xD0 ]))
+      ++ ([ 0x48, 0x89, 0xC7, 0x48, 0x81, 0xC7 ] ++ (le32_bytes width
+      ++ ([ 0x48, 0x3B, 0xBB, 0x08, 0, 0, 0, 0x0F, 0x87, 0, 0, 0, 0, 0x48, 0x8B, 0x93, 0, 0, 0, 0 ] ++ rest)))
+
+emitted_field : (v : Nat) (rest : List Nat) → as_bytes (le32_bytes v ++ rest) ≡ Bits.toBytes (v # 32) ++ as_bytes rest
+emitted_field v rest = map-append _ (le32_bytes v) rest ∙ ap (λ l. l ++ as_bytes rest) (le32_is_toBytes v)
+
+no_field : (rest : List Byte) → [ 0 # 8, 0 # 8, 0 # 8, 0 # 8 ] ++ rest ≡ Bits.toBytes (0 # 32) ++ rest
+unfolding Bits.toBytes Bits.lane BitVec.ofNat Bits.slice Bits.zext BitVec.setWidth BitVec.toNat BitVec.◌>>>◌
+no_field rest = refl
+
+guard_emitted : (width : Nat) (rest : List Nat) → as_bytes (access_code true 0 width rest) ≡ guard_bytes (width # 32) (0 # 32) (as_bytes rest)
+guard_emitted width rest =
+    ap (λ l. as_bytes [ 0x48, 0x89, 0xC7, 0x48, 0x81, 0xC7 ] ++ l) (emitted_field width ([ 0x48, 0x3B, 0xBB, 0x08, 0, 0, 0, 0x0F, 0x87, 0, 0, 0, 0, 0x48, 0x8B, 0x93, 0, 0, 0, 0 ] ++ rest)
+      ∙ ap (λ l. Bits.toBytes (width # 32) ++ (as_bytes [ 0x48, 0x3B, 0xBB, 0x08, 0, 0, 0, 0x0F, 0x87 ] ++ l)) (no_field _))
+
+as_emitted : (zero_offset : Bool) (offset width : Nat) (rest : List Nat) →
+    as_bytes (access_code zero_offset offset width rest)
+    ≡ access_bytes zero_offset (offset # 32) (width # 32) (0 # 32) (as_bytes rest)
+as_emitted true offset width rest = guard_emitted width rest
+as_emitted false offset width rest =
+    ap (λ l. as_bytes [ 0xBA ] ++ l) (emitted_field offset ([ 0x48, 0x01, 0xD0 ] ++ access_code true 0 width rest)
+      ∙ ap (λ l. Bits.toBytes (offset # 32) ++ (as_bytes [ 0x48, 0x01, 0xD0 ] ++ l)) (guard_emitted width rest))
+
+linked_bytes : (zero_offset : Bool) (offset width d : U32) (rest after : List Byte) →
+    patch (guard_at zero_offset + 19) d (access_bytes zero_offset offset width (0 # 32) rest ++ after)
+    ≡ access_bytes zero_offset offset width d rest ++ after
+unfolding Bits.toBytes
+linked_bytes true offset width d rest after = refl
+linked_bytes false offset width d rest after = refl
+
+bytes_length : (l : List Nat) → List.length (as_bytes l) ≡ List.length l
+bytes_length [] = refl
+bytes_length (n ∷ l) = ap suc (bytes_length l)
+
+-- Linking moves nothing.
+code_length : (zero_offset : Bool) (offset width : Nat) (d : U32) (rest : List Nat) →
+    List.length (access_code zero_offset offset width rest)
+    ≡ List.length (access_bytes zero_offset (offset # 32) (width # 32) d (as_bytes rest))
+unfolding Bits.toBytes
+code_length true offset width d rest = omega only (bytes_length rest)
+code_length false offset width d rest = omega only (bytes_length rest)
+
+same_length : (zero_offset : Bool) (offset width d : U32) (rest : List Byte) →
+    List.length (access_bytes zero_offset offset width (0 # 32) rest) ≡ List.length (access_bytes zero_offset offset width d rest)
+unfolding Bits.toBytes
+same_length true offset width d rest = refl
+same_length false offset width d rest = refl
+
+field_at : (zero_offset : Bool) → cond zero_offset 19 27 ≡ guard_at zero_offset + 19
+field_at true = refl
+field_at false = refl
+
+-- The trap jump of an access appended at `n`.
+abbrev pub trap_at : Bool → Nat → List TrapReloc
+trap_at zero_offset n = [ record { patch_pos = n + cond zero_offset 19 27; kind = TrapPadKind.OutOfBounds } ]
+
+module _ (zero_offset : Bool) (offset width : Nat) (none : zero_offset ≡ true → offset # 32 ≡ 0 # 32) (small : width ≤ 16) where
+  width_is : toNat (width # 32) ≡ width
+  width_is = unfold BitVec.ofNat BitVec.toNat in omega only small
+
+  module _ (extra : List Nat) (before after : List Byte) (exits : TrapPadKind → Nat) where
+    abbrev chunk : List Nat
+    chunk = access_code zero_offset offset width extra
+
+    abbrev oob : Nat
+    oob = exits TrapPadKind.OutOfBounds
+
+    abbrev d : U32
+    d = rel32 (List.length before + (guard_at zero_offset + 19)) oob
+
+    abbrev body : List Byte
+    body = access_bytes zero_offset (offset # 32) (width # 32) d (as_bytes extra)
+
+    abbrev pub linked : List Byte
+    linked = List.foldl (λ code t. List.take t.patch_pos code
+        ++ (Bits.toBytes (Bits.ofNat 32 (exits t.kind + 2 ^ 32 - (t.patch_pos + 4))) ++ List.drop (t.patch_pos + 4) code))
+      (before ++ (as_bytes chunk ++ after)) (trap_at zero_offset (List.length before))
+
+    is_linked : linked ≡ before ++ (body ++ after)
+    is_linked =
+        ap (λ l. patch (List.length before + cond zero_offset 19 27) (rel32 (List.length before + cond zero_offset 19 27) oob)
+          (before ++ (l ++ after))) (as_emitted zero_offset offset width extra)
+        ∙ ap (λ n. patch (List.length before + n) (rel32 (List.length before + n) oob)
+          (before ++ (access_bytes zero_offset (offset # 32) (width # 32) (0 # 32) (as_bytes extra) ++ after))) (field_at zero_offset)
+        ∙ patch_in before _ (guard_at zero_offset + 19) d
+        ∙ ap (λ l. before ++ l) (linked_bytes zero_offset (offset # 32) (width # 32) d (as_bytes extra) after)
+
+    sized : List.length chunk ≡ List.length body
+    sized = code_length zero_offset offset width d extra
+
+    linked_size : List.length (before ++ (as_bytes chunk ++ after)) ≡ List.length (before ++ (body ++ after))
+    linked_size = rw (as_emitted zero_offset offset width extra, length_append before (body ++ after), length_append body after,
+        length_append before (access_bytes zero_offset (offset # 32) (width # 32) (0 # 32) (as_bytes extra) ++ after),
+        length_append (access_bytes zero_offset (offset # 32) (width # 32) (0 # 32) (as_bytes extra)) after,
+        same_length zero_offset (offset # 32) (width # 32) d (as_bytes extra)) refl
+
+    abbrev pub Placed : Type 0
+    Placed = (k : TrapPadKind) → (List.length before + List.length chunk ≤ exits k)
+        × (exits k ≤ List.length (before ++ (as_bytes chunk ++ after))) × (exits k < 2 ^ 31)
+
+    module _ (placed : Placed) (sb : SandboxRegions) (entry : X86MachineState) (guest : List Byte) (base : U32) (rcx : Bits 64) where
+      inside : List.length before + List.length body ≤ List.length (before ++ (body ++ after))
+      inside = omega only (length_append before (body ++ after), length_append body after)
+
+      pub leaves : List.length guest < toNat base + toNat (offset # 32) + width →
+          ReachesFromGuestAccess sb linked (List.length before) oob guest (Bits.zext 64 base) rcx entry (λ final. final.mem ≡ entry.mem)
+      leaves over =
+          let (room, within, short) = placed TrapPadKind.OutOfBounds in
+          rw is_linked (leaves_for sb before after entry guest rcx base (offset # 32) (width # 32) d (rw width_is small) zero_offset none
+            (as_bytes extra) oob (rw (← sized) room) (rw (← linked_size) within) short refl (rw width_is over))
+
+ok_is : {A : Type 0} {a b : A} → Result.ok a ≡ Result.ok b → a ≡ b
+ok_is {A} {a} e = ap (λ r. elim r [ Result.ok v ↦ v | Result.trap _ ↦ a ]) e
+
+load_is : (guest : List Byte) (base : U32) (arg : MemArg) (n : Nat) {bs : List Byte} → mem_load_bytes guest base arg n ≡ Result.ok bs →
+    bs ≡ List.take n (List.drop (toNat base + arg.offset) guest)
+unfolding mem_load_bytes effective_addr
+load_is guest base arg n is =
+    by_cases (toNat base + arg.offset + n ≤ᵇ List.length guest) (λ h. sym (ok_is (rw h at is))) (λ h. absurd (ok_not_trap (rw h at is)))
+
+store_ok : (guest : List Byte) (base : U32) (arg : MemArg) (bs : List Byte) {new_mem : List Byte} →
+    mem_store_bytes guest base arg bs ≡ Result.ok new_mem →
+    (toNat base + arg.offset + List.length bs ≤ List.length guest) × (write_bytes_at guest (toNat base + arg.offset) bs ≡ new_mem)
+unfolding mem_store_bytes effective_addr BitVec.toNat
+store_ok guest base arg bs is =
+    by_cases (toNat base + arg.offset + List.length bs ≤ᵇ List.length guest) (λ h. (grind_qf only h, ok_is (rw h at is)))
+      (λ h. absurd (ok_not_trap (rw h at is)))
+
+pub store_over : (size : Access) (guest : List Byte) (base : U32) (arg : MemArg) (v : Payload size) {t : Trap} →
+    mem_store_bytes guest base arg (encoded size v) ≡ Result.trap t → List.length guest < toNat base + arg.offset + access_width size
+unfolding mem_store_bytes effective_addr BitVec.toNat
+store_over size guest base arg v is =
+    by_cases (toNat base + arg.offset + List.length (encoded size v) ≤ᵇ List.length guest)
+      (λ h. absurd (ok_not_trap (sym (rw h at is)))) (λ h. grind_qf only (h, encoded_width size v))
+
+module _ (offset : Nat) (align : Nat) where
+  abbrev pub arg : MemArg
+  arg = record { align = align; offset = toNat (offset # 32) }
+
+  module _ (zero_offset : Bool) (none : zero_offset ≡ true → offset # 32 ≡ 0 # 32) (before after : List Byte)
+      (exits : TrapPadKind → Nat) (sb : SandboxRegions) (entry : X86MachineState) (guest : List Byte) (base : U32) where
+
+    -- The guard follows the interpreter's check.
+    pub guard_follows : (width : Nat) (small : width ≤ 16) (rcx : Bits 64) → Placed zero_offset offset width none small [] before after exits →
+        FollowsBoundsCheck (mem_load_bytes guest base arg width) sb (linked zero_offset offset width none small [] before after exits)
+          (List.length before) (List.length before + List.length (access_code zero_offset offset width []))
+          (exits TrapPadKind.OutOfBounds) guest base (offset # 32) width rcx entry
+    guard_follows width small rcx placed =
+        (λ bytes fine. rw (is_linked zero_offset offset width none small [] before after exits, sized zero_offset offset width none small [] before after exits)
+            (rw (width_is zero_offset offset width none small) at (guard_passes sb before after entry guest rcx base (offset # 32) (width # 32)
+              (d zero_offset offset width none small [] before after exits) (rw (width_is zero_offset offset width none small) small) zero_offset none
+              (inside zero_offset offset width none small [] before after exits placed sb entry guest base rcx)
+              (rw (width_is zero_offset offset width none small) (load_fits guest base arg width fine)))),
+         λ t over. leaves zero_offset offset width none small [] before after exits placed sb entry guest base rcx (load_over guest base arg width over))
+
+    -- The load follows the interpreter's step.
+    pub load_follows : (size : Access) → (rcx : Bits 64) → (small : access_width size ≤ 16) → Placed zero_offset offset (access_width size) none small (read_suffix size) before after exits →
+        (After : X86MachineState → Type 0) (bs : List Byte) → mem_load_bytes guest base arg (access_width size) ≡ Result.ok bs →
+        ((final : X86MachineState) → final.mem ≡ entry.mem → read_bytes_mem entry.mem sb.mem_base sb.mem_len ≡ guest →
+          get final.regs.gpr Gpr.rax ≡ encode_wasm_val64 (decode_load_val (access_type size) (access_kind size) bs) → After final) →
+        ReachesFromGuestAccess sb (linked zero_offset offset (access_width size) none small (read_suffix size) before after exits) (List.length before)
+          (List.length before + List.length (access_code zero_offset offset (access_width size) (read_suffix size))) guest (Bits.zext 64 base) rcx entry After
+    unfolding BitVec.toNat BitVec.ofNat mem_byte_width decode_load_val encode_store_val encode_wasm_val64 Bits.toBytes
+    load_follows Access.qword rcx small placed After bs fine after_is =
+        let extra = [ 0x48, 0x8B, 0x04, 0x02 ] in
+        rw (is_linked zero_offset offset 8 none small extra before after exits, sized zero_offset offset 8 none small extra before after exits)
+          (load64_passes sb before after entry guest rcx base (offset # 32) (8 # 32)
+              (d zero_offset offset 8 none small extra before after exits) small zero_offset none refl After (load_fits guest base arg 8 fine)
+              (inside zero_offset offset 8 none small extra before after exits placed sb entry guest base rcx)
+              λ final m held ax. after_is final m held (rw (load_is guest base arg 8 fine) ax))
+    load_follows Access.dword rcx small placed After bs fine after_is =
+        let extra = [ 0x8B, 0x04, 0x02 ] in
+        rw (is_linked zero_offset offset 4 none small extra before after exits, sized zero_offset offset 4 none small extra before after exits)
+          (load_passes sb before after entry guest rcx base (offset # 32) (4 # 32)
+              (d zero_offset offset 4 none small extra before after exits) small zero_offset none refl After (load_fits guest base arg 4 fine)
+              (inside zero_offset offset 4 none small extra before after exits placed sb entry guest base rcx)
+              λ final m held ax. after_is final m held (rw (load_is guest base arg 4 fine) ax))
+    load_follows (Access.half true) rcx small placed After bs fine after_is =
+        let extra = [ 0x0F, 0xBF, 0x04, 0x02 ] in
+        rw (is_linked zero_offset offset 2 none small extra before after exits, sized zero_offset offset 2 none small extra before after exits)
+          (load16_passes sb before after entry guest rcx base (offset # 32) (2 # 32)
+              (d zero_offset offset 2 none small extra before after exits) small zero_offset none true refl After (load_fits guest base arg 2 fine)
+              (inside zero_offset offset 2 none small extra before after exits placed sb entry guest base rcx)
+              λ final m held ax. after_is final m held (rw (load_is guest base arg 2 fine) ax))
+    load_follows (Access.half false) rcx small placed After bs fine after_is =
+        let extra = [ 0x0F, 0xB7, 0x04, 0x02 ] in
+        rw (is_linked zero_offset offset 2 none small extra before after exits, sized zero_offset offset 2 none small extra before after exits)
+          (load16_passes sb before after entry guest rcx base (offset # 32) (2 # 32)
+              (d zero_offset offset 2 none small extra before after exits) small zero_offset none false refl After (load_fits guest base arg 2 fine)
+              (inside zero_offset offset 2 none small extra before after exits placed sb entry guest base rcx)
+              λ final m held ax. after_is final m held (rw (load_is guest base arg 2 fine) ax))
+    load_follows Access.octet rcx small placed After bs fine after_is =
+        let extra = [ 0x0F, 0xB6, 0x04, 0x02 ] in
+        rw (is_linked zero_offset offset 1 none small extra before after exits, sized zero_offset offset 1 none small extra before after exits)
+          (load8_passes sb before after entry guest rcx base (offset # 32) (1 # 32)
+              (d zero_offset offset 1 none small extra before after exits) small zero_offset none refl After (load_fits guest base arg 1 fine)
+              (inside zero_offset offset 1 none small extra before after exits placed sb entry guest base rcx)
+              λ final m held ax. after_is final m held (rw (load_is guest base arg 1 fine) ax))
+
+    pub store_follows : (size : Access) → (value : Payload size) → (small : access_width size ≤ 16) → Placed zero_offset offset (access_width size) none small (write_suffix size) before after exits →
+        (After : X86MachineState → Type 0) (new_mem : List Byte) → mem_store_bytes guest base arg (encoded size value) ≡ Result.ok new_mem →
+        ((final : X86MachineState) → read_bytes_mem final.mem sb.mem_base sb.mem_len ≡ new_mem →
+          ((a : Nat) → (a < sb.mem_base) ⊎ (sb.mem_base + sb.mem_len ≤ a) → get final.mem a ≡ get entry.mem a) → After final) →
+        ReachesFromGuestAccess sb (linked zero_offset offset (access_width size) none small (write_suffix size) before after exits) (List.length before)
+          (List.length before + List.length (access_code zero_offset offset (access_width size) (write_suffix size))) guest (Bits.zext 64 base)
+          (encode_wasm_val64 (operand size value)) entry After
+    unfolding BitVec.toNat BitVec.ofNat mem_byte_width decode_load_val encode_store_val encode_wasm_val64 Bits.toBytes
+    store_follows Access.qword value small placed After new_mem fine after_is =
+        let extra = [ 0x48, 0x89, 0x0C, 0x02 ] in
+        let (room, is) = store_ok guest base arg (Bits.toBytes value) fine in
+        rw (is_linked zero_offset offset 8 none small extra before after exits, sized zero_offset offset 8 none small extra before after exits)
+          (store64_passes sb before after entry guest value base (offset # 32) (8 # 32)
+              (d zero_offset offset 8 none small extra before after exits) small zero_offset none refl After room value refl
+              (inside zero_offset offset 8 none small extra before after exits placed sb entry guest base value)
+              λ final m same. after_is final (m ∙ is) same)
+    store_follows Access.dword value small placed After new_mem fine after_is =
+        let extra = [ 0x89, 0x0C, 0x02 ] in
+        let (room, is) = store_ok guest base arg (Bits.toBytes value) fine in
+        rw (is_linked zero_offset offset 4 none small extra before after exits, sized zero_offset offset 4 none small extra before after exits)
+          (store_passes sb before after entry guest (Bits.zext 64 value) base (offset # 32) (4 # 32)
+              (d zero_offset offset 4 none small extra before after exits) small zero_offset none refl After room value refl
+              (inside zero_offset offset 4 none small extra before after exits placed sb entry guest base (Bits.zext 64 value))
+              λ final m same. after_is final (m ∙ is) same)
+    store_follows (Access.half true) value small placed After new_mem fine after_is =
+        let extra = [ 0x66, 0x89, 0x0C, 0x02 ] in
+        let (room, is) = store_ok guest base arg (Bits.toBytes (Bits.zext 16 value)) fine in
+        rw (is_linked zero_offset offset 2 none small extra before after exits, sized zero_offset offset 2 none small extra before after exits)
+          (store16_passes sb before after entry guest (Bits.zext 64 value) base (offset # 32) (2 # 32)
+              (d zero_offset offset 2 none small extra before after exits) small zero_offset none refl After room value refl
+              (inside zero_offset offset 2 none small extra before after exits placed sb entry guest base (Bits.zext 64 value))
+              λ final m same. after_is final (m ∙ is) same)
+    store_follows (Access.half false) value small placed After new_mem fine after_is =
+        let extra = [ 0x66, 0x89, 0x0C, 0x02 ] in
+        let (room, is) = store_ok guest base arg (Bits.toBytes (Bits.zext 16 value)) fine in
+        rw (is_linked zero_offset offset 2 none small extra before after exits, sized zero_offset offset 2 none small extra before after exits)
+          (store16_passes sb before after entry guest (Bits.zext 64 value) base (offset # 32) (2 # 32)
+              (d zero_offset offset 2 none small extra before after exits) small zero_offset none refl After room value refl
+              (inside zero_offset offset 2 none small extra before after exits placed sb entry guest base (Bits.zext 64 value))
+              λ final m same. after_is final (m ∙ is) same)
+    store_follows Access.octet value small placed After new_mem fine after_is =
+        let extra = [ 0x88, 0x0C, 0x02 ] in
+        let (room, is) = store_ok guest base arg (Bits.toBytes (Bits.zext 8 value)) fine in
+        rw (is_linked zero_offset offset 1 none small extra before after exits, sized zero_offset offset 1 none small extra before after exits)
+          (store8_passes sb before after entry guest (Bits.zext 64 value) base (offset # 32) (1 # 32)
+              (d zero_offset offset 1 none small extra before after exits) small zero_offset none refl After room value refl
+              (inside zero_offset offset 1 none small extra before after exits placed sb entry guest base (Bits.zext 64 value))
+              λ final m same. after_is final (m ∙ is) same)

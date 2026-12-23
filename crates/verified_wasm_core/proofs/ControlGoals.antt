@@ -1,0 +1,176 @@
+-- The compiler's goals for src/callframe.rt, answered with the lemmas of `ControlLinks.antt` and `ControlMoves.antt`.
+from RattleGenerated.Prelude use ThisTarget
+mod ControlGoals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.core.specs.Sequences.Slice.Bound use end_index, first_index
+from Rattle.verified_wasm_core.crate.proofs.Control use label, remaining
+from Rattle.verified_wasm_core.crate.proofs.ControlLinks use enters_block, enters_loop, leaves, no_target, on_target
+from Rattle.verified_wasm_core.crate.proofs.ControlLists use reverse_push
+from Rattle.verified_wasm_core.crate.proofs.ControlModel use past_one, skip, slid, walks
+from Rattle.verified_wasm_core.crate.proofs.ControlMoves use
+    Passes, last_apart, moved_down, nothing_left, skip_step, skip_stops, skip_twice, slid_same
+from Rattle.verified_wasm_core.types use callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl
+from X86.Init use List, Option, none, some
+from native.List use drop, get_elem?, length, replicate, take
+from std.List use [], foldl, reverse, ◌++◌, ◌∷◌
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## Entry and exit
+
+pub callframe-enter_block-returns : needs.callframe-enter_block-returns-goal
+callframe-enter_block-returns it =
+    enters_block it.args.ctrls.old it.args.ctrls.new it.args.arity it.args.stack_base it.args.target_pc it.args.arity it.push.ensures.value
+
+pub callframe-enter_loop-returns : needs.callframe-enter_loop-returns-goal
+callframe-enter_loop-returns it =
+    enters_loop it.args.ctrls.old it.args.ctrls.new it.args.arity it.args.stack_base it.args.target_pc it.args.results it.push.ensures.value
+
+pub callframe-leave_label-returns : needs.callframe-leave_label-returns-goal
+callframe-leave_label-returns it = leaves it.args.ctrls.old it.args.ctrls.new it.pop.ensures.rest
+
+-- ## `skip_labels`
+
+pub popped : (ctrls new : List RuntimeCtrl) (c : RuntimeCtrl) (result : Option RuntimeCtrl)
+    → result ≡ get_elem? ctrls (length ctrls - 1) → result ≡ some c → new ≡ take (length ctrls - 1) ctrls
+    → reverse ctrls ≡ c ∷ reverse new
+popped ctrls new c result last is rest = last_apart ctrls new c (sym last ∙ is) rest
+
+pub walked : (depth : ℕ) (ctrls new : List RuntimeCtrl) (result way : Bool)
+    → foldl past_one (some (reverse ctrls)) (replicate depth 0) ≡ cond result (some (reverse new)) none → result ≡ way
+    → skip depth (reverse ctrls) ≡ cond way (some (reverse new)) none
+walked depth ctrls new result way walk is =
+    sym (walks depth (reverse ctrls)) ∙ walk ∙ ap (λ r. cond r (some (reverse new)) none) is
+
+abbrev pub walk : ℕ → List RuntimeCtrl → Option (List RuntimeCtrl)
+walk depth cs = foldl past_one (some cs) (replicate depth 0)
+
+pub one_label : (depth : ℕ) (cs : List RuntimeCtrl) → depth ≡ 1 → walk depth cs ≡ skip 1 cs
+one_label depth cs one = walks depth cs ∙ ap (λ n. skip n cs) one
+
+pub callframe-skip_labels-returns-then-depth-eq0 : needs.callframe-skip_labels-returns-then-depth-eq0-goal
+callframe-skip_labels-returns-then-depth-eq0 it =
+    walks it.args.depth (reverse it.args.ctrls.old) ∙ ap (λ n. skip n (reverse it.args.ctrls.old)) it.if-depth-eq0.is
+      ∙ ap (λ l. some (reverse l)) (sym it.end-ctrls)
+
+pub callframe-skip_labels-returns-in-Func : needs.callframe-skip_labels-returns-in-Func-goal
+callframe-skip_labels-returns-in-Func it =
+    let c = it.in-Some.field-0 in
+    let ctrls = it.args.ctrls in
+    let kept = take (length ctrls.old - 1) ctrls.old in
+    let apart = popped ctrls.old kept c it.pop-label.result it.pop-label.ensures.last it.in-Some.is refl in
+    one_label it.args.depth (reverse ctrls.old) it.if-depth-eq1.is
+      ∙ ap (skip 1) apart ∙ skip_stops 0 c (reverse kept) it.in-Func.is
+
+pub callframe-skip_labels-returns-then-depth-eq1 : needs.callframe-skip_labels-returns-then-depth-eq1-goal
+callframe-skip_labels-returns-then-depth-eq1 it =
+    let c = it.in-Some.field-0 in
+    let ctrls = it.args.ctrls in
+    let apart = popped ctrls.old ctrls.new c it.pop-label.result it.pop-label.ensures.last it.in-Some.is
+      it.pop-label.ensures.rest in
+    let kind : Passes c.kind = elim it.in_default.is [ inl way ↦ inl way.is | inr way ↦ inr way.is ] in
+    one_label it.args.depth (reverse ctrls.old) it.if-depth-eq1.is
+      ∙ ap (skip 1) apart ∙ skip_step 0 c (reverse ctrls.new) kind
+
+pub halves : (depth half : ℕ) → half ≡ depth / 2 → half + (depth - half) ≡ depth
+halves depth half is = omega only is
+
+pub callframe-skip_labels-returns-then-not-skip_labels : needs.callframe-skip_labels-returns-then-not-skip_labels-goal
+callframe-skip_labels-returns-then-not-skip_labels it =
+    let cs = reverse it.args.ctrls.old in
+    let half = it.half.result in
+    let first = walked half it.args.ctrls.old it.borrow-skip_labels.new it.skip_labels.result false
+      it.skip_labels.ensures.value it.if-not-skip_labels.is in
+    walks it.args.depth cs ∙ ap (λ n. skip n cs) (sym (halves it.args.depth half it.half.is))
+      ∙ skip_twice half (it.args.depth - half) cs
+      ∙ ap (λ o. elim o [ none ↦ none | some mid ↦ skip (it.args.depth - half) mid ]) first
+
+pub callframe-skip_labels-returns : needs.callframe-skip_labels-returns-goal
+callframe-skip_labels-returns it =
+    let cs = reverse it.args.ctrls.old in
+    let half = it.half.result in
+    let mid = it.borrow-skip_labels.new in
+    let first = walked half it.args.ctrls.old mid it.skip_labels.result true
+      it.skip_labels.ensures.value it.if-not-skip_labels.is in
+    walks it.args.depth cs ∙ ap (λ n. skip n cs) (sym (halves it.args.depth half it.half.is))
+      ∙ skip_twice half (it.args.depth - half) cs
+      ∙ ap (λ o. elim o [ none ↦ none | some mid ↦ skip (it.args.depth - half) mid ]) first
+      ∙ sym (walks (it.args.depth - half) (reverse mid)) ∙ it.skip_labels-2.ensures.value
+
+-- ## `slide_down`
+
+pub callframe-slide_down-returns-then-arity-len : needs.callframe-slide_down-returns-then-arity-len-goal
+callframe-slide_down-returns-then-arity-len it room =
+    let size = it.len-len.ensures.value in
+    let full : it.args.base + it.args.arity ≡ length it.args.stack.old =
+      elim it.after-if-base-len-2.branch [
+        | inl way ↦ omega only (way.if-base-len.is, size, room)
+        | inr way ↦ omega only (way.if-base-len.is, way.if-arity-len.is, size, room)
+      ] in
+    it.end-stack ∙ sym (slid_same it.args.base it.args.arity it.args.stack.old full)
+
+pub callframe-slide_down-returns : needs.callframe-slide_down-returns-goal
+callframe-slide_down-returns it room =
+    let old = it.args.stack.old in
+    let size = it.len-len.ensures.value in
+    let base = it.args.base in
+    let arity = it.args.arity in
+    let from : it.from.result ≡ length old - arity = it.from.is ∙ ap (λ n. n - arity) size in
+    let picked = it.copy_within.ensures.value in
+    let seen = it.deref_mut.result.old in
+    let same : seen ≡ old = cc only it.deref_mut.ensures.before in
+    let start : first_index picked.0 ≡ it.from.result = ap first_index picked.2 in
+    let stop : end_index (length seen) picked.1 ≡ it.len-len.result = ap (end_index (length seen)) picked.3 in
+    let span : end_index (length seen) picked.1 - first_index picked.0 ≡ arity = omega only (start, stop, from, size, room) in
+    let image : List ℕ → List ℕ = λ l. take base l ++ (take arity (drop it.from.result l) ++ drop (base + arity) l) in
+    let moved : it.deref_mut.result.new ≡ image seen =
+      picked.6.1 ∙ (λ i. take base seen ++ (take (span i) (drop (start i) seen) ++ drop (base + span i) seen)) in
+    let written : it.borrow-deref_mut.new ≡ image old =
+      cc only it.deref_mut.ensures.after ∙ moved ∙ ap image same in
+    it.truncate.ensures.keeps ∙ ap (take (base + arity)) written ∙ moved_down base it.from.result arity old from room
+
+-- ## `unwind_br`
+
+pub callframe-unwind_br-returns-then-not-skip_labels : needs.callframe-unwind_br-returns-then-not-skip_labels-goal
+callframe-unwind_br-returns-then-not-skip_labels it =
+    no_target it.args.depth it.args.stack.old it.args.stack.new it.args.ctrls.old it.args.ctrls.new
+      (inl (walked it.args.depth it.args.ctrls.old it.borrow-skip_labels.new it.skip_labels.result false
+        it.skip_labels.ensures.value it.if-not-skip_labels.is))
+
+pub callframe-unwind_br-returns-else-pop : needs.callframe-unwind_br-returns-else-pop-goal
+callframe-unwind_br-returns-else-pop it =
+    let empty = nothing_left it.borrow-skip_labels.new (it.pop-label.ensures.some it.in-None.is) in
+    no_target it.args.depth it.args.stack.old it.args.stack.new it.args.ctrls.old it.args.ctrls.new
+      (inr (walked it.args.depth it.args.ctrls.old it.borrow-skip_labels.new it.skip_labels.result true
+          it.skip_labels.ensures.value it.if-not-skip_labels.is ∙ ap (λ l. some (reverse l)) empty))
+
+pub stays : (c : RuntimeCtrl) (rest : List RuntimeCtrl) → c.kind ≡ LabelKind.Loop
+    → c ∷ rest ≡ remaining c.kind c.arity c.stack_base c.target_pc c.results rest
+stays c rest is =
+    let named : c ≡ label LabelKind.Loop c.arity c.stack_base c.target_pc c.results =
+      ap (λ k. label k c.arity c.stack_base c.target_pc c.results) is in
+    ap (λ d. d ∷ rest) named ∙ ap (λ k. remaining k c.arity c.stack_base c.target_pc c.results rest) (sym is)
+
+pub goes : (c : RuntimeCtrl) (rest : List RuntimeCtrl) → (c.kind ≡ LabelKind.Block) ⊎ (c.kind ≡ LabelKind.Func)
+    → rest ≡ remaining c.kind c.arity c.stack_base c.target_pc c.results rest
+goes c rest (inl is) = ap (λ k. remaining k c.arity c.stack_base c.target_pc c.results rest) (sym is)
+goes c rest (inr is) = ap (λ k. remaining k c.arity c.stack_base c.target_pc c.results rest) (sym is)
+
+pub callframe-unwind_br-returns : needs.callframe-unwind_br-returns-goal
+callframe-unwind_br-returns it =
+    let c = it.in-Some.field-0 in
+    let rest = reverse it.borrow-pop.new in
+    let apart = popped it.borrow-skip_labels.new it.borrow-pop.new c it.pop-label.result it.pop-label.ensures.last it.in-Some.is
+      it.pop-label.ensures.rest in
+    let left : reverse it.args.ctrls.new ≡ remaining c.kind c.arity c.stack_base c.target_pc c.results rest =
+      elim it.after-match-kind.branch [
+        | inl way ↦ ap reverse way.push.ensures.value ∙ reverse_push it.borrow-pop.new c ∙ stays c rest way.in-Loop.is
+        | inr way ↦ ap reverse way.end-ctrls ∙ goes c rest (elim way.in_default.is [ inl w ↦ inl w.is | inr w ↦ inr w.is ])
+      ] in
+    on_target it.args.depth it.args.stack.old it.args.stack.new it.args.ctrls.old it.args.ctrls.new rest
+      c.kind c.arity c.stack_base c.target_pc c.results
+      (walked it.args.depth it.args.ctrls.old it.borrow-skip_labels.new it.skip_labels.result true
+        it.skip_labels.ensures.value it.if-not-skip_labels.is ∙ ap some apart) it.slide_down.ensures.value left

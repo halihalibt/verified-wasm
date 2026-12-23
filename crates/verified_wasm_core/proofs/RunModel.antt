@@ -1,0 +1,102 @@
+-- The names that the proofs use for the parts of `specs/InterpRun.antt`: where the operands of the open blocks start, the
+-- two states of a run, and what follows an operation. `proofs/RunBridge.antt` goes from one form to the other.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use FuncsOk, GlobalsOk, StateOk, outcome, types_of
+from Rattle.verified_wasm_core.specs.ControlRun use HoldsRun
+from Rattle.verified_wasm_core.specs.InterpPlain use TrapIs
+from Rattle.verified_wasm_core.specs.InterpRun use HoldsStore
+from Rattle.verified_wasm_core.specs.InterpState use HoldsSlots
+from Rattle.verified_wasm_core.types use
+    control-Flow as Flow, callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl, interp-VerifiedInstance as VerifiedInstance,
+    state-ActiveFrame as ActiveFrame, types-ValType as LiveType, types-WasmOp as WasmOp
+from RattleGenerated.Prelude use ◌≡◌, ◌⊎◌
+from VerifiedWasmSpec.Semantics use ExecOutcome, Frame, Result, Store, Trap, WasmVal
+from VerifiedWasmSpec.Syntax use FuncType, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.X86JitSpec use decode_wasm_val64
+from X86.Init use List, Option, [], none, some, ◌#◌, ◌∷◌
+use X86.Std.List
+from native.List use drop, get_elem?, length
+from std.List use map, reverse
+
+-- Where the operands end and where those of each open block start, from the innermost one.
+abbrev pub bases : List RuntimeCtrl → List ℕ
+bases labels = map (λ label. label.stack_base) labels
+
+abbrev pub heights : (vstack : List ℕ) (ctrls : List RuntimeCtrl) → ℕ × List ℕ
+heights vstack ctrls = (length vstack, bases (reverse ctrls))
+
+-- The heights after a branch to the label `depth`, or a return: a loop keeps its label.
+abbrev pub LeavesAt : (depth : ℕ) → List RuntimeCtrl → ℕ × List ℕ → Type 0
+LeavesAt depth ctrls after =
+    (label : RuntimeCtrl) × (get_elem? (reverse ctrls) depth ≡ some label)
+    × (after ≡ (label.stack_base + label.arity,
+        bases (elim label.kind [ LabelKind.Loop ↦ drop depth (reverse ctrls) | _ ↦ drop (suc depth) (reverse ctrls) ])))
+
+-- The same if as many as `many` slots are enough for the operands that the branch takes along.
+abbrev pub LeavesWithin : (many depth : ℕ) → List RuntimeCtrl → ℕ × List ℕ → Type 0
+LeavesWithin many depth ctrls after =
+    (label : RuntimeCtrl) × (get_elem? (reverse ctrls) depth ≡ some label)
+    × (label.stack_base + label.arity ≤ many
+      → after ≡ (label.stack_base + label.arity,
+          bases (elim label.kind [ LabelKind.Loop ↦ drop depth (reverse ctrls) | _ ↦ drop (suc depth) (reverse ctrls) ])))
+
+-- The two states of a run of a valid module. `final` are the result types of the function that was called first.
+abbrev pub Ready : WasmModule → (at : ℕ → ℕ → InstrSeq × List InstrSeq) (sigs : List FuncType) (final : List ValType) → VerifiedInstance
+    → List ActiveFrame → List RuntimeCtrl → (vstack arena : List ℕ) → Store → Frame → InstrSeq → Type 0
+Ready m at sigs final inst frames ctrls vstack arena s f code =
+    ((op : WasmOp) × HoldsRun m inst at op frames ctrls vstack arena s f code) × GlobalsOk m s
+    × StateOk m sigs final (length vstack) (bases (reverse ctrls)) f.locals f.stack f.ctrls code
+
+-- The run has ended as `out` says: with the values that the operand stack holds, or with the trap of the code.
+abbrev pub Ends : (final : List ValType) → VerifiedInstance → (vstack : List ℕ) (fuel : ℕ) → Flow → ExecOutcome → Type 0
+Ends final inst vstack fuel flow out =
+    HoldsStore inst out.store × (out.rem_fuel ≡ fuel)
+    × elim flow [
+      | Flow.Next ↦ ⊥
+      | Flow.Finished ↦ (values : List WasmVal) × (out.result ≡ Result.ok values) × HoldsSlots vstack values × (types_of values ≡ final)
+      | Flow.Trapped code ↦ (trap : Trap) × TrapIs code trap × (out.result ≡ Result.trap trap)
+      ]
+
+-- What follows an operation, if `out` is what the frozen run gives in the end: a state from which it gives the same, or the
+-- end of the run.
+abbrev pub Follows : WasmModule → (at : ℕ → ℕ → InstrSeq × List InstrSeq) (sigs : List FuncType) (final : List ValType) → VerifiedInstance
+    → List ActiveFrame → List RuntimeCtrl → (vstack arena : List ℕ) (fuel : ℕ) → ExecOutcome → Flow → Type 0
+Follows m at sigs final inst frames ctrls vstack arena fuel out Flow.Next =
+    (s : Store) × (f : Frame) × (code : InstrSeq) × Ready m at sigs final inst frames ctrls vstack arena s f code × (out ≡ outcome m fuel s f code)
+Follows m at sigs final inst frames ctrls vstack arena fuel out flow = Ends final inst vstack fuel flow out
+
+-- The frozen type that a type of the interpreter stands for.
+abbrev pub type_is : LiveType → ValType
+type_is ty =
+    elim ty [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ]
+
+-- The low half of an argument of a 32-bit type, and all of another one.
+abbrev pub narrow : LiveType → ℕ → ℕ
+narrow ty arg = elim ty [ LiveType.I32 ↦ arg % 2 ^ 32 | LiveType.F32 ↦ arg % 2 ^ 32 | _ ↦ arg ]
+
+abbrev pub narrowed : (params : List LiveType) (args : List ℕ) → List ℕ
+narrowed [] args = args
+narrowed (_ ∷ _) [] = []
+narrowed (ty ∷ params) (arg ∷ args) = narrow ty arg ∷ narrowed params args
+
+-- The frozen arguments that a caller of the interpreter passes in 64 bits each.
+abbrev pub read_args : List ValType → (args : List ℕ) → List WasmVal
+read_args (t ∷ types) (arg ∷ args) = decode_wasm_val64 t (arg # 64) ∷ read_args types args
+read_args _ _ = []
+
+-- How many operands an instruction takes that leaves one value.
+abbrev pub takes : WasmOp → Option ℕ
+takes op =
+    elim op [
+      | WasmOp.I32Const _ ↦ some 0 | WasmOp.I64Const _ ↦ some 0 | WasmOp.F32Const _ ↦ some 0 | WasmOp.F64Const _ ↦ some 0
+      | WasmOp.I32Eqz ↦ some 1 | WasmOp.I64Eqz ↦ some 1 | WasmOp.I32Un _ ↦ some 1 | WasmOp.I64Un _ ↦ some 1
+      | WasmOp.I32WrapI64 ↦ some 1 | WasmOp.I64ExtendI32S ↦ some 1 | WasmOp.I64ExtendI32U ↦ some 1 | WasmOp.SignExtend _ ↦ some 1
+      | WasmOp.FloatUn _ ↦ some 1 | WasmOp.FloatConvert _ ↦ some 1 | WasmOp.F32Abs ↦ some 1 | WasmOp.F32Neg ↦ some 1 | WasmOp.F64Abs ↦ some 1 | WasmOp.F64Neg ↦ some 1
+      | WasmOp.MemLoad _ _ ↦ some 1
+      | WasmOp.I32Bin _ ↦ some 2 | WasmOp.I64Bin _ ↦ some 2 | WasmOp.I32Rel _ ↦ some 2 | WasmOp.I64Rel _ ↦ some 2
+      | WasmOp.FloatBin _ ↦ some 2 | WasmOp.F32Copysign ↦ some 2 | WasmOp.F64Copysign ↦ some 2
+      | _ ↦ none
+    ]

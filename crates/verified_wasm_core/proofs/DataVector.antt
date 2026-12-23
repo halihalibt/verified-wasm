@@ -1,0 +1,125 @@
+-- View of the section model used in the socket. Split the linear fold at
+-- an arbitrary declaration boundary, preserving the exact byte suffix.
+from RattleGenerated.Prelude use ThisTarget
+mod DataVector {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use signed, marker
+from Rattle.verified_wasm_core.types use types-DataSegmentDef as Segment
+from VerifiedWasmSpec.Syntax use DataSegment
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use List, Option as SpecOption, [], none, some, ◌#◌, ◌++◌, ◌∷◌
+from native.Bool use eqb, leb
+from native.List use drop, length, replicate, take
+from std.Bool use cond
+from std.List use append_assoc, foldr, map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Parsed : Type 0
+Parsed = SpecOption (List DataSegment × List Byte)
+
+abbrev pub segment : Segment → DataSegment
+segment d = record { offset = d.offset; init = map (λ b. b # 8) d.bytes }
+
+abbrev pub parse_entry : List Byte → SpecOption (DataSegment × List Byte)
+parse_entry input =
+    let mode : (List Byte → SpecOption (List Byte)) = λ input. elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (flag, tail) ↦ cond (eqb flag 0) (some tail)
+          (cond (eqb flag 2)
+            (elim (decode_uleb32 tail) [
+              | none ↦ none
+              | some (mem, rest) ↦ cond (eqb mem 0) (some rest) none
+            ]) none)
+    ] in
+    let payload : (List Byte → SpecOption (List Byte × List Byte)) = λ input. elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (n, tail) ↦ cond (leb n (length tail)) (some (take n tail, drop n tail)) none
+    ] in
+    let entry : (List Byte → SpecOption (DataSegment × List Byte)) = λ input. elim (mode input) [
+      | none ↦ none
+      | some expr ↦ elim (marker 65 expr) [
+          | none ↦ none
+          | some imm ↦ elim (signed imm) [
+              | none ↦ none
+              | some (off, term) ↦ elim (marker 11 term) [
+                  | none ↦ none
+                  | some body ↦ elim (payload body) [
+                      | none ↦ none
+                      | some (bs, rest) ↦ some (record { offset = off; init = bs }, rest)
+                    ]
+                ]
+            ]
+        ]
+    ] in
+    entry input
+
+abbrev pub entries : ℕ → List Byte → Parsed
+entries n =
+    let step : (ℕ → (List Byte → SpecOption (List DataSegment × List Byte)) → List Byte → SpecOption (List DataSegment × List Byte)) =
+          λ ignored next input. elim (parse_entry input) [
+            | none ↦ none
+            | some (d, mid) ↦ elim (next mid) [
+                | none ↦ none
+                | some (ds, rest) ↦ some (d ∷ ds, rest)
+              ]
+          ] in
+    foldr step (λ tail. some ([], tail)) (replicate n 0)
+
+abbrev pub extend : List DataSegment → Parsed → Parsed
+extend first = elim [ none ↦ none | some (later, rest) ↦ some (first ++ later, rest) ]
+
+abbrev pub follow : ℕ → Parsed → Parsed
+follow right = elim [
+  | none ↦ none
+  | some (first, mid) ↦ extend first (entries right mid)
+]
+
+pub extend_empty : (out : Parsed) → extend [] out ≡ out
+extend_empty none = refl
+extend_empty (some (later, rest)) = refl
+
+extend_twice : (before first : List DataSegment) (out : Parsed)
+    → extend (before ++ first) out ≡ extend before (extend first out)
+extend_twice before first none = refl
+extend_twice before first (some (later, rest)) = ap (λ ds. some (ds, rest)) (append_assoc before first later)
+
+pub follow_extend : (before : List DataSegment) (right : ℕ) (first : Parsed)
+    → follow right (extend before first) ≡ extend before (follow right first)
+follow_extend before right none = refl
+follow_extend before right (some (ds, mid)) = extend_twice before ds (entries right mid)
+
+abbrev pub first_then : ℕ → SpecOption (DataSegment × List Byte) → Parsed
+first_then count = elim [
+  | none ↦ none
+  | some (d, mid) ↦ extend [ d ] (entries count mid)
+]
+
+split_tail : (left right : ℕ) (head : SpecOption (DataSegment × List Byte))
+    → ((middle : List Byte) → entries (left + right) middle ≡ follow right (entries left middle))
+    → first_then (left + right) head ≡ follow right (first_then left head)
+split_tail left right none split = refl
+split_tail left right (some (d, mid)) split =
+    ap (extend [ d ]) (split mid) ∙ sym (follow_extend [ d ] right (entries left mid))
+
+pub entries_split : (left right : ℕ) (input : List Byte)
+    → entries (left + right) input ≡ follow right (entries left input)
+unfolding replicate
+entries_split zero right input =
+    let sum : zero + right ≡ right = omega only in
+    ap (λ count. entries count input) sum ∙ sym (extend_empty (entries right input))
+entries_split (suc left) right input =
+    let sum : suc left + right ≡ suc (left + right) = omega only in
+    ap (λ count. entries count input) sum ∙
+      split_tail left right (parse_entry input) (entries_split left right)
+
+-- The empty prefix has exactly one decomposition. The singleton prefix
+-- consumes one complete entry, never any subsequent segment.
+pub entries_zero : (input : List Byte) → entries 0 input ≡ some ([], input)
+unfolding replicate
+entries_zero input = refl
+
+pub entries_one : (input : List Byte) → entries 1 input ≡ first_then 0 (parse_entry input)
+unfolding replicate
+entries_one input = refl

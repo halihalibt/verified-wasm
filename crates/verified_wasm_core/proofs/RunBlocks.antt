@@ -1,0 +1,368 @@
+-- BlockSoundness: the instructions that open a block, branch, call or
+-- return run from a typed state to a typed state, and so does the end
+-- of a block or of a function.
+from Rattle.verified_wasm_core.crate.proofs.RunStates use OutcomeOk, branch_heights, return_heights, UnwindsOk, branch_ok, covers_rejoin, func_exit_ok, return_ok, without_calls
+from Rattle.verified_wasm_core.crate.proofs.RunValues use default_vals_typed, finish_known, pop_list_known, pop_one_known, push_list_known, step_sig_known, top_any, top_i32, types_of_append, types_of_drop, types_of_take
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use Covers, CtrlsOk, FuncsOk, GlobalsOk, SeqOk, StateOk, base_of, ctx_at, known, type_of, types_of
+from VerifiedWasmSpec.Semantics use
+    CtrlFrame, CtrlKind, Frame, InstrOutcome, Result, StepResult, Store, Trap, WasmVal, MAX_CALL_DEPTH, default_val,
+    exec_instr, unwind_branch, unwind_return
+from VerifiedWasmSpec.Syntax use
+    BlockType, FuncBody, FuncType, Instr, InstrSeq, U32, ValType, WasmModule
+from VerifiedWasmSpec.Validation use
+    StackState, ValCtx, check_instr, check_seq, empty_stack, finish_frame, pop_list, pop_one, push_list,
+    resolve_block_type, resolve_func_sigs, step_sig, validate_func
+use X86.Std.BitVec
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Init use
+    Bool, List, Nat, Option, [], addNat, eqBits, eqNat, false, inl, inr, none, refl, some, subNat, suc, true, zero, !◌,
+    if◌then◌else◌, ◌&&◌, ◌!=◌, ◌#◌, ◌==◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌⊎◌
+use X86.Std.List
+use X86.Std.Nat
+from X86.Proofs.Basics use by_cases
+from native.List use drop_left, length-append, length-reverse, take_left
+from std.List use append_assoc, append-nil, map, reverse, reverse-cons, reverse-reverse
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- What the validator asks of the body of a block: the parameters on
+-- entry, the results at the end, a label of the types `lab`.
+abbrev pub BodyOk : ValCtx → (lab : List ValType) → InstrSeq → FuncType → Type 0
+BodyOk ctx lab body ft = SeqOk (record ctx { labels = lab ∷ ctx.labels }) body (reverse ft.params) ft.results
+
+body_known : (ctx : ValCtx) (lab : List ValType) (body : InstrSeq) (ft : FuncType) (e : StackState)
+    → check_seq (record ctx { labels = lab ∷ ctx.labels }) body (push_list ft.params empty_stack) ≡ some e
+    → finish_frame ft.results e ≡ true → BodyOk ctx lab body ft
+body_known ctx lab body ft e h f =
+    (e, subst (λ st. check_seq (record ctx { labels = lab ∷ ctx.labels }) body st ≡ some e)
+      (push_list_known ft.params [] ∙ ap known (append-nil (reverse ft.params))) h, f)
+
+-- The checks of the three instructions that open a block, read off on a
+-- known stack.
+pub block_checked : (ctx : ValCtx) (bt : BlockType) (body : InstrSeq) (ts : List ValType) (st : StackState)
+    → check_instr ctx (Instr.block bt body) (known ts) ≡ some st
+    → (ft : FuncType) × (r : List ValType) × (resolve_block_type ctx.types bt ≡ some ft) × (ts ≡ reverse ft.params ++ r)
+      × (st ≡ known (reverse ft.results ++ r)) × BodyOk ctx ft.results body ft
+unfolding check_instr
+block_checked ctx bt body ts st h = go (resolve_block_type ctx.types bt) refl h
+  where
+    Goal : Type 0
+    Goal = (ft : FuncType) × (r : List ValType) × (resolve_block_type ctx.types bt ≡ some ft) × (ts ≡ reverse ft.params ++ r)
+      × (st ≡ known (reverse ft.results ++ r)) × BodyOk ctx ft.results body ft
+    end : (ft : FuncType) (outer e : StackState) → resolve_block_type ctx.types bt ≡ some ft → pop_list (reverse ft.params) (known ts) ≡ some outer
+        → check_seq (record ctx { labels = ft.results ∷ ctx.labels }) body (push_list ft.params empty_stack) ≡ some e
+        → (if finish_frame ft.results e then some (push_list ft.results outer) else none) ≡ some st → Goal
+    end ft outer e e1 e2 e3 h =
+        let (r, h1, h2) = pop_list_known (reverse ft.params) ts outer e2 in
+        by_cases (finish_frame ft.results e)
+          (λ f. (ft, r, e1, h1, grind (h, f, h2, push_list_known ft.results r), body_known ctx ft.results body ft e e3 f))
+          (λ f. grind (h, f))
+    go : (o : Option FuncType) → resolve_block_type ctx.types bt ≡ o → check_instr ctx (Instr.block bt body) (known ts) ≡ some st → Goal
+    go none e1 h = grind (e1, h)
+    go (some ft) e1 h = go2 (pop_list (reverse ft.params) (known ts)) refl (check_seq (record ctx { labels = ft.results ∷ ctx.labels }) body (push_list ft.params empty_stack)) refl h
+      where
+        go2 : (o : Option StackState) → pop_list (reverse ft.params) (known ts) ≡ o
+            → (b : Option StackState) → check_seq (record ctx { labels = ft.results ∷ ctx.labels }) body (push_list ft.params empty_stack) ≡ b
+            → check_instr ctx (Instr.block bt body) (known ts) ≡ some st → Goal
+        go2 none e2 b e3 h = grind (e1, e2, h)
+        go2 (some outer) e2 none e3 h = grind (e1, e2, e3, h)
+        go2 (some outer) e2 (some e) e3 h = end ft outer e e1 e2 e3 (rw (e1, e2, e3) at h)
+
+pub loop_checked : (ctx : ValCtx) (bt : BlockType) (body : InstrSeq) (ts : List ValType) (st : StackState)
+    → check_instr ctx (Instr.loop bt body) (known ts) ≡ some st
+    → (ft : FuncType) × (r : List ValType) × (resolve_block_type ctx.types bt ≡ some ft) × (ts ≡ reverse ft.params ++ r)
+      × (st ≡ known (reverse ft.results ++ r)) × BodyOk ctx ft.params body ft
+unfolding check_instr
+loop_checked ctx bt body ts st h = go (resolve_block_type ctx.types bt) refl h
+  where
+    Goal : Type 0
+    Goal = (ft : FuncType) × (r : List ValType) × (resolve_block_type ctx.types bt ≡ some ft) × (ts ≡ reverse ft.params ++ r)
+      × (st ≡ known (reverse ft.results ++ r)) × BodyOk ctx ft.params body ft
+    end : (ft : FuncType) (outer e : StackState) → resolve_block_type ctx.types bt ≡ some ft → pop_list (reverse ft.params) (known ts) ≡ some outer
+        → check_seq (record ctx { labels = ft.params ∷ ctx.labels }) body (push_list ft.params empty_stack) ≡ some e
+        → (if finish_frame ft.results e then some (push_list ft.results outer) else none) ≡ some st → Goal
+    end ft outer e e1 e2 e3 h =
+        let (r, h1, h2) = pop_list_known (reverse ft.params) ts outer e2 in
+        by_cases (finish_frame ft.results e)
+          (λ f. (ft, r, e1, h1, grind (h, f, h2, push_list_known ft.results r), body_known ctx ft.params body ft e e3 f))
+          (λ f. grind (h, f))
+    go : (o : Option FuncType) → resolve_block_type ctx.types bt ≡ o → check_instr ctx (Instr.loop bt body) (known ts) ≡ some st → Goal
+    go none e1 h = grind (e1, h)
+    go (some ft) e1 h = go2 (pop_list (reverse ft.params) (known ts)) refl (check_seq (record ctx { labels = ft.params ∷ ctx.labels }) body (push_list ft.params empty_stack)) refl h
+      where
+        go2 : (o : Option StackState) → pop_list (reverse ft.params) (known ts) ≡ o
+            → (b : Option StackState) → check_seq (record ctx { labels = ft.params ∷ ctx.labels }) body (push_list ft.params empty_stack) ≡ b
+            → check_instr ctx (Instr.loop bt body) (known ts) ≡ some st → Goal
+        go2 none e2 b e3 h = grind (e1, e2, h)
+        go2 (some outer) e2 none e3 h = grind (e1, e2, e3, h)
+        go2 (some outer) e2 (some e) e3 h = end ft outer e e1 e2 e3 (rw (e1, e2, e3) at h)
+
+pub if_checked : (ctx : ValCtx) (bt : BlockType) (body1 body2 : InstrSeq) (ts : List ValType) (st : StackState)
+    → check_instr ctx (Instr.if_else bt body1 body2) (known ts) ≡ some st
+    → (ft : FuncType) × (r : List ValType) × (resolve_block_type ctx.types bt ≡ some ft) × (ts ≡ ValType.i32 ∷ (reverse ft.params ++ r))
+      × (st ≡ known (reverse ft.results ++ r)) × BodyOk ctx ft.results body1 ft × BodyOk ctx ft.results body2 ft
+unfolding check_instr
+if_checked ctx bt body1 body2 ts st h = go (pop_one ValType.i32 (known ts)) refl h
+  where
+    Goal : Type 0
+    Goal = (ft : FuncType) × (r : List ValType) × (resolve_block_type ctx.types bt ≡ some ft) × (ts ≡ ValType.i32 ∷ (reverse ft.params ++ r))
+      × (st ≡ known (reverse ft.results ++ r)) × BodyOk ctx ft.results body1 ft × BodyOk ctx ft.results body2 ft
+    end : (ft : FuncType) (outer e1 e2 : StackState) (t1 : List ValType) → resolve_block_type ctx.types bt ≡ some ft
+        → ts ≡ ValType.i32 ∷ t1 → pop_list (reverse ft.params) (known t1) ≡ some outer
+        → check_seq (record ctx { labels = ft.results ∷ ctx.labels }) body1 (push_list ft.params empty_stack) ≡ some e1
+        → check_seq (record ctx { labels = ft.results ∷ ctx.labels }) body2 (push_list ft.params empty_stack) ≡ some e2
+        → (if finish_frame ft.results e1 && finish_frame ft.results e2 then some (push_list ft.results outer) else none) ≡ some st → Goal
+    end ft outer e1 e2 t1 k1 k2 k3 k4 k5 h =
+        let (r, h1, h2) = pop_list_known (reverse ft.params) t1 outer k3 in
+        by_cases (finish_frame ft.results e1)
+          (λ f1. by_cases (finish_frame ft.results e2)
+            (λ f2. (ft, r, k1, k2 ∙ ap (λ x. ValType.i32 ∷ x) h1, grind (h, f1, f2, h2, push_list_known ft.results r),
+              body_known ctx ft.results body1 ft e1 k4 f1, body_known ctx ft.results body2 ft e2 k5 f2))
+            (λ f2. grind (h, f1, f2)))
+          (λ f1. grind (h, f1))
+    go : (o : Option StackState) → pop_one ValType.i32 (known ts) ≡ o → check_instr ctx (Instr.if_else bt body1 body2) (known ts) ≡ some st → Goal
+    go none e0 h = grind (e0, h)
+    go (some st1) e0 h =
+        let (t1, k2, k0) = pop_one_known ValType.i32 ts st1 e0 in
+        go2 t1 k2 (e0 ∙ ap some k0) (resolve_block_type ctx.types bt) refl h
+      where
+        go2 : (t1 : List ValType) → ts ≡ ValType.i32 ∷ t1 → pop_one ValType.i32 (known ts) ≡ some (known t1)
+            → (o : Option FuncType) → resolve_block_type ctx.types bt ≡ o → check_instr ctx (Instr.if_else bt body1 body2) (known ts) ≡ some st → Goal
+        go2 t1 k2 k0 none k1 h = grind (k0, k1, h)
+        go2 t1 k2 k0 (some ft) k1 h =
+            go3 (pop_list (reverse ft.params) (known t1)) refl
+              (check_seq (record ctx { labels = ft.results ∷ ctx.labels }) body1 (push_list ft.params empty_stack)) refl
+              (check_seq (record ctx { labels = ft.results ∷ ctx.labels }) body2 (push_list ft.params empty_stack)) refl h
+          where
+            go3 : (o : Option StackState) → pop_list (reverse ft.params) (known t1) ≡ o
+                → (b1 : Option StackState) → check_seq (record ctx { labels = ft.results ∷ ctx.labels }) body1 (push_list ft.params empty_stack) ≡ b1
+                → (b2 : Option StackState) → check_seq (record ctx { labels = ft.results ∷ ctx.labels }) body2 (push_list ft.params empty_stack) ≡ b2
+                → check_instr ctx (Instr.if_else bt body1 body2) (known ts) ≡ some st → Goal
+            go3 none k3 b1 k4 b2 k5 h = grind (k0, k1, k3, h)
+            go3 (some outer) k3 none k4 b2 k5 h = grind (k0, k1, k3, k4, h)
+            go3 (some outer) k3 (some e1) k4 none k5 h = grind (k0, k1, k3, k4, k5, h)
+            go3 (some outer) k3 (some e1) k4 (some e2) k5 h = end ft outer e1 e2 t1 k1 k2 k3 k4 k5 (rw (k0, k1, k3, k4, k5) at h)
+
+pub types_of_reverse : (xs : List WasmVal) → types_of (reverse xs) ≡ reverse (types_of xs)
+types_of_reverse [] = refl
+types_of_reverse (x ∷ xs) =
+    ap types_of (reverse-cons x xs) ∙ types_of_append (reverse xs) [ x ] ∙ ap (λ l. l ++ [ type_of x ]) (types_of_reverse xs)
+      ∙ sym (reverse-cons (type_of x) (types_of xs))
+
+-- The operands of a block or a call: those that it takes, and those
+-- that wait below.
+pub split_params : (params r below : List ValType) (stack : List WasmVal) → types_of stack ≡ (reverse params ++ r) ++ below
+    → (types_of (List.take (List.length params) stack) ≡ reverse params)
+      × (types_of (List.drop (List.length params) stack) ≡ r ++ below)
+split_params params r below stack h =
+    let e : types_of stack ≡ reverse params ++ (r ++ below) = h ∙ append_assoc (reverse params) r below in
+    (types_of_take (List.length params) stack ∙ ap (λ n. List.take n (types_of stack)) (sym (length-reverse params))
+        ∙ ap (List.take (List.length (reverse params))) e ∙ take_left (reverse params) (r ++ below),
+     types_of_drop (List.length params) stack ∙ ap (λ n. List.drop n (types_of stack)) (sym (length-reverse params))
+        ∙ ap (List.drop (List.length (reverse params))) e ∙ drop_left (reverse params) (r ++ below))
+
+-- The heights after an instruction that opens or leaves a block, with
+-- the operands of the innermost one ending at `n`.
+unfoldable pub opened : WasmModule → BlockType → (n : Nat) → List Nat → Nat × List Nat
+opened m bt n bs = elim (resolve_block_type m.types bt) [ none ↦ (n, bs) | some ft ↦ (n, (n - List.length ft.params) ∷ bs) ]
+
+unfoldable pub control_heights : WasmModule → Instr → Frame → (n : Nat) → List Nat → Nat × List Nat
+control_heights m (Instr.block bt _) fr n bs = opened m bt n bs
+control_heights m (Instr.loop bt _) fr n bs = opened m bt n bs
+control_heights m (Instr.if_else bt _ _) fr n bs = opened m bt (n - 1) bs
+control_heights m (Instr.br l) fr n bs = branch_heights l fr.ctrls bs
+control_heights m (Instr.br_if l) fr n bs =
+    elim fr.stack [ WasmVal.v32 c ∷ _ ↦ (if c == 0 # 32 then (n - 1, bs) else branch_heights l fr.ctrls bs) | _ ↦ (n, bs) ]
+control_heights m Instr.return_instr fr n bs = return_heights fr.ctrls bs
+control_heights m (Instr.call i) fr n bs =
+    elim (List.get? m.funcs i) [
+      | none ↦ (n, bs)
+      | some fb ↦ elim (List.get? m.types fb.type_idx) [ none ↦ (n, bs) | some ft ↦ (n - List.length ft.params, (n - List.length ft.params) ∷ bs) ]
+    ]
+control_heights m _ fr n bs = (n, bs)
+
+mod _ (m : WasmModule) (sigs : List FuncType) (final : List ValType) (rest : InstrSeq) (s : Store) (fr : Frame)
+    (labels : List (List ValType)) (ret results : List ValType) (n : Nat) (bs : List Nat) (funcs : FuncsOk m sigs)
+    (gl : GlobalsOk m s) (ctl : CtrlsOk m sigs final fr.ctrls bs (types_of fr.locals) labels ret results) where
+
+  Ctx : ValCtx
+  Ctx = ctx_at m sigs (types_of fr.locals) labels ret
+
+  abbrev After : StackState → Type 0
+  After st = (out : StackState) × (check_seq (ctx_at m sigs (types_of fr.locals) labels ret) rest st ≡ some out) × (finish_frame results out ≡ true)
+
+  abbrev Checks : Instr → List ValType → StackState → Type 0
+  Checks ins ts st = check_instr (ctx_at m sigs (types_of fr.locals) labels ret) ins (known ts) ≡ some st
+
+  abbrev Runs : Instr → Type 0
+  Runs ins = OutcomeOk m sigs final (control_heights m ins fr n bs) (exec_instr m ins rest s fr)
+
+  -- The operands of a block with the parameters `ps`, above those that wait.
+  lies_on : (ps r : List ValType) (k : Nat) → k ≡ List.length (reverse ps ++ r) + base_of bs
+      → (k - List.length ps ≡ List.length r + base_of bs) × (k ≡ List.length (reverse ps) + (k - List.length ps))
+  lies_on ps r k h = (omega (h, length-append (reverse ps) r, length-reverse ps), omega (h, length-append (reverse ps) r, length-reverse ps))
+
+  -- A block: its body starts with the parameters, and its control
+  -- frame keeps the other operands and the code after it.
+  enters : (ft : FuncType) (body : InstrSeq) (stack : List WasmVal) (r below : List ValType) (st : StackState) (k : Nat)
+      → k ≡ List.length (reverse ft.params ++ r) + base_of bs → types_of stack ≡ (reverse ft.params ++ r) ++ below → st ≡ known (reverse ft.results ++ r) → After st
+      → BodyOk (ctx_at m sigs (types_of fr.locals) labels ret) ft.results body ft
+      → OutcomeOk m sigs final (k, (k - List.length ft.params) ∷ bs) (InstrOutcome.Next s (record fr {
+          stack = List.take (List.length ft.params) stack;
+          ctrls = record { kind = CtrlKind.block_k (List.length ft.results); saved_stack = List.drop (List.length ft.params) stack; rest_code = rest } ∷ fr.ctrls }) body)
+  unfolding CtrlsOk
+  enters ft body stack r below st k hk hs e after bodyok =
+      let (h1, h2) = split_params ft.params r below stack hs in
+      let (k1, k2) = lies_on ft.params r k hk in
+      (gl, inl (reverse ft.params, ft.results ∷ labels, ret, ft.results, ([], h1 ∙ sym (append-nil (reverse ft.params))), bodyok,
+        (r, labels, results, refl, refl, (below, h2), subst After e after, ctl, k1), k2))
+
+  pub ok_block : (bt : BlockType) (body : InstrSeq) (ts below : List ValType) (st : StackState) → n ≡ List.length ts + base_of bs → types_of fr.stack ≡ ts ++ below
+      → Checks (Instr.block bt body) ts st → After st → Runs (Instr.block bt body)
+  unfolding exec_instr control_heights opened
+  ok_block bt body ts below st hn hs h after =
+      let (ft, r, e1, e2, e3, bodyok) = block_checked (ctx_at m sigs (types_of fr.locals) labels ret) bt body ts st h in
+      rw e1 (enters ft body fr.stack r below st n (hn ∙ ap (λ x. List.length x + base_of bs) e2) (hs ∙ ap (λ x. x ++ below) e2) e3 after bodyok)
+
+  pub ok_if : (bt : BlockType) (body1 body2 : InstrSeq) (ts below : List ValType) (st : StackState) → n ≡ List.length ts + base_of bs → types_of fr.stack ≡ ts ++ below
+      → Checks (Instr.if_else bt body1 body2) ts st → After st → Runs (Instr.if_else bt body1 body2)
+  unfolding exec_instr control_heights opened
+  ok_if bt body1 body2 ts below st hn hs h after =
+      let (ft, r, e1, e2, e3, bodyok1, bodyok2) = if_checked (ctx_at m sigs (types_of fr.locals) labels ret) bt body1 body2 ts st h in
+      let (c, tl, s1, t1) = top_i32 fr.stack ((reverse ft.params ++ r) ++ below) (hs ∙ ap (λ x. x ++ below) e2) in
+      rw (s1, e1) (enters ft (if c != 0 # 32 then body1 else body2) tl r below st (n - 1) (omega (hn, ap List.length e2)) t1 e3 after
+        (choose (c != 0 # 32) (λ b. BodyOk (ctx_at m sigs (types_of fr.locals) labels ret) ft.results b ft) bodyok1 bodyok2))
+    where
+      choose : (c : Bool) (P : InstrSeq → Type 0) → P body1 → P body2 → P (if c then body1 else body2)
+      choose true P p1 p2 = p1
+      choose false P p1 p2 = p2
+
+  pub ok_loop : (bt : BlockType) (body : InstrSeq) (ts below : List ValType) (st : StackState) → n ≡ List.length ts + base_of bs → types_of fr.stack ≡ ts ++ below
+      → Checks (Instr.loop bt body) ts st → After st → Runs (Instr.loop bt body)
+  unfolding exec_instr CtrlsOk control_heights opened
+  ok_loop bt body ts below st hn hs h after =
+      let (ft, r, e1, e2, e3, bodyok) = loop_checked (ctx_at m sigs (types_of fr.locals) labels ret) bt body ts st h in
+      let (h1, h2) = split_params ft.params r below fr.stack (hs ∙ ap (λ x. x ++ below) e2) in
+      let (k1, k2) = lies_on ft.params r n (hn ∙ ap (λ x. List.length x + base_of bs) e2) in
+      rw e1 (gl, inl (reverse ft.params, ft.params ∷ labels, ret, ft.results, ([], h1 ∙ sym (append-nil (reverse ft.params))), bodyok,
+        (r, ft.params, labels, results, refl, refl, refl, (below, h2), bodyok, subst After e3 after, ctl, k1), k2))
+
+  -- The operands of a branch or a return, as the validator reads them.
+  popped : (tys ts below : List ValType) (o : StackState) (stack : List WasmVal) → pop_list (reverse tys) (known ts) ≡ some o
+      → types_of stack ≡ ts ++ below → Covers (reverse tys) stack
+  popped tys ts below o stack h hs =
+      let (r, h1, h2) = pop_list_known (reverse tys) ts o h in
+      (r ++ below, hs ∙ ap (λ x. x ++ below) h1 ∙ append_assoc (reverse tys) r below)
+
+  abbrev Unwound : Type 0
+  Unwound = Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq × Nat)
+
+  lands : (h : Nat × List Nat) (o : Unwound) → UnwindsOk m sigs final h (without_calls o)
+      → OutcomeOk m sigs final h (elim o [
+          | none ↦ InstrOutcome.Fail s Trap.InvalidModule
+          | some (locs, stk, cfs, nxt, p) ↦
+              InstrOutcome.Next s (record fr { locals = locs; stack = stk; ctrls = cfs; call_depth = fr.call_depth - p }) nxt ])
+  lands k none h = absurd h
+  lands k (some (locs, stk, cfs, nxt, p)) h = (gl, h)
+
+  pub ok_br : (l : Nat) (ts below : List ValType) (st : StackState) → n ≡ List.length ts + base_of bs → types_of fr.stack ≡ ts ++ below
+      → Checks (Instr.br l) ts st → Runs (Instr.br l)
+  unfolding check_instr exec_instr control_heights
+  ok_br l ts below st hn hs h = go (List.get? labels l) refl h
+    where
+      go : (o : Option (List ValType)) → List.get? labels l ≡ o → Checks (Instr.br l) ts st → Runs (Instr.br l)
+      go none e h = grind (e, h)
+      go (some tys) e h = go2 (pop_list (reverse tys) (known ts)) refl (rw e at h)
+        where
+          go2 : (o : Option StackState) → pop_list (reverse tys) (known ts) ≡ o
+              → (elim (pop_list (reverse tys) (known ts)) [ none ↦ none | some _ ↦ some (record { poly = true; stack = [] }) ]) ≡ some st → Runs (Instr.br l)
+          go2 none e2 h = grind (e2, h)
+          go2 (some o) e2 h = lands (branch_heights l fr.ctrls bs) (unwind_branch l fr.stack fr.ctrls fr.locals)
+              (branch_ok m sigs final l fr.stack fr.locals fr.ctrls bs labels tys ret results ctl e (popped tys ts below o fr.stack e2 hs))
+
+  pub ok_br_if : (l : Nat) (ts below : List ValType) (st : StackState) → n ≡ List.length ts + base_of bs → types_of fr.stack ≡ ts ++ below
+      → Checks (Instr.br_if l) ts st → After st → Runs (Instr.br_if l)
+  unfolding check_instr exec_instr control_heights
+  ok_br_if l ts below st hn hs h after = go (pop_one ValType.i32 (known ts)) refl h
+    where
+      go : (o : Option StackState) → pop_one ValType.i32 (known ts) ≡ o → Checks (Instr.br_if l) ts st → Runs (Instr.br_if l)
+      go none e h = grind (e, h)
+      go (some st1) e h =
+          let (t1, k1, k2) = pop_one_known ValType.i32 ts st1 e in
+          go2 t1 k1 (List.get? labels l) refl (rw (e, k2) at h)
+        where
+          go2 : (t1 : List ValType) → ts ≡ ValType.i32 ∷ t1 → (o : Option (List ValType)) → List.get? labels l ≡ o
+              → (elim (List.get? labels l) [ none ↦ none | some ltys ↦ step_sig ltys ltys (known t1) ]) ≡ some st → Runs (Instr.br_if l)
+          go2 t1 k1 none e1 h = grind (e1, h)
+          go2 t1 k1 (some tys) e1 h =
+              let (r, h1, h2) = step_sig_known tys tys t1 st (rw e1 at h) in
+              let (c, tl, s1, u1) = top_i32 fr.stack (t1 ++ below) (hs ∙ ap (λ x. x ++ below) k1) in
+              rw s1 (go3 (c == 0 # 32) tl r h1 h2 u1)
+            where
+              go3 : (z : Bool) (tl : List WasmVal) (r : List ValType) → t1 ≡ reverse tys ++ r → st ≡ known (reverse tys ++ r)
+                  → types_of tl ≡ t1 ++ below
+                  → OutcomeOk m sigs final (if z then (n - 1, bs) else branch_heights l fr.ctrls bs) (if z then InstrOutcome.Next s (record fr { stack = tl }) rest
+                      else elim (unwind_branch l tl fr.ctrls fr.locals) [
+                        | none ↦ InstrOutcome.Fail s Trap.InvalidModule
+                        | some (locs, stk, cfs, nxt, p) ↦
+                            InstrOutcome.Next s (record fr { locals = locs; stack = stk; ctrls = cfs; call_depth = fr.call_depth - p }) nxt ])
+              go3 true tl r h1 h2 u1 =
+                  (gl, inl (reverse tys ++ r, labels, ret, results, (below, u1 ∙ ap (λ x. x ++ below) h1), subst After h2 after, ctl, omega (hn, ap List.length k1, ap List.length h1)))
+              go3 false tl r h1 h2 u1 = lands (branch_heights l fr.ctrls bs) (unwind_branch l tl fr.ctrls fr.locals)
+                  (branch_ok m sigs final l tl fr.locals fr.ctrls bs labels tys ret results ctl e1
+                    (r ++ below, u1 ∙ ap (λ x. x ++ below) h1 ∙ append_assoc (reverse tys) r below))
+
+  pub ok_return : (ts below : List ValType) (st : StackState) → n ≡ List.length ts + base_of bs → types_of fr.stack ≡ ts ++ below
+      → Checks Instr.return_instr ts st → Runs Instr.return_instr
+  unfolding check_instr exec_instr CtrlsOk control_heights
+  ok_return ts below st hn hs h = go (pop_list (reverse ret) (known ts)) refl h
+    where
+      go2 : (cfs : List CtrlFrame) → fr.ctrls ≡ cfs → Covers (reverse ret) fr.stack
+          → OutcomeOk m sigs final (return_heights fr.ctrls bs) (elim cfs [
+              | [] ↦ InstrOutcome.Done s (reverse fr.stack)
+              | _ ∷ _ ↦ elim (unwind_return fr.stack fr.ctrls) [
+                | none ↦ InstrOutcome.Done s (reverse fr.stack)
+                | some (locs, stk, cfs', nxt) ↦
+                    InstrOutcome.Next s (record fr { locals = locs; stack = stk; ctrls = cfs'; call_depth = fr.call_depth - 1 }) nxt ] ])
+      go2 [] e hs = absurd (subst (λ c. CtrlsOk m sigs final c bs (types_of fr.locals) labels ret results) e ctl)
+      go2 (cf ∷ cfs) e hs = go3 (unwind_return fr.stack fr.ctrls) (return_ok m sigs final fr.stack fr.locals fr.ctrls bs labels ret results ctl hs)
+        where
+          go3 : (o : Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq)) → UnwindsOk m sigs final (return_heights fr.ctrls bs) o
+              → OutcomeOk m sigs final (return_heights fr.ctrls bs) (elim o [
+                  | none ↦ InstrOutcome.Done s (reverse fr.stack)
+                  | some (locs, stk, cfs', nxt) ↦
+                      InstrOutcome.Next s (record fr { locals = locs; stack = stk; ctrls = cfs'; call_depth = fr.call_depth - 1 }) nxt ])
+          go3 none h = absurd h
+          go3 (some (locs, stk, cfs', nxt)) h = (gl, h)
+      go : (o : Option StackState) → pop_list (reverse ret) (known ts) ≡ o → Checks Instr.return_instr ts st → Runs Instr.return_instr
+      go none e h = grind (e, h)
+      go (some o) e h = go2 fr.ctrls refl (popped ret ts below o fr.stack e hs)
+
+  pub ok_call : (i : Nat) (ts below : List ValType) (st : StackState) → n ≡ List.length ts + base_of bs → types_of fr.stack ≡ ts ++ below
+      → Checks (Instr.call i) ts st → After st → Runs (Instr.call i)
+  unfolding check_instr exec_instr CtrlsOk control_heights
+  ok_call i ts below st hn hs h after = go (List.get? sigs i) refl h
+    where
+      go : (o : Option FuncType) → List.get? sigs i ≡ o → Checks (Instr.call i) ts st → Runs (Instr.call i)
+      go none e h = grind (e, h)
+      go (some ft) e h =
+          let (r, k1, k2) = step_sig_known ft.params ft.results ts st (rw e at h) in
+          let (fb, f1, f2, body) = funcs i ft e in
+          let (h1, h2) = split_params ft.params r below fr.stack (hs ∙ ap (λ x. x ++ below) k1) in
+          let args : types_of (reverse (List.take (List.length ft.params) fr.stack) ++ map default_val fb.locals) ≡ ft.params ++ fb.locals =
+              types_of_append (reverse (List.take (List.length ft.params) fr.stack)) (map default_val fb.locals)
+                ∙ ap (λ x. x ++ types_of (map default_val fb.locals)) (types_of_reverse (List.take (List.length ft.params) fr.stack) ∙ ap reverse h1 ∙ reverse-reverse ft.params)
+                ∙ ap (λ x. ft.params ++ x) (default_vals_typed fb.locals) in
+          let (k3, _) = lies_on ft.params r n (hn ∙ ap (λ x. List.length x + base_of bs) k1) in
+          go2 (MAX_CALL_DEPTH ≤ᵇ fr.call_depth) (rw (f1, f2)
+            (gl, inl ([], [ ft.results ], ft.results, ft.results, ([], refl),
+              subst (λ ls. SeqOk (ctx_at m sigs ls [ ft.results ] ft.results) fb.body [] ft.results) (sym args) body,
+              (refl, refl, refl, inr (r, labels, ret, results, (below, h2), subst After k2 after, ctl, k3)), omega)))
+        where
+          go2 : (deep : Bool) {h : Nat × List Nat} {o : InstrOutcome} → OutcomeOk m sigs final h o
+              → OutcomeOk m sigs final h (if deep then InstrOutcome.Fail s Trap.CallStackExhausted else o)
+          go2 true h = (gl, λ e. grind e)
+          go2 false h = h
+
+  pub ok_call_indirect : (i : Nat) → Runs (Instr.call_indirect i)
+  unfolding exec_instr
+  ok_call_indirect i = (gl, λ e. grind e)

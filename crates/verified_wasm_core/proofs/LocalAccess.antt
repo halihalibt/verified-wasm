@@ -1,0 +1,99 @@
+-- The image really contains the SS- and DS-based MOVs. The
+-- displacement is signed by the machine, unsigned by the encoder.
+from RattleGenerated.Prelude use ThisTarget
+mod LocalAccess {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.ConstMov {𝓁} use push_bytes
+from Rattle.verified_wasm_core.crate.proofs.DropStep {𝓁} use discard
+from Rattle.verified_wasm_core.crate.proofs.FuelMachine use rax_to
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use le32_bytes
+from Rattle.verified_wasm_core.crate.proofs.X86EncFlow {𝓁} use word_roundtrip
+from Rattle.verified_wasm_core.types use vstack-LocalOpKind as Op
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, as_bytes, decode_load64_rbp_disp32, decode_store64_rbp_disp32,
+    disp32_addr, vendor_pair_decode
+from VerifiedWasmSpec.Syntax use U64
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Size use Size
+from X86.Init use List, Nat, [], addBits, refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌, ◌+◌ as add_bits
+from X86.Proofs.Encode.Feed use Parser-feed, bits
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, Seg
+use X86.Std.BitVec
+from X86.Syntax.Instr use Instr
+from X86.Syntax.General use Move
+from X86.Syntax.Operand use Reg, RegMemImm, TwoOperands
+from std.Path use ap, subst, ◌∙◌
+
+abbrev pub read_ax : Gpr → Seg → U64 → Instr
+read_ax base seg d = Instr.move (Move.mov Size.b64
+    (TwoOperands.reg (Reg.low Gpr.rax) (RegMemImm.mem (disp32_addr base seg d))))
+
+abbrev pub fetch_local : Nat → List Nat
+fetch_local i = [ 0x48, 0x8B, 0x85 ] ++ le32_bytes (8 * i)
+
+abbrev pub write_local : Nat → List Nat
+write_local i = [ 0x48, 0x89, 0x85 ] ++ le32_bytes (8 * i)
+
+abbrev pub stack_read : List Nat
+stack_read = [ 0x48, 0x8B, 0x86, 0, 0, 0, 0 ]
+
+abbrev pub peek : List Nat
+peek = [ 0x48, 0x8B, 0x86, 0xF8, 0xFF, 0xFF, 0xFF ]
+
+abbrev pub payload : Op → Nat → List Nat
+payload kind i = elim kind [
+  | Op.Get ↦ fetch_local i ++ push_bytes
+  | Op.Set ↦ discard ++ (stack_read ++ write_local i)
+  | Op.Tee ↦ peek ++ write_local i ]
+
+abbrev pub back : U64
+back = 0xFFFFFFFFFFFFFFF8 # 64
+
+abbrev pub offset : Nat → U64
+offset i = Bits.ofNat 64 (8 * i)
+
+positive : (i : Nat) → i < 2 ^ 28 → Bits.sext 64 (Bits.ofNat 32 (8 * i)) ≡ offset i
+unfolding bits Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt
+positive i small = BitVec.ext _ _ (grind_qf only small)
+
+field : (i : Nat) → i < 2 ^ 28 →
+    Bits.sext 64 (Bits.ofBytes 32 (as_bytes (le32_bytes (8 * i)))) ≡ offset i
+field i small = ap (Bits.sext 64) (word_roundtrip (8 * i)) ∙ positive i small
+
+pub get_both : (i : Nat) → i < 2 ^ 28 →
+    DecodesBoth (as_bytes (fetch_local i)) (read_ax Gpr.rbp Seg.ss (offset i))
+get_both i small =
+    subst (λ d. DecodesBoth (as_bytes (fetch_local i)) (read_ax Gpr.rbp Seg.ss d))
+      (field i small) (decode_load64_rbp_disp32 LowGpr.rax _ _ _ _)
+
+pub put_both : (i : Nat) → i < 2 ^ 28 →
+    DecodesBoth (as_bytes (write_local i)) (rax_to Seg.ss Gpr.rbp (offset i))
+put_both i small =
+    subst (λ d. DecodesBoth (as_bytes (write_local i)) (rax_to Seg.ss Gpr.rbp d))
+      (field i small) (decode_store64_rbp_disp32 LowGpr.rax _ _ _ _)
+
+pub read_both : DecodesBoth (as_bytes stack_read) (read_ax Gpr.rsi Seg.ds (0 # 64))
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+read_both = refl
+
+pub peek_both : DecodesBoth (as_bytes peek) (read_ax Gpr.rsi Seg.ds back)
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+peek_both = refl
+
+pub at_local : (x : U64) (base i : Nat) → toNat x ≡ base → base + 8 * i < 2 ^ 47 →
+    toNat (add_bits x (offset i)) ≡ base + 8 * i
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+at_local x base i bp low = omega only (bp, low)
+
+pub at_store : (x : U64) (base i : Nat) → toNat x ≡ base → base + 8 * i < 2 ^ 47 →
+    toNat (add_bits (add_bits x (0 # 64)) (offset i)) ≡ base + 8 * i
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+at_store x base i bp low = omega only (bp, low)
+
+pub at_stack : (x : U64) (top : Nat) → toNat x ≡ top + 8 →
+    toNat (add_bits x back) ≡ top
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+at_stack x top ptr = omega only (ptr, BitVec.toNat_lt x)

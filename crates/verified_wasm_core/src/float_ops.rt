@@ -1,0 +1,237 @@
+//! s2-f32/f64-add-sub, s2-f32/f64-min-max-round and s2-f32/f64-comparisons, on bit patterns.
+//! Rattle leaves a NaN's bits open, so `canonical_f32` / `canonical_f64` replace them.
+
+use core::num::MaybeNan;
+use crate::float_det::{canonical_f32, canonical_f64};
+
+ghost {
+  from Rattle.verified_wasm_core.specs.FloatOps use
+      CanonicalNanF32Add, CanonicalNanF32Max, CanonicalNanF32Min, CanonicalNanF32Round,
+      CanonicalNanF32Sub, CanonicalNanF64Add, CanonicalNanF64Max, CanonicalNanF64Min,
+      CanonicalNanF64Round, CanonicalNanF64Sub, MatchesIeee754F32Relop, MatchesIeee754F64Relop
+};
+ghost { from X86.State.Mxcsr use RoundMode };
+
+/// WebAssembly bytecode 0x92.
+#[total]
+#[inline]
+pub fn f32_add_det(a: u32, b: u32) -> u32
+    ensures { CanonicalNanF32Add a b result }
+{
+    let x = MaybeNan::<f32>::new(f32::from_bits(a));
+    let y = MaybeNan::<f32>::new(f32::from_bits(b));
+    canonical_f32(x + y)
+}
+
+/// WebAssembly bytecode 0x93.
+#[total]
+#[inline]
+pub fn f32_sub_det(a: u32, b: u32) -> u32
+    ensures { CanonicalNanF32Sub a b result }
+{
+    let x = MaybeNan::<f32>::new(f32::from_bits(a));
+    let y = MaybeNan::<f32>::new(f32::from_bits(b));
+    canonical_f32(x - y)
+}
+
+/// WebAssembly bytecode 0x96. -0 is below +0.
+#[total]
+#[inline]
+pub fn f32_min_det(a: u32, b: u32) -> u32
+    ensures { CanonicalNanF32Min a b result }
+{
+    let x = f32::from_bits(a);
+    let y = f32::from_bits(b);
+    if x.is_nan() | y.is_nan() {
+        return 0x7FC0_0000;
+    }
+    if ((a == 0x8000_0000) & (b == 0)) | ((a == 0) & (b == 0x8000_0000)) {
+        return 0x8000_0000;
+    }
+    if x < y { a } else { b }
+}
+
+/// WebAssembly bytecode 0x97. -0 is below +0.
+#[total]
+#[inline]
+pub fn f32_max_det(a: u32, b: u32) -> u32
+    ensures { CanonicalNanF32Max a b result }
+{
+    let x = f32::from_bits(a);
+    let y = f32::from_bits(b);
+    if x.is_nan() | y.is_nan() {
+        return 0x7FC0_0000;
+    }
+    if ((a == 0x8000_0000) & (b == 0)) | ((a == 0) & (b == 0x8000_0000)) {
+        return 0;
+    }
+    if y < x { a } else { b }
+}
+
+/// WebAssembly bytecode 0x8D.
+#[total]
+#[inline]
+pub fn f32_ceil_det(a: u32) -> u32
+    ensures { CanonicalNanF32Round RoundMode.up a result }
+{
+    canonical_f32(MaybeNan::<f32>::new(f32::from_bits(a).ceil()))
+}
+
+/// WebAssembly bytecode 0x8E.
+#[total]
+#[inline]
+pub fn f32_floor_det(a: u32) -> u32
+    ensures { CanonicalNanF32Round RoundMode.down a result }
+{
+    canonical_f32(MaybeNan::<f32>::new(f32::from_bits(a).floor()))
+}
+
+/// WebAssembly bytecode 0x8F.
+#[total]
+#[inline]
+pub fn f32_trunc_det(a: u32) -> u32
+    ensures { CanonicalNanF32Round RoundMode.towardZero a result }
+{
+    canonical_f32(MaybeNan::<f32>::new(f32::from_bits(a).trunc()))
+}
+
+/// WebAssembly bytecode 0x90.
+#[total]
+#[inline]
+pub fn f32_nearest_det(a: u32) -> u32
+    ensures { CanonicalNanF32Round RoundMode.nearest a result }
+{
+    canonical_f32(MaybeNan::<f32>::new(f32::from_bits(a).round_ties_even()))
+}
+
+/// WebAssembly bytecodes 0x5B to 0x60: 0 to 5 are eq, ne, lt, gt, le and ge.
+#[total]
+#[inline]
+pub fn f32_relop_det(op: u8, a: u32, b: u32) -> u32
+    requires { op < 6 }
+    ensures { MatchesIeee754F32Relop op a b result }
+{
+    let x = f32::from_bits(a);
+    let y = f32::from_bits(b);
+    let holds = match op {
+        0 => x == y,
+        1 => x != y,
+        2 => x < y,
+        3 => y < x,
+        4 => x <= y,
+        _ => y <= x,
+    };
+    if holds { 1 } else { 0 }
+}
+
+/// WebAssembly bytecode 0xA0.
+#[total]
+#[inline]
+pub fn f64_add_det(a: u64, b: u64) -> u64
+    ensures { CanonicalNanF64Add a b result }
+{
+    let x = MaybeNan::<f64>::new(f64::from_bits(a));
+    let y = MaybeNan::<f64>::new(f64::from_bits(b));
+    canonical_f64(x + y)
+}
+
+/// WebAssembly bytecode 0xA1.
+#[total]
+#[inline]
+pub fn f64_sub_det(a: u64, b: u64) -> u64
+    ensures { CanonicalNanF64Sub a b result }
+{
+    let x = MaybeNan::<f64>::new(f64::from_bits(a));
+    let y = MaybeNan::<f64>::new(f64::from_bits(b));
+    canonical_f64(x - y)
+}
+
+/// WebAssembly bytecode 0xA4. -0 is below +0.
+#[total]
+#[inline]
+pub fn f64_min_det(a: u64, b: u64) -> u64
+    ensures { CanonicalNanF64Min a b result }
+{
+    let x = f64::from_bits(a);
+    let y = f64::from_bits(b);
+    if x.is_nan() | y.is_nan() {
+        return 0x7FF8_0000_0000_0000;
+    }
+    if ((a == 0x8000_0000_0000_0000) & (b == 0)) | ((a == 0) & (b == 0x8000_0000_0000_0000)) {
+        return 0x8000_0000_0000_0000;
+    }
+    if x < y { a } else { b }
+}
+
+/// WebAssembly bytecode 0xA5. -0 is below +0.
+#[total]
+#[inline]
+pub fn f64_max_det(a: u64, b: u64) -> u64
+    ensures { CanonicalNanF64Max a b result }
+{
+    let x = f64::from_bits(a);
+    let y = f64::from_bits(b);
+    if x.is_nan() | y.is_nan() {
+        return 0x7FF8_0000_0000_0000;
+    }
+    if ((a == 0x8000_0000_0000_0000) & (b == 0)) | ((a == 0) & (b == 0x8000_0000_0000_0000)) {
+        return 0;
+    }
+    if y < x { a } else { b }
+}
+
+/// WebAssembly bytecode 0x9B.
+#[total]
+#[inline]
+pub fn f64_ceil_det(a: u64) -> u64
+    ensures { CanonicalNanF64Round RoundMode.up a result }
+{
+    canonical_f64(MaybeNan::<f64>::new(f64::from_bits(a).ceil()))
+}
+
+/// WebAssembly bytecode 0x9C.
+#[total]
+#[inline]
+pub fn f64_floor_det(a: u64) -> u64
+    ensures { CanonicalNanF64Round RoundMode.down a result }
+{
+    canonical_f64(MaybeNan::<f64>::new(f64::from_bits(a).floor()))
+}
+
+/// WebAssembly bytecode 0x9D.
+#[total]
+#[inline]
+pub fn f64_trunc_det(a: u64) -> u64
+    ensures { CanonicalNanF64Round RoundMode.towardZero a result }
+{
+    canonical_f64(MaybeNan::<f64>::new(f64::from_bits(a).trunc()))
+}
+
+/// WebAssembly bytecode 0x9E.
+#[total]
+#[inline]
+pub fn f64_nearest_det(a: u64) -> u64
+    ensures { CanonicalNanF64Round RoundMode.nearest a result }
+{
+    canonical_f64(MaybeNan::<f64>::new(f64::from_bits(a).round_ties_even()))
+}
+
+/// WebAssembly bytecodes 0x61 to 0x66: 0 to 5 are eq, ne, lt, gt, le and ge.
+#[total]
+#[inline]
+pub fn f64_relop_det(op: u8, a: u64, b: u64) -> u32
+    requires { op < 6 }
+    ensures { MatchesIeee754F64Relop op a b result }
+{
+    let x = f64::from_bits(a);
+    let y = f64::from_bits(b);
+    let holds = match op {
+        0 => x == y,
+        1 => x != y,
+        2 => x < y,
+        3 => y < x,
+        4 => x <= y,
+        _ => y <= x,
+    };
+    if holds { 1 } else { 0 }
+}

@@ -1,0 +1,121 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 9: every flat code has a table of what is left at its places.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncTable {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.FuncHeaders {𝓁} use block_type
+from Rattle.verified_wasm_core.crate.proofs.FuncPlaces {𝓁} use Layout, placed
+from Rattle.verified_wasm_core.crate.proofs.FuncPlain {𝓁} use Is
+from Rattle.verified_wasm_core.specs.ControlRun use IsFloatInstr
+from Rattle.verified_wasm_core.specs.FuncTyping use Goes, IsBlockOf, IsInstr, Nests, NestsAt
+from Rattle.verified_wasm_core.specs.InterpState use IsStateInstr
+from Rattle.verified_wasm_core.specs.Typecheck use IsAluLocalInstr, IsMemInstr
+from Rattle.verified_wasm_core.types use typecheck-WasmInstr as WasmInstr, types-ValType as LiveType, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Syntax use BlockType, Instr, InstrSeq
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌∷◌
+from native.List use get_elem?
+from std.Bool use Bool
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The instruction of an operation
+
+pub one_only : (op : WasmOp) (align : ℕ) (float : Bool) (i j : Instr) → Is op align float i → Is op align float j → i ≡ j
+one_only op align float i j h h' = grind only (h, h')
+
+abbrev Entry : (Instr → Type 0) → Type 0
+Entry P = (x : Option Instr) × ((i : Instr) → P i → x ≡ some i)
+
+first_or : (e : Option Instr) (P : Instr → Type 0) → ((i j : Instr) → some i ≡ e → P j → i ≡ j) → Entry P → Entry (λ i. (some i ≡ e) ⊎ P i)
+first_or none P one (x, is) = (x, λ i h. elim h [ inl bad ↦ absurd (cc only bad) | inr p ↦ is i p ])
+first_or (some j) P one (x, is) = (some j, λ i h. elim h [ inl same ↦ sym same | inr p ↦ ap some (one j i refl p) ])
+
+instr_of : (op : WasmOp) (align : ℕ) (float : Bool) → Entry (Is op align float)
+instr_of op align float =
+    let one = one_only op align float in
+    first_or _ _ (λ i j h p. one i j (inl h) (inr p)) (first_or _ _ (λ i j h p. one i j (inr (inl h)) (inr (inr p)))
+      (first_or _ _ (λ i j h p. one i j (inr (inr (inl h))) (inr (inr (inr p))))
+        (first_or _ _ (λ i j h p. one i j (inr (inr (inr (inl h)))) (inr (inr (inr (inr p))))) (_, λ i h. sym h))))
+
+-- ---- The table
+
+abbrev Left : Type 0
+Left = InstrSeq × List InstrSeq
+
+abbrev nothing_left : Left
+nothing_left = (InstrSeq.snil, [])
+
+abbrev around : (InstrSeq → Instr) → Left → Left
+around wrap (inner, []) = nothing_left
+around wrap (inner, rest ∷ outer) = (InstrSeq.scons (wrap inner) rest, outer)
+
+abbrev in_front : Option Instr → Left → Left
+in_front none next = nothing_left
+in_front (some i) next = (InstrSeq.scons i next.0, next.1)
+
+-- What is left at a place, from what is left at the next one and the code of the second branch.
+abbrev place : WasmOp → Option Instr → Option LiveType → Option WasmInstr → Left → InstrSeq → Left
+place (WasmOp.Block _ _ _) i result there next second = around (Instr.block (block_type result)) next
+place (WasmOp.Loop _ _ _ _) i result there next second = around (Instr.loop (block_type result)) next
+place (WasmOp.If _ _ _ _) i result there next second = around (λ inner. Instr.if_else (block_type result) inner second) next
+place (WasmOp.ElseJump _) i result there next second = (InstrSeq.snil, next.1)
+place WasmOp.End i result there next second = elim there [ none ↦ (InstrSeq.snil, []) | some _ ↦ (InstrSeq.snil, next.0 ∷ next.1) ]
+place _ i result there next second = in_front i next
+
+abbrev second_at : WasmOp → ℕ
+second_at op = elim op [ WasmOp.If _ _ other _ ↦ other | _ ↦ 0 ]
+
+abbrev here : WasmInstr → Option WasmInstr → Left → InstrSeq → Left
+here ins there next second = place ins.op (instr_of ins.op ins.align ins.float).0 ins.block there next second
+
+-- The places of `body`, whose first one has the number `k`.
+abbrev table : (body : List WasmInstr) (k : ℕ) → ℕ → Left
+table [] k q = nothing_left
+table (ins ∷ rest) k zero = here ins (get_elem? rest 0) (table rest (suc k) 0) (table rest (suc k) (second_at ins.op - suc k)).0
+table (ins ∷ rest) k (suc q) = table rest (suc k) q
+
+table_at : (body : List WasmInstr) (k pc : ℕ) (ins : WasmInstr) → get_elem? body pc ≡ some ins
+    → (second : InstrSeq) × (table body k pc ≡ here ins (get_elem? body (suc pc)) (table body k (suc pc)) second)
+      × (k + pc + 1 ≤ second_at ins.op → second ≡ (table body k (second_at ins.op - k)).0)
+table_at [] k pc ins found = absurd (cc only found)
+table_at (first ∷ rest) k zero ins found =
+    let is : first ≡ ins = cc only found in
+    rw is ((table rest (suc k) (second_at ins.op - suc k)).0, refl,
+      λ far. ap (λ q. (table (ins ∷ rest) k q).0) (sym (later (second_at ins.op) k (omega only far))))
+  where
+    later : (a k : ℕ) → k + 1 ≤ a → a - k ≡ suc (a - suc k)
+    later a k h = omega only h
+table_at (first ∷ rest) k (suc pc) ins found =
+    let (second, is, far) = table_at rest (suc k) pc ins found in
+    (second, is, λ h. far (omega only h) ∙ ap (λ q. (table (first ∷ rest) k q).0) (sym (later (second_at ins.op) k (omega only h))))
+  where
+    later : (a k : ℕ) → k + 1 ≤ a → a - k ≡ suc (a - suc k)
+    later a k h = omega only h
+
+nests_place : (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (op : WasmOp) (i : Option Instr) (second : InstrSeq)
+    → ((j : Instr) → IsInstr ins j → i ≡ some j) → at pc ≡ place op i ins.block (get_elem? body (pc + 1)) (at (pc + 1)) second
+    → (pc + 1 ≤ second_at op → second ≡ (at (second_at op)).0) → NestsAt body at pc ins op
+nests_place body at pc ins (WasmOp.Block arity base mark) i second instr is far =
+    λ bt inner rest outer bt_is next. is ∙ rw (bt_is, next) refl
+nests_place body at pc ins (WasmOp.Loop arity base start mark) i second instr is far =
+    λ bt inner rest outer bt_is next. is ∙ rw (bt_is, next) refl
+nests_place body at pc ins (WasmOp.If arity base other mark) i second instr is far =
+    λ bt inner second' rest outer rests start bt_is ahead next goes.
+      is ∙ rw (bt_is, next, far ahead, placed body at other start second' rests goes) refl
+nests_place body at pc ins (WasmOp.ElseJump mark) i second instr is far = λ code rests next. is ∙ rw next refl
+nests_place body at pc ins WasmOp.End i second instr is far = is
+nests_place body at pc ins _ i second instr is far = λ j rest outer j_is next. is ∙ rw (instr j j_is, next) refl
+
+next_place : (pc : ℕ) → suc pc ≡ pc + 1
+next_place pc = omega only
+
+all_of : (a : ℕ) → a - 0 ≡ a
+all_of a = omega only
+
+pub the_table : (body : List WasmInstr) → (at : Layout) × Nests body at
+the_table body = (table body 0, λ pc ins found.
+    let (second, is, far) = table_at body 0 pc ins found in
+    nests_place body (table body 0) pc ins ins.op _ second (instr_of ins.op ins.align ins.float).1
+      (is ∙ ap (λ q. here ins (get_elem? body q) (table body 0 q) second) (next_place pc)) (λ h. far (omega only h) ∙ ap (λ q. (table body 0 q).0) (all_of (second_at ins.op))))

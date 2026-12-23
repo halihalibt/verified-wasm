@@ -1,0 +1,140 @@
+-- Data-segment algebra for `DataSegment { offset, init }` and a
+-- module's `datas` list.  The spec defines the segment record but
+-- states no bounds laws for it (module validation does not inspect
+-- `datas` at all; see `validate_module_datas_irrelevant` below), so
+-- this module supplies the missing arithmetic: what fitting inside
+-- a memory of a given length means for the offset, the payload,
+-- appended payloads, earlier disjoint segments, and the total
+-- payload of a whole segment list.
+from VerifiedWasmSpec.Syntax use DataSegment, WasmModule
+from VerifiedWasmSpec.Validation use export_valid, validate_func, validate_module
+from X86.Base.Bits use Byte
+from X86.Init use
+    List, Nat, [], addNat, false, refl, some, subNat, suc, true, zero,
+    ◌++◌, ◌+◌, ◌-◌, ◌∷◌, ◌≡◌, ◌≤◌
+use X86.Std.List
+from native.Nat use suc-add, zero-add
+from std.Path use ap, sym, ◌∙◌
+
+-- First memory index past the segment's payload.
+unfoldable pub segment_end : DataSegment → Nat
+segment_end seg = seg.offset + List.length seg.init
+
+-- A segment fits in a memory of `mem_len` bytes when its whole
+-- payload lies below `mem_len` (the instantiation-time condition
+-- for an active segment).
+unfoldable pub segment_fits : Nat → DataSegment → Type 0
+segment_fits mem_len seg = segment_end seg ≤ mem_len
+
+-- Total payload bytes of a segment list, offsets excluded.
+unfoldable pub total_data_bytes : List DataSegment → Nat
+total_data_bytes [] = 0
+total_data_bytes (seg ∷ ds) = List.length seg.init + total_data_bytes ds
+
+-- Payload length distributes over append; the one list fact the
+-- segment laws below consume.
+length_append_byte : (xs ys : List Byte) → List.length (xs ++ ys) ≡ List.length xs + List.length ys
+length_append_byte [] ys = sym (zero-add (List.length ys))
+length_append_byte (_ ∷ xs) ys =
+    ap suc (length_append_byte xs ys) ∙ sym (suc-add (List.length xs) (List.length ys))
+
+-- Fitting bounds every part separately: the offset alone, the
+-- payload length alone, and the end index all lie within the
+-- memory; each part also lies within the segment's own end index,
+-- and the explicit offset-plus-payload sum is the bounded end.
+-- In particular a fitting segment never starts past the end of
+-- memory, even with an empty payload.
+pub segment_fits_bounds : (mem_len : Nat) (seg : DataSegment)
+    → segment_fits mem_len seg
+    → (seg.offset ≤ mem_len) × (List.length seg.init ≤ mem_len)
+    × (segment_end seg ≤ mem_len) × (seg.offset ≤ segment_end seg)
+    × (List.length seg.init ≤ segment_end seg)
+    × (seg.offset + List.length seg.init ≤ mem_len)
+unfolding segment_fits segment_end
+segment_fits_bounds mem_len seg h =
+    let hend : segment_end seg ≤ mem_len = h in
+    let hoffset_mem : seg.offset ≤ mem_len = omega hend in
+    let hlen_mem : List.length seg.init ≤ mem_len = omega hend in
+    let hoffset_end : seg.offset ≤ segment_end seg = omega hend in
+    let hlen_end : List.length seg.init ≤ segment_end seg = omega hend in
+    let hsum : seg.offset + List.length seg.init ≤ mem_len =
+        omega (hoffset_mem, hlen_mem, hend) in
+    (hoffset_mem, hlen_mem, hend, hoffset_end, hlen_end, hsum)
+
+-- A segment lying entirely before a fitting segment also fits:
+-- disjointness in address order transfers the bound backwards, so
+-- checking the last of a chain of ordered segments suffices.
+pub segment_fits_of_before : (mem_len : Nat) (early late : DataSegment)
+    → segment_end early ≤ late.offset
+    → segment_fits mem_len late
+    → segment_fits mem_len early
+unfolding segment_fits segment_end
+segment_fits_of_before _ _ _ hbefore hlate = omega (hbefore, hlate)
+
+-- Appending payload can only break fitting, never repair it: if
+-- the extended segment fits, the original fits and the extra bytes
+-- fit in the room the original left (`mem_len - segment_end seg`).
+pub segment_fits_append_init : (mem_len : Nat) (seg : DataSegment) (extra : List Byte)
+    → segment_fits mem_len (record seg { init = seg.init ++ extra })
+    → segment_fits mem_len seg × (List.length extra ≤ mem_len - segment_end seg)
+unfolding segment_fits segment_end
+segment_fits_append_init _ seg extra h = grind (h, length_append_byte seg.init extra)
+
+-- Total payload is additive over concatenation of segment lists,
+-- so a module assembled from two segment lists has the sum of
+-- their payload sizes (the bound an instantiation buffer needs).
+pub total_data_bytes_append : (ds es : List DataSegment)
+    → total_data_bytes (ds ++ es) ≡ total_data_bytes ds + total_data_bytes es
+unfolding total_data_bytes
+total_data_bytes_append [] es = sym (zero-add (total_data_bytes es))
+total_data_bytes_append (seg ∷ ds) es = omega (total_data_bytes_append ds es)
+
+-- Any single segment selected from a list contributes at most the
+-- list's total payload: no segment in a module is larger than the
+-- module's whole data payload.
+pub segment_length_le_total : (ds : List DataSegment) (i : Nat) (seg : DataSegment)
+    → List.get? ds i ≡ some seg
+    → List.length seg.init ≤ total_data_bytes ds
+unfolding total_data_bytes
+segment_length_le_total [] _ _ h = grind h
+segment_length_le_total (x ∷ ds) zero seg h = grind h
+segment_length_le_total (_ ∷ ds) (suc i) seg h = omega (segment_length_le_total ds i seg h)
+
+-- Module validation is blind to data segments: replacing a
+-- module's entire `datas` list (any offsets, any payloads, any
+-- count) never changes the validation verdict, two different
+-- replacements agree with each other, and acceptance transfers in
+-- both directions between the replaced and original modules (as
+-- does rejection, between any two replacements).  Segment bounds
+-- therefore have to be enforced outside `validate_module` --
+-- exactly the gap `segment_fits` above is for.
+pub validate_module_datas_irrelevant :
+    (m : WasmModule) (ds es : List DataSegment)
+    → (validate_module (record m { datas = ds }) ≡ validate_module m)
+    × (validate_module (record m { datas = ds })
+        ≡ validate_module (record m { datas = es }))
+    × ((validate_module (record m { datas = ds }) ≡ true)
+        → validate_module m ≡ true)
+    × ((validate_module m ≡ true)
+        → validate_module (record m { datas = ds }) ≡ true)
+    × ((validate_module (record m { datas = ds }) ≡ false)
+        → validate_module (record m { datas = es }) ≡ false)
+unfolding validate_module export_valid validate_func
+validate_module_datas_irrelevant m ds es =
+    let eq_ds : validate_module (record m { datas = ds }) ≡ validate_module m =
+        refl in
+    let eq_es : validate_module (record m { datas = es }) ≡ validate_module m =
+        refl in
+    let eq_rel : validate_module (record m { datas = ds })
+            ≡ validate_module (record m { datas = es }) =
+        eq_ds ∙ sym eq_es in
+    let fwd : (validate_module (record m { datas = ds }) ≡ true)
+            → validate_module m ≡ true =
+        λ h. sym eq_ds ∙ h in
+    let bwd : (validate_module m ≡ true)
+            → validate_module (record m { datas = ds }) ≡ true =
+        λ h. eq_ds ∙ h in
+    let rejected : (validate_module (record m { datas = ds }) ≡ false)
+            → validate_module (record m { datas = es }) ≡ false =
+        λ h. sym eq_rel ∙ h in
+    (eq_ds, eq_rel, fwd, bwd, rejected)

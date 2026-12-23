@@ -1,0 +1,473 @@
+-- The control instructions of `control.rt`: each is one step of the frozen semantics, by the lemmas in `ControlRun`.
+from RattleGenerated.Prelude use ThisTarget
+mod ControlSteps {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.ControlBranch use in_reach, no_label, out_of_function, outside, popped_label, returns_far
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use
+    EndOf, Open, Runs, base_is, counted, framed, heads, holds, injected, inside, no_operands, stacked
+from Rattle.verified_wasm_core.crate.proofs.ControlCall use
+    Called, all_operands, arguments_hold, call_step, call_traps, called_state, calls_not, calls_on, counts_are, depth_is, next_frame, run_starts
+from Rattle.verified_wasm_core.crate.proofs.ControlRun use
+    Ended, HasResults, Resumes, Settles, Unwound, accepts_branch, accepts_branch_if, accepts_call, accepts_condition, accepts_return, before_end,
+    br_if_not, br_if_step, br_step, end_step, fails, function_at, get_within, goes_after, leaves, no_operand, one_step, other_word, popped_state,
+    relocated, results_there, return_step, settled_branch, settled_in, settled_out, simulates, within, zero_word
+from Rattle.verified_wasm_core.crate.proofs.StateModel use take_is
+from Rattle.verified_wasm_core.specs.ControlRun use Accepts
+from Rattle.verified_wasm_core.specs.ControlFrames use GoesOnAt, HoldsFrames, Suffices
+from Rattle.verified_wasm_core.specs.InterpState use HoldsOver
+from Rattle.verified_wasm_core.types use
+    control-Flow as Flow, callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl, state-ActiveFrame as ActiveFrame, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, Frame, InstrOutcome, StepResult, WasmVal, default_val, exec_instr, step, unwind_branch
+from VerifiedWasmSpec.Syntax use FuncBody, Instr, InstrSeq
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use get_elem?, length, length-append, length-reverse, take, take-append_of_le
+from native.Bool use leb
+from std.List use append-nil, map, reverse, reverse-append, reverse-reverse
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub interp-step_block-returns : needs.interp-step_block-returns-goal
+interp-step_block-returns it base_sp next_is =
+    simulates (WasmOp.Block it.args.arity base_sp it.args.end_pc) it.args.inst.now it.args.frames.old it.args.ctrls.old it.args.vstack.old it.args.locals.old
+      it.args.frames.new it.args.ctrls.new it.args.vstack.new it.args.locals.new it.resume.result
+      λ m at s f code label labels run ctrls_are accepts.
+        let funcs = it.args.inst.now.module.funcs in
+        let (lowers, state, _, _, _) = run in
+        let (fr, waiting, frames_are, _, place, _, _, _) = state in
+        let (bt, body, rest, first, after, code_is, ty, start, mark) =
+          lowers.1 fr.func_idx fr.pc (WasmOp.Block it.args.arity base_sp it.args.end_pc) code f.ctrls place in
+        let entered : Frame = record f { stack = []; ctrls = record { kind = CtrlKind.block_k it.args.arity; saved_stack = f.stack; rest_code = rest } ∷ f.ctrls } in
+        let (goes, _, state') = it.enter_block.ensures.enters m funcs at it.args.frames.old (reverse (record fr { pc = it.args.next } ∷ waiting)) fr waiting
+          it.args.vstack.old it.args.locals.old _ first after it.args.next bt body InstrSeq.snil rest code body s f entered state frames_are
+          (reverse-reverse _) ty it.len.ensures.value mark refl (rw (next_is fr waiting frames_are) start) in
+        let resumes : Resumes it.args.next funcs it.args.frames.old it.args.locals.old it.args.frames.new it.args.locals.new it.resume.result =
+          rw it.deref.ensures.value at it.resume.ensures.value in
+        (entered, body, rw code_is (one_step goes),
+          settled_in m it.args.inst.now entered fr waiting run frames_are resumes it.end-vstack state' refl)
+
+pub interp-step_loop-returns : needs.interp-step_loop-returns-goal
+interp-step_loop-returns it base_sp end_pc next_is =
+    simulates (WasmOp.Loop it.args.arity base_sp it.args.start_pc end_pc) it.args.inst.now it.args.frames.old it.args.ctrls.old it.args.vstack.old it.args.locals.old
+      it.args.frames.new it.args.ctrls.new it.args.vstack.new it.args.locals.new it.resume.result
+      λ m at s f code label labels run ctrls_are accepts.
+        let funcs = it.args.inst.now.module.funcs in
+        let (lowers, state, _, _, _) = run in
+        let (fr, waiting, frames_are, _, place, _, _, _) = state in
+        let (bt, body, rest, first, code_is, ty, start) =
+          lowers.1 fr.func_idx fr.pc (WasmOp.Loop it.args.arity base_sp it.args.start_pc end_pc) code f.ctrls place in
+        let entered : Frame = record f { stack = []; ctrls = record { kind = CtrlKind.loop_k 0 it.args.arity body; saved_stack = f.stack; rest_code = rest } ∷ f.ctrls } in
+        let (goes, state') = it.enter_loop.ensures.enters refl m funcs at it.args.frames.old (reverse (record fr { pc = it.args.next } ∷ waiting)) fr waiting
+          it.args.vstack.old it.args.locals.old _ first bt body rest code s f entered state frames_are
+          (reverse-reverse _) ty it.len.ensures.value refl (rw (next_is fr waiting frames_are) start) in
+        let resumes : Resumes it.args.next funcs it.args.frames.old it.args.locals.old it.args.frames.new it.args.locals.new it.resume.result =
+          rw it.deref.ensures.value at it.resume.ensures.value in
+        (entered, body, rw code_is (one_step goes),
+          settled_in m it.args.inst.now entered fr waiting run frames_are resumes it.end-vstack state' refl)
+
+pub interp-step_if-returns-else-pop : needs.interp-step_if-returns-else-pop-goal
+interp-step_if-returns-else-pop it base_sp next_is m at s f code label labels fuel run ctrls_are accepts =
+    let (lowers, state, _, _, _) = run in
+    let (fr, waiting, frames_are, _, place, _, _, _) = state in
+    let (_, _, _, _, _, _, _, code_is, _, _, _, _) =
+      lowers.1 fr.func_idx fr.pc (WasmOp.If it.args.arity base_sp it.args.false_pc it.args.end_pc) code f.ctrls place in
+    let (c, below, live_is) = accepts_condition _ (rw code_is at accepts) in
+    absurd (no_operand {vstack = it.args.vstack.old} (WasmVal.v32 c) below label live_is (it.pop-cond.ensures.some it.in-None.is))
+
+pub interp-step_if-returns : needs.interp-step_if-returns-goal
+interp-step_if-returns it base_sp next_is =
+    simulates (WasmOp.If it.args.arity base_sp it.args.false_pc it.args.end_pc) it.args.inst.now it.args.frames.old it.args.ctrls.old it.args.vstack.old it.args.locals.old
+      it.args.frames.new it.args.ctrls.new it.args.vstack.new it.args.locals.new it.resume.result
+      λ m at s f code label labels run ctrls_are accepts.
+        let funcs = it.args.inst.now.module.funcs in
+        let (lowers, state, _, _, _) = run in
+        let (fr, waiting, frames_are, _, place, _, _, _) = state in
+        let (bt, body, other, rest, first, second, after, code_is, ty, start, start', mark) =
+          lowers.1 fr.func_idx fr.pc (WasmOp.If it.args.arity base_sp it.args.false_pc it.args.end_pc) code f.ctrls place in
+        let (c, below, live_is) = accepts_condition _ (rw code_is at accepts) in
+        let (low, stack_is, slot, _, popped) = popped_state label labels (WasmVal.v32 c) below it.in-Some.field-0 it.borrow-pop.new state ctrls_are live_is
+          (sym it.pop-cond.ensures.last ∙ it.in-Some.is) it.pop-cond.ensures.rest in
+        let f0 : Frame = record f { stack = low } in
+        let f_is : f ≡ record f { stack = WasmVal.v32 c ∷ low } = ap (λ l. record f { stack = l }) stack_is in
+        let entered : Frame = record f { stack = []; ctrls = record { kind = CtrlKind.block_k it.args.arity; saved_stack = low; rest_code = rest } ∷ f.ctrls } in
+        let pushes = λ (first' : WasmOp) (pc : ℕ) (start_code : InstrSeq). it.enter_block.ensures.enters m funcs at it.args.frames.old (reverse (record fr { pc = pc } ∷ waiting)) fr waiting
+          it.borrow-pop.new it.args.locals.old _ first' after pc bt body other rest code start_code s f0 entered popped frames_are
+          (reverse-reverse _) ty it.len.ensures.value mark refl in
+        elim it.if-low32-ne0.branch [
+          | inl choice ↦
+              let (word, _) = other_word it.in-Some.field-0 it.low32.result c slot it.low32.ensures.low choice.if-low32-ne0.is in
+              let (_, goes, state') = pushes first (fr.pc + 1) body start in
+              let resumes : Resumes (fr.pc + 1) funcs it.args.frames.old it.args.locals.old it.args.frames.new it.args.locals.new it.resume.result =
+                rw (choice.pc-is ∙ next_is fr waiting frames_are, it.deref.ensures.value) at it.resume.ensures.value in
+              (entered, body, rw code_is (one_step (ap (exec_instr m (Instr.if_else bt body other) rest s) f_is ∙ (rw word at (goes c)))),
+                settled_in m it.args.inst.now entered fr waiting run frames_are resumes it.end-vstack state' refl)
+          | inr choice ↦
+              let (word, _) = zero_word it.in-Some.field-0 it.low32.result c slot it.low32.ensures.low choice.if-low32-ne0.is in
+              let (_, goes, state') = pushes second it.args.false_pc other start' in
+              let resumes : Resumes it.args.false_pc funcs it.args.frames.old it.args.locals.old it.args.frames.new it.args.locals.new it.resume.result =
+                rw (choice.pc-is ∙ choice.pc.is, it.deref.ensures.value) at it.resume.ensures.value in
+              (entered, other, rw code_is (one_step (ap (exec_instr m (Instr.if_else bt body other) rest s) f_is ∙ (rw word at (goes c)))),
+                settled_in m it.args.inst.now entered fr waiting run frames_are resumes it.end-vstack state' refl)
+        ]
+
+pub interp-step_else_jump-returns : needs.interp-step_else_jump-returns-goal
+interp-step_else_jump-returns it m at s f code run =
+    let funcs = it.args.inst.now.module.funcs in
+    let (lowers, state, _, _, _) = run in
+    let (fr, waiting, frames_are, _, place, _, _, _) = state in
+    let (op, code_is, there) = lowers.1 fr.func_idx fr.pc (WasmOp.ElseJump it.args.end_pc) code f.ctrls place in
+    let state' : HoldsFrames funcs at (reverse (record fr { pc = it.args.end_pc } ∷ waiting)) it.args.ctrls.new it.args.vstack.old it.args.locals.old op f.locals f.stack f.ctrls code =
+      rw it.end-ctrls (relocated fr waiting it.args.end_pc op code state frames_are there) in
+    let resumes : Resumes it.args.end_pc funcs it.args.frames.old it.args.locals.old it.args.frames.new it.args.locals.new it.resume.result =
+      rw it.deref.ensures.value at it.resume.ensures.value in
+    let (_, _, flow_is) = (resumes fr waiting frames_are).0 (before_end {funcs = funcs} {at = at} {idx = fr.func_idx} {pc = it.args.end_pc} there) in
+    let settled : Settles m it.args.inst.now at it.args.frames.new it.args.ctrls.new it.args.vstack.new it.args.locals.new s f code it.resume.result =
+      settled_in m it.args.inst.now f fr waiting run frames_are resumes it.end-vstack state' refl in
+    let (op', run') = rw flow_is at settled in
+    (op', run', cc only (flow_is, code_is))
+
+pub interp-step_end-returns-else-last : needs.interp-step_end-returns-else-last-goal
+interp-step_end-returns-else-last it next_is m at s f code label labels fuel run ctrls_are accepts =
+    let long : length it.args.ctrls.old ≡ suc (length labels) = sym (length-reverse it.args.ctrls.old) ∙ ap length ctrls_are in
+    absurd ((rw it.in-None.is at it.last-label.ensures.value) (omega only (long, ap length it.deref.ensures.value)))
+
+pub interp-step_end-returns-then-not-keep_results : needs.interp-step_end-returns-then-not-keep_results-goal
+interp-step_end-returns-then-not-keep_results it next_is m at s f code label labels fuel run ctrls_are accepts =
+    let (lowers, state, _, _, _) = run in
+    let (fr, waiting, frames_are, _, place, _, _, _) = state in
+    let (code_is, _) = lowers.1 fr.func_idx fr.pc WasmOp.End code f.ctrls place in
+    let top = it.in-Some.field-0.now in
+    let seen = (rw it.in-Some.is at it.last-label.ensures.value).1 in
+    let last_is : get_elem? it.args.ctrls.old (length it.args.ctrls.old - 1) ≡ some top = cc only (seen, it.deref.ensures.value) in
+    let first = popped_label it.args.ctrls.old it.args.ctrls.new top last_is it.leave_label.ensures.rest in
+    let here = inside state in
+    let label_is : top ≡ here.label = cc only (first, here.ctrls_are) in
+    let label_is' : label ≡ here.label = cc only (ctrls_are, here.ctrls_are) in
+    let enough : HasResults f.ctrls here.live = rw (here.live_top, sym label_is') (rw code_is at accepts) in
+    let room = results_there it.args.vstack.old here.live here.runs here.held enough in
+    let (ok, _) = it.keep_results.ensures.value omega (rw label_is room) in
+    absurd (cc only (ok, it.if-not-keep_results.is))
+
+pub interp-step_end-returns : needs.interp-step_end-returns-goal
+interp-step_end-returns it next_is =
+    simulates WasmOp.End it.args.inst.now it.args.frames.old it.args.ctrls.old it.args.vstack.old it.args.locals.old
+      it.args.frames.new it.args.ctrls.new it.args.vstack.new it.args.locals.new it.resume.result
+      λ m at s f code label labels run ctrls_are accepts.
+        let funcs = it.args.inst.now.module.funcs in
+        let (lowers, state, _, _, _) = run in
+        let (fr, waiting, frames_are, _, place, _, _, _) = state in
+        let (code_is, next) = lowers.1 fr.func_idx fr.pc WasmOp.End code f.ctrls place in
+        let top = it.in-Some.field-0.now in
+        let seen = (rw it.in-Some.is at it.last-label.ensures.value).1 in
+        let last_is : get_elem? it.args.ctrls.old (length it.args.ctrls.old - 1) ≡ some top = cc only (seen, it.deref.ensures.value) in
+        let first = popped_label it.args.ctrls.old it.args.ctrls.new top last_is it.leave_label.ensures.rest in
+        let here = inside state in
+        let label_is : top ≡ here.label = cc only (first, here.ctrls_are) in
+        let label_is' : label ≡ here.label = cc only (ctrls_are, here.ctrls_are) in
+        let labels_are : reverse it.args.ctrls.new ≡ here.labels = cc only (first, here.ctrls_are) in
+        let fr_is : here.fr ≡ fr = cc only (frames_are, here.frames_are) in
+        let waiting_is : here.waiting ≡ waiting = cc only (frames_are, here.frames_are) in
+        let enough : HasResults f.ctrls here.live = rw (here.live_top, sym label_is') (rw code_is at accepts) in
+        let room = results_there it.args.vstack.old here.live here.runs here.held enough in
+        let (_, left) = it.keep_results.ensures.value omega (rw label_is room) in
+        let pc_is : it.if-is_func.pc ≡ elim top.kind [ LabelKind.Func ↦ top.target_pc | _ ↦ fr.pc + 1 ] =
+          goes_after top.kind it.is_func.result it.if-is_func.pc top.target_pc (fr.pc + 1) it.is_func.ensures.value
+            (elim it.if-is_func.branch [
+              | inl way ↦ inl (way.if-is_func.is, way.pc-is)
+              | inr way ↦ inr (way.if-is_func.is, way.pc-is ∙ next_is fr waiting frames_are)
+            ]) in
+        let runs : Runs funcs at (fr ∷ waiting) (here.label ∷ here.labels) f.ctrls here.low here.lo = rw (fr_is, waiting_is) at here.runs in
+        let (cf, cfs, cfs_are, way) = leaves it.args.ctrls.new it.args.vstack.old it.args.vstack.new it.args.locals.old here.live f.locals f.stack it.if-is_func.pc
+          runs here.held here.live_is enough (rw label_is at left) labels_are here.locals_held next (rw label_is at pc_is) in
+        let resumes : Resumes it.if-is_func.pc funcs it.args.frames.old it.args.locals.old it.args.frames.new it.args.locals.new it.resume.result =
+          rw it.deref-2.ensures.value at it.resume.ensures.value in
+        let lo_is : here.lo ≡ take fr.locals_base it.args.locals.old = here.lo_is ∙ ap (λ a. take a.locals_base it.args.locals.old) fr_is in
+        (Ended f cf cfs, cf.rest_code, λ fuel. ap (step m fuel s f) code_is ∙ end_step m s f cf cfs cfs_are fuel, elim way [
+          | inl (stays, op, state') ↦ settled_in m it.args.inst.now (Ended f cf cfs) fr waiting run frames_are resumes refl state' (omega only stays)
+          | inr (gone, end, returns) ↦
+              settled_out m it.args.inst.now (Ended f cf cfs) fr waiting run frames_are resumes end lo_is returns (ap (λ n. f.call_depth - n) gone)
+        ])
+
+pub interp-step_br-returns-else-unwind_br : needs.interp-step_br-returns-else-unwind_br-goal
+interp-step_br-returns-else-unwind_br it target_pc target_base arity m at s f code label labels fuel run ctrls_are accepts =
+    let (lowers, state, _, _, _) = run in
+    let (fr, waiting, frames_are, _, place, _, _, _) = state in
+    let (rest, next, code_is, _) = lowers.1 fr.func_idx fr.pc (WasmOp.Br it.args.depth target_pc target_base arity) code f.ctrls place in
+    let (enough, found) = accepts_branch it.args.depth f.ctrls _ (rw code_is at accepts) in
+    let fail = (rw it.in-None.is at it.unwind_br-pc.ensures.runs) it.args.inst.now.module.funcs at it.args.frames.old label labels it.args.locals.old
+      _ f.locals f.stack f.ctrls code state ctrls_are enough in
+    absurd (found (fails it.args.depth f.ctrls f.stack _ f.locals [] fail))
+
+pub interp-step_br-returns : needs.interp-step_br-returns-goal
+interp-step_br-returns it target_pc target_base arity =
+    simulates (WasmOp.Br it.args.depth target_pc target_base arity) it.args.inst.now it.args.frames.old it.args.ctrls.old it.args.vstack.old it.args.locals.old
+      it.args.frames.new it.args.ctrls.new it.args.vstack.new it.args.locals.new it.resume.result
+      λ m at s f code label labels run ctrls_are accepts.
+        let funcs = it.args.inst.now.module.funcs in
+        let (lowers, state, _, _, _) = run in
+        let (fr, waiting, frames_are, _, place, _, _, _) = state in
+        let (rest, _, code_is, _) = lowers.1 fr.func_idx fr.pc (WasmOp.Br it.args.depth target_pc target_base arity) code f.ctrls place in
+        let (enough, _) = accepts_branch it.args.depth f.ctrls _ (rw code_is at accepts) in
+        let way = (rw it.in-Some.is at it.unwind_br-pc.ensures.runs) funcs at it.args.frames.old (reverse (record fr { pc = it.in-Some.field-0 } ∷ waiting))
+          label labels fr waiting it.args.locals.old _ f.locals f.stack f.ctrls code state ctrls_are enough frames_are (reverse-reverse _) in
+        let resumes : Resumes it.in-Some.field-0 funcs it.args.frames.old it.args.locals.old it.args.frames.new it.args.locals.new it.resume.result =
+          rw it.deref.ensures.value at it.resume.ensures.value in
+        let (locals', operands', cfs', next, popped, goes, settled) =
+          settled_branch m it.args.inst.now fr waiting (unwind_branch it.args.depth f.stack f.ctrls f.locals) run frames_are resumes way in
+        (Unwound f locals' operands' cfs' popped, next, rw code_is (one_step (br_step m it.args.depth rest next s f locals' operands' cfs' popped goes)), settled)
+
+pub interp-step_br_if-returns-else-pop : needs.interp-step_br_if-returns-else-pop-goal
+interp-step_br_if-returns-else-pop it target_pc target_base arity next_is m at s f code label labels fuel run ctrls_are accepts =
+    let (lowers, state, _, _, _) = run in
+    let (fr, waiting, frames_are, _, place, _, _, _) = state in
+    let (rest, _, code_is, _) = lowers.1 fr.func_idx fr.pc (WasmOp.BrIf it.args.depth target_pc target_base arity) code f.ctrls place in
+    let (c, below, live_is, _) = accepts_branch_if it.args.depth f.ctrls _ (rw code_is at accepts) in
+    absurd (no_operand {vstack = it.args.vstack.old} (WasmVal.v32 c) below label live_is (it.pop-cond.ensures.some it.in-None.is))
+
+pub interp-step_br_if-returns-then-low32-eq0 : needs.interp-step_br_if-returns-then-low32-eq0-goal
+interp-step_br_if-returns-then-low32-eq0 it target_pc target_base arity next_is =
+    simulates (WasmOp.BrIf it.args.depth target_pc target_base arity) it.args.inst.now it.args.frames.old it.args.ctrls.old it.args.vstack.old it.args.locals.old
+      it.args.frames.new it.args.ctrls.new it.args.vstack.new it.args.locals.new it.resume.result
+      λ m at s f code label labels run ctrls_are accepts.
+        let funcs = it.args.inst.now.module.funcs in
+        let (lowers, state, _, _, _) = run in
+        let (fr, waiting, frames_are, _, place, _, _, _) = state in
+        let (rest, next, code_is, after) = lowers.1 fr.func_idx fr.pc (WasmOp.BrIf it.args.depth target_pc target_base arity) code f.ctrls place in
+        let (c, below, live_is, _) = accepts_branch_if it.args.depth f.ctrls _ (rw code_is at accepts) in
+        let (low, stack_is, slot, _, popped) = popped_state label labels (WasmVal.v32 c) below it.in-Some.field-0 it.borrow-pop.new state ctrls_are live_is
+          (sym it.pop-cond.ensures.last ∙ it.in-Some.is) it.pop-cond.ensures.rest in
+        let (_, word) = zero_word it.in-Some.field-0 it.low32.result c slot it.low32.ensures.low it.if-low32-eq0.is in
+        let resumes : Resumes (fr.pc + 1) funcs it.args.frames.old it.args.locals.old it.args.frames.new it.args.locals.new it.resume.result =
+          rw (next_is fr waiting frames_are, it.deref.ensures.value) at it.resume.ensures.value in
+        let state' : HoldsFrames funcs at (reverse (record fr { pc = fr.pc + 1 } ∷ waiting)) it.args.ctrls.new it.borrow-pop.new it.args.locals.old next f.locals low f.ctrls rest =
+          rw it.end-ctrls (relocated fr waiting (fr.pc + 1) next rest popped frames_are after) in
+        (record f { stack = low }, rest, rw code_is (one_step (br_if_not m it.args.depth rest s f c low stack_is word)),
+          settled_in m it.args.inst.now (record f { stack = low }) fr waiting run frames_are resumes it.end-vstack state' refl)
+
+pub interp-step_br_if-returns-else-unwind_br : needs.interp-step_br_if-returns-else-unwind_br-goal
+interp-step_br_if-returns-else-unwind_br it target_pc target_base arity next_is m at s f code label labels fuel run ctrls_are accepts =
+    let (lowers, state, _, _, _) = run in
+    let (fr, waiting, frames_are, _, place, _, _, _) = state in
+    let (rest, next, code_is, _) = lowers.1 fr.func_idx fr.pc (WasmOp.BrIf it.args.depth target_pc target_base arity) code f.ctrls place in
+    let (c, below, live_is, ok) = accepts_branch_if it.args.depth f.ctrls _ (rw code_is at accepts) in
+    let (low, stack_is, slot, below_is, popped) = popped_state label labels (WasmVal.v32 c) below it.in-Some.field-0 it.borrow-pop.new state ctrls_are live_is
+      (sym it.pop-cond.ensures.last ∙ it.in-Some.is) it.pop-cond.ensures.rest in
+    let (enough, found) = accepts_branch it.args.depth f.ctrls below ok in
+    let fail = (rw it.in-None-unwind_br.is at it.unwind_br-pc.ensures.runs) it.args.inst.now.module.funcs at it.args.frames.old label labels it.args.locals.old
+      _ f.locals low f.ctrls code popped ctrls_are (rw below_is at enough) in
+    absurd (found (fails it.args.depth f.ctrls low below f.locals [] fail))
+
+pub interp-step_br_if-returns : needs.interp-step_br_if-returns-goal
+interp-step_br_if-returns it target_pc target_base arity next_is =
+    simulates (WasmOp.BrIf it.args.depth target_pc target_base arity) it.args.inst.now it.args.frames.old it.args.ctrls.old it.args.vstack.old it.args.locals.old
+      it.args.frames.new it.args.ctrls.new it.args.vstack.new it.args.locals.new it.resume-2.result
+      λ m at s f code label labels run ctrls_are accepts.
+        let funcs = it.args.inst.now.module.funcs in
+        let (lowers, state, _, _, _) = run in
+        let (fr, waiting, frames_are, _, place, _, _, _) = state in
+        let (rest, _, code_is, _) = lowers.1 fr.func_idx fr.pc (WasmOp.BrIf it.args.depth target_pc target_base arity) code f.ctrls place in
+        let (c, below, live_is, ok) = accepts_branch_if it.args.depth f.ctrls _ (rw code_is at accepts) in
+        let (low, stack_is, slot, below_is, popped) = popped_state label labels (WasmVal.v32 c) below it.in-Some.field-0 it.borrow-pop.new state ctrls_are live_is
+          (sym it.pop-cond.ensures.last ∙ it.in-Some.is) it.pop-cond.ensures.rest in
+        let (enough, _) = accepts_branch it.args.depth f.ctrls below ok in
+        let (_, word) = other_word it.in-Some.field-0 it.low32.result c slot it.low32.ensures.low it.if-low32-eq0.is in
+        let way = (rw it.in-Some-unwind_br.is at it.unwind_br-pc.ensures.runs) funcs at it.args.frames.old
+          (reverse (record fr { pc = it.in-Some-unwind_br.field-0 } ∷ waiting))
+          label labels fr waiting it.args.locals.old _ f.locals low f.ctrls code popped ctrls_are (rw below_is at enough) frames_are (reverse-reverse _) in
+        let resumes : Resumes it.in-Some-unwind_br.field-0 funcs it.args.frames.old it.args.locals.old it.args.frames.new it.args.locals.new it.resume-2.result =
+          rw it.deref-2.ensures.value at it.resume-2.ensures.value in
+        let (locals', operands', cfs', next, gone, goes, settled) =
+          settled_branch m it.args.inst.now fr waiting (unwind_branch it.args.depth low f.ctrls f.locals) run frames_are resumes way in
+        (Unwound f locals' operands' cfs' gone, next,
+          rw code_is (one_step (br_if_step m it.args.depth rest next s f c low locals' operands' cfs' gone stack_is word goes)), settled)
+
+-- Both forms of a return have the operands that the label of the function takes.
+return_ok : (code rest : InstrSeq) (cfs : List CtrlFrame) (live : List WasmVal)
+    → (code ≡ InstrSeq.scons Instr.return_instr rest) ⊎ (code ≡ InstrSeq.scons (Instr.br (Open cfs)) rest)
+    → (m : _) → Accepts m code cfs live → Suffices (Open cfs) cfs live
+return_ok code rest cfs live (inl is) m accepts = accepts_return cfs live (rw is at accepts)
+return_ok code rest cfs live (inr is) m accepts = (accepts_branch (Open cfs) cfs live (rw is at accepts)).0
+
+pub interp-step_return-returns-else-unwind_return : needs.interp-step_return-returns-else-unwind_return-goal
+interp-step_return-returns-else-unwind_return it arity m at s f code label labels fuel run ctrls_are accepts =
+    let (lowers, state, _, _, _) = run in
+    let (fr, waiting, frames_are, _, place, _, _, _) = state in
+    let (rest, _, form, _) = lowers.1 fr.func_idx fr.pc (WasmOp.Return arity) code f.ctrls place in
+    let enough = return_ok code rest f.ctrls _ form m accepts in
+    let fail = (rw it.in-None.is at it.unwind_return-pc.ensures.value) it.args.inst.now.module.funcs at it.args.frames.old label labels it.args.locals.old
+      _ f.locals f.stack f.ctrls code state ctrls_are enough in
+    let (_, _, _, _, _, result) = returns_far (inside state).runs in
+    let (_, _, _, _, goes, _) = result f.stack in
+    absurd (cc only (fail, goes))
+
+pub interp-step_return-returns : needs.interp-step_return-returns-goal
+interp-step_return-returns it arity =
+    simulates (WasmOp.Return arity) it.args.inst.now it.args.frames.old it.args.ctrls.old it.args.vstack.old it.args.locals.old
+      it.args.frames.new it.args.ctrls.new it.args.vstack.new it.args.locals.new it.resume.result
+      λ m at s f code label labels run ctrls_are accepts.
+        let funcs = it.args.inst.now.module.funcs in
+        let (lowers, state, _, _, _) = run in
+        let (fr, waiting, frames_are, _, place, _, _, _) = state in
+        let (rest, _, form, _) = lowers.1 fr.func_idx fr.pc (WasmOp.Return arity) code f.ctrls place in
+        let enough = return_ok code rest f.ctrls _ form m accepts in
+        let (locals', operands', cfs', next, found, branch, returns) =
+          (rw it.in-Some.is at it.unwind_return-pc.ensures.value) funcs at it.args.frames.old label labels fr waiting it.args.locals.old
+            _ f.locals f.stack f.ctrls code state ctrls_are enough frames_are in
+        let resumes : Resumes it.in-Some.field-0 funcs it.args.frames.old it.args.locals.old it.args.frames.new it.args.locals.new it.resume.result =
+          rw it.deref.ensures.value at it.resume.ensures.value in
+        let (cf, cfs, cfs_are) = framed (inside state).runs in
+        let goes : (fuel : ℕ) → step m (suc fuel) s f code ≡ StepResult.Running fuel s (Unwound f locals' operands' cfs' 1) next =
+          elim form [
+            | inl is ↦ rw is (one_step (return_step m rest next s f cf cfs locals' operands' cfs' cfs_are (cc only found)))
+            | inr is ↦ rw is (one_step (br_step m (Open f.ctrls) rest next s f locals' operands' cfs' 1 branch))
+          ] in
+        (Unwound f locals' operands' cfs' 1, next, goes,
+          settled_out m it.args.inst.now (Unwound f locals' operands' cfs' 1) fr waiting run frames_are resumes (cc only found) refl returns refl)
+
+pub interp-step_call-returns-else-pop : needs.interp-step_call-returns-else-pop-goal
+interp-step_call-returns-else-pop it next_is m at s f code label labels fuel run ctrls_are accepts =
+    let (_, state, _, _, _) = run in
+    let (fr, waiting, frames_are, _, _, _, _, _) = state in
+    absurd (cc only (frames_are, no_label it.args.frames.old (it.pop-fr.ensures.some it.in-None.is)))
+
+pub interp-step_call-returns-in-Err : needs.interp-step_call-returns-in-Err-goal
+interp-step_call-returns-in-Err it next_is m at s f code label labels fuel run ctrls_are accepts =
+    let (lowers, state, _, _, _) = run in
+    let (fr, waiting, frames_are, _, place, _, _, _) = state in
+    let (rest, _, code_is, _) = lowers.1 fr.func_idx fr.pc (WasmOp.Call it.args.func_idx) code f.ctrls place in
+    let popped = popped_label it.args.frames.old it.borrow-pop.new it.in-Some.field-0 (sym it.pop-fr.ensures.last ∙ it.in-Some.is) it.pop-fr.ensures.rest in
+    let (_, others) = heads (sym popped ∙ frames_are) in
+    let depth = it.len.ensures.value ∙ depth_is m it.args.inst.now fr waiting it.borrow-pop.new run frames_are others in
+    let (trap_is, full) = calls_not it.len.result it.in-Err.field-0 (rw it.in-Err.is at it.push_call_frame.ensures.value) in
+    let traps = call_traps m it.args.func_idx fuel rest s f (rw depth at full) in
+    cc only (trap_is, ap (step m (suc fuel) s f) code_is ∙ traps)
+
+pub interp-step_call-returns-then-callee-len : needs.interp-step_call-returns-then-callee-len-goal
+interp-step_call-returns-then-callee-len it next_is m at s f code label labels fuel run ctrls_are accepts =
+    let funcs = it.args.inst.now.module.funcs in
+    let (lowers, state, _, _, _) = run in
+    let (fr, waiting, frames_are, _, place, _, _, _) = state in
+    let (rest, _, code_is, _) = lowers.1 fr.func_idx fr.pc (WasmOp.Call it.args.func_idx) code f.ctrls place in
+    let (body, ty, body_is, type_is, enough) = accepts_call m it.args.func_idx _ (rw code_is at accepts) in
+    let (first, start, _) = lowers.0 it.args.func_idx body body_is in
+    let (func, func_is, _) = function_at {funcs = funcs} {at = at} {idx = it.args.func_idx} {pc = 0} {cfs = []} start in
+    let there = within funcs it.args.func_idx func func_is in
+    absurd (omega only (there, it.callee.is, it.len-2.ensures.value, it.if-callee-len.is))
+
+-- What both ends of a call that is not too deep need: the function is there, and its arguments lie above the base of the caller.
+fits_there : {funcs : List _} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {frames : List ActiveFrame} {ctrls : List RuntimeCtrl} {vstack arena : List ℕ} {op : WasmOp}
+    {locals operands : List WasmVal} {cfs : List CtrlFrame} {code : InstrSeq} (state : HoldsFrames funcs at frames ctrls vstack arena op locals operands cfs code) (params : ℕ)
+    → params ≤ length (inside state).live → (inside state).fr.stack_base + params ≤ length vstack
+fits_there {vstack} state params enough =
+    let here = inside state in
+    let (base, more, high, held) = all_operands here.runs in
+    let tall = counted here.low vstack here.live here.held in
+    let low_tall = counted base here.low more held in
+    omega only (tall, low_tall, high, enough)
+
+pub interp-step_call-returns-else-enter_call : needs.interp-step_call-returns-else-enter_call-goal
+interp-step_call-returns-else-enter_call it next_is m at s f code label labels fuel run ctrls_are accepts =
+    let funcs = it.args.inst.now.module.funcs in
+    let (lowers, state, _, _, _) = run in
+    let (fr, waiting, frames_are, _, place, _, _, _) = state in
+    let (rest, _, code_is, _) = lowers.1 fr.func_idx fr.pc (WasmOp.Call it.args.func_idx) code f.ctrls place in
+    let (body, ty, body_is, type_is, enough) = accepts_call m it.args.func_idx _ (rw code_is at accepts) in
+    let lowered = lowers.0 it.args.func_idx body body_is in
+    let (func, func_is, _) = function_at {funcs = funcs} {at = at} {idx = it.args.func_idx} {pc = 0} {cfs = []} lowered.1 in
+    let (params_is, _, _, _) = counts_are {m = m} {funcs = funcs} {at = at} func ty lowered func_is type_is in
+    let here = inside state in
+    let popped = popped_label it.args.frames.old it.borrow-pop.new it.in-Some.field-0 (sym it.pop-fr.ensures.last ∙ it.in-Some.is) it.pop-fr.ensures.rest in
+    let (fr_is, _) = heads (sym popped ∙ here.frames_are) in
+    let label_is : label ≡ here.label = cc only (ctrls_are, here.ctrls_are) in
+    let value_is : it.element-value.value ≡ func = injected (sym it.element-value.is ∙ rw (it.deref.ensures.value, it.callee.is) func_is) in
+    let params_are : it.params.result ≡ length ty.params = it.params.is ∙ ap (λ f. f.num_params) value_is ∙ params_is in
+    let enough' : it.params.result ≤ length here.live = rw (params_are, here.live_top, sym label_is) enough in
+    let fits : it.in-Some.field-0.stack_base + it.params.result ≤ length it.args.vstack.old = rw fr_is (fits_there state it.params.result enough') in
+    absurd (cc only (it.enter_call-entered.ensures.frame fits, it.in-None-enter_call.is))
+
+pub interp-step_call-returns : needs.interp-step_call-returns-goal
+interp-step_call-returns it next_is m at s f code label labels run ctrls_are accepts =
+    let funcs = it.args.inst.now.module.funcs in
+    let (lowers, state, deep, globals, store) = run in
+    let (fr, waiting, frames_are, _, place, _, _, _) = state in
+    let (rest, after, code_is, next_place) = lowers.1 fr.func_idx fr.pc (WasmOp.Call it.args.func_idx) code f.ctrls place in
+    let (body, ty, body_is, type_is, enough) = accepts_call m it.args.func_idx _ (rw code_is at accepts) in
+    let lowered = lowers.0 it.args.func_idx body body_is in
+    let (func, func_is, _) = function_at {funcs = funcs} {at = at} {idx = it.args.func_idx} {pc = 0} {cfs = []} lowered.1 in
+    let (params_is, results_is, total_is, slots) = counts_are {m = m} {funcs = funcs} {at = at} func ty lowered func_is type_is in
+    let here = inside state in
+    let popped = popped_label it.args.frames.old it.borrow-pop.new it.in-Some.field-0 (sym it.pop-fr.ensures.last ∙ it.in-Some.is) it.pop-fr.ensures.rest in
+    let (fr_is, others) = heads (sym popped ∙ here.frames_are) in
+    let same_fr : fr ≡ here.fr = cc only (frames_are, here.frames_are) in
+    let label_is : label ≡ here.label = cc only (ctrls_are, here.ctrls_are) in
+    let depth = it.len.ensures.value ∙ depth_is m it.args.inst.now here.fr here.waiting it.borrow-pop.new run here.frames_are others in
+    let shallow = rw depth at (calls_on it.len.result it.in-Ok.field-0 (rw it.in-Ok.is at it.push_call_frame.ensures.value)) in
+    let value_is : it.element-value.value ≡ func = injected (sym it.element-value.is ∙ rw (it.deref.ensures.value, it.callee.is) func_is) in
+    let value_is-2 : it.element-value-2.value ≡ func = injected (sym it.element-value-2.is ∙ rw (it.deref-2.ensures.value, it.callee.is) func_is) in
+    let value_is-3 : it.element-value-3.value ≡ func = injected (sym it.element-value-3.is ∙ rw (it.deref-results.ensures.value, it.callee.is) func_is) in
+    let params_are : it.params.result ≡ func.num_params = it.params.is ∙ ap (λ f. f.num_params) value_is in
+    let params_are' : it.params.result ≡ length ty.params = params_are ∙ params_is in
+    let enough' : it.params.result ≤ length here.live = rw (params_are', here.live_top, sym label_is) enough in
+    let fits : it.in-Some.field-0.stack_base + it.params.result ≤ length it.args.vstack.old = rw fr_is (fits_there state it.params.result enough') in
+    let totals : it.total_locals.result ≡ it.params.result + length body.locals =
+      it.total_locals.is ∙ ap (λ f. f.total_locals) value_is-2 ∙ total_is ∙ ap (λ n. n + length body.locals) (sym params_are) in
+    let (base, more, high, held) = all_operands here.runs in
+    let reached : Frame = record f { stack = here.live ++ more; ctrls = [] } in
+    let tall : it.params.result ≤ length reached.stack = omega only (enough', length-append here.live more) in
+    let whole : HoldsOver base it.args.vstack.old (reverse ((here.live ++ more) ++ [])) =
+      rw (append-nil (here.live ++ more)) (stacked base here.low it.args.vstack.old here.live more here.held held) in
+    let (entered, goes, state') = it.enter_call-entered.ensures.value m it.args.func_idx rest body ty it.args.inst.now s reached base
+      here.lo body_is type_is params_are' totals slots (high ∙ sym (ap (λ fr. fr.stack_base) fr_is))
+      (record { operands = whole; locals = here.locals_held; globals = globals; store = store }) tall shallow in
+    let entered_is : entered ≡ Called reached it.params.result func.num_results body rest =
+      next_frame (sym goes ∙ call_step m it.args.func_idx rest s reached body ty it.params.result func.num_results body_is type_is params_are' results_is shallow) in
+    let arguments : take it.params.result (here.live ++ more) ≡ take it.params.result f.stack =
+      take-append_of_le it.params.result here.live more enough' ∙ sym (in_reach it.params.result here.live f.stack here.live_is enough') ∙ take_is it.params.result f.stack in
+    let locals : HoldsOver it.args.locals.old it.args.locals.new (reverse (take it.params.result f.stack) ++ map default_val body.locals) =
+      rw (sym arguments) (rw entered_is at state').locals in
+    let activation = injected (sym it.in-Some-enter_call.is ∙ it.enter_call-entered.ensures.frame fits) in
+    let next_pc : it.args.next ≡ fr.pc + 1 = next_is fr waiting frames_are in
+    let results_are = ap (λ f. f.num_results) value_is-3 in
+    let frames_are' = ap reverse it.open_func.ensures.frames ∙ reverse-append it.borrow-push.new [ it.in-Some-enter_call.field-0 ]
+      ∙ ap (λ l. it.in-Some-enter_call.field-0 ∷ l) (ap reverse it.push.ensures.value ∙ reverse-append it.borrow-pop.new _) in
+    let labels_are = ap reverse it.open_func.ensures.label ∙ reverse-append it.args.ctrls.old _ in
+    let left = it.enter_call-entered.ensures.callers fits in
+    let next_place' : GoesOnAt funcs at here.fr.func_idx it.args.next after rest f.ctrls = rw (next_pc, sym same_fr) next_place in
+    let next_state = called_state {f = f} state it.args.func_idx it.params.result func.num_results it.args.next func.num_results after lowered.0 rest body
+      it.args.frames.new it.args.ctrls.new it.args.vstack.new it.args.locals.new enough' next_place' lowered.1
+      (frames_are' ∙ rw (activation, results_are, it.callee.is, fr_is, others) refl)
+      (labels_are ∙ rw (activation, results_are, it.callee.is) refl) left locals in
+    (Called f it.params.result func.num_results body rest, body.body, lowered.0,
+      (λ fuel. ap (step m (suc fuel) s f) code_is ∙ one_step (call_step m it.args.func_idx rest s f body ty it.params.result func.num_results body_is type_is params_are' results_is shallow) fuel),
+      (lowers, next_state, ap suc deep, globals, store))
+
+pub interp-start-returns-then-idx-len : needs.interp-start-returns-then-idx-len-goal
+interp-start-returns-then-idx-len it frames_are ctrls_are m at body ft vals s fuel lowers body_is type_is count args globals store =
+    let funcs = it.args.inst.now.module.funcs in
+    let (func, func_is, _) = function_at {funcs = funcs} {at = at} {idx = it.args.idx} {pc = 0} {cfs = []} (lowers.0 it.args.idx body body_is).1 in
+    let there = within funcs it.args.idx func func_is in
+    absurd (omega only (there, it.len.ensures.value, it.if-idx-len.is))
+
+pub interp-start-returns : needs.interp-start-returns-goal
+interp-start-returns it frames_are ctrls_are m at body ft vals s fuel lowers body_is type_is count args globals store =
+    let func = it.element-value.value in
+    let funcs = it.args.inst.now.module.funcs in
+    let func_is : get_elem? funcs it.args.idx ≡ some func = rw it.deref-func.ensures.value at it.element-value.is in
+    let lowered = lowers.0 it.args.idx body body_is in
+    let (params_is, results_is, total_is, slots) = counts_are {m = m} {funcs = funcs} {at = at} func ft lowered func_is type_is in
+    let (held, long) = arguments_hold it.args.locals.old vals args in
+    let zeroed : length body.locals ≡ it.saturating_sub.result =
+      omega only (it.saturating_sub.ensures.value, it.len-2.ensures.value, long, count, params_is, total_is) in
+    let locals = it.zero_locals.ensures.opens body.locals [] vals zeroed slots held in
+    let fr : ActiveFrame = record { func_idx = it.args.idx; pc = 0; locals_base = 0; stack_base = 0; num_results = func.num_results } in
+    let label : RuntimeCtrl = record { kind = LabelKind.Func; arity = func.num_results; results = func.num_results; stack_base = 0; target_pc = EndOf funcs it.args.idx } in
+    let first : CtrlFrame = record { kind = CtrlKind.func_k func.num_results []; saved_stack = []; rest_code = InstrSeq.snil } in
+    let runs : Runs funcs at [ fr ] [ label ] [ first ] [] [] = Runs.root refl refl refl in
+    let frames_new : it.args.frames.new ≡ [ fr ] = it.open_func.ensures.frames ∙ rw frames_are refl in
+    let ctrls_new : it.args.ctrls.new ≡ [ label ] = it.open_func.ensures.label ∙ rw ctrls_are refl in
+    let state = holds it.args.frames.new it.args.ctrls.new [] it.args.locals.new lowered.0 [] (vals ++ map default_val body.locals) [] body.body
+      runs (rw frames_new refl) (rw ctrls_new refl) lowered.1 locals (no_operands []) refl in
+    (_, lowered.0, run_starts fuel m it.args.idx vals s body ft func.num_results body_is type_is results_is,
+      (lowers, state, refl, globals, store))

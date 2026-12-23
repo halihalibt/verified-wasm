@@ -1,0 +1,149 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 1: the functions of `func_check.rt` that change the operands of one block.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncStack {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.Typecheck {𝓁} use accepted, frame, nothing_above, same_type, step_one, step_two, top_of
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use
+    from_steps, known, popped, pushed, same_types, spec_state, spec_type, state_is, to_steps, types_are
+from Rattle.verified_wasm_core.specs.ControlRun use IsFloatInstr
+from Rattle.verified_wasm_core.specs.FuncTyping use PopsAny, Selects
+from Rattle.verified_wasm_core.specs.Typecheck use Represents, SameTypes, Steps
+from Rattle.verified_wasm_core.types use
+    typecheck-PolyStack as PolyStack, types-FloatBinKind as FloatBinKind, types-ValType as LiveType, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Syntax use FloatBinOp, Instr, ValType, eqValType
+from VerifiedWasmSpec.Validation use
+    StackState, ValCtx, check_instr, check_select, finish_frame, poly_stack, pop_any, pop_list, pop_one, push_list, step_sig
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌==◌, ◌∷◌
+from native.List use drop, get_elem?, length, length-take, length-take_of_le, take
+from std.Bool use Bool, cond, false, true
+from std.List use map, reverse
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub no_no : true ≡ false → ⊥
+no_no is = cc only is
+
+pub none_some : {A : Type 0} {x : A} → none ≡ some x → ⊥
+none_some is = cc only is
+
+pub is_unknown : (x : Option LiveType) → (elim x [ some _ ↦ true | none ↦ false ]) ≡ false → x ≡ none
+is_unknown none _ = refl
+is_unknown (some _) is = absurd (no_no is)
+
+-- The type of an operand that may be unknown.
+abbrev pub maybe : Option LiveType → Option ValType
+maybe none = none
+maybe (some ty) = some (spec_type ty)
+
+to_pops : (old new : PolyStack) (found : Option LiveType) → pop_any (spec_state old) ≡ some (maybe found, spec_state new) → PopsAny old new found
+to_pops old new none is before after b a = rw (state_is old before b, state_is new after a) is
+to_pops old new (some LiveType.I32) is before after b a = rw (state_is old before b, state_is new after a) is
+to_pops old new (some LiveType.I64) is before after b a = rw (state_is old before b, state_is new after a) is
+to_pops old new (some LiveType.F32) is before after b a = rw (state_is old before b, state_is new after a) is
+to_pops old new (some LiveType.F64) is before after b a = rw (state_is old before b, state_is new after a) is
+to_pops old new (some LiveType.V128) is before after b a = rw (state_is old before b, state_is new after a) is
+
+any_known : (poly : Bool) (top : LiveType) (rest : List (Option LiveType))
+    → pop_any (frame poly (some top ∷ rest)) ≡ some (some (spec_type top), frame poly rest)
+unfolding pop_any
+any_known poly top rest = refl
+
+any_empty : pop_any (frame true []) ≡ some (none, frame true [])
+unfolding pop_any
+any_empty = refl
+
+any_unknown : (rest : List (Option LiveType)) → pop_any (frame true (none ∷ rest)) ≡ some (none, frame true [])
+unfolding pop_any
+any_unknown rest = refl
+
+pub func_check-pop_any-returns-then-is_some : needs.func_check-pop_any-returns-then-is_some-goal
+func_check-pop_any-returns-then-is_some it none is = absurd (is_known it.element-value.value it.is_some.ensures.value (cc only is))
+  where
+    is_known : (x : Option LiveType) → it.is_some.result ≡ elim x [ some _ ↦ true | none ↦ false ] → x ≡ none → ⊥
+    is_known x answer nothing = no_no (sym it.if-is_some.is ∙ answer ∙ ap (λ o. elim o [ some _ ↦ true | none ↦ false ]) nothing)
+func_check-pop_any-returns-then-is_some it (some ty) is =
+    let old = it.args.st.old in
+    let top_is : it.element-value.value ≡ some ty = cc only is in
+    let found : get_elem? old.stack (it.len-len.result - 1) ≡ some (some ty) = cc only (it.element-value.is, it.deref-top.ensures.value, top_is) in
+    to_pops old it.args.st.new (some ty)
+      (rw (it.end-st, it.truncate.ensures.keeps, top_of old.stack old.base it.len-len.result (some ty) it.len-len.ensures.value it.if-len-base.is found)
+        (any_known old.poly ty _))
+
+pub func_check-pop_any-returns : needs.func_check-pop_any-returns-goal
+func_check-pop_any-returns it found is =
+    let old = it.args.st.old in
+    elim it.if-poly-2.branch [
+      | inr dead ↦ absurd (none_some (sym dead.value-is ∙ is))
+      | inl live ↦
+        let nothing : found ≡ none = cc only (is, live.value-is) in
+        rw nothing (elim it.if-len-base.branch [
+          | inr low ↦
+            to_pops old it.args.st.new none
+              (rw (it.end-st, low.st-stack-is, live.if-poly-2.is, nothing_above old.stack old.base (omega only (low.if-len-base.is, it.len-len.ensures.value))) any_empty)
+          | inl high ↦ elim high.if-poly.branch [
+            | inr dead ↦ absurd (no_no (sym live.if-poly-2.is ∙ dead.if-poly.is))
+            | inl cut ↦
+              let unknown : high.element-value.value ≡ none = is_unknown high.element-value.value (sym high.is_some.ensures.value ∙ high.if-is_some.is) in
+              let there : get_elem? old.stack (it.len-len.result - 1) ≡ some none = cc only (high.element-value.is, high.deref-top.ensures.value, unknown) in
+              let small = length-take_of_le old.base old.stack (omega only (high.if-len-base.is, it.len-len.ensures.value)) in
+              to_pops old it.args.st.new none
+                (rw (it.end-st, high.st-stack-is, cut.st-stack-is, cut.truncate-then-poly.ensures.keeps, live.if-poly-2.is,
+                    top_of old.stack old.base it.len-len.result none it.len-len.ensures.value high.if-len-base.is there,
+                    nothing_above (take old.base old.stack) old.base (omega only small)) (any_unknown (reverse (drop old.base (take (it.len-len.result - 1) old.stack)))))
+            ]
+        ])
+    ]
+
+pub func_check-cut_off-returns : needs.func_check-cut_off-returns-goal
+func_check-cut_off-returns it after is =
+    let old = it.args.st.old in
+    state_is it.args.st.new after is
+      ∙ rw (it.end-st, it.truncate.ensures.keeps, nothing_above (take old.base old.stack) old.base (omega only (length-take old.base old.stack))) refl
+
+pub func_check-same_type-returns : needs.func_check-same_type-returns-goal
+func_check-same_type-returns it _ =
+    let ty = it.args.ty in
+    let first = accepted _ _ _ (popped ty _ _ _ it.pop_type.ensures.popped) it.if-not-pop_type.is in
+    let second = accepted _ _ _ (popped ty _ _ _ it.pop_type-else-not-pop_type.ensures.popped) it.if-not-pop_type-else-not-pop_type.is in
+    to_steps [ ty, ty ] [ ty ] _ _ true
+      (step_two [ spec_type ty ] (spec_type ty) (spec_type ty) _ _ first ∙ step_one [ spec_type ty ] (spec_type ty) _ _ second ∙ pushed ty _ _ it.push_type.ensures.pushed)
+
+-- `finish_frame` for at most one result.
+finish_none : (poly : Bool) → finish_frame [] (frame poly []) ≡ true
+unfolding finish_frame pop_list
+finish_none poly = refl
+
+finish_one : (ty : ValType) (poly : Bool) (s : StackState) → pop_one ty s ≡ some (frame poly []) → finish_frame [ ty ] s ≡ true
+unfolding finish_frame pop_list
+finish_one ty poly s popped = rw popped refl
+
+pub func_check-finishes-returns : needs.func_check-finishes-returns-goal
+func_check-finishes-returns it done before types b t =
+    let left = it.after-match-leaves.st in
+    let nothing : spec_state left ≡ frame left.poly [] =
+      elim it.after-if-len-base.branch [
+        | inr more ↦ absurd (no_no (sym done ∙ more.value-is))
+        | inl fine ↦ elim fine.after-if-len-base-2.branch [
+          | inl low ↦ rw (nothing_above left.stack left.base (omega only (low.if-len-base.is, it.len-len.ensures.value))) refl
+          | inr high ↦
+            let unknown : high.element-value.value ≡ none = is_none high.element-value.value (sym high.is_none.ensures.value ∙ high.if-is_none.is) in
+            let there : get_elem? left.stack (it.len-len.result - 1) ≡ some none = cc only (high.element-value.is, high.deref.ensures.value, unknown) in
+            rw (top_of left.stack left.base it.len-len.result none it.len-len.ensures.value high.if-len-base.is there) refl
+          ]
+      ] in
+    rw (state_is it.args.st.old before b) (elim it.after-match-leaves.branch [
+      | inl one ↦
+        let ty = one.in-Some.field-0 in
+        let popped_is = accepted _ _ _ (popped ty _ _ _ one.pop_type.ensures.popped) one.if-not-pop_type.is in
+        rw (types_are [ ty ] types (rw one.in-Some.is at t)) (finish_one (spec_type ty) left.poly (spec_state it.args.st.old)
+          (popped_is ∙ ap (λ st. some (spec_state st)) (sym one.st-is) ∙ ap some nothing))
+      | inr nil ↦
+        rw (types_are [] types (rw nil.in-None.is at t), sym nil.st-is, nothing) (finish_none left.poly)
+    ])
+  where
+    is_none : (x : Option LiveType) → (elim x [ some _ ↦ false | none ↦ true ]) ≡ true → x ≡ none
+    is_none none _ = refl
+    is_none (some _) is = absurd (no_no (sym is))

@@ -1,0 +1,175 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Magnitude {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.specs.Magnitude use MagnitudePrefix
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmLemmas.SignedImmediate use
+    signed_bad, signed_digit, signed_digit_lt, signed_last, signed_more, signed_nil, signed_stream
+from VerifiedWasmSpec.Validation use decode_uleb_bounded
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, [], none, some, ◌#◌, ◌∷◌
+from native.List use get_elem?, length
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Factor out the first-byte observation. All suffixes here are slices
+-- of the original input, including those returned for negative values.
+abbrev suffix : List ℕ → ℕ → List Byte
+suffix raw start = Prefix.bytes_of raw start (length raw)
+
+head_step : (raw : List ℕ) (start b : ℕ) (neg : Bool)
+    → get_elem? raw start ≡ some b → start < length raw
+    → signed_stream neg (suffix raw start) ≡ signed_stream neg (b # 8 ∷ suffix raw (start + 1))
+head_step raw start b neg found before =
+    ap (signed_stream neg) (Start.bytes_next raw start (length raw) b before found)
+
+-- A terminal with the wrong sign rejects the entire candidate. The
+-- selected polarity always leaves the following field intact.
+bad_sign : (raw : List ℕ) (start fuel rem b : ℕ) (neg : Bool)
+    → get_elem? raw start ≡ some b → start < length raw → b < 128 → 64 ≤ signed_digit neg b
+    → MagnitudePrefix signed_stream raw start fuel rem neg None
+bad_sign raw start fuel rem b neg found before small bad =
+    let stream = head_step raw start b neg found before ∙ signed_bad neg b (suffix raw (start + 1)) small bad in
+    sym (ap (decode_uleb_bounded fuel rem) stream ∙ Start.no_bytes fuel rem)
+
+too_large : (raw : List ℕ) (start fuel rem b : ℕ) (neg : Bool)
+    → get_elem? raw start ≡ some b → start < length raw → b < 128
+    → signed_digit neg b < 64 → 2 ^ rem ≤ signed_digit neg b
+    → MagnitudePrefix signed_stream raw start (suc fuel) rem neg None
+too_large raw start fuel rem b neg found before small sign over =
+    let more = suffix raw (start + 1) in
+    let stream = head_step raw start b neg found before ∙ signed_last neg b more small sign in
+    sym (ap (decode_uleb_bounded (suc fuel) rem) stream ∙
+      Start.last_byte_large fuel rem (signed_digit neg b) more (signed_digit_lt neg b) over)
+
+terminal : (raw : List ℕ) (start fuel rem b : ℕ) (neg : Bool)
+    → get_elem? raw start ≡ some b → start < length raw → b < 128
+    → signed_digit neg b < 64 → signed_digit neg b < 2 ^ rem
+    → MagnitudePrefix signed_stream raw start (suc fuel) rem neg (Some (signed_digit neg b, start + 1))
+terminal raw start fuel rem b neg found before small sign fits =
+    let more = suffix raw (start + 1) in
+    let stream = head_step raw start b neg found before ∙ signed_last neg b more small sign in
+    sym (ap (decode_uleb_bounded (suc fuel) rem) stream ∙
+      Start.last_byte fuel rem (signed_digit neg b) more (signed_digit_lt neg b) fits)
+
+-- The transformed continuation retains its marker bit. Only its low
+-- seven bits participate in the multiplication and addition on return.
+no_room : (raw : List ℕ) (start fuel rem b : ℕ) (neg : Bool)
+    → get_elem? raw start ≡ some b → start < length raw → 128 ≤ b → b < 256 → rem ≤ 7
+    → MagnitudePrefix signed_stream raw start (suc fuel) rem neg None
+no_room raw start fuel rem b neg found before large byte short =
+    let more = suffix raw (start + 1) in
+    let stream = head_step raw start b neg found before ∙ signed_more neg b more large byte in
+    sym (ap (decode_uleb_bounded (suc fuel) rem) stream ∙
+      Start.no_room fuel rem (128 + signed_digit neg b) (signed_stream neg more)
+        (omega only) (omega only (signed_digit_lt neg b)) short)
+
+next_digit : (raw : List ℕ) (start fuel rem b : ℕ) (neg : Bool) (inner : Option (ℕ × ℕ))
+    → get_elem? raw start ≡ some b → start < length raw → 128 ≤ b → b < 256 → 7 < rem
+    → MagnitudePrefix signed_stream raw (start + 1) fuel (rem - 7) neg inner
+    → MagnitudePrefix signed_stream raw start (suc fuel) rem neg (Prefix.push_payload (128 + signed_digit neg b) inner)
+next_digit raw start fuel rem b neg inner found before large byte room exact =
+    let more = suffix raw (start + 1) in
+    let stream = head_step raw start b neg found before ∙ signed_more neg b more large byte in
+    let transformed = 128 + signed_digit neg b in
+    Prefix.observe_payload raw (length raw) transformed inner ∙ ap (Prefix.push_spec_payload transformed) exact ∙
+      sym (ap (decode_uleb_bounded (suc fuel) rem) stream ∙
+        Start.next_byte fuel rem transformed (signed_stream neg more)
+          (omega only) (omega only (signed_digit_lt neg b)) room)
+
+-- Rattle obligations for the two early exits.
+pub magnitude-magnitude-returns-then-fuel-eq0-clause-exact :
+    needs.magnitude-magnitude-returns-then-fuel-eq0-clause-exact-goal
+magnitude-magnitude-returns-then-fuel-eq0-clause-exact it =
+    let stream = signed_stream it.args.negative (suffix it.args.bytes.now it.args.start) in
+    rw it.if-fuel-eq0.is (sym (Start.no_fuel it.args.rem stream))
+
+pub magnitude-magnitude-returns-then-start-len-clause-exact :
+    needs.magnitude-magnitude-returns-then-start-len-clause-exact-goal
+magnitude-magnitude-returns-then-start-len-clause-exact it =
+    let empty : length it.args.bytes.now - it.args.start ≡ zero =
+      omega only (it.if-start-len.is, it.len.ensures.value) in
+    rw (empty, signed_nil it.args.negative) (sym (Start.no_bytes it.args.fuel it.args.rem))
+
+pub magnitude-magnitude-returns-then-payload-ge64-clause-exact :
+    needs.magnitude-magnitude-returns-then-payload-ge64-clause-exact-goal
+magnitude-magnitude-returns-then-payload-ge64-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let b = it.element-bytes.value in
+    let before : start < length raw = omega only (it.requires.0, it.if-start-len.is, it.len.ensures.value) in
+    let digit : it.magnitude_digit-payload.result ≡ signed_digit it.args.negative b =
+      it.magnitude_digit-payload.ensures.digit in
+    bad_sign raw start it.args.fuel it.args.rem b it.args.negative it.element-bytes.is before it.if-b-lt128.is
+      (rw digit at it.if-payload-ge64.is)
+
+pub magnitude-magnitude-returns-then-payload-ne0-clause-exact :
+    needs.magnitude-magnitude-returns-then-payload-ne0-clause-exact-goal
+magnitude-magnitude-returns-then-payload-ne0-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let b = it.element-bytes.value in
+    let rem = it.args.rem in let neg = it.args.negative in
+    let before : start < length raw = omega only (it.requires.0, it.if-start-len.is, it.len.ensures.value) in
+    let digit : it.magnitude_digit-payload.result ≡ signed_digit neg b = it.magnitude_digit-payload.ensures.digit in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is))
+      (too_large raw start (it.args.fuel - 1) rem b neg it.element-bytes.is before it.if-b-lt128.is
+        (rw digit at it.if-payload-ge64.is) (Start.large_of (signed_digit neg b) rem (rw digit at it.if-payload-ne0.is)))
+
+pub magnitude-magnitude-returns-then-b-lt128-clause-exact :
+    needs.magnitude-magnitude-returns-then-b-lt128-clause-exact-goal
+magnitude-magnitude-returns-then-b-lt128-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let b = it.element-bytes.value in
+    let rem = it.args.rem in let neg = it.args.negative in
+    let before : start < length raw = omega only (it.requires.0, it.if-start-len.is, it.len.ensures.value) in
+    let digit : it.magnitude_digit-payload.result ≡ signed_digit neg b = it.magnitude_digit-payload.ensures.digit in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is), digit)
+      (terminal raw start (it.args.fuel - 1) rem b neg it.element-bytes.is before it.if-b-lt128.is
+        (rw digit at it.if-payload-ge64.is) (Start.fits_of (signed_digit neg b) rem (rw digit at it.if-payload-ne0.is)))
+
+pub magnitude-magnitude-returns-then-rem-le7-clause-exact :
+    needs.magnitude-magnitude-returns-then-rem-le7-clause-exact-goal
+magnitude-magnitude-returns-then-rem-le7-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in
+    let before : start < length raw = omega only (it.requires.0, it.if-start-len.is, it.len.ensures.value) in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is))
+      (no_room raw start (it.args.fuel - 1) it.args.rem it.element-bytes.value it.args.negative
+        it.element-bytes.is before it.if-b-lt128.is it.ranges-b.b it.if-rem-le7.is)
+
+pub magnitude-magnitude-overflow_mul-result : needs.magnitude-magnitude-overflow_mul-result-goal
+magnitude-magnitude-overflow_mul-result it =
+    let parsed = it.in-Some.field-0 in
+    let below = it.magnitude.ensures.bounded parsed.0 parsed.1 (it.in-Some.is ∙ ap Some (Prefix.tuple_view parsed)) in
+    let word = Start.in_word it.args.rem it.element-bytes.value parsed.0 it.if-rem-le7.is
+      (omega only it.requires.1) below in
+    omega only word
+
+pub magnitude-magnitude-overflow_add-result-in-Some : needs.magnitude-magnitude-overflow_add-result-in-Some-goal
+magnitude-magnitude-overflow_add-result-in-Some it =
+    let parsed = it.in-Some.field-0 in
+    let below = it.magnitude.ensures.bounded parsed.0 parsed.1 (it.in-Some.is ∙ ap Some (Prefix.tuple_view parsed)) in
+    let low = it.magnitude_digit-payload.result in
+    let same : low % 128 ≡ low = omega only it.magnitude_digit-payload.ensures.small in
+    rw same at (Start.in_word it.args.rem low parsed.0 it.if-rem-le7.is (omega only it.requires.1) below)
+
+pub magnitude-magnitude-returns-clause-exact : needs.magnitude-magnitude-returns-clause-exact-goal
+magnitude-magnitude-returns-clause-exact it =
+    let raw = it.args.bytes.now in let start = it.args.start in let b = it.element-bytes.value in
+    let rem = it.args.rem in let neg = it.args.negative in
+    let before : start < length raw = omega only (it.requires.0, it.if-start-len.is, it.len.ensures.value) in
+    let inner = it.magnitude.ensures.exact in
+    let digit : it.magnitude_digit-payload.result ≡ signed_digit neg b = it.magnitude_digit-payload.ensures.digit in
+    let low : it.magnitude_digit-payload.result ≡ (128 + signed_digit neg b) % 128 =
+        omega only (digit, signed_digit_lt neg b) in
+    rw (sym (Start.fewer it.args.fuel it.if-fuel-eq0.is)) (elim it.match-magnitude.branch [
+      | inl way ↦
+          let parsed = way.in-Some.field-0 in
+          let pair = way.in-Some.is ∙ ap Some (Prefix.tuple_view parsed) in
+          rw (way.value-is, low)
+            (next_digit raw start (it.args.fuel - 1) rem b neg (Some (parsed.0, parsed.1))
+              it.element-bytes.is before it.if-b-lt128.is it.ranges-b.b it.if-rem-le7.is (rw pair at inner))
+      | inr way ↦
+          rw way.value-is
+            (next_digit raw start (it.args.fuel - 1) rem b neg None
+              it.element-bytes.is before it.if-b-lt128.is it.ranges-b.b it.if-rem-le7.is (rw way.in-None.is at inner))
+    ])

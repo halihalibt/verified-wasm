@@ -1,0 +1,180 @@
+-- From the functions of `ControlModel.antt` to the relations of specs/Control.antt: `HoldsLabels` determines the frozen
+-- labels, so the lemmas on `labels` give each contract.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.Control use
+    at_drop, block_entered, branch_fails, branch_lands, branch_skips, if_entered, label, label_left, landed, landed_slots,
+    loop_entered, nested_drop, remaining, skip_drops
+from Rattle.verified_wasm_core.crate.proofs.ControlLists use reverse_push, take_within
+from Rattle.verified_wasm_core.crate.proofs.ControlModel use
+    Nested, View, arity_at, base_of, frame_of, kind_at, labels, operands, saved, skip, slid, slot, under_branch
+from Rattle.verified_wasm_core.crate.proofs.ControlMoves use rest_apart
+from Rattle.verified_wasm_core.specs.Control use
+    HoldsLabels, LeavesLabel, MatchesSpecUnwindBranch, PushesBlockCtrl, PushesLoopCtrl
+from Rattle.verified_wasm_core.specs.InterpState use HoldsSlots
+from Rattle.verified_wasm_core.types use callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl
+from RattleGenerated.Prelude use None, Some
+from VerifiedWasmSpec.Semantics use CtrlFrame, Frame, WasmVal, exec_instr, step, unwind_branch
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq
+from X86.Init use List, Option, none, some
+from native.List use drop, get_elem?, length, length-map, length-reverse, take
+from std.List use [], append-nil, map, reverse, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Labels
+
+abbrev pub viewed : (ℕ → ℕ → InstrSeq) → (ℕ → InstrSeq) → (ℕ → ℕ) → (ℕ → List WasmVal) → (ℕ → List WasmVal) → View
+viewed code after results callers extra =
+    record { code = code; after_loop = after; loop_results = results; caller_locals = callers; extra = extra }
+
+pub holds : (code : ℕ → ℕ → InstrSeq) (after : ℕ → InstrSeq) (results : ℕ → ℕ) (callers extra : ℕ → List WasmVal)
+    (vals : List WasmVal) (cs : List RuntimeCtrl)
+    → HoldsLabels code after results callers extra vals cs (labels (viewed code after results callers extra) vals cs)
+holds code after results callers extra vals [] i = refl
+holds code after results callers extra vals (c ∷ cs) zero = refl
+holds code after results callers extra vals (c ∷ cs) (suc i) = holds code after results callers extra vals cs i
+
+pub same_items : {A : Type 0} (xs ys : List A) → ((i : ℕ) → get_elem? xs i ≡ get_elem? ys i) → xs ≡ ys
+same_items [] [] _ = refl
+same_items [] (y ∷ ys) same = absurd (cc only (same zero))
+same_items (x ∷ xs) [] same = absurd (cc only (same zero))
+same_items (x ∷ xs) (y ∷ ys) same =
+    let head : x ≡ y = cc only (same zero) in
+    ap (λ h. h ∷ xs) head ∙ ap (λ t. y ∷ t) (same_items xs ys (λ i. same (suc i)))
+
+pub only_labels : (code : ℕ → ℕ → InstrSeq) (after : ℕ → InstrSeq) (results : ℕ → ℕ) (callers extra : ℕ → List WasmVal)
+    (vals : List WasmVal) (cs : List RuntimeCtrl) (frames : List CtrlFrame)
+    → HoldsLabels code after results callers extra vals cs frames
+    → frames ≡ labels (viewed code after results callers extra) vals cs
+only_labels code after results callers extra vals cs frames held =
+    same_items frames (labels (viewed code after results callers extra) vals cs)
+      (λ i. held i ∙ sym (holds code after results callers extra vals cs i))
+
+-- A frame with the labels and operands of `vals` is the one that the lemmas are about.
+pub framed : (view : View) (vals under : List WasmVal) (cs : List RuntimeCtrl) (f : Frame)
+    → f.stack ≡ operands vals cs ++ under → f.ctrls ≡ labels view vals cs
+    → f ≡ frame_of view vals under cs f.locals f.call_depth
+framed view vals under cs f stack ctrls =
+    ap (λ s. record f { stack = s }) stack
+      ∙ ap (λ ls. record { locals = f.locals; stack = operands vals cs ++ under; ctrls = ls; call_depth = f.call_depth }) ctrls
+
+-- ## Entry and exit
+
+pub enters_block : (ctrls new : List RuntimeCtrl) (a b t r : ℕ) → new ≡ ctrls ++ [ label LabelKind.Block a b t r ]
+    → PushesBlockCtrl ctrls a b t new
+enters_block ctrls new a b t r pushed code after results callers extra m bt ft vals store f cond body other
+    resolved arity size low stack held =
+    let view = viewed code after results callers extra in
+    let cs = reverse ctrls in
+    let c = label LabelKind.Block a b t r in
+    let more = extra (length cs) in
+    let frames : f.ctrls ≡ labels view vals cs = only_labels code after results callers extra vals cs f.ctrls held in
+    let count : length ctrls ≡ length cs = sym (length-reverse ctrls) in
+    let own : f.stack ≡ operands vals cs ++ more = stack ∙ ap (λ n. operands vals cs ++ extra n) count in
+    let whole = framed view vals more cs f own frames in
+    let plain : operands vals (c ∷ cs) ++ [] ≡ operands vals (c ∷ cs) = append-nil (operands vals (c ∷ cs)) in
+    let block = rw plain at
+      (block_entered view m bt ft vals f.locals f.call_depth store body cs b t r resolved size low) in
+    let either = rw plain at
+      (if_entered view m bt ft vals f.locals f.call_depth store cond body other cs b t r resolved size low) in
+    (labels view vals (c ∷ cs),
+    subst (λ l. HoldsLabels code after results callers extra vals l (labels view vals (c ∷ cs)))
+      (sym (ap reverse pushed ∙ reverse_push ctrls c)) (holds code after results callers extra vals (c ∷ cs)),
+    rw (count, sym arity) (ap (exec_instr m (Instr.block bt body) (code (length cs) t) store) whole ∙ block),
+    rw (count, sym arity) (ap (λ g. exec_instr m (Instr.if_else bt body other) (code (length cs) t) store
+        (record g { stack = WasmVal.v32 cond ∷ g.stack })) whole ∙ either))
+
+pub enters_loop : (ctrls new : List RuntimeCtrl) (a b t r : ℕ) → new ≡ ctrls ++ [ label LabelKind.Loop a b t r ]
+    → PushesLoopCtrl ctrls a b t new
+enters_loop ctrls new a b t r pushed code after results callers extra m bt ft vals store f
+    resolved arity counted size low stack held =
+    let view = viewed code after results callers extra in
+    let cs = reverse ctrls in
+    let c = label LabelKind.Loop a b t r in
+    let more = extra (length cs) in
+    let frames : f.ctrls ≡ labels view vals cs = only_labels code after results callers extra vals cs f.ctrls held in
+    let count : length ctrls ≡ length cs = sym (length-reverse ctrls) in
+    let own : f.stack ≡ operands vals cs ++ more = stack ∙ ap (λ n. operands vals cs ++ extra n) count in
+    let whole = framed view vals more cs f own frames in
+    let plain : operands vals (c ∷ cs) ++ [] ≡ operands vals (c ∷ cs) = append-nil (operands vals (c ∷ cs)) in
+    let returned : length ft.results ≡ results (length cs) = counted ∙ ap results count in
+    let full : b + length ft.params ≡ length vals = ap (λ n. b + n) arity ∙ size in
+    let loop = rw plain at
+      (loop_entered view m bt ft vals f.locals f.call_depth store cs b t r resolved returned full low) in
+    (labels view vals (c ∷ cs),
+    subst (λ l. HoldsLabels code after results callers extra vals l (labels view vals (c ∷ cs)))
+      (sym (ap reverse pushed ∙ reverse_push ctrls c)) (holds code after results callers extra vals (c ∷ cs)),
+    rw (count, sym arity) (ap (exec_instr m (Instr.loop bt (code (length cs) t)) (after (length cs)) store) whole ∙ loop))
+
+pub leaves : (ctrls new : List RuntimeCtrl) → new ≡ take (length ctrls - 1) ctrls → LeavesLabel ctrls new
+leaves ctrls new rest code after results callers extra m vals under fuel store f c cs is low size stack held =
+    let view = viewed code after results callers extra in
+    let below : reverse new ≡ cs = rest_apart ctrls new cs c is (length-reverse ctrls) rest in
+    let frames : f.ctrls ≡ labels view vals (c ∷ cs) =
+      only_labels code after results callers extra vals (reverse ctrls) f.ctrls held ∙ ap (labels view vals) is in
+    let whole = framed view vals under (c ∷ cs) f stack frames in
+    (labels view vals cs,
+    subst (λ l. HoldsLabels code after results callers extra vals l (labels view vals cs)) (sym below)
+      (holds code after results callers extra vals cs),
+    ap (λ g. step m fuel store g InstrSeq.snil) whole
+      ∙ label_left view m vals under f.locals f.call_depth fuel store c.kind c.arity c.stack_base c.target_pc c.results cs low size)
+
+-- ## Branches
+
+pub no_target : (depth : ℕ) (stack stack' : List ℕ) (ctrls ctrls' : List RuntimeCtrl)
+    → (skip depth (reverse ctrls) ≡ none) ⊎ (skip depth (reverse ctrls) ≡ some [])
+    → MatchesSpecUnwindBranch depth stack ctrls stack' ctrls' None
+no_target depth stack stack' ctrls ctrls' fails code after results callers extra vals stk locals frames held =
+    let view = viewed code after results callers extra in
+    ap (λ ls. unwind_branch depth stk ls locals) (only_labels code after results callers extra vals (reverse ctrls) frames held)
+      ∙ branch_fails view vals stk locals depth (reverse ctrls) fails
+
+-- The extra values after a branch, as the contract has them.
+pub below_branch : (view : View) (vals : List WasmVal) (k : LabelKind) (a b t r count : ℕ) (rest now : List RuntimeCtrl)
+    → now ≡ remaining k a b t r rest → count ≡ length now
+    → under_branch view vals k now
+      ≡ elim k [
+        | LabelKind.Loop ↦ elim (labels view vals now) [ [] ↦ [] | l ∷ _ ↦ l.saved_stack ]
+        | _ ↦ view.extra count ]
+below_branch view vals LabelKind.Block a b t r count rest [] _ is = ap view.extra (sym is)
+below_branch view vals LabelKind.Block a b t r count rest (c ∷ now) _ is = ap view.extra (sym is)
+below_branch view vals LabelKind.Func a b t r count rest [] _ is = ap view.extra (sym is)
+below_branch view vals LabelKind.Func a b t r count rest (c ∷ now) _ is = ap view.extra (sym is)
+below_branch view vals LabelKind.Loop a b t r count rest [] is _ = absurd (cc only is)
+below_branch view vals LabelKind.Loop a b t r count rest (c ∷ now) _ _ = refl
+
+pub on_target : (depth : ℕ) (stack stack' : List ℕ) (ctrls ctrls' : List RuntimeCtrl) (rest : List RuntimeCtrl)
+    (k : LabelKind) (a b t r : ℕ)
+    → skip depth (reverse ctrls) ≡ some (label k a b t r ∷ rest)
+    → (b + a ≤ length stack → stack' ≡ slid b a stack) → reverse ctrls' ≡ remaining k a b t r rest
+    → MatchesSpecUnwindBranch depth stack ctrls stack' ctrls' (Some t)
+unfolding HoldsSlots
+on_target depth stack stack' ctrls ctrls' rest k a b t r skipped moved left code after results callers extra vals under locals
+    frames same held inside grows enough =
+    let view = viewed code after results callers extra in
+    let cs = reverse ctrls in
+    let c = label k a b t r in
+    let stk = operands vals cs ++ under in
+    let whole = sym (skip_drops depth cs (c ∷ rest) skipped) in
+    let (there, place) = at_drop depth cs rest c whole in
+    let nested : Nested (length vals) cs = (inside, grows) in
+    let (low, inner) = nested_drop depth (length vals) cs rest c nested whole in
+    let arity : arity_at depth cs ≡ a = ap (λ o. elim o [ none ↦ 0 | some c ↦ c.arity ]) there in
+    let kind : kind_at depth cs ≡ k = ap (λ o. elim o [ none ↦ LabelKind.Block | some c ↦ c.kind ]) there in
+    let fits : a ≤ length vals - base_of cs = rw arity at enough in
+    let room : b + a ≤ length vals = omega only (fits, low, inside) in
+    let args : take a stk ≡ take a vals = take_within a (length vals - base_of cs) vals under fits (omega only) in
+    let sizes : length vals ≡ length stack =
+      sym (length-map vals slot) ∙ sym (ap length same) ∙ length-map (reverse stack) some ∙ length-reverse stack in
+    let slots = landed_slots vals stack b a same sizes room in
+    let index : length ctrls - suc depth ≡ length rest = ap (λ n. n - suc depth) (sym (length-reverse ctrls)) ∙ place in
+    let left_count : length ctrls' ≡ length (remaining k a b t r rest) = sym (length-reverse ctrls') ∙ ap length left in
+    let kept = landed b a vals in
+    (kept, labels view kept (remaining k a b t r rest),
+    ap (λ s. map some (reverse s)) (moved (omega only (room, sizes))) ∙ slots,
+    subst (λ l. HoldsLabels code after results callers extra kept l (labels view kept (remaining k a b t r rest))) (sym left)
+      (holds code after results callers extra kept (remaining k a b t r rest)),
+    ap (λ ls. unwind_branch depth stk ls locals) (only_labels code after results callers extra vals cs frames held)
+      ∙ branch_skips view vals stk locals depth cs (c ∷ rest) skipped
+      ∙ rw (left, kind, index, sym (below_branch view kept k a b t r (length ctrls') rest (remaining k a b t r rest) refl left_count))
+          (branch_lands view vals stk locals k a b t r rest room inner args))

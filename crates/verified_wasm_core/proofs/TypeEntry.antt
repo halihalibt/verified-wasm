@@ -1,0 +1,127 @@
+-- Exact agreement on both failure and success, including the suffix at the
+-- absolute cursor. Parsing a second vector never revisits the first one.
+from RattleGenerated.Prelude use ThisTarget
+mod TypeEntry {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.FunctionSection {𝓁} as Section
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.specs.TypeEntry use ExactTypeEntry
+from VerifiedWasmLemmas.SignatureTable use parse_entry, entry_from_vectors
+from Rattle.verified_wasm_core.specs.TypeVector use ExactTypeVector
+from VerifiedWasmLemmas.SignatureTable use parse_vector
+from Rattle.verified_wasm_core.crate.proofs.TypeViews {𝓁} use vector_view, vector_slice
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from RattleGenerated.Prelude use None, Some
+from VerifiedWasmSpec.Syntax use FuncType, ValType
+from X86.Base.Bits use Byte
+from X86.Init use ◌#◌, Bool, List, Option as SpecOption, false, none, some, true
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use cond
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev after_results : List ValType → SpecOption (List ValType × List Byte) → SpecOption (FuncType × List Byte)
+after_results ps = elim [
+  | none ↦ none
+  | some (rs, rest) ↦ some (record { params = ps; results = rs }, rest)
+]
+
+abbrev after_params : Bool → SpecOption (List ValType × List Byte) → SpecOption (FuncType × List Byte)
+after_params floats = elim [
+  | none ↦ none
+  | some (ps, more) ↦ after_results ps (parse_vector floats true more)
+]
+
+-- The Rattle subscript reads a natural byte. Its model counterpart must
+-- have the very same value, even on a rejected form byte.
+entry_head : (raw : List ℕ) (start end tag : ℕ) (floats : Bool)
+    → start < end → get_elem? raw start ≡ some tag → tag < 256
+    → parse_entry floats (vector_slice raw start end)
+      ≡ cond (eqb tag 96) (after_params floats (parse_vector floats false (vector_slice raw (start + 1) end))) none
+entry_head raw start end tag floats before found byte =
+    let tail = vector_slice raw (start + 1) end in
+    let body = after_params floats (parse_vector floats false tail) in
+    ap (parse_entry floats) (Start.bytes_next raw start end tag before found)
+      ∙ ap (λ b. cond (eqb b 96) body none) (Start.byte_value tag byte)
+
+pub entry_wrong_form : (raw : List ℕ) (start end tag : ℕ) (floats : Bool)
+    → start < end → get_elem? raw start ≡ some tag → tag < 256 → eqb tag 96 ≡ false
+    → ExactTypeEntry parse_entry raw start end floats None
+entry_wrong_form raw start end tag floats before found byte wrong =
+    let head = entry_head raw start end tag floats before found byte in
+    sym (rw wrong at head)
+
+pub entry_bad_params : (raw : List ℕ) (start end : ℕ) (floats : Bool)
+    → start < end → get_elem? raw start ≡ some 96
+    → ExactTypeVector parse_vector raw (start + 1) end floats false None
+    → ExactTypeEntry parse_entry raw start end floats None
+entry_bad_params raw start end floats before found failed =
+    sym (entry_head raw start end 96 floats before found omega ∙ ap (after_params floats) (sym failed))
+
+pub entry_bad_results : (raw : List ℕ) (start middle end : ℕ) (floats : Bool) (ps : List LiveType)
+    → start < end → get_elem? raw start ≡ some 96
+    → ExactTypeVector parse_vector raw (start + 1) end floats false (Some (ps, middle))
+    → ExactTypeVector parse_vector raw middle end floats true None
+    → ExactTypeEntry parse_entry raw start end floats None
+entry_bad_results raw start middle end floats ps before found first failed =
+    sym (entry_head raw start end 96 floats before found omega
+      ∙ ap (after_params floats) (sym first)
+      ∙ ap (after_results (map vector_view ps)) (sym failed))
+
+pub entry_success : (raw : List ℕ) (start middle next end : ℕ) (floats : Bool) (ps rs : List LiveType)
+    → start < end → get_elem? raw start ≡ some 96
+    → ExactTypeVector parse_vector raw (start + 1) end floats false (Some (ps, middle))
+    → ExactTypeVector parse_vector raw middle end floats true (Some (rs, next))
+    → ExactTypeEntry parse_entry raw start end floats (Some (record { params = ps; results = rs }, next))
+entry_success raw start middle next end floats ps rs before found first second =
+    let tail = vector_slice raw (start + 1) end in
+    let body = entry_from_vectors floats (96 # 8) tail (vector_slice raw middle end) (vector_slice raw next end)
+          (map vector_view ps) (map vector_view rs) (Start.byte_value 96 omega) (sym first) (sym second) in
+    sym (ap (parse_entry floats) (Start.bytes_next raw start end 96 before found) ∙ body)
+
+vector_pair : (pair : List LiveType × ℕ) → pair ≡ (pair.0, pair.1)
+vector_pair (types, next) = refl
+
+pub type_entry-decode_type_entry-returns-then-start-end-clause-exact :
+    needs.type_entry-decode_type_entry-returns-then-start-end-clause-exact-goal
+type_entry-decode_type_entry-returns-then-start-end-clause-exact it =
+    rw it.if-start-end.is (sym (ap (parse_entry it.args.floats) (Section.suffix_at_end it.args.bytes.now it.args.end)))
+
+pub type_entry-decode_type_entry-returns-then-form-ne96-clause-exact :
+    needs.type_entry-decode_type_entry-returns-then-form-ne96-clause-exact-goal
+type_entry-decode_type_entry-returns-then-form-ne96-clause-exact it =
+    entry_wrong_form it.args.bytes.now it.args.start it.args.end it.element-bytes.value it.args.floats
+      (omega only (it.requires.0, it.if-start-end.is)) it.element-bytes.is it.ranges-form.form
+      (grind_qf only it.if-form-ne96.is)
+
+pub type_entry-decode_type_entry-returns-in-None-clause-exact :
+    needs.type_entry-decode_type_entry-returns-in-None-clause-exact-goal
+type_entry-decode_type_entry-returns-in-None-clause-exact it =
+    entry_bad_params it.args.bytes.now it.args.start it.args.end it.args.floats
+      (omega only (it.requires.0, it.if-start-end.is)) (it.element-bytes.is ∙ ap some it.if-form-ne96.is)
+      (rw it.in-None.is at it.decode_type_vector.ensures.exact)
+
+pub type_entry-decode_type_entry-returns-in-None-2-clause-exact :
+    needs.type_entry-decode_type_entry-returns-in-None-2-clause-exact-goal
+type_entry-decode_type_entry-returns-in-None-2-clause-exact it =
+    let ps = it.in-Some.field-0 in
+    let params = it.in-Some.is ∙ ap Some (vector_pair ps) in
+    entry_bad_results it.args.bytes.now it.args.start ps.1 it.args.end it.args.floats ps.0
+      (omega only (it.requires.0, it.if-start-end.is)) (it.element-bytes.is ∙ ap some it.if-form-ne96.is)
+      (rw params at it.decode_type_vector.ensures.exact)
+      (rw it.in-None-decode_type_vector.is at it.decode_type_vector-2.ensures.exact)
+
+pub type_entry-decode_type_entry-returns-clause-exact :
+    needs.type_entry-decode_type_entry-returns-clause-exact-goal
+type_entry-decode_type_entry-returns-clause-exact it =
+    let ps = it.in-Some.field-0 in
+    let rs = it.in-Some-decode_type_vector.field-0 in
+    let params = it.in-Some.is ∙ ap Some (vector_pair ps) in
+    let results = it.in-Some-decode_type_vector.is ∙ ap Some (vector_pair rs) in
+    entry_success it.args.bytes.now it.args.start ps.1 rs.1 it.args.end it.args.floats ps.0 rs.0
+      (omega only (it.requires.0, it.if-start-end.is)) (it.element-bytes.is ∙ ap some it.if-form-ne96.is)
+      (rw params at it.decode_type_vector.ensures.exact)
+      (rw results at it.decode_type_vector-2.ensures.exact)

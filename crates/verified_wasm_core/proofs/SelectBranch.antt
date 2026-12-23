@@ -1,0 +1,112 @@
+-- TEST ECX,ECX. JNE +3 skips exactly MOV RAX,RDX when the i32 condition
+-- is nonzero. Both paths arrive at the same push, with DF preserved.
+from Prim.Native.Nat use suc, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemChunks use small
+from Rattle.verified_wasm_core.crate.proofs.DivRemLayout use ahead
+from Rattle.verified_wasm_core.crate.proofs.DivRemMachine use low, move, test_self
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use
+    Compares, Frame, Here, Runs, falls_through, jumps, one, pos, regs_at
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use other, same
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    LowGpr, as_bytes, decode_jne_rel32, decode_mov64, decode_test32,
+    x86_jcc_rel32, x86_mov64, x86_test32
+from VerifiedWasmSpec.Semantics use WasmVal
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use RegTable, encode_wasm_val64
+from X86.Arith.Scalar use Cond-holds
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get, set
+from X86.Init use
+    List, Nat, [], addBits, eqBits, false, refl, true, if◌then◌else◌,
+    ◌#◌, ◌!=◌, ◌++◌, ◌∷◌, ◌==◌, ◌≡◌, ◌+◌ as add_bits
+from X86.Proofs.Basics use by_cases
+from X86.Proofs.Encode.Address use zext_self
+from X86.Proofs.Encode.Feed use bits
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Operand use Cond
+from std.Logic use ◌≢◌
+from std.Path use ap, ◌∙◌
+
+abbrev pub choice : WasmVal → WasmVal → U32 → WasmVal
+choice x y c = if c != 0 # 32 then x else y
+
+abbrev pub selecting : List Nat
+selecting = [ 0x85, 0xC9, 0x0F, 0x85, 3, 0, 0, 0, 0x48, 0x89, 0xD0 ]
+
+narrow : (c : U32) → Bits.zext 32 (Bits.zext 64 c) ≡ c
+unfolding bits
+narrow c = BitVec.ext _ _ (omega (BitVec.toNat_lt c))
+
+-- A fixed-size instance of the relative jumps used in DivRemWhole.
+three : ahead 3 ≡ 3 # 64
+unfolding bits Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt Bits.ofBytes Bits.ofList Bits.zext
+    BitVec.setWidth BitVec.ofNat BitVec.toNat
+three = BitVec.ext _ _ grind_qf
+
+module _ (C : Frame) (layout : C.body ≡ as_bytes selecting) (size : 11 ≤ C.size) where
+  test : Here C 0 2 (x86_test32 Gpr.rcx Gpr.rcx)
+  test = record {
+    bytes = as_bytes [ 0x85, 0xC9 ];
+    rest = as_bytes [ 0x0F, 0x85, 3, 0, 0, 0, 0x48, 0x89, 0xD0 ] ++ C.after;
+    sized = refl; filled = omega; fits = omega only size;
+    found = rw layout refl; both = decode_test32 LowGpr.rcx LowGpr.rcx;
+  }
+
+  branch : Here C 2 6 (x86_jcc_rel32 Cond.notEqual (ahead 3))
+  branch = record {
+    bytes = as_bytes [ 0x0F, 0x85, 3, 0, 0, 0 ]; rest = as_bytes [ 0x48, 0x89, 0xD0 ] ++ C.after;
+    sized = refl; filled = omega; fits = omega only size;
+    found = rw layout refl; both = decode_jne_rel32 _ _ _ _;
+  }
+
+  copy : Here C 8 3 (x86_mov64 Gpr.rax Gpr.rdx)
+  copy = record {
+    bytes = as_bytes [ 0x48, 0x89, 0xD0 ]; rest = C.after;
+    sized = refl; filled = omega; fits = omega only size;
+    found = rw layout refl; both = decode_mov64 LowGpr.rax LowGpr.rdx;
+  }
+
+  reached : add_bits (pos C 8) (ahead 3) ≡ pos C 11
+  unfolding BitVec.add BitVec.ofNat BitVec.toNat
+  reached = rw three (BitVec.ext _ _ (omega only (C.near, C.inside, C.room, size)))
+
+  near : Bits.toNat (pos C 11) < 2 ^ 47
+  near =
+      let bound : C.sb.code_base + (C.start + 11) < 2 ^ 47 = omega only (C.near, C.inside, C.room, size) in
+      rw (small bound) bound
+
+  pub branches : (g : RegTable) (f : Flags) (x y : WasmVal) (c : U32) →
+      get g Gpr.rax ≡ encode_wasm_val64 x → get g Gpr.rdx ≡ encode_wasm_val64 y →
+      get g Gpr.rcx ≡ Bits.zext 64 c →
+      ((g' : RegTable) (f' : Flags) → f'.df ≡ f.df →
+        get g' Gpr.rax ≡ encode_wasm_val64 (choice x y c) →
+        ((r : Gpr) → r ≢ Gpr.rax → get g' r ≡ get g r) →
+        Runs C 2 (regs_at C 11 g' f')) →
+      (k : Nat) × Runs C k (regs_at C 0 g f)
+  unfolding Cond-holds
+  branches g f x y c ax dx cx push =
+      let read : low false g Gpr.rcx ≡ c = ap (Bits.zext 32) cx ∙ narrow c in
+      let compare : Compares C 0 2 g f (x86_test32 Gpr.rcx Gpr.rcx) (c == 0 # 32) =
+        λ post done. test_self C.sb C.code C.cpu _ _ C.m post false (rw read done) in
+      by_cases (c == 0 # 32)
+        (λ zero.
+          let z : (c != 0 # 32) ≡ false = grind_qf only zero in
+          let v = Bits.zext 64 (Bits.zext 64 (get g Gpr.rdx)) in
+          let g' = set g Gpr.rax v in
+          let value : get g' Gpr.rax ≡ encode_wasm_val64 (choice x y c) =
+            rw z (same g Gpr.rax v ∙ zext_self 64 _ ∙ zext_self 64 _ ∙ dx) in
+          (5, falls_through C 3 0 2 g f _ Cond.notEqual (ahead 3) (c == 0 # 32) test branch compare
+            (λ _ e. rw (e, zero) refl)
+            λ flags df.
+              one C 2 8 3 g flags _ copy
+                (move C.sb C.code C.cpu _ _ C.m _ true Gpr.rax Gpr.rdx
+                  (push g' flags df value (λ r apart. other g Gpr.rax r v apart)))))
+        (λ nonzero.
+          let nz : (c != 0 # 32) ≡ true = grind_qf only nonzero in
+          (4, jumps C 2 0 2 g f _ Cond.notEqual (ahead 3) (c == 0 # 32) test branch compare (pos C 11)
+            (λ _ e. rw (e, nonzero) refl) reached near
+            (λ flags df. push g flags df (rw nz ax) (λ _ _. refl))))

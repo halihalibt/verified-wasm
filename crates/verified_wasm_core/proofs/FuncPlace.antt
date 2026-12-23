@@ -1,0 +1,117 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 8: `check_place`.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncPlace {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.FuncBlocks {𝓁} use label_of
+from Rattle.verified_wasm_core.crate.proofs.FuncEnds {𝓁} use close_last, close_step, outermost, returns, turn_step
+from Rattle.verified_wasm_core.crate.proofs.FuncPlaces {𝓁} use Layout, same_labels
+from Rattle.verified_wasm_core.crate.proofs.FuncStep {𝓁} use block_step, if_step, loop_step, plain_step
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use represents, spec_state
+from Rattle.verified_wasm_core.specs.FuncTyping use ContextIs, IsInstr, LabelsAre, Nests, Sound
+from Rattle.verified_wasm_core.specs.Typecheck use Represents
+from Rattle.verified_wasm_core.types use
+    func_check-BlockKind as BlockKind, func_check-OpenBlock as OpenBlock, func_check-Verdict as Verdict, typecheck-PolyStack as PolyStack,
+    typecheck-ValContext as ValContext, typecheck-WasmInstr as WasmInstr, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use get_elem?, length
+from std.List use map, reverse
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+flat : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (pc next : ℕ) (ins : WasmInstr) (old new below : List OpenBlock) (top : OpenBlock) (st : PolyStack)
+    (i : Instr) → Nests body at → get_elem? body pc ≡ some ins → next ≡ pc + 1 → old ≡ below ++ [ top ] → new ≡ below ++ [ record top { st = st } ] → IsInstr ins i
+    → ((C : ValCtx) (labels : List (List ValType)) (before after : StackState) → ContextIs ctx C → LabelsAre old labels → C.return_ty ≡ get_elem? labels 0
+        → C.labels ≡ reverse labels → Represents top.st before → Represents st after → check_instr C i before ≡ some after)
+    → Sound ctx body at next new → Sound ctx body at pc old
+flat ctx body at pc next ins old new below top st i nests found next_is was now is checks sound =
+    rw was (plain_step ctx body at pc ins below top st i nests found is
+      (λ C labels before c l r b. checks (record C { labels = reverse labels }) labels before (spec_state st) c
+        (l ∙ sym (same_labels below top (record top { st = st }) refl) ∙ sym (ap (map label_of) was)) r refl b (represents st))
+      (rw (next_is, now) at sound))
+
+pub func_check-check_place-returns : needs.func_check-check_place-returns-goal
+func_check-check_place-returns it good body at nests found next_is count_is sound =
+    let ctx = it.args.ctx.now in
+    let ins = it.args.ins.now in
+    let pc = it.args.pc in
+    let next = it.args.next in
+    let old = it.args.opens.old in
+    let new = it.args.opens.new in
+    elim it.match-op.branch [
+      | inl one ↦
+        let (below, top, st, was, now, steps, arity) = one.enter.ensures.value (sym one.value-is ∙ good) in
+        let block = one.opened.ensures.value in
+        rw was (block_step ctx body at pc ins below top st _ _ _ nests found one.in-Block.is (rw block at steps) (rw block at arity)
+          (rw (next_is, now, block) at sound))
+      | inr (inl one) ↦
+        let (below, top, st, was, now, steps, arity) = one.enter-in-Loop.ensures.value (sym one.value-is ∙ good) in
+        let block = one.opened-in-Loop.ensures.value in
+        rw was (loop_step ctx body at pc ins below top st _ _ _ _ nests found one.in-Loop.is (rw block at steps) (rw block at arity)
+          (rw (next_is, now, block) at sound))
+      | inr (inr (inl one)) ↦
+        let (below, top, mid, st, was, now, takes, steps, arity) = one.enter_if.ensures.value (sym one.value-is ∙ good) in
+        let block = one.opened-in-If.ensures.value in
+        rw was (if_step ctx body at pc ins below top mid st _ _ _ _ nests found one.in-If.is (omega only one.if-false_pc-pc.is) takes (rw block at steps) (rw block at arity)
+          (rw (next_is, now, block) at sound))
+      | inr (inr (inr (inl one))) ↦
+        let (below, top, was, now, then_is, end_is, false_is, ends) = one.turn.ensures.value (sym one.value-is ∙ good) in
+        rw was (turn_step ctx body at pc ins below top _ nests found one.in-ElseJump.is then_is end_is (false_is ∙ next_is) ends (rw (next_is, now) at sound))
+      | inr (inr (inr (inr (inl one)))) ↦
+        let (top, was, around, kind, end_is, no_second, ends) = one.close.ensures.value (sym one.value-is ∙ good) in
+        rw was (close_step ctx body at pc ins new top nests found one.in-End.is around end_is no_second ends (rw next_is at sound))
+      | inr (inr (inr (inr (inr (inl one))))) ↦
+        let (below, top, st, was, now, checks) = one.branch.ensures.value (sym one.value-is ∙ good) in
+        flat ctx body at pc next ins old new below top st _ nests found next_is was now (inl (rw one.in-Br.is refl))
+          (λ C labels before after c l r ls b a. checks C labels before after l ls b a) sound
+      | inr (inr (inr (inr (inr (inr (inl one)))))) ↦
+        let (below, top, st, was, now, checks) = one.branch-in-BrIf.ensures.value (sym one.value-is ∙ good) in
+        flat ctx body at pc next ins old new below top st _ nests found next_is was now (inl (rw one.in-BrIf.is refl))
+          (λ C labels before after c l r ls b a. checks C labels before after l ls b a) sound
+      | inr (inr (inr (inr (inr (inr (inr (inl one))))))) ↦ elim one.if-depth-eq0.branch [
+        | inl two ↦ absurd (cc only (good, one.value-is, two.value-is))
+        | inr two ↦
+          let (below, top, st, was, now, checks) = two.branch-else-depth-eq0.ensures.value (sym two.value-is ∙ sym one.value-is ∙ good) in
+          flat ctx body at pc next ins old new below top st Instr.return_instr nests found next_is was now (inl (rw one.in-Return.is refl))
+            (λ C labels before after c l r ls b a.
+              returns C labels before after (one.len-depth.result - 1) r ls
+                (rw l (outermost old one.len-depth.result one.len-depth.ensures.value two.if-depth-eq0.is)) (checks C labels before after l ls b a))
+            sound
+        ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl one)))))))) ↦
+        let (below, top, st, was, now, checks) = one.call.ensures.value (sym one.value-is ∙ good) in
+        flat ctx body at pc next ins old new below top st _ nests found next_is was now (inl (rw one.in-Call.is refl))
+          (λ C labels before after c l r ls b a. checks C before after c b a) sound
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr one)))))))) ↦
+        let (below, top, st, i, was, now, is, checks) = one.plain.ensures.value (sym one.value-is ∙ good) in
+        flat ctx body at pc next ins old new below top st i nests found next_is was now is
+          (λ C labels before after c l r ls b a. checks C before after c b a) sound
+    ]
+
+pub func_check-check_place-returns-clause-unnamed-2 : needs.func_check-check_place-returns-clause-unnamed-2-goal
+func_check-check_place-returns-clause-unnamed-2 it good body at nests found next_is count_is =
+    let ctx = it.args.ctx.now in
+    let ins = it.args.ins.now in
+    let pc = it.args.pc in
+    elim it.match-op.branch [
+      | inl one ↦ absurd (one.enter.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inl one) ↦ absurd (one.enter-in-Loop.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inr (inl one)) ↦ absurd (one.enter_if.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inr (inr (inl one))) ↦ absurd (one.turn.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inr (inr (inr (inl one)))) ↦
+        let (top, was, func, last, ends) = one.close.ensures.unnamed-2 (sym one.value-is ∙ good) in
+        let next_last : it.args.next ≡ it.args.count = grind only last in
+        rw was (close_last ctx body at pc ins top nests found one.in-End.is (sym next_is ∙ next_last ∙ count_is) func ends)
+      | inr (inr (inr (inr (inr (inl one))))) ↦ absurd (one.branch.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inr (inr (inr (inr (inr (inl one)))))) ↦ absurd (one.branch-in-BrIf.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inr (inr (inr (inr (inr (inr (inl one))))))) ↦ elim one.if-depth-eq0.branch [
+        | inl two ↦ absurd (cc only (good, one.value-is, two.value-is))
+        | inr two ↦ absurd (two.branch-else-depth-eq0.ensures.unnamed-2 (sym two.value-is ∙ sym one.value-is ∙ good))
+        ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl one)))))))) ↦ absurd (one.call.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr one)))))))) ↦ absurd (one.plain.ensures.unnamed-2 (sym one.value-is ∙ good))
+    ]

@@ -1,0 +1,252 @@
+-- RunSoundness: a run of a validated module of the frozen semantics
+-- never traps with `InvalidModule`, and what it returns has the result
+-- types of the function that was called.
+from Rattle.verified_wasm_core.crate.proofs.RunBlocks use control_heights, ok_block, ok_br, ok_br_if, ok_call, ok_call_indirect, ok_if, ok_loop, ok_return, types_of_reverse
+from Rattle.verified_wasm_core.crate.proofs.RunStates use OutcomeOk, covers_rejoin, func_exit_ok, rejoined
+from Rattle.verified_wasm_core.crate.proofs.RunValues use default_vals_typed, finish_known, types_of_append
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use Covers, CtrlsOk, FuncsOk, GlobalsOk, SeqOk, StateOk, base_of, ctx_at, known, types_of
+from VerifiedWasmSpec.Semantics use
+    CtrlFrame, CtrlKind, ExecOutcome, Frame, InstrOutcome, Result, StepResult, Store, Trap, WasmVal, apply_fuel, default_val,
+    exec_instr, run_metered, run_steps, step
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, GlobalType, Instr, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use
+    StackState, ValCtx, check_instr, check_seq, empty_stack, finish_frame, resolve_func_sigs, validate_func, validate_module
+from X86.Init use
+    Bool, List, Nat, Option, [], addNat, false, inl, inr, mulNat, none, refl, some, suc, true, zero,
+    ◌&&◌, ◌++◌, ◌+◌, ◌*◌, ◌∷◌, ◌≡◌, ◌⊎◌
+use X86.Std.List
+use X86.Std.Nat
+from X86.Proofs.Basics use by_cases
+from std.List use append-nil, map, reverse, reverse-reverse
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The instructions that leave the control frames alone.
+abbrev pub is_plain : Instr → Bool
+is_plain (Instr.block _ _) = false
+is_plain (Instr.loop _ _) = false
+is_plain (Instr.if_else _ _ _) = false
+is_plain (Instr.br _) = false
+is_plain (Instr.br_if _) = false
+is_plain Instr.return_instr = false
+is_plain (Instr.call _) = false
+is_plain (Instr.call_indirect _) = false
+is_plain _ = true
+
+-- The heights after the end of a block, which leaves its results.
+unfoldable pub end_heights : List CtrlFrame → List Nat → Nat × List Nat
+end_heights [] bs = (0, bs)
+end_heights (_ ∷ _) [] = (0, [])
+end_heights (cf ∷ _) (b ∷ bs) = (b + elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k _ arity _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ], bs)
+
+mod _ (m : WasmModule) (sigs : List FuncType) (final : List ValType) (funcs : FuncsOk m sigs) where
+
+  -- Progress and preservation for an instruction that opens or leaves a block.
+  pub control_ok : (ins : Instr) → is_plain ins ≡ false → (rest : InstrSeq) (s : Store) (fr : Frame) (labels : List (List ValType)) (ret results ts below : List ValType)
+      (n : Nat) (bs : List Nat) (st : StackState) → GlobalsOk m s → CtrlsOk m sigs final fr.ctrls bs (types_of fr.locals) labels ret results
+      → n ≡ List.length ts + base_of bs → types_of fr.stack ≡ ts ++ below
+      → check_instr (ctx_at m sigs (types_of fr.locals) labels ret) ins (known ts) ≡ some st
+      → ((out : StackState) × (check_seq (ctx_at m sigs (types_of fr.locals) labels ret) rest st ≡ some out) × (finish_frame results out ≡ true))
+      → OutcomeOk m sigs final (control_heights m ins fr n bs) (exec_instr m ins rest s fr)
+
+  control_ok (Instr.block bt body) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = ok_block m sigs final rest s fr labels ret results n bs funcs gl ctl bt body ts below st hn hs h a
+  control_ok (Instr.loop bt body) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = ok_loop m sigs final rest s fr labels ret results n bs funcs gl ctl bt body ts below st hn hs h a
+  control_ok (Instr.if_else bt body1 body2) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = ok_if m sigs final rest s fr labels ret results n bs funcs gl ctl bt body1 body2 ts below st hn hs h a
+  control_ok (Instr.br l) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = ok_br m sigs final rest s fr labels ret results n bs funcs gl ctl l ts below st hn hs h
+  control_ok (Instr.br_if l) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = ok_br_if m sigs final rest s fr labels ret results n bs funcs gl ctl l ts below st hn hs h a
+  control_ok Instr.return_instr k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = ok_return m sigs final rest s fr labels ret results n bs funcs gl ctl ts below st hn hs h
+  control_ok (Instr.call i) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = ok_call m sigs final rest s fr labels ret results n bs funcs gl ctl i ts below st hn hs h a
+  control_ok (Instr.call_indirect i) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = ok_call_indirect m sigs final rest s fr labels ret results n bs funcs gl ctl i
+  control_ok Instr.nop k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok Instr.unreachable k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok Instr.drop k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok Instr.select k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.i32_const _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.i64_const _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.f32_const _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.f64_const _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.v128_const _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok Instr.i32_eqz k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok Instr.i64_eqz k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok Instr.i32_wrap_i64 k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok Instr.i64_extend_i32_s k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok Instr.i64_extend_i32_u k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok Instr.memory_size k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok Instr.memory_grow k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.i32_unop _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.i32_binop _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.i32_relop _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.i64_unop _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.i64_binop _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.i64_relop _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.f32_binop _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.f64_binop _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.simd_binop _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.local_get _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.local_set _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.local_tee _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.global_get _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.global_set _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.mem_load _ _ _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+  control_ok (Instr.mem_store _ _ _) k rest s fr labels ret results ts below n bs st gl ctl hn hs h a = grind k
+
+  -- What a step may give: a typed state, typed values, or a trap that is
+  -- not `InvalidModule`.
+  abbrev pub StepOk : Nat × List Nat → StepResult → Type 0
+  StepOk h (StepResult.Running _ s fr code) = GlobalsOk m s × StateOk m sigs final h.0 h.1 fr.locals fr.stack fr.ctrls code
+  StepOk h (StepResult.Returned _ s vals) = GlobalsOk m s × (types_of vals ≡ final)
+  StepOk h (StepResult.Trapped _ s t) = GlobalsOk m s × (t ≡ Trap.InvalidModule → ⊥)
+
+  -- The end of a block or of a function.
+  pub end_ok : (fuel : Nat) (s : Store) (locals stack : List WasmVal) (cfs : List CtrlFrame) (depth : Nat) (bs : List Nat) (labels : List (List ValType)) (ret results : List ValType)
+      → GlobalsOk m s → Covers (reverse results) stack → CtrlsOk m sigs final cfs bs (types_of locals) labels ret results
+      → StepOk (end_heights cfs bs) (step m fuel s (record { locals = locals; stack = stack; ctrls = cfs; call_depth = depth }) InstrSeq.snil)
+  unfolding step CtrlsOk end_heights
+  end_ok fuel s locals stack [] depth bs labels ret results gl hs c = absurd c
+  end_ok fuel s locals stack (cf ∷ rest) depth [] labels ret results gl hs c = absurd c
+  end_ok fuel s locals stack (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code } ∷ rest) depth (b ∷ bs) labels ret results gl hs
+      (outer, labels', results', e1, e2, h1, h2, h3, h4) =
+      (gl, inl (reverse results ++ outer, labels', ret, results',
+        subst (λ n. Covers (reverse results ++ outer) (List.take n stack ++ saved)) (sym e2) (covers_rejoin results outer stack saved hs h1), h2, h3,
+        rejoined results outer arity b (base_of bs) e2 h4))
+  end_ok fuel s locals stack (record { kind = CtrlKind.loop_k pa arity body; saved_stack = saved; rest_code = code } ∷ rest) depth (b ∷ bs) labels ret results gl hs
+      (outer, params, labels', results', e1, e2, e3, h1, h2, h3, h4, h5) =
+      (gl, inl (reverse results ++ outer, labels', ret, results',
+        subst (λ n. Covers (reverse results ++ outer) (List.take n stack ++ saved)) (sym e3) (covers_rejoin results outer stack saved hs h1), h3, h4,
+        rejoined results outer arity b (base_of bs) e3 h5))
+  end_ok fuel s locals stack (record { kind = CtrlKind.func_k arity saved_locals; saved_stack = saved; rest_code = code } ∷ rest) depth (b ∷ bs) labels ret results gl hs
+      (e1, e2, e3, h) =
+      (gl, subst (λ n. StateOk m sigs final (b + n) bs saved_locals (List.take n stack ++ saved) rest code) (sym e3)
+        (func_exit_ok m sigs final ret stack saved saved_locals code rest b bs h (subst (λ t. Covers (reverse t) stack) e2 hs)))
+
+-- The signatures that a valid module resolves are those of its
+-- functions, and each body passes with them.
+sigs_of : (types : List FuncType) (fbs : List FuncBody) (sigs : List FuncType) (i : Nat) (ft : FuncType)
+    → resolve_func_sigs types fbs ≡ some sigs → List.get? sigs i ≡ some ft
+    → (fb : FuncBody) × (List.get? fbs i ≡ some fb) × (List.get? types fb.type_idx ≡ some ft)
+unfolding resolve_func_sigs
+sigs_of types [] sigs i ft h g = grind (h, g)
+sigs_of types (fb ∷ fbs) sigs i ft h g = go (List.get? types fb.type_idx) refl (resolve_func_sigs types fbs) refl (λ tail j e k. sigs_of types fbs tail j ft e k)
+  where
+    go : (o : Option FuncType) → List.get? types fb.type_idx ≡ o → (o2 : Option (List FuncType)) → resolve_func_sigs types fbs ≡ o2
+        → ((tail : List FuncType) (j : Nat) → resolve_func_sigs types fbs ≡ some tail → List.get? tail j ≡ some ft
+            → (fb : FuncBody) × (List.get? fbs j ≡ some fb) × (List.get? types fb.type_idx ≡ some ft))
+        → (fb1 : FuncBody) × (List.get? (fb ∷ fbs) i ≡ some fb1) × (List.get? types fb1.type_idx ≡ some ft)
+    go none e o2 e2 ih = grind (e, h)
+    go (some ft1) e none e2 ih = grind (e, e2, h)
+    go (some ft1) e (some tail) e2 ih = at i (grind (e, e2, h)) g
+      where
+        at : (i : Nat) → sigs ≡ ft1 ∷ tail → List.get? sigs i ≡ some ft
+            → (fb1 : FuncBody) × (List.get? (fb ∷ fbs) i ≡ some fb1) × (List.get? types fb1.type_idx ≡ some ft)
+        at zero e3 g = (fb, refl, e ∙ grind (e3, g))
+        at (suc j) e3 g = ih tail j e2 (grind (e3, g))
+
+all_get : {A : Type 0} (p : A → Bool) (xs : List A) (i : Nat) (x : A) → List.all xs p ≡ true → List.get? xs i ≡ some x → p x ≡ true
+all_get p [] i x h g = grind g
+all_get p (y ∷ ys) zero x h g = grind (h, g)
+all_get p (y ∷ ys) (suc i) x h g = grind (h, g, all_get p ys i x)
+
+pub funcs_ok : (m : WasmModule) (sigs : List FuncType) → resolve_func_sigs m.types m.funcs ≡ some sigs
+    → List.all m.funcs (validate_func m sigs) ≡ true → FuncsOk m sigs
+unfolding validate_func
+funcs_ok m sigs h v i ft g =
+    let (fb, g1, g2) = sigs_of m.types m.funcs sigs i ft h g in
+    (fb, g1, g2, body fb g2 (all_get (validate_func m sigs) m.funcs i fb v g1))
+  where
+    body : (fb : FuncBody) → List.get? m.types fb.type_idx ≡ some ft → validate_func m sigs fb ≡ true
+        → SeqOk (ctx_at m sigs (ft.params ++ fb.locals) [ ft.results ] ft.results) fb.body [] ft.results
+    body fb g2 v = go (check_seq (ctx_at m sigs (ft.params ++ fb.locals) [ ft.results ] ft.results) fb.body empty_stack) refl (rw g2 at v)
+      where
+        go : (o : Option StackState) → check_seq (ctx_at m sigs (ft.params ++ fb.locals) [ ft.results ] ft.results) fb.body empty_stack ≡ o
+            → (elim (check_seq (ctx_at m sigs (ft.params ++ fb.locals) [ ft.results ] ft.results) fb.body empty_stack) [
+                | none ↦ false | some out ↦ finish_frame ft.results out ]) ≡ true
+            → SeqOk (ctx_at m sigs (ft.params ++ fb.locals) [ ft.results ] ft.results) fb.body [] ft.results
+        go none e h = grind (e, h)
+        go (some out) e h = (out, e, rw e at h)
+
+pub valid_module_funcs : (m : WasmModule) → validate_module m ≡ true → (sigs : List FuncType) × (resolve_func_sigs m.types m.funcs ≡ some sigs) × FuncsOk m sigs
+unfolding validate_module
+valid_module_funcs m v = go (resolve_func_sigs m.types m.funcs) refl
+  where
+    go : (o : Option (List FuncType)) → resolve_func_sigs m.types m.funcs ≡ o → (sigs : List FuncType) × (resolve_func_sigs m.types m.funcs ≡ some sigs) × FuncsOk m sigs
+    go none e = grind (e, v)
+    go (some sigs) e = (sigs, e, funcs_ok m sigs e (grind (e, v)))
+
+resolved_at : (types : List FuncType) (fbs : List FuncBody) (sigs : List FuncType) (i : Nat) (fb : FuncBody) (ft : FuncType)
+    → resolve_func_sigs types fbs ≡ some sigs → List.get? fbs i ≡ some fb → List.get? types fb.type_idx ≡ some ft → List.get? sigs i ≡ some ft
+unfolding resolve_func_sigs
+resolved_at types [] sigs i fb ft h g1 g2 = grind g1
+resolved_at types (fb0 ∷ fbs) sigs i fb ft h g1 g2 = go (List.get? types fb0.type_idx) refl (resolve_func_sigs types fbs) refl i g1 (λ tail j e k. resolved_at types fbs tail j fb ft e k g2)
+  where
+    go : (o : Option FuncType) → List.get? types fb0.type_idx ≡ o → (o2 : Option (List FuncType)) → resolve_func_sigs types fbs ≡ o2
+        → (i : Nat) → List.get? (fb0 ∷ fbs) i ≡ some fb
+        → ((tail : List FuncType) (j : Nat) → resolve_func_sigs types fbs ≡ some tail → List.get? fbs j ≡ some fb → List.get? tail j ≡ some ft)
+        → List.get? sigs i ≡ some ft
+    go none e o2 e2 i g1 ih = grind (e, h)
+    go (some ft1) e none e2 i g1 ih = grind (e, e2, h)
+    go (some ft1) e (some tail) e2 zero g1 ih = grind (e, e2, h, g1, g2)
+    go (some ft1) e (some tail) e2 (suc j) g1 ih = grind (e, e2, h, ih tail j e2 g1)
+
+-- A call of a function of a validated module, with arguments of its
+-- parameter types, starts in a typed state.
+pub start_ok : (m : WasmModule) (sigs : List FuncType) (i : Nat) (fb : FuncBody) (ft : FuncType) (args : List WasmVal)
+    → resolve_func_sigs m.types m.funcs ≡ some sigs → FuncsOk m sigs → List.get? m.funcs i ≡ some fb → List.get? m.types fb.type_idx ≡ some ft
+    → types_of args ≡ ft.params
+    → StateOk m sigs ft.results 0 [ 0 ] (args ++ map default_val fb.locals) []
+        [ record { kind = CtrlKind.func_k (List.length ft.results) []; saved_stack = []; rest_code = InstrSeq.snil } ] fb.body
+unfolding CtrlsOk
+start_ok m sigs i fb ft args e funcs g1 g2 ha =
+    let (fb1, k1, k2, body) = funcs i ft (resolved_at m.types m.funcs sigs i fb ft e g1 g2) in
+    let same : fb1 ≡ fb = grind (k1, g1) in
+    let locals : types_of (args ++ map default_val fb.locals) ≡ ft.params ++ fb.locals =
+        types_of_append args (map default_val fb.locals) ∙ ap (λ x. x ++ types_of (map default_val fb.locals)) ha
+          ∙ ap (λ x. ft.params ++ x) (default_vals_typed fb.locals) in
+    inl ([], [ ft.results ], ft.results, ft.results, ([], refl),
+      subst (λ ls. SeqOk (ctx_at m sigs ls [ ft.results ] ft.results) fb.body [] ft.results) (sym locals)
+        (subst (λ b. SeqOk (ctx_at m sigs (ft.params ++ b.locals) [ ft.results ] ft.results) b.body [] ft.results) same body),
+      (refl, refl, refl, inl (refl, refl, refl, refl, refl, refl, refl)), refl)
+
+-- What the validator has checked at the first instruction of a code.
+pub checked : (C : ValCtx) (ins : Instr) (rest : InstrSeq) (st out : StackState) → check_seq C (InstrSeq.scons ins rest) st ≡ some out
+    → (next : StackState) × (check_instr C ins st ≡ some next) × (check_seq C rest next ≡ some out)
+unfolding check_seq
+checked C ins rest st out h = go (check_instr C ins st) refl
+  where
+    go : (o : Option StackState) → check_instr C ins st ≡ o → (next : StackState) × (check_instr C ins st ≡ some next) × (check_seq C rest next ≡ some out)
+    go none e = grind (e, h)
+    go (some next) e = (next, e, grind (e, h))
+
+-- The step at an instruction that opens or leaves a block, and the one
+-- at the end of a block or of a function.
+pub control_moves : (m : WasmModule) (sigs : List FuncType) (final : List ValType) → FuncsOk m sigs
+    → (ins : Instr) (rest : InstrSeq) (s s' : Store) (f f' : Frame) (code' : InstrSeq) (n : Nat) (bs : List Nat) (fuel : Nat)
+    → is_plain ins ≡ false → GlobalsOk m s → StateOk m sigs final n bs f.locals f.stack f.ctrls (InstrSeq.scons ins rest)
+    → step m (suc fuel) s f (InstrSeq.scons ins rest) ≡ StepResult.Running fuel s' f' code'
+    → GlobalsOk m s' × StateOk m sigs final (control_heights m ins f n bs).0 (control_heights m ins f n bs).1 f'.locals f'.stack f'.ctrls code'
+unfolding step apply_fuel
+control_moves m sigs final funcs ins rest s s' f f' code' n bs fuel k gl (inr (e1, e2, e3, e4, e5)) h = grind e2
+control_moves m sigs final funcs ins rest s s' f f' code' n bs fuel k gl (inl (ts, labels, ret, results, (below, hs), (out, h1, h2), ctl, hn)) h =
+    let (st, e, after) = checked (ctx_at m sigs (types_of f.locals) labels ret) ins rest (known ts) out h1 in
+    go (exec_instr m ins rest s f) refl (control_ok m sigs final funcs ins k rest s f labels ret results ts below n bs st gl ctl hn hs e (out, after, h2))
+  where
+    go : (o : InstrOutcome) → exec_instr m ins rest s f ≡ o → OutcomeOk m sigs final (control_heights m ins f n bs) o
+        → GlobalsOk m s' × StateOk m sigs final (control_heights m ins f n bs).0 (control_heights m ins f n bs).1 f'.locals f'.stack f'.ctrls code'
+    go (InstrOutcome.Next s1 f1 c1) e (g, ok) =
+        let same : StepResult.Running fuel s1 f1 c1 ≡ StepResult.Running fuel s' f' code' = rw e at h in
+        let e1 : s1 ≡ s' = cc only same in
+        let e2 : f1 ≡ f' = cc only same in
+        let e3 : c1 ≡ code' = cc only same in
+        (subst (GlobalsOk m) e1 g, subst (λ c. StateOk m sigs final _ _ f'.locals f'.stack f'.ctrls c) e3
+          (subst (λ fr. StateOk m sigs final _ _ fr.locals fr.stack fr.ctrls c1) e2 ok))
+    go (InstrOutcome.Done s1 vals) e ok = absurd ok
+    go (InstrOutcome.Fail s1 t) e ok = grind (e, h)
+
+pub end_moves : (m : WasmModule) (sigs : List FuncType) (final : List ValType) → FuncsOk m sigs → (s s' : Store) (f f' : Frame) (code' : InstrSeq) (n : Nat) (bs : List Nat) (fuel : Nat)
+    → (cf : CtrlFrame) (cfs : List CtrlFrame) → f.ctrls ≡ cf ∷ cfs → GlobalsOk m s → StateOk m sigs final n bs f.locals f.stack f.ctrls InstrSeq.snil
+    → step m fuel s f InstrSeq.snil ≡ StepResult.Running fuel s' f' code'
+    → GlobalsOk m s' × StateOk m sigs final (end_heights f.ctrls bs).0 (end_heights f.ctrls bs).1 f'.locals f'.stack f'.ctrls code'
+unfolding check_seq
+end_moves m sigs final funcs s s' f f' code' n bs fuel cf cfs is gl (inr (e1, _, _, _, _)) h = grind (e1, is)
+end_moves m sigs final funcs s s' f f' code' n bs fuel cf cfs is gl (inl (ts, labels, ret, results, (below, hs), (out, h1, h2), ctl, hn)) h =
+    let e : ts ≡ reverse results = finish_known results ts (grind (h1, h2)) in
+    subst (StepOk m sigs final funcs (end_heights f.ctrls bs)) h
+      (end_ok m sigs final funcs fuel s f.locals f.stack f.ctrls f.call_depth bs labels ret results gl (below, hs ∙ ap (λ x. x ++ below) e) ctl)

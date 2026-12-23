@@ -1,0 +1,130 @@
+-- Rows are stored outermost first. In the validation judgment the newest
+-- label is at the head. Relate the two for every depth and every row width.
+from RattleGenerated.Prelude use ThisTarget
+mod LabelArity {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.TypeViews {𝓁} use vector_view
+from Rattle.verified_wasm_core.specs.LabelArity use MatchesSpecLabelLookup
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from VerifiedWasmSpec.Syntax use Instr, ValType
+from VerifiedWasmSpec.Validation use
+    StackState, ValCtx, check_instr, poly_stack, pop_list, pop_one, step_sig
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.List use get_elem?, length, length-append, length-reverse
+from std.List use map, reverse, reverse-cons
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev row_view : List LiveType → List ValType
+row_view row = map vector_view row
+
+abbrev labels_of : List (List LiveType) → List (List ValType)
+labels_of rows = reverse (map row_view rows)
+
+abbrev observation : Option (List LiveType) → Option (List ValType)
+observation none = none
+observation (some row) = some (row_view row)
+
+row_count : (rows : List (List LiveType)) → length (map row_view rows) ≡ length rows
+row_count [] = refl
+row_count (_ ∷ rows) = ap suc (row_count rows)
+
+count : (rows : List (List LiveType)) → length (labels_of rows) ≡ length rows
+count rows = length-reverse (map row_view rows) ∙ row_count rows
+
+-- An outer label appended to the frozen stack is selected at exactly the
+-- previous length. Every smaller depth still resolves in the old prefix.
+at_end : (xs : List (List ValType)) (x : List ValType) → List.get? (xs ++ [ x ]) (length xs) ≡ some x
+unfolding List.get?
+at_end [] x = refl
+at_end (_ ∷ xs) x = at_end xs x
+
+before_end : (xs : List (List ValType)) (x : List ValType) (d : ℕ) → d < length xs →
+    List.get? (xs ++ [ x ]) d ≡ List.get? xs d
+unfolding List.get?
+before_end [] _ _ fit = absurd (omega only fit)
+before_end (_ ∷ _) _ zero _ = refl
+before_end (_ ∷ xs) x (suc d) fit = before_end xs x d (omega only fit)
+
+past : (xs : List (List ValType)) (d : ℕ) → length xs ≤ d → List.get? xs d ≡ none
+unfolding List.get?
+past [] _ _ = refl
+past (_ ∷ _) zero outside = absurd (omega only outside)
+past (_ ∷ xs) (suc d) outside = past xs d (omega only outside)
+
+pub rejected : (rows : List (List LiveType)) (d : ℕ) → length rows ≤ d →
+    MatchesSpecLabelLookup rows d none
+rejected rows d outside = past (labels_of rows) d (omega only (outside, count rows))
+
+pub selected : (rows : List (List LiveType)) (d i : ℕ) (row : List LiveType) →
+    i + d + 1 ≡ length rows → get_elem? rows i ≡ some row →
+    MatchesSpecLabelLookup rows d (some row)
+selected [] d i row balance _ = absurd (omega only balance)
+selected (x ∷ xs) d zero row balance found =
+    let same : x ≡ row = cc only found in
+    let pos : d ≡ length (labels_of xs) = omega only (balance, count xs) in
+    ap (λ ls. List.get? ls d) (reverse-cons (row_view x) (map row_view xs)) ∙
+      ap (List.get? (labels_of xs ++ [ row_view x ])) pos ∙
+      at_end (labels_of xs) (row_view x) ∙ ap (λ t. some (row_view t)) same
+selected (x ∷ xs) d (suc i) row balance found =
+    ap (λ ls. List.get? ls d) (reverse-cons (row_view x) (map row_view xs)) ∙
+      before_end (labels_of xs) (row_view x) d (omega only (balance, count xs)) ∙
+      selected xs d i row (omega only balance) found
+
+-- The target need not be the innermost or outermost label. Neither the
+-- inner signatures nor the number of enclosing labels restrict this law.
+middle : (outer inner : List (List LiveType)) (row : List LiveType) →
+    get_elem? (outer ++ (row ∷ inner)) (length outer) ≡ some row
+middle [] inner row = refl
+middle (_ ∷ outer) inner row = middle outer inner row
+
+pub nested : (outer inner : List (List LiveType)) (row : List LiveType) →
+    MatchesSpecLabelLookup (outer ++ (row ∷ inner)) (length inner) (some row)
+nested outer inner row =
+    selected (outer ++ (row ∷ inner)) (length inner) (length outer) row
+      (omega only (length-append outer (row ∷ inner))) (middle outer inner row)
+
+-- Substitute the borrowed answer directly into both frozen branch rules.
+-- These statements preserve the check of the conditional operand first.
+pub branch : (ctx : ValCtx) (st : StackState) (rows : List (List LiveType)) (d : ℕ)
+    (answer : Option (List LiveType)) → ctx.labels ≡ labels_of rows →
+    MatchesSpecLabelLookup rows d answer →
+    check_instr ctx (Instr.br d) st ≡ elim (observation answer) [
+      | none ↦ none
+      | some ts ↦ elim (pop_list (reverse ts) st) [ none ↦ none | some _ ↦ some poly_stack ]
+    ]
+unfolding check_instr
+branch ctx st rows d answer agree exact =
+    ap (λ o. elim o [
+      | none ↦ none
+      | some ts ↦ elim (pop_list (reverse ts) st) [ none ↦ none | some _ ↦ some poly_stack ]
+    ]) (ap (λ ls. List.get? ls d) agree ∙ exact)
+
+pub conditional : (ctx : ValCtx) (st : StackState) (rows : List (List LiveType)) (d : ℕ)
+    (answer : Option (List LiveType)) → ctx.labels ≡ labels_of rows →
+    MatchesSpecLabelLookup rows d answer →
+    check_instr ctx (Instr.br_if d) st ≡ elim (pop_one ValType.i32 st) [
+      | none ↦ none
+      | some after ↦ elim (observation answer) [ none ↦ none | some ts ↦ step_sig ts ts after ]
+    ]
+unfolding check_instr
+conditional ctx st rows d answer agree exact =
+    ap (λ o. elim (pop_one ValType.i32 st) [
+      | none ↦ none
+      | some after ↦ elim o [ none ↦ none | some ts ↦ step_sig ts ts after ]
+    ]) (ap (λ ls. List.get? ls d) agree ∙ exact)
+
+pub label_arity-resolve_label_arity-returns-then-distance-len :
+    needs.label_arity-resolve_label_arity-returns-then-distance-len-goal
+label_arity-resolve_label_arity-returns-then-distance-len it =
+    rejected it.args.labels.now it.args.depth
+      (omega only (it.distance.is, it.len.ensures.value, it.if-distance-len.is))
+
+pub label_arity-resolve_label_arity-returns :
+    needs.label_arity-resolve_label_arity-returns-goal
+label_arity-resolve_label_arity-returns it =
+    selected it.args.labels.now it.args.depth it.slot.result it.as_slice.result.now
+      (omega only (it.distance.is, it.slot.is, it.len.ensures.value, it.len-2.ensures.value, it.if-distance-len.is))
+      (cc only (it.element-labels.is, it.as_slice.ensures.value))

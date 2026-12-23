@@ -1,0 +1,480 @@
+-- One step of a run: what the frozen `step` does at a control instruction, and how a step ends in a state of the relation
+-- `HoldsRun` again.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last
+from Rattle.verified_wasm_core.crate.proofs.ControlBranch use enough_is, out_of_function, outside
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use
+    Calls, EndOf, Open, Runs, base_is, bits, counted, heads, holds, inside, moved, take_length
+from Rattle.verified_wasm_core.crate.proofs.StateModel use is_32, is_nonzero
+from Rattle.verified_wasm_core.specs.ControlRun use Accepts, HoldsRun, SimulatesControl
+from Rattle.verified_wasm_core.specs.ControlFrames use GoesOnAt, HoldsFrames, Returns, Suffices
+from Rattle.verified_wasm_core.specs.InterpState use HoldsOver, HoldsSlots
+from Rattle.verified_wasm_core.types use
+    control-Flow as Flow, callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl, interp-VerifiedInstance as VerifiedInstance,
+    state-ActiveFrame as ActiveFrame, types-VerifiedFunc as VerifiedFunc, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Semantics use
+    CtrlFrame, CtrlKind, Frame, InstrOutcome, StepResult, Store, WasmVal, apply_fuel, exec_instr, step, unwind_branch, unwind_return
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, Instr, InstrSeq, WasmModule
+from X86.Base.Bits use Bits
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Init use List, Option, [], eqBits, none, some, !◌, ◌!=◌, ◌#◌, ◌++◌, ◌==◌, ◌∷◌
+from native.List use drop, get_elem?, length, length-reverse, length-take_of_le, take
+from std.List use append-nil, append_assoc, foldr, map, map-append, reverse, reverse-append, reverse-reverse
+from native.Bool use leb
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub within : {A : Type 0} (list : List A) (i : ℕ) (x : A) → get_elem? list i ≡ some x → i < length list
+within [] i x h = absurd (cc only h)
+within (_ ∷ _) zero x h = omega
+within (_ ∷ list) (suc i) x h = omega only (within list i x h)
+
+pub get_within : {A : Type 0} (list : List A) (i : ℕ) (x : A) → List.get? list i ≡ some x → i < length list
+get_within [] i x h = absurd (cc only h)
+get_within (_ ∷ _) zero x h = omega
+get_within (_ ∷ list) (suc i) x h = omega only (get_within list i x h)
+
+-- A place with an operation lies in a function that is there, before the end of its code.
+pub function_at : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {idx pc : ℕ} {op : WasmOp} {code : InstrSeq} {cfs : List CtrlFrame}
+    → GoesOnAt funcs at idx pc op code cfs → (func : VerifiedFunc) × (get_elem? funcs idx ≡ some func) × (pc < length func.ops)
+function_at {funcs} {idx} {pc} {op} place = go (get_elem? funcs idx) (cc only place)
+  where
+    go : (found : Option VerifiedFunc) → elim found [ some func ↦ get_elem? func.ops pc | none ↦ none ] ≡ some op
+        → (func : VerifiedFunc) × (found ≡ some func) × (pc < length func.ops)
+    go none h = absurd (cc only h)
+    go (some func) h = (func, refl, within func.ops pc op h)
+
+pub before_end : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {idx pc : ℕ} {op : WasmOp} {code : InstrSeq} {cfs : List CtrlFrame}
+    → GoesOnAt funcs at idx pc op code cfs → pc < EndOf funcs idx
+before_end {funcs} {at} {idx} {pc} place =
+    let (func, there, inside_it) = function_at {funcs = funcs} {at = at} {idx = idx} {pc = pc} place in
+    rw there inside_it
+
+-- What `resume` does to the activations and the arena of locals.
+abbrev pub Resumes : ℕ → List VerifiedFunc → List ActiveFrame → List ℕ → List ActiveFrame → List ℕ → Flow → Type 0
+Resumes pc funcs frames arena frames' arena' flow =
+    (fr : ActiveFrame) (waiting : List ActiveFrame) → reverse frames ≡ fr ∷ waiting
+    → (pc < EndOf funcs fr.func_idx → (reverse frames' ≡ record fr { pc = pc } ∷ waiting) × (arena' ≡ arena) × (flow ≡ Flow.Next))
+      × (EndOf funcs fr.func_idx ≤ pc
+          → (reverse frames' ≡ waiting) × (arena' ≡ take fr.locals_base arena)
+            × (flow ≡ elim waiting [ [] ↦ Flow.Finished | _ ∷ _ ↦ Flow.Next ]))
+
+-- What a step leaves, after the frozen step to `f` and `code`: a state of the relation, or the results of the run.
+abbrev pub Settles : WasmModule → VerifiedInstance → (at : ℕ → ℕ → InstrSeq × List InstrSeq) → List ActiveFrame → List RuntimeCtrl → (vstack arena : List ℕ)
+    → Store → Frame → InstrSeq → Flow → Type 0
+Settles m inst at frames ctrls vstack arena s f code flow =
+    elim flow [
+      | Flow.Next ↦ (op : WasmOp) × HoldsRun m inst at op frames ctrls vstack arena s f code
+      | Flow.Finished ↦ (code ≡ InstrSeq.snil) × (f.ctrls ≡ []) × HoldsSlots vstack (reverse f.stack)
+      | Flow.Trapped _ ↦ ⊥
+    ]
+
+-- A list of activations is known from its reverse.
+turned : {A : Type 0} (xs ys : List A) → reverse xs ≡ ys → xs ≡ reverse ys
+turned xs ys h = sym (reverse-reverse xs) ∙ ap reverse h
+
+-- The run goes on in the same function, at the place `pc`.
+pub settled_in : (m : WasmModule) (inst : VerifiedInstance) {at : ℕ → ℕ → InstrSeq × List InstrSeq} {op op' : WasmOp} {frames frames' : List ActiveFrame}
+    {ctrls ctrls' : List RuntimeCtrl} {vstack vstack0 vstack' arena arena' : List ℕ} {s : Store} {f : Frame} {code next : InstrSeq} {pc : ℕ} {flow : Flow}
+    (f' : Frame) (fr : ActiveFrame) (waiting : List ActiveFrame) → HoldsRun m inst at op frames ctrls vstack arena s f code → reverse frames ≡ fr ∷ waiting
+    → Resumes pc inst.module.funcs frames arena frames' arena' flow
+    → vstack' ≡ vstack0 → HoldsFrames inst.module.funcs at (reverse (record fr { pc = pc } ∷ waiting)) ctrls' vstack0 arena op' f'.locals f'.stack f'.ctrls next
+    → f'.call_depth ≡ f.call_depth → Settles m inst at frames' ctrls' vstack' arena' s f' next flow
+settled_in m inst {at} {op'} {frames} {frames'} {f} {pc} f' fr waiting (lowers, state, depth, globals, store) frames_are resumes stack_is state' same_depth =
+    let here = inside state' in
+    let here_is = sym (reverse-reverse (record fr { pc = pc } ∷ waiting)) ∙ here.frames_are in
+    let (fr_is, _) = heads here_is in
+    let within_it : pc < EndOf inst.module.funcs fr.func_idx = 
+      rw (sym fr_is) at (before_end {funcs = inst.module.funcs} {at = at} {idx = here.fr.func_idx} {pc = here.fr.pc} here.place) in
+    let (frames_are', arena_is, flow_is) = (resumes fr waiting frames_are).0 within_it in
+    let frames_is : frames' ≡ reverse (record fr { pc = pc } ∷ waiting) = turned frames' _ frames_are' in
+    let long = ap length frames_are ∙ refl in
+    let before = (inside state).deep in
+    let long' : length (reverse (record fr { pc = pc } ∷ waiting)) ≡ suc (length waiting) = length-reverse (record fr { pc = pc } ∷ waiting) in
+    let count : suc f'.call_depth ≡ Calls f'.ctrls = omega only (depth, before, long, long', length-reverse frames, here.deep, same_depth) in
+    rw (flow_is, frames_is, arena_is, stack_is) (op', (lowers, state', count, globals, store))
+
+-- The running function is left, and the run goes on in its caller or is over.
+pub settled_out : (m : WasmModule) (inst : VerifiedInstance) {at : ℕ → ℕ → InstrSeq × List InstrSeq} {op : WasmOp} {frames frames' : List ActiveFrame}
+    {ctrls ctrls' : List RuntimeCtrl} {vstack vstack' arena arena' lo : List ℕ} {s : Store} {f : Frame} {code next : InstrSeq} {pc : ℕ} {flow : Flow}
+    (f' : Frame) (fr : ActiveFrame) (waiting : List ActiveFrame) → HoldsRun m inst at op frames ctrls vstack arena s f code → reverse frames ≡ fr ∷ waiting
+    → Resumes pc inst.module.funcs frames arena frames' arena' flow → pc ≡ EndOf inst.module.funcs fr.func_idx
+    → lo ≡ take fr.locals_base arena → Returns inst.module.funcs at waiting ctrls' vstack' lo f'.locals f'.stack f'.ctrls next
+    → f'.call_depth ≡ f.call_depth - 1 → Settles m inst at frames' ctrls' vstack' arena' s f' next flow
+settled_out m inst {frames} {frames'} {f} f' fr [] (lowers, state, depth, globals, store) frames_are resumes pc_is lo_is (held, over) less =
+    let (frames_are', arena_is, flow_is) = (resumes fr [] frames_are).1 (omega only pc_is) in
+    rw flow_is (cc only over, cc only over, held)
+settled_out m inst {frames} {frames'} {f} f' fr (caller ∷ others) (lowers, state, depth, globals, store) frames_are resumes pc_is lo_is (op', state') less =
+    let (frames_are', arena_is, flow_is) = (resumes fr (caller ∷ others) frames_are).1 (omega only pc_is) in
+    let frames_is : frames' ≡ reverse (caller ∷ others) = turned frames' _ frames_are' in
+    let long = ap length frames_are ∙ refl in
+    let before = (inside state).deep in
+    let long' = length-reverse (caller ∷ others) in
+    let after = (inside state').deep in
+    let count : suc f'.call_depth ≡ Calls f'.ctrls = omega only (depth, before, long, long', length-reverse frames, after, less) in
+    rw (flow_is, frames_is, arena_is, sym lo_is) (op', (lowers, state', count, globals, store))
+
+-- The frozen frame after a branch or a return, by what the frozen unwinding of the control frames gives.
+abbrev pub Unwound : Frame → (locals operands : List WasmVal) → List CtrlFrame → (popped : ℕ) → Frame
+Unwound f locals operands cfs popped = record { locals = locals; stack = operands; ctrls = cfs; call_depth = f.call_depth - popped }
+
+-- The run goes on after a branch as `UnwindsBranch` says.
+pub settled_branch : (m : WasmModule) (inst : VerifiedInstance) {at : ℕ → ℕ → InstrSeq × List InstrSeq} {op : WasmOp} {frames frames' : List ActiveFrame}
+    {ctrls ctrls' : List RuntimeCtrl} {vstack vstack' arena arena' : List ℕ} {s : Store} {f : Frame} {code : InstrSeq} {pc : ℕ} {flow : Flow}
+    (fr : ActiveFrame) (waiting : List ActiveFrame) (left : Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq × ℕ))
+    → HoldsRun m inst at op frames ctrls vstack arena s f code → reverse frames ≡ fr ∷ waiting
+    → Resumes pc inst.module.funcs frames arena frames' arena' flow
+    → ((operands' : List WasmVal) × (cfs' : List CtrlFrame) × (next : InstrSeq) × (op' : WasmOp) × (left ≡ some (f.locals, operands', cfs', next, 0))
+        × HoldsFrames inst.module.funcs at (reverse (record fr { pc = pc } ∷ waiting)) ctrls' vstack' arena op' f.locals operands' cfs' next)
+      ⊎ ((locals' : List WasmVal) × (operands' : List WasmVal) × (cfs' : List CtrlFrame) × (next : InstrSeq)
+        × ((let l : Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq × ℕ) × ℕ = (left, pc) in l)
+            ≡ (some (locals', operands', cfs', next, 1), EndOf inst.module.funcs fr.func_idx))
+        × Returns inst.module.funcs at waiting ctrls' vstack' (take fr.locals_base arena) locals' operands' cfs' next)
+    → (locals' operands' : List WasmVal) × (cfs' : List CtrlFrame) × (next : InstrSeq) × (popped : ℕ) × (left ≡ some (locals', operands', cfs', next, popped))
+      × Settles m inst at frames' ctrls' vstack' arena' s (Unwound f locals' operands' cfs' popped) next flow
+settled_branch m inst {f} fr waiting left run frames_are resumes (inl (operands', cfs', next, op', goes, state')) =
+    (f.locals, operands', cfs', next, 0, goes, settled_in m inst (Unwound f f.locals operands' cfs' 0) fr waiting run frames_are resumes refl state' omega)
+settled_branch m inst {f} fr waiting left run frames_are resumes (inr (locals', operands', cfs', next, goes, returns)) =
+    (locals', operands', cfs', next, 1, cc only goes, settled_out m inst (Unwound f locals' operands' cfs' 1) fr waiting run frames_are resumes (cc only goes) refl returns refl)
+
+-- The frozen step that answers a step of the interpreter at `op`.
+abbrev pub Answered : WasmOp → WasmModule → Store → Frame → InstrSeq → Frame → InstrSeq → Type 0
+Answered op m s f code f' code' = (fuel : ℕ) → step m (elim op [ WasmOp.End ↦ fuel | _ ↦ suc fuel ]) s f code ≡ StepResult.Running fuel s f' code'
+
+ended : (m : WasmModule) (s : Store) (f : Frame) → f.ctrls ≡ [] → (fuel : ℕ) → step m fuel s f InstrSeq.snil ≡ StepResult.Returned fuel s (reverse f.stack)
+unfolding step
+ended m s f none_left fuel = rw none_left refl
+
+-- A contract of a step, from the frozen step and what is left. No such step traps.
+pub simulates : (op : WasmOp) (inst : VerifiedInstance) (frames : List ActiveFrame) (ctrls : List RuntimeCtrl) (vstack arena : List ℕ)
+    (frames' : List ActiveFrame) (ctrls' : List RuntimeCtrl) (vstack' arena' : List ℕ) (flow : Flow)
+    → ((m : WasmModule) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (s : Store) (f : Frame) (code : InstrSeq) (label : RuntimeCtrl) (labels : List RuntimeCtrl)
+        → HoldsRun m inst at op frames ctrls vstack arena s f code → reverse ctrls ≡ label ∷ labels
+        → Accepts m code f.ctrls (take (length vstack - label.stack_base) f.stack)
+        → (f' : Frame) × (code' : InstrSeq) × Answered op m s f code f' code' × Settles m inst at frames' ctrls' vstack' arena' s f' code' flow)
+    → SimulatesControl op inst frames ctrls vstack arena frames' ctrls' vstack' arena' flow
+simulates op inst frames ctrls vstack arena frames' ctrls' vstack' arena' Flow.Next shown = λ m at s f code label labels run ctrls_are accepts.
+    let (f', code', goes, left) = shown m at s f code label labels run ctrls_are accepts in
+    let (op', run') = left in
+    (f', code', op', goes, run')
+simulates op inst frames ctrls vstack arena frames' ctrls' vstack' arena' Flow.Finished shown = λ m at s f code label labels run ctrls_are accepts.
+    let (f', code', goes, left) = shown m at s f code label labels run ctrls_are accepts in
+    let (code_is, none_left, held) = left in
+    (f', reverse f'.stack, held, rw code_is at goes, ended m s f' none_left)
+simulates op inst frames ctrls vstack arena frames' ctrls' vstack' arena' (Flow.Trapped _) shown = λ m at s f code label labels fuel run ctrls_are accepts.
+    let (f', code', goes, impossible) = shown m at s f code label labels run ctrls_are accepts in
+    absurd impossible
+
+-- The frozen `step` on an instruction, for which it takes one unit of fuel.
+pub one_step : {m : WasmModule} {ins : Instr} {rest code : InstrSeq} {s : Store} {f f' : Frame} → exec_instr m ins rest s f ≡ InstrOutcome.Next s f' code
+    → (fuel : ℕ) → step m (suc fuel) s f (InstrSeq.scons ins rest) ≡ StepResult.Running fuel s f' code
+unfolding step apply_fuel
+one_step goes fuel = ap (apply_fuel fuel) goes
+
+pub snoc : {A : Type 0} (xs ys : List A) (a b : A) → xs ++ [ a ] ≡ ys ++ [ b ] → (xs ≡ ys) × (a ≡ b)
+snoc xs ys a b h =
+    let (last, others) = heads (sym (reverse-append xs [ a ]) ∙ ap reverse h ∙ reverse-append ys [ b ]) in
+    (sym (reverse-reverse xs) ∙ ap reverse others ∙ reverse-reverse ys, last)
+
+-- Popping the operand stack gives the slot of the topmost operand.
+pub top_popped : (callers stack rest : List ℕ) (x : ℕ) (w : WasmVal) (low : List WasmVal) → HoldsOver callers stack (reverse (w ∷ low))
+    → get_elem? stack (length stack - 1) ≡ some x → rest ≡ take (length stack - 1) stack
+    → (some x ≡ bits w) × HoldsOver callers rest (reverse low)
+unfolding HoldsOver
+top_popped callers stack rest x w low h top rest_is =
+    let stack_is : stack ≡ rest ++ [ x ] = with_last stack (length stack - 1) omega top ∙ ap (λ l. l ++ [ x ]) (sym rest_is) in
+    let left : map some stack ≡ map some rest ++ [ some x ] = ap (map some) stack_is ∙ map-append some rest [ x ] in
+    let right : map bits (reverse (w ∷ low)) ≡ map bits (reverse low) ++ [ bits w ] =
+      ap (map bits) (reverse-append [ w ] low) ∙ map-append bits (reverse low) [ w ] in
+    let (others, last) = snoc (map some rest) (map some callers ++ map bits (reverse low)) (some x) (bits w)
+      (sym left ∙ h ∙ ap (λ l. map some callers ++ l) right ∙ sym (append_assoc (map some callers) _ _)) in
+    (last, others)
+
+pub not_empty : (callers stack : List ℕ) (w : WasmVal) (low : List WasmVal) → HoldsOver callers stack (reverse (w ∷ low)) → length stack ≡ 0 → ⊥
+not_empty callers stack w low h empty =
+    let count = counted callers stack (w ∷ low) h in
+    absurd (omega only (count, empty))
+
+-- The interpreter's condition is the low half of a slot, the frozen one a word.
+pub zero_word : (x low : ℕ) (c : Bits 32) → some x ≡ bits (WasmVal.v32 c) → low ≡ x % 2 ^ 32 → low ≡ 0 → ((c != 0 # 32) ≡ false) × ((c == 0 # 32) ≡ true)
+unfolding X86.Std.BitVec.toNat X86.Std.BitVec.ofNat
+zero_word x low c slot low_is zero_is =
+    let (word, small) = is_32 x c slot in
+    let x_is : x ≡ 0 = omega only (low_is, zero_is, small) in
+    rw (word, x_is) (refl, refl)
+
+unset : (b : Bool) → (! b) ≡ true → b ≡ false
+unset true h = absurd (cc only h)
+unset false _ = refl
+
+pub other_word : (x low : ℕ) (c : Bits 32) → some x ≡ bits (WasmVal.v32 c) → low ≡ x % 2 ^ 32 → ¬ (low ≡ 0) → ((c != 0 # 32) ≡ true) × ((c == 0 # 32) ≡ false)
+other_word x low c slot low_is nonzero =
+    let (word, small) = is_32 x c slot in
+    let x_is : ¬ (x ≡ 0) = λ h. nonzero (omega only (low_is, h)) in
+    let differs = is_nonzero x small x_is in
+    let nonzero_word : (c != 0 # 32) ≡ true = rw word differs in
+    (nonzero_word, unset (c == 0 # 32) nonzero_word)
+
+first_of : {A : Type 0} (n : ℕ) (xs : List A) (x : A) (below : List A) → take n xs ≡ x ∷ below → (low : List A) × (xs ≡ x ∷ low) × (below ≡ take (n - 1) low)
+first_of zero xs x below h = absurd (cc only h)
+first_of (suc n) [] x below h = absurd (cc only h)
+first_of (suc n) (y ∷ xs) x below h =
+    let (a, b) = heads h in
+    let same : suc n - 1 ≡ n = omega in
+    (xs, ap (λ v. v ∷ xs) a, rw same (sym b))
+
+-- The state after the topmost operand is gone.
+pub popped_state : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {frames : List ActiveFrame} {ctrls : List RuntimeCtrl}
+    {vstack arena : List ℕ} {op : WasmOp} {locals operands : List WasmVal} {cfs : List CtrlFrame} {code : InstrSeq}
+    (label : RuntimeCtrl) (labels : List RuntimeCtrl) (w : WasmVal) (below : List WasmVal) (x : ℕ) (rest : List ℕ)
+    → HoldsFrames funcs at frames ctrls vstack arena op locals operands cfs code → reverse ctrls ≡ label ∷ labels
+    → take (length vstack - label.stack_base) operands ≡ w ∷ below
+    → get_elem? vstack (length vstack - 1) ≡ some x → rest ≡ take (length vstack - 1) vstack
+    → (low : List WasmVal) × (operands ≡ w ∷ low) × (some x ≡ bits w) × (below ≡ take (length rest - label.stack_base) low)
+      × HoldsFrames funcs at frames ctrls rest arena op locals low cfs code
+popped_state {vstack} {arena} {op} {locals} {operands} {code} label labels w below x rest state ctrls_are top_is last_is rest_is =
+    let here = inside state in
+    let label_is : label ≡ here.label = cc only (ctrls_are, here.ctrls_are) in
+    let live_is : here.live ≡ w ∷ below = here.live_top ∙ ap (λ l. take (length vstack - l.stack_base) operands) (sym label_is) ∙ top_is in
+    let held : HoldsOver here.low vstack (reverse (w ∷ below)) = rw live_is at here.held in
+    let (slot, left) = top_popped here.low vstack rest x w below held last_is rest_is in
+    let (low, operands_are, below_is) = first_of (length vstack - label.stack_base) operands w below top_is in
+    let shorter : length vstack - label.stack_base - 1 ≡ length rest - label.stack_base =
+      omega only (ap length rest_is ∙ length-take_of_le (length vstack - 1) vstack omega) in
+    let below_is' : below ≡ take (length rest - label.stack_base) low = below_is ∙ ap (λ n. take n low) shorter in
+    let again : take (length below) low ≡ below = rw below_is' (take_length _ low) in
+    (low, operands_are, slot, below_is', holds _ _ rest arena op below locals low code here.runs here.frames_are here.ctrls_are here.place here.locals_held left again)
+
+pub no_operand : {vstack : List ℕ} {operands : List WasmVal} (w : WasmVal) (below : List WasmVal) (label : RuntimeCtrl)
+    → take (length vstack - label.stack_base) operands ≡ w ∷ below → length vstack ≡ 0 → ⊥
+no_operand {vstack} {operands} w below label top_is empty =
+    let nothing : length vstack - label.stack_base ≡ 0 = omega only empty in
+    absurd (cc only (sym top_is ∙ ap (λ n. take n operands) nothing))
+
+-- The same state at another place of the running function where the same code is left, or that of the same blocks.
+pub relocated : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {frames : List ActiveFrame} {ctrls : List RuntimeCtrl}
+    {vstack arena : List ℕ} {op : WasmOp} {locals operands : List WasmVal} {cfs : List CtrlFrame} {code : InstrSeq}
+    (fr : ActiveFrame) (waiting : List ActiveFrame) (pc : ℕ) (op' : WasmOp) (next : InstrSeq)
+    → HoldsFrames funcs at frames ctrls vstack arena op locals operands cfs code → reverse frames ≡ fr ∷ waiting
+    → GoesOnAt funcs at fr.func_idx pc op' next cfs
+    → HoldsFrames funcs at (reverse (record fr { pc = pc } ∷ waiting)) ctrls vstack arena op' locals operands cfs next
+relocated {funcs} {at} {ctrls} {vstack} {arena} {locals} {operands} {cfs} fr waiting pc op' next state frames_are place =
+    let here = inside state in
+    let fr_is : fr ≡ here.fr = cc only (frames_are, here.frames_are) in
+    let waiting_is : waiting ≡ here.waiting = cc only (frames_are, here.frames_are) in
+    let runs : Runs funcs at (fr ∷ waiting) (here.label ∷ here.labels) cfs here.low here.lo = rw (fr_is, waiting_is) here.runs in
+    holds _ ctrls vstack arena op' here.live locals operands next (moved pc runs) (reverse-reverse _) here.ctrls_are place here.locals_held here.held here.live_is
+
+-- What the frozen validation accepts.
+pub accepts_condition : (live : List WasmVal) → elim live [ [] ↦ false | v ∷ _ ↦ elim v [ WasmVal.v32 _ ↦ true | _ ↦ false ] ] ≡ true
+    → (c : Bits 32) × (below : List WasmVal) × (live ≡ WasmVal.v32 c ∷ below)
+accepts_condition [] h = absurd (cc only h)
+accepts_condition (WasmVal.v32 c ∷ below) _ = (c, below, refl)
+accepts_condition (_ ∷ _) h = absurd (cc only h)
+
+abbrev pub BranchOk : (depth : ℕ) → List CtrlFrame → List WasmVal → Bool
+BranchOk depth cfs live =
+    elim (unwind_branch depth live cfs []) [
+      | none ↦ false
+      | some _ ↦ elim (get_elem? cfs depth) [
+        | none ↦ false
+        | some cf ↦ leb (elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k arity _ _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]) (length live)
+        ]
+    ]
+
+pub accepts_branch : (depth : ℕ) (cfs : List CtrlFrame) (live : List WasmVal) → BranchOk depth cfs live ≡ true
+    → Suffices depth cfs live × (unwind_branch depth live cfs [] ≡ none → ⊥)
+accepts_branch depth cfs live = go (unwind_branch depth live cfs []) (get_elem? cfs depth)
+  where
+    go : (left : Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq × ℕ)) (found : Option CtrlFrame)
+        → elim left [
+            | none ↦ false
+            | some _ ↦ elim found [
+              | none ↦ false
+              | some cf ↦ leb (elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k arity _ _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]) (length live)
+              ]
+          ] ≡ true
+        → (elim found [
+            | some cf ↦ leb (elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k arity _ _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]) (length live)
+            | none ↦ true
+          ] ≡ true) × (left ≡ none → ⊥)
+    go none _ h = absurd (cc only h)
+    go (some _) none h = absurd (cc only h)
+    go (some _) (some cf) h = (h, λ no. absurd (cc only no))
+
+pub accepts_branch_if : (depth : ℕ) (cfs : List CtrlFrame) (live : List WasmVal)
+    → elim live [ [] ↦ false | v ∷ below ↦ elim v [ WasmVal.v32 _ ↦ BranchOk depth cfs below | _ ↦ false ] ] ≡ true
+    → (c : Bits 32) × (below : List WasmVal) × (live ≡ WasmVal.v32 c ∷ below) × (BranchOk depth cfs below ≡ true)
+accepts_branch_if depth cfs [] h = absurd (cc only h)
+accepts_branch_if depth cfs (WasmVal.v32 c ∷ below) h = (c, below, refl, h)
+accepts_branch_if depth cfs (WasmVal.v64 _ ∷ _) h = absurd (cc only h)
+accepts_branch_if depth cfs (WasmVal.vf32 _ ∷ _) h = absurd (cc only h)
+accepts_branch_if depth cfs (WasmVal.vf64 _ ∷ _) h = absurd (cc only h)
+accepts_branch_if depth cfs (WasmVal.vv128 _ ∷ _) h = absurd (cc only h)
+
+-- Whether a branch finds its label doesn't depend on the operands and the locals.
+pub fails : (depth : ℕ) (cfs : List CtrlFrame) (operands operands' locals locals' : List WasmVal)
+    → unwind_branch depth operands cfs locals ≡ none → unwind_branch depth operands' cfs locals' ≡ none
+unfolding unwind_branch
+fails depth [] _ _ _ _ _ = refl
+fails zero (record { kind = CtrlKind.block_k _; saved_stack = _; rest_code = _ } ∷ cfs) _ _ _ _ h = absurd (cc only h)
+fails zero (record { kind = CtrlKind.loop_k _ _ _; saved_stack = _; rest_code = _ } ∷ cfs) _ _ _ _ h = absurd (cc only h)
+fails zero (record { kind = CtrlKind.func_k _ _; saved_stack = _; rest_code = _ } ∷ cfs) _ _ _ _ h = absurd (cc only h)
+fails (suc depth) (record { kind = CtrlKind.block_k _; saved_stack = _; rest_code = _ } ∷ cfs) a b l l' h = fails depth cfs a b l l' h
+fails (suc depth) (record { kind = CtrlKind.loop_k _ _ _; saved_stack = _; rest_code = _ } ∷ cfs) a b l l' h = fails depth cfs a b l l' h
+fails (suc depth) (record { kind = CtrlKind.func_k _ _; saved_stack = _; rest_code = _ } ∷ cfs) _ _ _ _ _ = refl
+
+pub accepts_return : (cfs : List CtrlFrame) (live : List WasmVal)
+    → leb (foldr (λ cf arity. elim cf.kind [ CtrlKind.func_k own _ ↦ own | _ ↦ arity ]) 0 cfs) (length live) ≡ true → Suffices (Open cfs) cfs live
+accepts_return [] live _ = refl
+accepts_return (record { kind = CtrlKind.block_k _; saved_stack = _; rest_code = _ } ∷ cfs) live h = accepts_return cfs live h
+accepts_return (record { kind = CtrlKind.loop_k _ _ _; saved_stack = _; rest_code = _ } ∷ cfs) live h = accepts_return cfs live h
+accepts_return (record { kind = CtrlKind.func_k _ _; saved_stack = _; rest_code = _ } ∷ cfs) live h = h
+
+pub accepts_call : (m : WasmModule) (idx : ℕ) (live : List WasmVal)
+    → elim (List.get? m.funcs idx) [
+        | none ↦ false
+        | some body ↦ elim (List.get? m.types body.type_idx) [ none ↦ false | some ty ↦ leb (length ty.params) (length live) ]
+      ] ≡ true
+    → (body : FuncBody) × (ty : FuncType) × (List.get? m.funcs idx ≡ some body) × (List.get? m.types body.type_idx ≡ some ty)
+      × (length ty.params ≤ length live)
+accepts_call m idx live = go (List.get? m.funcs idx)
+  where
+    inner : (body : FuncBody) (found : Option FuncType)
+        → elim found [ none ↦ false | some ty ↦ leb (length ty.params) (length live) ] ≡ true
+        → (ty : FuncType) × (found ≡ some ty) × (length ty.params ≤ length live)
+    inner body none h = absurd (cc only h)
+    inner body (some ty) h = (ty, refl, enough_is (length ty.params) (length live) h)
+    go : (found : Option FuncBody)
+        → elim found [
+            | none ↦ false
+            | some body ↦ elim (List.get? m.types body.type_idx) [ none ↦ false | some ty ↦ leb (length ty.params) (length live) ]
+          ] ≡ true
+        → (body : FuncBody) × (ty : FuncType) × (found ≡ some body) × (List.get? m.types body.type_idx ≡ some ty) × (length ty.params ≤ length live)
+    go none h = absurd (cc only h)
+    go (some body) h = let (ty, type_is, few) = inner body (List.get? m.types body.type_idx) h in (body, ty, refl, type_is, few)
+
+-- The frozen step at the end of a block, a loop or a function, and where the run is after it.
+abbrev pub EndsWith : CtrlFrame → ℕ
+EndsWith cf = elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k _ arity _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]
+
+abbrev pub Ended : Frame → CtrlFrame → List CtrlFrame → Frame
+Ended f cf cfs = record {
+  locals = elim cf.kind [ CtrlKind.func_k _ saved ↦ saved | _ ↦ f.locals ];
+  stack = List.take (EndsWith cf) f.stack ++ cf.saved_stack;
+  ctrls = cfs;
+  call_depth = f.call_depth - elim cf.kind [ CtrlKind.func_k _ _ ↦ 1 | _ ↦ 0 ]
+}
+
+pub end_step : (m : WasmModule) (s : Store) (f : Frame) (cf : CtrlFrame) (cfs : List CtrlFrame)
+    → f.ctrls ≡ cf ∷ cfs → (fuel : ℕ) → step m fuel s f InstrSeq.snil ≡ StepResult.Running fuel s (Ended f cf cfs) cf.rest_code
+unfolding step
+end_step m s f (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = rest }) cfs ctrls_are fuel =
+    let deep : f.call_depth - 0 ≡ f.call_depth = omega in
+    rw (ctrls_are, deep) refl
+end_step m s f (record { kind = CtrlKind.loop_k _ arity _; saved_stack = saved; rest_code = rest }) cfs ctrls_are fuel =
+    let deep : f.call_depth - 0 ≡ f.call_depth = omega in
+    rw (ctrls_are, deep) refl
+end_step m s f (record { kind = CtrlKind.func_k arity _; saved_stack = saved; rest_code = rest }) cfs ctrls_are fuel =
+    rw ctrls_are refl
+
+abbrev pub Popped : CtrlFrame → ℕ
+Popped cf = elim cf.kind [ CtrlKind.func_k _ _ ↦ 1 | _ ↦ 0 ]
+
+abbrev pub LocalsAfter : CtrlFrame → List WasmVal → List WasmVal
+LocalsAfter cf locals = elim cf.kind [ CtrlKind.func_k _ saved ↦ saved | _ ↦ locals ]
+
+-- The operands of the innermost block have its results, as the frozen validation checks at its end.
+abbrev pub HasResults : List CtrlFrame → List WasmVal → Type 0
+HasResults cfs live = elim cfs [ [] ↦ false | cf ∷ _ ↦ leb (EndsWith cf) (length live) ] ≡ true
+
+pub results_there : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {label : RuntimeCtrl} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} (stack : List ℕ) (live : List WasmVal)
+    → Runs funcs at acts (label ∷ labels) cfs low lo → HoldsOver low stack (reverse live) → HasResults cfs live → label.stack_base + label.results ≤ length stack
+results_there {low} stack live runs held enough =
+    let tall = counted low stack live held in
+    omega only (base_is runs, tall, go runs enough)
+  where
+    go : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {label : RuntimeCtrl} {labels : List RuntimeCtrl}
+        {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at acts (label ∷ labels) cfs low lo → HasResults cfs live → label.results ≤ length live
+    go (Runs.root is a b) enough = rw is (enough_is _ (length live) enough)
+    go (Runs.called is a b k l p runs) enough = rw is (enough_is _ (length live) enough)
+    go (Runs.block is k p runs) enough = rw is (enough_is _ (length live) enough)
+    go (Runs.loop is k p runs) enough = rw is (enough_is _ (length live) enough)
+
+-- The end of the innermost block, or of the function. The place after a block is the one that the layout gives.
+pub leaves : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {fr : ActiveFrame} {waiting : List ActiveFrame} {label : RuntimeCtrl}
+    {labels : List RuntimeCtrl} {cfs : List CtrlFrame} {low lo : List ℕ}
+    (ctrls : List RuntimeCtrl) (stack stack' arena : List ℕ) (live locals operands : List WasmVal) (pc : ℕ)
+    → Runs funcs at (fr ∷ waiting) (label ∷ labels) cfs low lo → HoldsOver low stack (reverse live) → take (length live) operands ≡ live → HasResults cfs live
+    → stack' ≡ take label.stack_base stack ++ drop (length stack - label.results) stack → reverse ctrls ≡ labels → HoldsOver lo arena locals
+    → ((cf : CtrlFrame) (outer : List CtrlFrame) → cfs ≡ cf ∷ outer
+        → (elim cf.kind [ CtrlKind.func_k _ _ ↦ true | _ ↦ false ] ≡ true)
+          ⊎ ((next : WasmOp) × GoesOnAt funcs at fr.func_idx (fr.pc + 1) next cf.rest_code outer))
+    → pc ≡ elim label.kind [ LabelKind.Func ↦ label.target_pc | _ ↦ fr.pc + 1 ]
+    → (cf : CtrlFrame) × (cfs' : List CtrlFrame) × (cfs ≡ cf ∷ cfs')
+      × (((Popped cf ≡ 0) × (op : WasmOp) × HoldsFrames funcs at (reverse (record fr { pc = pc } ∷ waiting)) ctrls stack' arena op (LocalsAfter cf locals)
+            (List.take (EndsWith cf) operands ++ cf.saved_stack) cfs' cf.rest_code)
+        ⊎ ((Popped cf ≡ 1) × (pc ≡ EndOf funcs fr.func_idx)
+          × Returns funcs at waiting ctrls stack' lo (LocalsAfter cf locals) (List.take (EndsWith cf) operands ++ cf.saved_stack) cfs' cf.rest_code))
+leaves {funcs} {at} {fr} ctrls stack stack' arena live locals operands pc (Runs.root {arity} is a b) held live_is enough stack_is ctrls_are locals_held next pc_is =
+    let held' : HoldsOver [] stack (reverse (live ++ [])) = rw (append-nil live) held in
+    let (end, returns) = out_of_function {funcs = funcs} {at = at} {fr = fr} ctrls stack stack' live [] operands _ (Runs.root is a b) held' live_is
+      (enough_is arity (length live) enough) (rw is refl) stack_is ctrls_are in
+    (_, _, refl, inr (refl, pc_is ∙ rw is refl, returns))
+leaves {funcs} {at} {fr} ctrls stack stack' arena live locals operands pc (Runs.called {arity} {low'} is a b k l p runs) held live_is enough stack_is ctrls_are locals_held next pc_is =
+    let held' : HoldsOver low' stack (reverse (live ++ [])) = rw (append-nil live) held in
+    let (end, returns) = out_of_function {funcs = funcs} {at = at} {fr = fr} ctrls stack stack' live [] operands _ (Runs.called is a b k l p runs) held' live_is
+      (enough_is arity (length live) enough) (rw is refl) stack_is ctrls_are in
+    (_, _, refl, inr (refl, pc_is ∙ rw is refl, returns))
+leaves {funcs} {at} {fr} {waiting} ctrls stack stack' arena live locals operands pc (Runs.block {arity} {saved} {rest} {low'} is keeps place runs) held live_is enough stack_is ctrls_are locals_held next pc_is =
+    let held' : HoldsOver low' stack (reverse (live ++ [])) = rw (append-nil live) held in
+    let pc_is' : pc ≡ fr.pc + 1 = pc_is ∙ rw is refl in
+    elim (next _ _ refl) [
+      | inl wrong ↦ absurd (cc only wrong)
+      | inr (op, there) ↦ (_, _, refl, inl (refl, op, outside (reverse (record fr { pc = pc } ∷ waiting)) ctrls stack stack' arena arity op live [] saved locals operands rest
+          (moved pc runs) keeps held' live_is (enough_is arity (length live) enough) (rw is at stack_is) (reverse-reverse _) ctrls_are (rw pc_is' there) locals_held))
+    ]
+leaves {funcs} {at} {fr} {waiting} ctrls stack stack' arena live locals operands pc (Runs.loop {arity} {saved} {rest} {low'} is keeps place runs) held live_is enough stack_is ctrls_are locals_held next pc_is =
+    let held' : HoldsOver low' stack (reverse (live ++ [])) = rw (append-nil live) held in
+    let pc_is' : pc ≡ fr.pc + 1 = pc_is ∙ rw is refl in
+    elim (next _ _ refl) [
+      | inl wrong ↦ absurd (cc only wrong)
+      | inr (op, there) ↦ (_, _, refl, inl (refl, op, outside (reverse (record fr { pc = pc } ∷ waiting)) ctrls stack stack' arena arity op live [] saved locals operands rest
+          (moved pc runs) keeps held' live_is (enough_is arity (length live) enough) (rw is at stack_is) (reverse-reverse _) ctrls_are (rw pc_is' there) locals_held))
+    ]
+
+pub goes_after : (kind : LabelKind) (is_func : Bool) (pc target next : ℕ) → is_func ≡ elim kind [ LabelKind.Func ↦ true | _ ↦ false ]
+    → ((is_func ≡ true) × (pc ≡ target)) ⊎ ((is_func ≡ false) × (pc ≡ next)) → pc ≡ elim kind [ LabelKind.Func ↦ target | _ ↦ next ]
+goes_after LabelKind.Func is_func pc target next is (inl (_, h)) = h
+goes_after LabelKind.Func is_func pc target next is (inr (h, _)) = absurd (cc only (is, h))
+goes_after LabelKind.Block is_func pc target next is (inl (h, _)) = absurd (cc only (is, h))
+goes_after LabelKind.Block is_func pc target next is (inr (_, h)) = h
+goes_after LabelKind.Loop is_func pc target next is (inl (h, _)) = absurd (cc only (is, h))
+goes_after LabelKind.Loop is_func pc target next is (inr (_, h)) = h
+
+pub br_step : (m : WasmModule) (depth : ℕ) (rest next : InstrSeq) (s : Store) (f : Frame) (locals operands : List WasmVal) (cfs : List CtrlFrame) (popped : ℕ)
+    → unwind_branch depth f.stack f.ctrls f.locals ≡ some (locals, operands, cfs, next, popped)
+    → exec_instr m (Instr.br depth) rest s f ≡ InstrOutcome.Next s (Unwound f locals operands cfs popped) next
+unfolding exec_instr
+br_step m depth rest next s f locals operands cfs popped goes = rw goes refl
+
+pub br_if_step : (m : WasmModule) (depth : ℕ) (rest next : InstrSeq) (s : Store) (f : Frame) (c : Bits 32) (low locals operands : List WasmVal) (cfs : List CtrlFrame) (popped : ℕ)
+    → f.stack ≡ WasmVal.v32 c ∷ low → (c == 0 # 32) ≡ false → unwind_branch depth low f.ctrls f.locals ≡ some (locals, operands, cfs, next, popped)
+    → exec_instr m (Instr.br_if depth) rest s f ≡ InstrOutcome.Next s (Unwound f locals operands cfs popped) next
+unfolding exec_instr
+br_if_step m depth rest next s f c low locals operands cfs popped stack_is word goes = rw (stack_is, word, goes) refl
+
+pub br_if_not : (m : WasmModule) (depth : ℕ) (rest : InstrSeq) (s : Store) (f : Frame) (c : Bits 32) (low : List WasmVal)
+    → f.stack ≡ WasmVal.v32 c ∷ low → (c == 0 # 32) ≡ true
+    → exec_instr m (Instr.br_if depth) rest s f ≡ InstrOutcome.Next s (record f { stack = low }) rest
+unfolding exec_instr
+br_if_not m depth rest s f c low stack_is word = rw (stack_is, word) refl
+
+pub return_step : (m : WasmModule) (rest next : InstrSeq) (s : Store) (f : Frame) (cf : CtrlFrame) (others : List CtrlFrame) (locals operands : List WasmVal) (cfs : List CtrlFrame)
+    → f.ctrls ≡ cf ∷ others → unwind_return f.stack f.ctrls ≡ some (locals, operands, cfs, next)
+    → exec_instr m Instr.return_instr rest s f ≡ InstrOutcome.Next s (Unwound f locals operands cfs 1) next
+unfolding exec_instr
+return_step m rest next s f cf others locals operands cfs ctrls_are goes = rw (ctrls_are, rw ctrls_are at goes) refl

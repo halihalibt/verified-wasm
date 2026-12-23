@@ -1,0 +1,215 @@
+-- Register operations between the two operand pops and the result push in
+-- jit.rt. The surrounding stack operations and fuel check are outside these
+-- Stage3RegAlu sockets. The 32-bit instruction must clear the upper half.
+from VerifiedWasmJitProofs.LoweringProofs use prove_chunk_sim_via_wp
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    LowGpr, as_bytes, decode_and32, decode_and64, decode_or32, decode_or64, decode_xor32,
+    decode_xor64, universal_decode, x86_alu32, x86_alu64
+from VerifiedWasmSockets.Sockets use Stage3RegAlu32Socket, Stage3RegAlu64Socket
+from VerifiedWasmSpec.Semantics use Result, eval_i32_binop, eval_i64_binop
+from VerifiedWasmSpec.Syntax use I32BinOp, I64BinOp, U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    DecodesX86, MemoryAccess, ModelWp, ProgWp, RegTable, SandboxRegions, SimulatesChunkOnModel,
+    SysVCalleeSavedPreserved, ValidSandbox, X86MachineState, fetch_decode_at_rip
+from X86.Base.Address use Contents
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, [], addBits, addNat, eqBits, false, refl, subNat, true, ◌&&&◌, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌==◌, ◌^^^◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌|||◌
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Encode.Address use zext_self
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use AluOp
+from X86.Syntax.Instr use Instr
+from std.Path use ap, ◌∙◌
+
+-- Generalize LoweringProofs.single_instr_at_code_base_wp so dispatch may
+-- request a value for the undefined auxiliary carry flag. ProgWp requires
+-- the destination and control-flow result for every such choice.
+step_register_wp :
+    {sb : SandboxRegions} {bytes : List Byte} {ins : Instr}
+    (cpu : CpuModel) (st : X86MachineState)
+    (Post : X86MachineState → List MemoryAccess → Type 0)
+    → ValidSandbox sb
+    → List.length bytes ≤ sb.code_len
+    → 0 < List.length bytes
+    → st.regs.rip ≡ Bits.ofNat 64 sb.code_base
+    → DecodesX86 cpu bytes ins
+    → ProgWp sb bytes (dispatch ins (record { cpu = cpu; start = st.regs })
+        (record st.regs { rip = Bits.ofNat 64 (sb.code_base + List.length bytes) })) st.mem
+        (λ t m acc. (t.rip ≡ Bits.ofNat 64 (sb.code_base + List.length bytes))
+          × Post (record { regs = t; mem = m }) (acc ++ []))
+    → ModelWp 1 cpu sb bytes (Bits.ofNat 64 (sb.code_base + List.length bytes)) st Post
+unfolding ModelWp fetch_decode_at_rip ProgWp Unfold.all
+step_register_wp {sb} {bytes} cpu st _ vsb fits nonempty h_rip dec run =
+    let stop_rip = Bits.ofNat 64 (sb.code_base + List.length bytes) in
+    let bound : sb.code_base + List.length bytes < 2 ^ 64 = omega only (vsb.code_canonical, fits) in
+    let rip_nat : Bits.toNat st.regs.rip ≡ sb.code_base =
+      ap Bits.toNat h_rip ∙ omega only bound in
+    let neq_stop : (st.regs.rip == stop_rip) ≡ false =
+      rw rip_nat (grind_qf only (bound, nonempty)) in
+    let in_range : ((sb.code_base ≤ᵇ Bits.toNat st.regs.rip) && (Bits.toNat st.regs.rip <ᵇ sb.code_base + List.length bytes)) ≡ true =
+      rw rip_nat (grind_qf only nonempty) in
+    let zero_off : Bits.toNat st.regs.rip - sb.code_base ≡ 0 = omega only rip_nat in
+    let step_sub : List.length bytes - 0 ≡ List.length bytes = omega in
+    let add_rip : st.regs.rip + Bits.ofNat 64 (List.length bytes) ≡ stop_rip =
+      rw h_rip (BitVec.ext _ _ (omega only bound)) in
+    rw (neq_stop, in_range, zero_off, dec.out (st.regs.cr4.osxsave && st.regs.xcr0.apx), step_sub, add_rip) run
+
+abbrev pub WritesRax : Instr → (U64 → U64 → U64) → Type 1
+WritesRax ins f =
+    (cpu : CpuModel) (r : Regs) (next : U64)
+    (sb : SandboxRegions) (bytes : List Byte) (mem : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0)
+    → ((t : Regs) → t.rip ≡ next
+        → t.gpr ≡ set r.gpr Gpr.rax (f (get r.gpr Gpr.rax) (get r.gpr Gpr.rcx))
+        → Post t mem [])
+    → ProgWp sb bytes (dispatch ins (record { cpu = cpu; start = r })
+        (record r { rip = next })) mem Post
+
+simulate :
+    (bytes : List Byte) (ins : Instr) (f : U64 → U64 → U64)
+    → 0 < List.length bytes
+    → ((cpu : CpuModel) → DecodesX86 cpu bytes ins)
+    → WritesRax ins f
+    → (sb : SandboxRegions) (g0 : RegTable) (a b out : U64)
+    → f a b ≡ out
+    → SimulatesChunkOnModel sb bytes
+        (λ st. (st.regs.rip ≡ Bits.ofNat 64 sb.code_base) × (st.regs.gpr ≡ g0)
+          × (get st.regs.gpr Gpr.rax ≡ a) × (get st.regs.gpr Gpr.rcx ≡ b))
+        (Bits.ofNat 64 (sb.code_base + List.length bytes))
+        (λ st. (get st.regs.gpr Gpr.rax ≡ out) × SysVCalleeSavedPreserved g0 st.regs.gpr)
+simulate bytes ins f positive decode run sb g0 a b out result =
+    prove_chunk_sim_via_wp λ cpu st valid fits _ (rip, same, ha, hb).
+      (1, step_register_wp {sb = sb} {bytes = bytes} {ins = ins}
+        cpu st _ valid fits positive rip (decode cpu)
+        (run cpu st.regs (Bits.ofNat 64 (sb.code_base + List.length bytes))
+          sb bytes st.mem _ λ t stop registers.
+          let value : get t.gpr Gpr.rax ≡ out =
+            unfold get set in
+            ap (λ regs. get regs Gpr.rax) registers
+            ∙ ap (λ x. f x (get st.regs.gpr Gpr.rcx)) ha
+            ∙ ap (f a) hb ∙ result in
+          let saved : SysVCalleeSavedPreserved g0 t.gpr =
+            unfold get set in rw (← same, registers) (record {
+              rbx_eq = refl; rbp_eq = refl; r12_eq = refl;
+              r13_eq = refl; r14_eq = refl; r15_eq = refl; rsp_eq = refl;
+            }) in
+          (stop, (tt, (value, saved)))))
+
+low32 : (x : U32) → Bits.zext 32 (Bits.zext 64 x) ≡ x
+unfolding Bits.zext BitVec.setWidth BitVec.ofNat BitVec.toNat
+low32 x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+abbrev pub lift32 : (U32 → U32 → U32) → U64 → U64 → U64
+lift32 f x y = Bits.zext 64 (f (Bits.zext 32 x) (Bits.zext 32 y))
+
+pub socket32 :
+    (op : I32BinOp) (f : U32 → U32 → U32) (bytes : List Byte) (ins : Instr)
+    → ((a b : U32) → eval_i32_binop op a b ≡ Result.ok (f a b))
+    → 0 < List.length bytes
+    → ((cpu : CpuModel) → DecodesX86 cpu bytes ins)
+    → WritesRax ins (lift32 f)
+    → Stage3RegAlu32Socket op
+socket32 op f bytes ins semantics positive decode run = record {
+    emitted_bytes = bytes;
+    simulates_and_zero_extends_on_x86_model = λ sb g0 a b out h.
+      let eq : f a b ≡ out = cc only (semantics a b, h) in
+      simulate bytes ins (lift32 f) positive decode run sb g0
+        (Bits.zext 64 a) (Bits.zext 64 b) (Bits.zext 64 out)
+        (rw (low32 a, low32 b) (ap (Bits.zext 64) eq));
+}
+
+pub socket64 :
+    (op : I64BinOp) (f : U64 → U64 → U64) (bytes : List Byte) (ins : Instr)
+    → ((a b : U64) → eval_i64_binop op a b ≡ Result.ok (f a b))
+    → 0 < List.length bytes
+    → ((cpu : CpuModel) → DecodesX86 cpu bytes ins)
+    → WritesRax ins f
+    → Stage3RegAlu64Socket op
+socket64 op f bytes ins semantics positive decode run = record {
+    emitted_bytes = bytes;
+    simulates_on_x86_model = λ sb g0 a b out h.
+      let eq : f a b ≡ out = cc only (semantics a b, h) in
+      simulate bytes ins f positive decode run sb g0 a b out eq;
+}
+
+-- The model either uses the chip's own AF or picks an arbitrary bit.
+pub flag_cases : {P : Bool → Type 0} → P false → P true → (free : Bool) → P free
+flag_cases own _ false = own
+flag_cases _ any true = any
+
+pub i32_and : Stage3RegAlu32Socket I32BinOp.and
+unfolding ProgWp Unfold.all eval_i32_binop
+i32_and =
+    socket32 I32BinOp.and (λ a b. a &&& b) (as_bytes [ 0x21, 0xC8 ])
+      (x86_alu32 AluOp.and Gpr.rax Gpr.rcx)
+      (λ _ _. refl) omega (universal_decode _ (decode_and32 LowGpr.rax LowGpr.rcx))
+      (λ _ _ _ _ _ _ _ done.
+        flag_cases (done _ refl refl) (λ _ _. done _ refl refl))
+
+pub i32_or : Stage3RegAlu32Socket I32BinOp.or
+unfolding ProgWp Unfold.all eval_i32_binop
+i32_or =
+    socket32 I32BinOp.or (λ a b. a ||| b) (as_bytes [ 0x09, 0xC8 ])
+      (x86_alu32 AluOp.or Gpr.rax Gpr.rcx)
+      (λ _ _. refl) omega (universal_decode _ (decode_or32 LowGpr.rax LowGpr.rcx))
+      (λ _ _ _ _ _ _ _ done.
+        flag_cases (done _ refl refl) (λ _ _. done _ refl refl))
+
+pub i32_xor : Stage3RegAlu32Socket I32BinOp.xor
+unfolding ProgWp Unfold.all eval_i32_binop
+i32_xor =
+    socket32 I32BinOp.xor (λ a b. a ^^^ b) (as_bytes [ 0x31, 0xC8 ])
+      (x86_alu32 AluOp.xor Gpr.rax Gpr.rcx)
+      (λ _ _. refl) omega (universal_decode _ (decode_xor32 LowGpr.rax LowGpr.rcx))
+      (λ _ _ _ _ _ _ _ done.
+        flag_cases (done _ refl refl) (λ _ _. done _ refl refl))
+
+pub i64_and : Stage3RegAlu64Socket I64BinOp.and
+unfolding ProgWp Unfold.all eval_i64_binop
+i64_and =
+    socket64 I64BinOp.and (λ a b. a &&& b) (as_bytes [ 0x48, 0x21, 0xC8 ])
+      (x86_alu64 AluOp.and Gpr.rax Gpr.rcx)
+      (λ _ _. refl) omega (universal_decode _ (decode_and64 LowGpr.rax LowGpr.rcx))
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let eq : Bits.zext 64 (Bits.zext 64 x &&& Bits.zext 64 y) ≡ (x &&& y) =
+          λ i. zext_self 64 (zext_self 64 x i &&& zext_self 64 y i) i in
+        flag_cases (done _ refl (ap (set r.gpr Gpr.rax) eq))
+          (λ _ _. done _ refl (ap (set r.gpr Gpr.rax) eq)))
+
+pub i64_or : Stage3RegAlu64Socket I64BinOp.or
+unfolding ProgWp Unfold.all eval_i64_binop
+i64_or =
+    socket64 I64BinOp.or (λ a b. a ||| b) (as_bytes [ 0x48, 0x09, 0xC8 ])
+      (x86_alu64 AluOp.or Gpr.rax Gpr.rcx)
+      (λ _ _. refl) omega (universal_decode _ (decode_or64 LowGpr.rax LowGpr.rcx))
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let eq : Bits.zext 64 (Bits.zext 64 x ||| Bits.zext 64 y) ≡ (x ||| y) =
+          λ i. zext_self 64 (zext_self 64 x i ||| zext_self 64 y i) i in
+        flag_cases (done _ refl (ap (set r.gpr Gpr.rax) eq))
+          (λ _ _. done _ refl (ap (set r.gpr Gpr.rax) eq)))
+
+pub i64_xor : Stage3RegAlu64Socket I64BinOp.xor
+unfolding ProgWp Unfold.all eval_i64_binop
+i64_xor =
+    socket64 I64BinOp.xor (λ a b. a ^^^ b) (as_bytes [ 0x48, 0x31, 0xC8 ])
+      (x86_alu64 AluOp.xor Gpr.rax Gpr.rcx)
+      (λ _ _. refl) omega (universal_decode _ (decode_xor64 LowGpr.rax LowGpr.rcx))
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let eq : Bits.zext 64 (Bits.zext 64 x ^^^ Bits.zext 64 y) ≡ (x ^^^ y) =
+          λ i. zext_self 64 (zext_self 64 x i ^^^ zext_self 64 y i) i in
+        flag_cases (done _ refl (ap (set r.gpr Gpr.rax) eq))
+          (λ _ _. done _ refl (ap (set r.gpr Gpr.rax) eq)))

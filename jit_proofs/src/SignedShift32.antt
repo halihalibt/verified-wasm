@@ -1,0 +1,131 @@
+-- The live signed i32 right shift is two instructions. SAR EAX, CL is
+-- followed by MOV EAX, EAX to clear the high half even at count zero.
+from VerifiedWasmJitProofs.CountCL use sar32_step
+from VerifiedWasmJitProofs.LogicalOps use lift32
+from VerifiedWasmJitProofs.LoweringProofs use prove_chunk_sim_via_wp
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    LowGpr, as_bytes, decode_mov32, universal_decode, x86_mov32, x86_shift32_cl
+from VerifiedWasmSockets.Sockets use Stage3RegAlu32Socket
+from VerifiedWasmSpec.Semantics use eval_i32_binop
+from VerifiedWasmSpec.Syntax use I32BinOp, U32
+from VerifiedWasmSpec.X86JitSpec use
+    ModelWp, ProgWp, RegTable, SandboxRegions, SysVCalleeSavedPreserved, ValidSandbox,
+    X86MachineState, fetch_decode_at_rip, x86_64_user_dialect
+from X86.Arith.Scalar use ShiftOp-apply
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel, Vendor
+from X86.Decode.Decoder use decode
+from X86.Init use
+    Bool, List, [], addBits, addNat, eqBits, false, modNat, refl, some, subNat, true, ◌%◌,
+    ◌&&◌, ◌+◌, ◌-◌, ◌<◌, ◌==◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from X86.Proofs.Encode.Feed use Parser-feed, bits
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+from X86.Syntax.General use ShiftOp
+from std.Path use ap, ◌∙◌
+
+abbrev chunk : List Byte
+chunk = as_bytes [ 0xD3, 0xF8, 0x89, 0xC0 ]
+
+-- Decoding the first instruction must leave the entire MOV suffix.
+abbrev First : CpuModel → Bool → Type 0
+First cpu apx = Parser-feed (decode (x86_64_user_dialect cpu apx)) chunk ≡
+    some (x86_shift32_cl ShiftOp.sar Gpr.rax, as_bytes [ 0x89, 0xC0 ])
+
+first : (cpu : CpuModel) (apx : Bool) → First cpu apx
+unfolding Unfold.all Parser-feed
+first cpu apx =
+    elim cpu.vendor as (λ v. First (record cpu { vendor = v }) apx) [
+      | Vendor.intel ↦ refl
+      | Vendor.amd ↦ refl
+    ]
+
+fetch_sar : (cpu : CpuModel) (sb : SandboxRegions) (r : Regs) →
+    ValidSandbox sb → 4 ≤ sb.code_len → r.rip ≡ Bits.ofNat 64 sb.code_base →
+    fetch_decode_at_rip cpu sb chunk r ≡ some (x86_shift32_cl ShiftOp.sar Gpr.rax, 2)
+unfolding fetch_decode_at_rip Unfold.all
+fetch_sar cpu sb r valid fits start =
+    let addr : Bits.toNat r.rip ≡ sb.code_base =
+      ap Bits.toNat start ∙ omega only (valid.code_canonical, fits) in
+    let valid_ip : ((sb.code_base ≤ᵇ Bits.toNat r.rip) && (Bits.toNat r.rip <ᵇ sb.code_base + 4)) ≡ true =
+      rw addr (grind_qf only fits) in
+    let off : Bits.toNat r.rip - sb.code_base ≡ 0 = omega only addr in
+    rw (valid_ip, off, first cpu (r.cr4.osxsave && r.xcr0.apx)) refl
+
+fetch_mov : (cpu : CpuModel) (sb : SandboxRegions) (r : Regs) →
+    ValidSandbox sb → 4 ≤ sb.code_len → r.rip ≡ Bits.ofNat 64 (sb.code_base + 2) →
+    fetch_decode_at_rip cpu sb chunk r ≡ some (x86_mov32 Gpr.rax Gpr.rax, 2)
+unfolding fetch_decode_at_rip Unfold.all
+fetch_mov cpu sb r valid fits start =
+    let addr : Bits.toNat r.rip ≡ sb.code_base + 2 =
+      ap Bits.toNat start ∙ omega only (valid.code_canonical, fits) in
+    let valid_ip : ((sb.code_base ≤ᵇ Bits.toNat r.rip) && (Bits.toNat r.rip <ᵇ sb.code_base + 4)) ≡ true =
+      rw addr (grind_qf only fits) in
+    let off : Bits.toNat r.rip - sb.code_base ≡ 2 = omega only addr in
+    let dec = universal_decode _ (decode_mov32 LowGpr.rax LowGpr.rax) cpu in
+    rw (valid_ip, off, dec.out (r.cr4.osxsave && r.xcr0.apx)) refl
+
+low32 : (x : U32) → Bits.zext 32 (Bits.zext 64 x) ≡ x
+unfolding bits
+low32 x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+abbrev sar : U32 → U32 → U32
+sar a b = ShiftOp-apply a (Bits.toNat b % 32) ShiftOp.sar
+
+-- The second instruction reads the low word and writes the zero-extended
+-- value without changing the saved registers.
+finish : (cpu : CpuModel) (sb : SandboxRegions) (st : X86MachineState)
+    (g0 : RegTable) (out : U32) →
+    ValidSandbox sb → 4 ≤ sb.code_len → st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + 2) →
+    get st.regs.gpr Gpr.rax ≡ Bits.zext 64 out → SysVCalleeSavedPreserved g0 st.regs.gpr →
+    ModelWp 1 cpu sb chunk (Bits.ofNat 64 (sb.code_base + 4)) st
+      (λ final acc. VerifiedWasmSpec.X86JitSpec.AllAccessesContained sb acc ×
+        ((get final.regs.gpr Gpr.rax ≡ Bits.zext 64 out) × SysVCalleeSavedPreserved g0 final.regs.gpr))
+unfolding ModelWp ProgWp Unfold.all
+finish cpu sb st g0 out valid fits start value saved =
+    let bound : sb.code_base + 4 < 2 ^ 64 = omega only (valid.code_canonical, fits) in
+    let unequal : (st.regs.rip == Bits.ofNat 64 (sb.code_base + 4)) ≡ false =
+      rw start (grind_qf only bound) in
+    let advance : st.regs.rip + Bits.ofNat 64 2 ≡ Bits.ofNat 64 (sb.code_base + 4) =
+      rw start (BitVec.ext _ _ (omega only bound)) in
+    let clear = ap (Bits.zext 64) (ap (Bits.zext 32) value ∙ low32 out) in
+    rw (unequal, fetch_mov cpu sb st.regs valid fits start, advance)
+      (unfold get set in
+        (refl, (tt, (clear, record {
+          rbx_eq = saved.rbx_eq; rbp_eq = saved.rbp_eq; rsp_eq = saved.rsp_eq;
+          r12_eq = saved.r12_eq; r13_eq = saved.r13_eq;
+          r14_eq = saved.r14_eq; r15_eq = saved.r15_eq;
+        }))))
+
+pub i32_shr_s : Stage3RegAlu32Socket I32BinOp.shr_s
+unfolding ModelWp ProgWp Unfold.all eval_i32_binop
+i32_shr_s = record {
+    emitted_bytes = chunk;
+    simulates_and_zero_extends_on_x86_model = λ sb g0 a b out h.
+      let eq : sar a b ≡ out = cc only h in
+      prove_chunk_sim_via_wp λ cpu st valid fits _ (start, same, ha, hb).
+        let bound : sb.code_base + 4 < 2 ^ 64 = omega only (valid.code_canonical, fits) in
+        let unequal : (st.regs.rip == Bits.ofNat 64 (sb.code_base + 4)) ≡ false =
+          rw start (grind_qf only bound) in
+        let advance : st.regs.rip + Bits.ofNat 64 2 ≡ Bits.ofNat 64 (sb.code_base + 2) =
+          rw start (BitVec.ext _ _ (omega only bound)) in
+        (2, rw (unequal, fetch_sar cpu sb st.regs valid fits start, advance)
+          (sar32_step cpu st.regs (Bits.ofNat 64 (sb.code_base + 2)) sb chunk st.mem _
+            λ t mid registers.
+              let value : get t.gpr Gpr.rax ≡ Bits.zext 64 out =
+                unfold get set in
+                ap (λ regs. get regs Gpr.rax) registers
+                ∙ ap (λ x. lift32 sar x (get st.regs.gpr Gpr.rcx)) ha
+                ∙ ap (lift32 sar (Bits.zext 64 a)) hb
+                ∙ ap (Bits.zext 64) ((λ i. sar (low32 a i) (low32 b i)) ∙ eq) in
+              let saved : SysVCalleeSavedPreserved g0 t.gpr =
+                unfold get set in rw (← same, registers) (record {
+                  rbx_eq = refl; rbp_eq = refl; r12_eq = refl;
+                  r13_eq = refl; r14_eq = refl; r15_eq = refl; rsp_eq = refl;
+                }) in
+              finish cpu sb (record { regs = t; mem = st.mem }) g0 out valid fits mid value saved));
+}

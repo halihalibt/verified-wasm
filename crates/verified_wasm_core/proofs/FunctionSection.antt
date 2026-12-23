@@ -1,0 +1,148 @@
+from RattleGenerated.Prelude use ThisTarget
+mod FunctionSection {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmLemmas.IndexVector use decode_indices, decode_indices_cons, decode_indices_split
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use List, Option as SpecOption, [], none, some, ◌#◌, ◌++◌, ◌∷◌
+from native.List use length
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub observe_indices : List ℕ → ℕ → List ℕ → Option ℕ → SpecOption (List ℕ × List Byte)
+observe_indices raw end after result = elim result [
+  | None ↦ none
+  | Some next ↦ some (after, Prefix.bytes_of raw next end)
+]
+
+abbrev pub prepend_indices : List ℕ → SpecOption (List ℕ × List Byte) → SpecOption (List ℕ × List Byte)
+prepend_indices before = elim [
+  | none ↦ none
+  | some (values, rest) ↦ some (before ++ values, rest)
+]
+
+abbrev pub AppendIndicesExact : List ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → Option ℕ → Type 0
+AppendIndicesExact raw start end count before after result =
+    observe_indices raw end after result ≡ prepend_indices before (decode_indices count (Prefix.bytes_of raw start end))
+
+pub append_indices_zero : (raw : List ℕ) (start end : ℕ) (before : List ℕ)
+    → AppendIndicesExact raw start end 0 before before (Some start)
+unfolding decode_indices
+append_indices_zero raw start end before =
+    ap (λ values. some (values, Prefix.bytes_of raw start end)) (sym (append-nil before))
+
+pub append_indices_one : (raw : List ℕ) (start end index next : ℕ) (before after : List ℕ)
+    → UlebPrefix 5 32 raw start end (Some (index, next))
+    → after ≡ before ++ [ index ]
+    → AppendIndicesExact raw start end 1 before after (Some next)
+unfolding decode_indices
+append_indices_one raw start end index next before after exact pushed =
+    let tail = Prefix.bytes_of raw next end in
+    let parsed = decode_indices_cons 0 (Prefix.bytes_of raw start end) tail tail index [] (sym exact) refl in
+    ap (λ values. some (values, tail)) pushed ∙ sym (ap (prepend_indices before) parsed)
+
+pub append_indices_one_failed : (raw : List ℕ) (start end : ℕ) (before after : List ℕ)
+    → UlebPrefix 5 32 raw start end None
+    → AppendIndicesExact raw start end 1 before after None
+unfolding decode_indices
+append_indices_one_failed raw start end before after failed =
+    let first : decode_uleb32 (Prefix.bytes_of raw start end) ≡ none = sym failed in
+    rw first refl
+
+abbrev follow : ℕ → SpecOption (List ℕ × List Byte) → SpecOption (List ℕ × List Byte)
+follow right = elim [
+  | none ↦ none
+  | some (values, middle) ↦ prepend_indices values (decode_indices right middle)
+]
+
+prepend_twice : (before first : List ℕ) (later : SpecOption (List ℕ × List Byte))
+    → prepend_indices (before ++ first) later ≡ prepend_indices before (prepend_indices first later)
+prepend_twice before first none = refl
+prepend_twice before first (some (later, rest)) = ap (λ values. some (values, rest)) (append_assoc before first later)
+
+follow_prepend : (before : List ℕ) (right : ℕ) (first : SpecOption (List ℕ × List Byte))
+    → follow right (prepend_indices before first) ≡ prepend_indices before (follow right first)
+follow_prepend before right none = refl
+follow_prepend before right (some (values, middle)) = prepend_twice before values (decode_indices right middle)
+
+append_split : (before : List ℕ) (left right : ℕ) (input : List Byte)
+    → follow right (prepend_indices before (decode_indices left input))
+      ≡ prepend_indices before (decode_indices (left + right) input)
+append_split before left right input =
+    follow_prepend before right (decode_indices left input) ∙
+      ap (prepend_indices before) (sym (decode_indices_split left right input))
+
+-- The first success supplies exactly the old vector and remaining bytes of the second call.
+pub append_indices_split : (raw : List ℕ) (start middle end left right : ℕ)
+    (before between after : List ℕ) (result : Option ℕ)
+    → AppendIndicesExact raw start end left before between (Some middle)
+    → AppendIndicesExact raw middle end right between after result
+    → AppendIndicesExact raw start end (left + right) before after result
+append_indices_split raw start middle end left right before between after result first later =
+    later ∙ ap (follow right) first ∙ append_split before left right (Prefix.bytes_of raw start end)
+
+-- A failed half has an empty observation even if it already appended some indices.
+pub append_indices_left_failed : (raw : List ℕ) (start end left right : ℕ) (before after : List ℕ)
+    → AppendIndicesExact raw start end left before after None
+    → AppendIndicesExact raw start end (left + right) before after None
+append_indices_left_failed raw start end left right before after failed =
+    ap (follow right) failed ∙ append_split before left right (Prefix.bytes_of raw start end)
+
+pub suffix_at_end : (raw : List ℕ) (end : ℕ) → Prefix.bytes_of raw end end ≡ []
+suffix_at_end raw end =
+    let empty : end - end ≡ zero = omega only in
+    rw empty refl
+
+pub suffix_before_end : (raw : List ℕ) (pos end : ℕ) → pos < end → end ≤ length raw
+    → (b : ℕ) × (Prefix.bytes_of raw pos end ≡ b # 8 ∷ Prefix.bytes_of raw (pos + 1) end)
+suffix_before_end raw pos end before inside =
+    let (b, found) = Start.has_some raw pos (omega only (before, inside)) in
+    (b, Start.bytes_next raw pos end b before found)
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+
+pub function_section-append_indices-returns-then-count-eq0-clause-exact :
+    needs.function_section-append_indices-returns-then-count-eq0-clause-exact-goal
+function_section-append_indices-returns-then-count-eq0-clause-exact it =
+    rw (it.if-count-eq0.is, it.end-out) (append_indices_zero it.args.bytes.now it.args.start it.args.end it.args.out.old)
+
+pub function_section-append_indices-returns-then-count-eq1-clause-exact :
+    needs.function_section-append_indices-returns-then-count-eq1-clause-exact-goal
+function_section-append_indices-returns-then-count-eq1-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (Prefix.tuple_view item) in
+    rw it.if-count-eq1.is (append_indices_one it.args.bytes.now it.args.start it.args.end item.0 item.1
+      it.args.out.old _ (rw eq at it.uleb_prefix.ensures.exact) it.push.ensures.value)
+
+pub function_section-append_indices-returns-in-None-clause-exact :
+    needs.function_section-append_indices-returns-in-None-clause-exact-goal
+function_section-append_indices-returns-in-None-clause-exact it =
+    rw it.if-count-eq1.is (append_indices_one_failed it.args.bytes.now it.args.start it.args.end
+        it.args.out.old it.args.out.new (rw it.in-None.is at it.uleb_prefix.ensures.exact))
+
+pub function_section-append_indices-returns-in-None-2-clause-exact :
+    needs.function_section-append_indices-returns-in-None-2-clause-exact-goal
+function_section-append_indices-returns-in-None-2-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split (append_indices_left_failed it.args.bytes.now it.args.start it.args.end
+       left right it.args.out.old it.borrow-append_indices.new
+       (rw it.in-None-append_indices.is at it.append_indices.ensures.exact))
+
+pub function_section-append_indices-returns-clause-exact :
+    needs.function_section-append_indices-returns-clause-exact-goal
+function_section-append_indices-returns-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    let middle = it.in-Some-append_indices.field-0 in
+    rw split (append_indices_split it.args.bytes.now it.args.start middle it.args.end
+      left right it.args.out.old it.borrow-append_indices.new it.args.out.new it.append_indices-2.result
+      (rw it.in-Some-append_indices.is at it.append_indices.ensures.exact)
+      it.append_indices-2.ensures.exact)

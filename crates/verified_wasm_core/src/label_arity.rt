@@ -1,0 +1,185 @@
+//! An active prefix holds labels in frame insertion order. A Wasm depth
+//! counts from the end of this prefix. Borrow the complete target row.
+//!
+//! `br_table`: its typing rule (`s1-typecheck-br-table-indirect`) and the choice of its target (`s2-ctrl-br-table`).
+//!
+//! The frozen `Instr` has no `br_table`, but it has `br`. W3C Core 2.0 §3.3.8.8 says of each label of a table what the
+//! rule of `br` says of its own, and §4.4.8.8 reduces `br_table` to `br` with the label that the index picks. So
+//! specs/BranchTable.antt states both on the frozen `br`.
+use crate::types::{DecodeErr, FuncTypeDef, ValType, WasmTableType};
+use crate::value_type::WasmValType;
+use crate::typecheck::{PolyStack, pop_type, stack_step_sig};
+use crate::validator::{CtrlEntry, CtrlKind};
+
+ghost { from Rattle.verified_wasm_core.specs.LabelArity use MatchesSpecLabelLookup };
+ghost { from X86.Init use none, some };
+ghost { from Rattle.verified_wasm_core.specs.BranchTable use HasLabels, MatchesSpecBrTableSelect, SoundBrTableTyping };
+ghost { from Rattle.verified_wasm_core.specs.BranchTable use SoundCallIndirectTyping };
+ghost { from Rattle.verified_wasm_core.specs.Typecheck use Represents, SameTypes };
+ghost { from Rattle.verified_wasm_core.types use validator-CtrlKind as Kind };
+ghost { from VerifiedWasmSpec.Syntax use Instr, ValType as SpecType };
+ghost { from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, pop_list };
+ghost { use X86.Std.List as SpecList };
+ghost { from X86.Init use ◌==◌, eqNat };
+
+#[total]
+pub fn resolve_label_arity(labels: &[Vec<WasmValType>], depth: u32) -> Option<&[WasmValType]>
+    ensures {
+        MatchesSpecLabelLookup labels.now depth (elim result [
+          | None ↦ none
+          | Some row ↦ some row.now
+        ])
+    }
+{
+    let distance = depth as usize;
+    if distance >= labels.len() {
+        return None;
+    }
+    let slot = labels.len() - 1 - distance;
+    Some(labels[slot].as_slice())
+}
+
+// The validator currently accepts zero parameters and at most one result
+// for structured blocks. Retain the high-water rows across frame pops
+// and functions. Only the active prefix is exposed to lookup.
+pub fn set_label(labels: &mut Vec<Vec<WasmValType>>, slot: usize, ty: Option<WasmValType>) -> Result<(), DecodeErr> {
+    if slot == labels.len() {
+        labels.push(Vec::new());
+    }
+    if slot >= labels.len() {
+        return Err(DecodeErr::ControlMismatch);
+    }
+    let row = &mut labels[slot];
+    row.truncate(0);
+    if let Some(t) = ty {
+        row.push(t);
+    }
+    Ok(())
+}
+
+/// The control frames around the instruction, with the innermost one last.
+#[derive(Clone, Copy)]
+pub struct ValContext<'a> {
+    pub frames: &'a [CtrlEntry],
+}
+
+/// What a branch to `frame` carries: nothing to the start of a loop, the result to the end of any other frame.
+#[total]
+pub fn label_type(frame: &CtrlEntry) -> Option<ValType>
+    ensures { result ≡ elim frame.now.kind [ Kind.Loop ↦ None | _ ↦ frame.now.result_ty ] }
+{
+    match frame.kind {
+        CtrlKind::Loop => None,
+        _ => frame.result_ty,
+    }
+}
+
+/// Whether the top of the stack can be what a label of type `label` takes. Leaves the stack as it is.
+#[total]
+fn label_fits(st: &PolyStack, label: Option<ValType>) -> bool
+    ensures {
+        (state : StackState) (types : List SpecType) → Represents st.now state
+        → SameTypes (elim label [ None ↦ [] | Some ty ↦ [ ty ] ]) types
+        → result ≡ elim (pop_list types state) [ None ↦ false | Some _ ↦ true ]
+    }
+{
+    let Some(expected) = label else {
+        return true;
+    };
+    let len = st.stack.len();
+    if len <= st.base {
+        return st.poly;
+    }
+    match st.stack[len - 1] {
+        Some(actual) => actual == expected,
+        None => st.poly,
+    }
+}
+
+/// Whether every label of `targets` exists, fits the stack and takes as many operands as `shared`. The list is halved, so
+/// the recursion is shallow.
+fn targets_fit(frames: &[CtrlEntry], targets: &[u32], shared: Option<ValType>, st: &PolyStack) -> bool
+    ensures {
+        (C : ValCtx) (state : StackState) → HasLabels frames.now C → Represents st.now state
+        → result ≡ SpecList.all targets.now (λ l. elim (check_instr C (Instr.br l) state) [
+            | None ↦ false
+            | Some _ ↦ SpecList.length (elim (SpecList.get? C.labels l) [ None ↦ [] | Some types ↦ types ])
+                == elim shared [ None ↦ 0 | Some _ ↦ 1 ]
+          ])
+    }
+{
+    let count = targets.len();
+    if count == 0 {
+        return true;
+    }
+    if count == 1 {
+        let l = targets[0] as usize;
+        if l >= frames.len() {
+            return false;
+        }
+        let label = label_type(&frames[frames.len() - 1 - l]);
+        return label.is_some() == shared.is_some() && label_fits(st, label);
+    }
+    let half = count / 2;
+    targets_fit(frames, &targets[..half], shared, st) && targets_fit(frames, &targets[half..], shared, st)
+}
+
+/// Types `br_table targets default_lbl`: an `i32` index, and labels that all exist, take equally many operands and fit
+/// the stack below the index. The code after it is unreachable.
+pub fn check_br_table(ctx: &ValContext, targets: &[u32], default_lbl: u32, st: &mut PolyStack) -> bool
+    ensures { SoundBrTableTyping ctx.now targets.now default_lbl st.old st.new result }
+{
+    if !pop_type(st, ValType::I32) {
+        return false;
+    }
+    let depth = ctx.frames.len();
+    let last = default_lbl as usize;
+    if last >= depth {
+        return false;
+    }
+    let shared = label_type(&ctx.frames[depth - 1 - last]);
+    if !label_fits(st, shared) || !targets_fit(ctx.frames, targets, shared, st) {
+        return false;
+    }
+    st.stack.truncate(st.base);
+    st.poly = true;
+    true
+}
+
+/// Types `call_indirect type_idx`: a table, then an `i32` index into it, then the operands and results of the type.
+pub fn check_call_indirect(types: &[FuncTypeDef], type_idx: u32, has_table: bool, st: &mut PolyStack) -> bool
+    ensures { SoundCallIndirectTyping types.now type_idx has_table st.old st.new result }
+{
+    if !has_table || !pop_type(st, ValType::I32) {
+        return false;
+    }
+    let idx = type_idx as usize;
+    if idx >= types.len() {
+        return false;
+    }
+    stack_step_sig(st, &types[idx].params, &types[idx].results)
+}
+
+/// Types the `call_indirect` whose immediates are `type_idx` and `table_idx`, and says why it refuses one.
+pub fn type_call_indirect(
+    types: &[FuncTypeDef], tables: &[WasmTableType], type_idx: u32, table_idx: u32, st: &mut PolyStack,
+) -> Result<(), DecodeErr> {
+    let slot = table_idx as usize;
+    if slot >= tables.len() || type_idx as usize >= types.len() {
+        return Err(DecodeErr::UnknownIndex);
+    }
+    if !check_call_indirect(types, type_idx, tables[slot].tag == 0x70, st) {
+        let empty = st.stack.len() <= st.base;
+        return Err(if empty { DecodeErr::StackUnderflow } else { DecodeErr::TypeMismatch });
+    }
+    Ok(())
+}
+
+/// The label that `br_table` takes: the one at `idx`, or the default if the table has none there.
+#[total]
+pub fn dispatch_br_table(idx: u32, targets: &[u32], default_lbl: u32) -> u32
+    ensures { MatchesSpecBrTableSelect idx targets.now default_lbl result }
+{
+    let i = idx as usize;
+    if i < targets.len() { targets[i] } else { default_lbl }
+}

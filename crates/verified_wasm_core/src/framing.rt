@@ -1,0 +1,122 @@
+//! s1-magic-version + s1-section-framing + s1-section-ordering (bundle +3).
+//! Stage-1 module framing, bundled as one multi-socket step: the three
+//! sockets form the dependency chain magic -> framing -> ordering, so
+//! they are dissolved together rather than as standalone submissions.
+//! `decode_raw_module` frames every module through these functions.
+
+ghost {
+    from Rattle.verified_wasm_core.specs.Framing use
+        HasWasmHeader, LebBoundedAt, SectionSliceInBounds, ValidSectionOrder
+};
+
+/// Brick `s1-magic-version`: true exactly when the module starts with
+/// the Wasm magic `\0asm` and version 1 (`01 00 00 00`).
+#[total]
+pub fn check_magic_header(bytes: &[u8]) -> bool
+    ensures { HasWasmHeader bytes.now result }
+{
+    bytes.len() >= 8
+        && bytes[0] == 0x00
+        && bytes[1] == 0x61
+        && bytes[2] == 0x73
+        && bytes[3] == 0x6D
+        && bytes[4] == 0x01
+        && bytes[5] == 0x00
+        && bytes[6] == 0x00
+        && bytes[7] == 0x00
+}
+
+/// One bounded ULEB128 read at `pos`, mirroring the frozen
+/// `decode_uleb_bounded`: at most `fuel` bytes carrying at most `rem`
+/// bits, rejecting truncation, overlong encodings, and unused high
+/// bits. Returns the value and the position just past it.
+fn leb_bounded_at(bytes: &[u8], pos: usize, fuel: u32, rem: u32) -> Option<(u32, usize)>
+    requires { (pos ≤ length bytes.now) × (rem ≤ 32) }
+    ensures exact { LebBoundedAt fuel rem bytes.now pos result }
+    ensures bounded {
+        (value next : ℕ) → result ≡ Some (value, next)
+          → (value < 2 ^ rem) × (pos < next) × (next ≤ length bytes.now)
+    }
+{
+    if fuel == 0 || pos >= bytes.len() {
+        return None;
+    }
+    let b = bytes[pos];
+    let payload = (b % 128) as u32;
+    if b < 128 {
+        if (payload as u64) >> rem != 0 {
+            return None;
+        }
+        return Some((payload, pos + 1));
+    }
+    if rem <= 7 {
+        return None;
+    }
+    match leb_bounded_at(bytes, pos + 1, fuel - 1, rem - 7) {
+        Some((high, next)) => Some((payload + 128 * high, next)),
+        None => None,
+    }
+}
+
+/// Brick `s1-section-framing`: frame one section at `pos` as
+/// `(id, start, end, next)` — the id byte, the ULEB128 u32 payload
+/// size, and the payload slice `[start, end)` with `next == end`,
+/// rejected when the header or payload runs past the module.
+pub fn next_section(bytes: &[u8], pos: usize) -> Option<(u8, usize, usize, usize)>
+    requires { pos ≤ length bytes.now }
+    ensures { SectionSliceInBounds bytes.now pos result }
+{
+    if pos >= bytes.len() {
+        return None;
+    }
+    let id = bytes[pos];
+    match leb_bounded_at(bytes, pos + 1, 5, 32) {
+        Some((size, start)) => {
+            if (size as usize) <= bytes.len() - start {
+                let end = start + (size as usize);
+                Some((id, start, end, end))
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
+}
+
+/// W3C section order rank: DataCount (12) sits between Element (9)
+/// and Code (10), so Code and Data rank after it.
+#[total]
+fn section_rank(id: u8) -> u8
+    ensures {
+        result ≡ cond (eqb id 12) 10 (cond (eqb id 10) 11 (cond (eqb id 11) 12 id))
+    }
+{
+    match id {
+        12 => 10,
+        10 => 11,
+        11 => 12,
+        other => other,
+    }
+}
+
+/// Brick `s1-section-ordering`: advance the section-order state.
+/// Custom sections (0) keep `prev_id` and may appear anywhere; known
+/// sections (1..=12) must strictly increase in W3C order rank; any
+/// other id is rejected. Returns the new state.
+#[total]
+pub fn check_section_order(prev_id: u8, cur_id: u8) -> Option<u8>
+    requires { prev_id ≤ 12 }
+    ensures { ValidSectionOrder prev_id cur_id result }
+{
+    if cur_id == 0 {
+        return Some(prev_id);
+    }
+    if cur_id > 12 {
+        return None;
+    }
+    if section_rank(cur_id) > section_rank(prev_id) {
+        Some(cur_id)
+    } else {
+        None
+    }
+}

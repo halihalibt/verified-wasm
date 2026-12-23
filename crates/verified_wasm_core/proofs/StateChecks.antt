@@ -1,0 +1,141 @@
+-- What the frozen `check_instr` says of an instruction that it accepts on an operand stack without unknown types: which
+-- operands are there, and which the instruction leaves.
+from Prim.Native.Nat use suc, zero, ℕ
+from VerifiedWasmSpec.Syntax use GlobalType, Instr, ValType, eqValType
+from VerifiedWasmSpec.Validation use
+    StackState, ValCtx, check_instr, check_select, pop_any, pop_list, pop_one, push_list, step_sig
+from X86.Proofs.Basics use by_cases, eq_of_beq
+use X86.Std.List
+from X86.Init use List, [], none, some, !◌, if◌then◌else◌, ◌==◌, ◌∷◌
+from std.Bool use false
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub plain : List ValType → StackState
+plain types = record { poly = false; stack = types }
+
+pub injected : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+injected h = cc only h
+
+pub impossible : {A : Type 0} {a : A} → none ≡ some a → ⊥
+impossible h = absurd (cc only h)
+
+pub pop_one_is : (t : ValType) (types : List ValType) (after : StackState) → pop_one t (plain types) ≡ some after
+    → (ts : List ValType) × (types ≡ t ∷ ts) × (after ≡ plain ts)
+unfolding pop_one
+pop_one_is t [] after h = absurd (impossible h)
+pop_one_is t (u ∷ ts) after h =
+    by_cases (u == t)
+      (λ same. (ts, ap (λ v. v ∷ ts) (eq_of_beq u t same), sym (injected (rw same at h))))
+      (λ differs. absurd (impossible (rw differs at h)))
+
+pub drop_is : (C : ValCtx) (types : List ValType) (after : StackState) → check_instr C Instr.drop (plain types) ≡ some after
+    → (t : ValType) × (ts : List ValType) × (types ≡ t ∷ ts) × (after ≡ plain ts)
+unfolding check_instr pop_any
+drop_is C [] after h = absurd (impossible h)
+drop_is C (t ∷ ts) after h = (t, ts, refl, sym (injected h))
+
+pub select_is : (C : ValCtx) (types : List ValType) (after : StackState) → check_instr C Instr.select (plain types) ≡ some after
+    → (t : ValType) × (ts : List ValType) × (types ≡ ValType.i32 ∷ t ∷ t ∷ ts) × (after ≡ plain (t ∷ ts))
+unfolding check_instr check_select pop_any pop_one push_list
+select_is C [] after h = absurd (impossible h)
+select_is C (c ∷ []) after h =
+    absurd (by_cases (c == ValType.i32) (λ e. impossible (rw e at h)) (λ e. impossible (rw e at h)))
+select_is C (c ∷ t ∷ []) after h =
+    absurd (by_cases (c == ValType.i32) (λ e. impossible (rw e at h)) (λ e. impossible (rw e at h)))
+select_is C (c ∷ t ∷ u ∷ ts) after h =
+    by_cases (c == ValType.i32)
+      (λ e. by_cases (u == t)
+        (λ same.
+          let u_is = eq_of_beq u t same in
+          (t, ts, rw (eq_of_beq c ValType.i32 e, u_is) refl, sym (injected (rw (e, same) at h)) ∙ ap (λ v. plain (v ∷ ts)) u_is))
+        (λ differs. absurd (impossible (rw (e, differs) at h))))
+      (λ e. absurd (impossible (rw e at h)))
+
+pub local_get_is : (C : ValCtx) (i : ℕ) (types : List ValType) (after : StackState)
+    → check_instr C (Instr.local_get i) (plain types) ≡ some after
+    → (t : ValType) × (List.get? C.locals i ≡ some t) × (after ≡ plain (t ∷ types))
+unfolding check_instr push_list
+local_get_is C i types after h = elim (List.get? C.locals i) as (λ r. List.get? C.locals i ≡ r
+      → elim r [ none ↦ none | some t ↦ some (push_list [ t ] (plain types)) ] ≡ some after
+      → (t : ValType) × (List.get? C.locals i ≡ some t) × (after ≡ plain (t ∷ types))) [
+    | none ↦ λ _ e. absurd (impossible e)
+    | some t ↦ λ is e. (t, is, sym (injected e))
+  ] refl h
+
+pub local_set_is : (C : ValCtx) (i : ℕ) (types : List ValType) (after : StackState)
+    → check_instr C (Instr.local_set i) (plain types) ≡ some after
+    → (t : ValType) × (ts : List ValType) × (List.get? C.locals i ≡ some t) × (types ≡ t ∷ ts) × (after ≡ plain ts)
+unfolding check_instr
+local_set_is C i types after h = elim (List.get? C.locals i) as (λ r. List.get? C.locals i ≡ r
+      → elim r [ none ↦ none | some t ↦ pop_one t (plain types) ] ≡ some after
+      → (t : ValType) × (ts : List ValType) × (List.get? C.locals i ≡ some t) × (types ≡ t ∷ ts) × (after ≡ plain ts)) [
+    | none ↦ λ _ e. absurd (impossible e)
+    | some t ↦ λ is e. let (ts, a, b) = pop_one_is t types after e in (t, ts, is, a, b)
+  ] refl h
+
+pub same_type_is : (t : ValType) (types : List ValType) (after : StackState) → step_sig [ t ] [ t ] (plain types) ≡ some after
+    → (ts : List ValType) × (types ≡ t ∷ ts) × (after ≡ plain (t ∷ ts))
+unfolding step_sig pop_list push_list pop_one
+same_type_is t [] after h = absurd (impossible h)
+same_type_is t (u ∷ ts) after h =
+    by_cases (u == t)
+      (λ same. (ts, ap (λ v. v ∷ ts) (eq_of_beq u t same), sym (injected (rw same at h))))
+      (λ differs. absurd (impossible (rw differs at h)))
+
+pub local_tee_is : (C : ValCtx) (i : ℕ) (types : List ValType) (after : StackState)
+    → check_instr C (Instr.local_tee i) (plain types) ≡ some after
+    → (t : ValType) × (ts : List ValType) × (List.get? C.locals i ≡ some t) × (types ≡ t ∷ ts) × (after ≡ plain (t ∷ ts))
+unfolding check_instr
+local_tee_is C i types after h = elim (List.get? C.locals i) as (λ r. List.get? C.locals i ≡ r
+      → elim r [ none ↦ none | some t ↦ step_sig [ t ] [ t ] (plain types) ] ≡ some after
+      → (t : ValType) × (ts : List ValType) × (List.get? C.locals i ≡ some t) × (types ≡ t ∷ ts) × (after ≡ plain (t ∷ ts))) [
+    | none ↦ λ _ e. absurd (impossible e)
+    | some t ↦ λ is e. let (ts, a, b) = same_type_is t types after e in (t, ts, is, a, b)
+  ] refl h
+
+-- The types of the globals, as `HasTypes` has them.
+pub global_type : (gs : List GlobalType) (i : ℕ) (g : GlobalType) → List.get? gs i ≡ some g
+    → List.get? (map (λ g. g.val_type) gs) i ≡ some g.val_type
+global_type [] i g h = absurd (impossible h)
+global_type (x ∷ gs) zero g h = ap (λ r. elim r [ none ↦ none | some g ↦ some g.val_type ]) h
+global_type (x ∷ gs) (suc i) g h = global_type gs i g h
+
+pub global_get_is : (C : ValCtx) (i : ℕ) (types : List ValType) (after : StackState)
+    → check_instr C (Instr.global_get i) (plain types) ≡ some after
+    → (t : ValType) × (List.get? (map (λ g. g.val_type) C.globals) i ≡ some t) × (after ≡ plain (t ∷ types))
+unfolding check_instr push_list
+global_get_is C i types after h = elim (List.get? C.globals i) as (λ r. List.get? C.globals i ≡ r
+      → elim r [ none ↦ none | some g ↦ some (push_list [ g.val_type ] (plain types)) ] ≡ some after
+      → (t : ValType) × (List.get? (map (λ g. g.val_type) C.globals) i ≡ some t) × (after ≡ plain (t ∷ types))) [
+    | none ↦ λ _ e. absurd (impossible e)
+    | some g ↦ λ is e. (g.val_type, global_type C.globals i g is, sym (injected e))
+  ] refl h
+
+pub global_set_is : (C : ValCtx) (i : ℕ) (types : List ValType) (after : StackState)
+    → check_instr C (Instr.global_set i) (plain types) ≡ some after
+    → (t : ValType) × (ts : List ValType) × (List.get? (map (λ g. g.val_type) C.globals) i ≡ some t) × (types ≡ t ∷ ts)
+      × (after ≡ plain ts)
+unfolding check_instr
+global_set_is C i types after h = elim (List.get? C.globals i) as (λ r. List.get? C.globals i ≡ r
+      → elim r [ none ↦ none | some g ↦ if g.mutable then pop_one g.val_type (plain types) else none ] ≡ some after
+      → (t : ValType) × (ts : List ValType) × (List.get? (map (λ g. g.val_type) C.globals) i ≡ some t) × (types ≡ t ∷ ts)
+        × (after ≡ plain ts)) [
+    | none ↦ λ _ e. absurd (impossible e)
+    | some g ↦ λ is e. by_cases g.mutable
+        (λ m. let (ts, a, b) = pop_one_is g.val_type types after (rw m at e) in (g.val_type, ts, global_type C.globals i g is, a, b))
+        (λ m. absurd (impossible (rw m at e)))
+  ] refl h
+
+pub memory_size_is : (C : ValCtx) (types : List ValType) (after : StackState)
+    → check_instr C Instr.memory_size (plain types) ≡ some after → after ≡ plain (ValType.i32 ∷ types)
+unfolding check_instr push_list
+memory_size_is C types after h =
+    by_cases (! List.isEmpty C.mems) (λ e. sym (injected (rw e at h))) (λ e. absurd (impossible (rw e at h)))
+
+pub memory_grow_is : (C : ValCtx) (types : List ValType) (after : StackState)
+    → check_instr C Instr.memory_grow (plain types) ≡ some after
+    → (ts : List ValType) × (types ≡ ValType.i32 ∷ ts) × (after ≡ plain (ValType.i32 ∷ ts))
+unfolding check_instr
+memory_grow_is C types after h =
+    by_cases (! List.isEmpty C.mems) (λ e. same_type_is ValType.i32 types after (rw e at h)) (λ e. absurd (impossible (rw e at h)))

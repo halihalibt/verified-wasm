@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ImportViews {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.crate.proofs.TypeViews {𝓁} use vector_view
+from Rattle.verified_wasm_core.types use
+    import_section-ImportDesc as Desc, import_section-WasmImport as Decl, types-MemLimits as Bounds
+from RattleGenerated.Prelude use None, Some
+from VerifiedWasmSpec.Syntax use GlobalType, Limits, MemType, TableType
+from X86.Init use List, Option as SpecOption, inl, inr, none, some, ◌⊎◌
+
+abbrev pub to_limits : Bounds → Limits
+to_limits lim =
+    let high : SpecOption ℕ = elim lim.max_pages [ None ↦ none | Some n ↦ some n ] in
+    record { min = lim.min_pages; max = high }
+
+abbrev pub payload : Desc → (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType)))
+payload = elim [
+  | Desc.Func ti ↦ inl ti
+  | Desc.Table tab ↦ inr (inl (tab.tag, record { limits = to_limits tab.limits }))
+  | Desc.Mem lim ↦ inr (inr (inl (record { limits = to_limits lim })))
+  | Desc.Global ty flag ↦ inr (inr (inr (record { val_type = vector_view ty; mutable = flag })))
+]
+
+abbrev pub project : Decl → (List ℕ × List ℕ × (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType))))
+project d = (d.module_name, d.field_name, payload d.desc)

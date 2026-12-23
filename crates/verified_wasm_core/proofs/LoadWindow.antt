@@ -1,0 +1,70 @@
+from RattleGenerated.Prelude use ThisTarget
+mod LoadWindow {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmSpec.Semantics use Result, Trap, effective_addr, mem_load_bytes, mem_load_oob_traps
+from X86.Base.Bits use Byte
+from X86.Init use List, [], some, ◌#◌, ◌∷◌
+use X86.Std.List
+use X86.Std.Nat
+from native.List use drop, get_elem?, length, take
+from std.List use map
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub memory_bytes : List ℕ → List Byte
+memory_bytes = map (λ b. b # 8)
+
+memory_length : (raw : List ℕ) → List.length (memory_bytes raw) ≡ length raw
+memory_length [] = refl
+memory_length (_ ∷ raw) = ap suc (memory_length raw)
+
+map_drop : (raw : List ℕ) (start : ℕ)
+    → List.drop start (memory_bytes raw) ≡ memory_bytes (drop start raw)
+map_drop [] zero = refl
+map_drop [] (suc start) = refl
+map_drop (_ ∷ _) zero = refl
+map_drop (_ ∷ raw) (suc start) = map_drop raw start
+
+map_take : (raw : List ℕ) (width : ℕ)
+    → List.take width (memory_bytes raw) ≡ memory_bytes (take width raw)
+map_take [] zero = refl
+map_take [] (suc width) = refl
+map_take (_ ∷ _) zero = refl
+map_take (b ∷ raw) (suc width) = ap (λ rest. b # 8 ∷ rest) (map_take raw width)
+
+pub window_map : (raw : List ℕ) (start width : ℕ)
+    → List.take width (List.drop start (memory_bytes raw)) ≡ memory_bytes (take width (drop start raw))
+window_map raw start width =
+    ap (List.take width) (map_drop raw start) ∙ map_take (drop start raw) width
+
+pub window_cons : (raw : List ℕ) (start width byte : ℕ) → get_elem? raw start ≡ some byte
+    → take (suc width) (drop start raw) ≡ byte ∷ take width (drop (suc start) raw)
+window_cons raw start width byte found = ap (take (suc width)) (Start.drop_here raw start byte found)
+
+pub window_zero : (raw : List ℕ) (start : ℕ) → take 0 (drop start raw) ≡ []
+window_zero raw start = take_zero (drop start raw)
+  where
+    take_zero : (items : List ℕ) → take 0 items ≡ []
+    take_zero [] = refl
+    take_zero (_ ∷ _) = refl
+
+pub load_in_bounds : (raw : List ℕ) (base offset align width : ℕ)
+    → base < 2 ^ 32 → base + offset + width ≤ length raw
+    → mem_load_bytes (memory_bytes raw) (base # 32) (record { align = align; offset = offset }) width
+      ≡ Result.ok (memory_bytes (take width (drop (base + offset) raw)))
+unfolding mem_load_bytes effective_addr
+load_in_bounds raw base offset align width base_fits fits =
+    rw (toNat-ofNat_of_lt 32 base base_fits, memory_length raw, Nat.ble_of_le (base + offset + width) (length raw) fits)
+      (ap Result.ok (window_map raw (base + offset) width))
+
+pub load_out_of_bounds : (raw : List ℕ) (base offset align width : ℕ)
+    → base < 2 ^ 32 → length raw < base + offset + width
+    → mem_load_bytes (memory_bytes raw) (base # 32) (record { align = align; offset = offset }) width
+      ≡ Result.trap Trap.OutOfBoundsMemory
+unfolding effective_addr
+load_out_of_bounds raw base offset align width base_fits outside =
+    mem_load_oob_traps (memory_bytes raw) (base # 32) (record { align = align; offset = offset }) width
+      (rw (toNat-ofNat_of_lt 32 base base_fits, memory_length raw)
+        (Start.not_ble (base + offset + width) (length raw) outside))

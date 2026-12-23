@@ -1,0 +1,165 @@
+-- Tie one frozen Wasm step to the actual compiler suffix. CPUID guards
+-- are per instruction. No alternative decoding is admitted as a count.
+from RattleGenerated.Prelude use ThisTarget
+mod LowerBitcount {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.BitcountDecode use bytes, filled, need
+from Rattle.verified_wasm_core.crate.proofs.BitcountRun {𝓁} use Done, execute, k32, k64, word
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix
+from Rattle.verified_wasm_core.specs.LowerBitcount use CountExecution, CountFrame, SimulatesIntBitcountChunkOnX86Model
+from Rattle.verified_wasm_core.types use jit_divrem-JitFuncState as State, types-IntUnKind as Kind
+from RattleGenerated.Prelude use Ok
+from VerifiedWasmJitProofs.LoweringProofs use
+    model_wp_mono, model_wp_every_exec, model_wp_exists_exec, prog_wp_every_step
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, WasmVal, eval_i32_unop, eval_i64_unop, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, U64, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    IsUserState64, ModelStep, ModelWp, ExecutesOnModel, MemoryAccess, SandboxRegions, ValidSandbox, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get
+from X86.Config.Config use CpuModel, CpuModel-has
+from X86.Init use Bool, List, Nat, [], true, false, eqBits, refl, ◌==◌, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Basics use beq_self
+from X86.Proofs.Encode.Feed use bits, length_append
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.List
+from std.Bool use cond, false≢true
+from std.List use append-nil, append_assoc, map-append
+from std.Path use ap, sym, ◌∙◌
+
+abbrev guest : Bool → Kind → Instr
+guest wide op = cond wide (Instr.i64_unop (k64 op)) (Instr.i32_unop (k32 op))
+
+abbrev source : Bool → U64 → WasmVal
+source wide x = cond wide (WasmVal.v64 x) (WasmVal.v32 (Bits.zext 32 x))
+
+abbrev answer : Bool → Kind → U64 → WasmVal
+answer wide op x =
+    cond wide (WasmVal.v64 (eval_i64_unop (k64 op) x)) (WasmVal.v32 (eval_i32_unop (k32 op) (Bits.zext 32 x)))
+
+wasm_step : (wide : Bool) (op : Kind) (m : WasmModule) (s : Store) (fr : Frame)
+    (rest : InstrSeq) (tl : List WasmVal) (x : U64) →
+    exec_instr m (guest wide op) rest s (record fr { stack = source wide x ∷ tl })
+    ≡ InstrOutcome.Next s (record fr { stack = answer wide op x ∷ tl }) rest
+unfolding exec_instr
+wasm_step false _ _ _ _ _ _ _ = refl
+wasm_step true _ _ _ _ _ _ _ = refl
+
+abbrev placed : State → Bool → Kind → State
+placed old wide op = record { code = old.code ++ bytes wide op; traps = old.traps; sp = old.sp }
+
+-- Once the first dispatch reaches the stopping RIP, the inductive
+-- execution relation can only finish with at_exit. This argument places
+-- no restriction on the legal choices of undefined arithmetic flags.
+last_step : {cpu : CpuModel} {sb : SandboxRegions} {image : List Byte} {stop : U64}
+    {entry mid final : X86MachineState} {first more : List MemoryAccess} →
+    ModelStep cpu sb image entry mid first → mid.regs.rip ≡ stop →
+    ExecutesOnModel cpu sb image stop mid final more →
+    ModelStep cpu sb image entry final (first ++ more)
+last_step {first = first} one arrived (ExecutesOnModel.at_exit _) =
+    rw (append-nil first) one
+last_step {stop = stop} one arrived (ExecutesOnModel.step running _ _) =
+    absurd (false≢true (sym running ∙ rw arrived (beq_self stop)))
+
+-- A one-step budget alone allows a zero-step run when the starting RIP
+-- is already the exit. The positive length proof below rules that out.
+pub exactly_one : {cpu : CpuModel} {sb : SandboxRegions} {image : List Byte} {stop : U64}
+    {entry final : X86MachineState} {trace : List MemoryAccess}
+    {Post : X86MachineState → List MemoryAccess → Type 0} →
+    (entry.regs.rip == stop) ≡ false →
+    ModelWp 1 cpu sb image stop entry Post →
+    ExecutesOnModel cpu sb image stop entry final trace →
+    ModelStep cpu sb image entry final trace
+unfolding ModelWp
+exactly_one {stop = stop} running wp (ExecutesOnModel.at_exit arrived) =
+    absurd (false≢true (sym running ∙ rw arrived (beq_self stop)))
+exactly_one running wp (ExecutesOnModel.step away first tail) =
+    let step_wp = rw (away, first.fetched) at wp in
+    let mid_wp = prog_wp_every_step step_wp first.dispatched in
+    last_step first mid_wp.0 tail
+
+frame : (entry : X86MachineState) (stop out : U64) (final : X86MachineState) (trace : List MemoryAccess) →
+    Done entry stop out final trace → CountFrame entry stop out final trace
+frame entry stop out final trace (_, value, regs, df, mem, empty, user) =
+    ((λ i. (record { regs = regs i; mem = mem i }, value i, df i, empty i)), user)
+
+-- Existence and all outcomes come from the same WP. Each access list is
+-- empty, hence contained in the sandbox independently of data layout.
+pub all_runs : (cpu : CpuModel) (sb : SandboxRegions) (image : List Byte)
+    (stop : U64) (entry : X86MachineState) (out : U64) →
+    (entry.regs.rip == stop) ≡ false →
+    ModelWp 1 cpu sb image stop entry (Done entry stop out) →
+    CountExecution cpu sb image stop entry out
+all_runs cpu sb image stop entry out running wp =
+    let exact = model_wp_mono 1 entry {P = Done entry stop out} {Q = CountFrame entry stop out}
+          (frame entry stop out) wp in
+    (exact, model_wp_exists_exec 1 {Post = CountFrame entry stop out} exact,
+      λ final trace run.
+        let post = model_wp_every_exec 1 {Post = Done entry stop out} wp run in
+        let (_, _, _, _, _, empty, _) = post in
+        (exactly_one {Post = Done entry stop out} running wp run, rw empty tt,
+         frame entry stop out final trace post))
+
+pub simulate : (wide : Bool) (op : Kind) (x : U64) (cpu : CpuModel) (sb : SandboxRegions)
+    (before after : List Byte) (entry : X86MachineState) →
+    let body = as_bytes (bytes wide op) in
+    let image = before ++ (body ++ after) in
+    let ip = Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)) in
+    CpuModel-has cpu (need op) ≡ true → ValidSandbox sb → List.length image ≤ sb.code_len →
+    IsUserState64 entry.regs → entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+    get entry.regs.gpr Gpr.rax ≡ x →
+    CountExecution cpu sb image ip entry (word wide op x)
+unfolding bits
+simulate wide op x cpu sb before after entry has valid fits usr rip ax =
+    let body = as_bytes (bytes wide op) in
+    let image = before ++ (body ++ after) in
+    let ip = Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)) in
+    let running : (entry.regs.rip == ip) ≡ false =
+      rw rip (grind_qf only (valid.code_canonical, fits, filled wide op,
+                              length_append before (body ++ after), length_append body after)) in
+    all_runs cpu sb image ip entry (word wide op x) running
+      (execute wide op x cpu sb before after entry has valid fits usr rip ax)
+
+pub installed : (wide : Bool) (op : Kind) (old new : State) → new ≡ placed old wide op →
+    (x : U64) (cpu : CpuModel) (sb : SandboxRegions) (tail : List Byte) (entry : X86MachineState) →
+    let image = as_bytes new.code ++ tail in
+    let stop = Bits.ofNat 64 (sb.code_base + List.length (as_bytes new.code)) in
+    CpuModel-has cpu (need op) ≡ true → ValidSandbox sb → List.length image ≤ sb.code_len →
+    IsUserState64 entry.regs → entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length (as_bytes old.code)) →
+    get entry.regs.gpr Gpr.rax ≡ x →
+    CountExecution cpu sb image stop entry (word wide op x)
+installed wide op old new built x cpu sb tail entry =
+    let prefix = as_bytes old.code in
+    let body = as_bytes (bytes wide op) in
+    let exact : as_bytes new.code ≡ prefix ++ body =
+      ap (λ st. as_bytes st.code) built ∙ map-append (Bits.ofNat 8) old.code (bytes wide op) in
+    rw (exact, length_append prefix body, append_assoc prefix body tail)
+      (simulate wide op x cpu sb prefix tail entry)
+
+verified : (wide : Bool) (op : Kind) (old new : State) → new ≡ placed old wide op →
+    SimulatesIntBitcountChunkOnX86Model wide op (List.drop (List.length old.code) new.code) old new (Ok tt)
+verified wide op old new built m s fr rest tl x =
+    let suffix = ap (λ st. List.drop (List.length old.code) st.code) built
+      ∙ drop_prefix old.code (bytes wide op) in
+    let next = wasm_step wide op m s fr rest tl x in
+    rw suffix ((λ i. (next i, bytes wide op, built i, Ok tt)),
+      simulate wide op x, installed wide op old new built x)
+
+assembled : (wide : Bool) (op : Kind) (old new : State) {out : List Nat} →
+    new ≡ record { code = out; traps = old.traps; sp = old.sp } →
+    out ≡ old.code ++ bytes wide op →
+    SimulatesIntBitcountChunkOnX86Model wide op (List.drop (List.length old.code) new.code) old new (Ok tt)
+assembled wide op old new whole appended =
+    verified wide op old new (whole ∙ λ i. record { code = appended i; traps = old.traps; sp = old.sp })
+
+pub jit-emit_count-returns-in-Clz : needs.jit-emit_count-returns-in-Clz-goal
+jit-emit_count-returns-in-Clz it =
+    rw it.in-Clz.is (λ i. (it.emit_lzcnt.ensures.value.0 i).0)
+
+pub jit-lower_int_bitcount-returns : needs.jit-lower_int_bitcount-returns-goal
+jit-lower_int_bitcount-returns it =
+    assembled it.args.is_64 it.args.op it.args.st.old it.args.st.new it.end-st it.emit_count.ensures.value

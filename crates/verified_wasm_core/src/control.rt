@@ -1,0 +1,149 @@
+//! The interpreter's control flow, on the labels of `callframe.rt`: results, returns and where the run goes on.
+//!
+//! The interpreter runs flat code and keeps one stack of labels for all active calls. A label stands for a control frame
+//! of the frozen semantics: a block, a loop or a function that has been entered and not left. It says where the operands
+//! below it end, how many results it leaves and where the run goes on after a branch to it.
+//!
+//! `specs/ControlFrames.antt` says which control frames the labels and activations stand for, and which frozen code is left
+//! at each place in the flat code. `specs/ControlRun.antt` relates a whole run of the interpreter to the frozen `Store`,
+//! `Frame` and code. The step functions in `interp.rt` that call the functions below are the steps of that run, and
+//! their contracts compare them with the frozen `step`.
+
+use crate::callframe::{LabelKind, RuntimeCtrl, enter_func};
+use crate::interp::VerifiedInstance;
+use crate::state::{ActiveFrame, WasmRuntimeVal};
+use crate::types::{TrapCode, VerifiedFunc};
+
+ghost {
+    from Rattle.verified_wasm_core.specs.ControlFrames use MatchesSpecUnwindReturn
+};
+ghost {
+    from Rattle.verified_wasm_core.types use
+        control-Flow as Outcome, callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as Label, state-ActiveFrame as Activation
+};
+ghost { from Prim.Native.Nat use suc };
+ghost { from native.Bool use leb };
+ghost { from native.List use drop, get_elem?, take };
+ghost { from std.List use foldr, map, reverse };
+ghost { from X86.Init use none, some };
+
+#[inline]
+#[total]
+pub fn is_func(kind: LabelKind) -> bool
+    ensures { result ≡ elim kind [ LabelKind.Func ↦ true | _ ↦ false ] }
+{
+    match kind {
+        LabelKind::Func => true,
+        LabelKind::Block | LabelKind::Loop => false,
+    }
+}
+
+/// What a step of the run leads to. `Finished` means that the first function has returned.
+#[derive(Clone, Copy)]
+pub enum Flow {
+    Next,
+    Finished,
+    Trapped(TrapCode),
+}
+
+/// Keeps the top `arity` operands and drops the others from `base` on. The innermost block, whose operands start at `inner`,
+/// must have that many.
+#[inline]
+pub fn keep_results(stack: &mut Vec<WasmRuntimeVal>, inner: usize, base: usize, arity: usize) -> bool
+    ensures {
+        base ≤ inner → inner + arity ≤ length stack.old
+        → (result ≡ true) × (stack.new ≡ take base stack.old ++ drop (length stack.old - arity) stack.old)
+    }
+    ensures height { result ≡ true → length stack.new ≡ base + arity }
+{
+    let len = stack.len();
+    if base > inner || inner > len || arity > len - inner {
+        return false;
+    }
+    if len - arity == base {
+        return true;
+    }
+    stack.copy_within(len - arity..len, base);
+    stack.truncate(base + arity);
+    true
+}
+
+/// Takes off the labels of the open blocks of the running function, and that of the function itself, which is the result.
+fn pop_func(ctrls: &mut Vec<RuntimeCtrl>) -> Option<RuntimeCtrl>
+    ensures found { result ≡ get_elem? (reverse ctrls.old) (foldr (λ label n. elim label.kind [ LabelKind.Func ↦ 0 | _ ↦ suc n ]) 0 (reverse ctrls.old)) }
+    ensures left {
+        (label : _) → result ≡ some label → reverse ctrls.new
+          ≡ drop (suc (foldr (λ label n. elim label.kind [ LabelKind.Func ↦ 0 | _ ↦ suc n ]) 0 (reverse ctrls.old))) (reverse ctrls.old)
+    }
+{
+    let Some(label) = ctrls.pop() else { return None };
+    if is_func(label.kind) {
+        return Some(label);
+    }
+    pop_func(ctrls)
+}
+
+/// A return: leaves every block of the running function and its label.
+pub fn unwind_return(stack: &mut Vec<WasmRuntimeVal>, ctrls: &mut Vec<RuntimeCtrl>) -> Option<usize>
+    ensures { MatchesSpecUnwindReturn stack.old ctrls.old stack.new ctrls.new result }
+    ensures heights {
+        (pc : _) → result ≡ some pc
+        → (label : Label) ×
+            (get_elem? (reverse ctrls.old)
+              (foldr (λ label n. elim label.kind [ LabelKind.Func ↦ 0 | _ ↦ suc n ]) 0 (reverse ctrls.old)) ≡ some label)
+          × ((let after : ℕ × List ℕ = (length stack.new, map (λ l. l.stack_base) (reverse ctrls.new)) in after)
+            ≡ (label.stack_base + label.arity,
+                map (λ l. l.stack_base) (elim label.kind [
+                  | LabelKind.Loop ↦ drop (foldr (λ label n. elim label.kind [ LabelKind.Func ↦ 0 | _ ↦ suc n ]) 0 (reverse ctrls.old)) (reverse ctrls.old)
+                  | _ ↦ drop (suc (foldr (λ label n. elim label.kind [ LabelKind.Func ↦ 0 | _ ↦ suc n ]) 0 (reverse ctrls.old))) (reverse ctrls.old) ])))
+    }
+{
+    let Some(top) = ctrls.last() else { return None };
+    let inner = top.stack_base;
+    let Some(label) = pop_func(ctrls) else { return None };
+    if keep_results(stack, inner, label.stack_base, label.arity) { Some(label.target_pc) } else { None }
+}
+
+#[inline]
+fn code_len(funcs: &[VerifiedFunc], idx: usize) -> usize
+    ensures { result ≡ elim (get_elem? funcs.now idx) [ some func ↦ length func.ops | none ↦ 0 ] }
+{
+    if idx < funcs.len() { funcs[idx].ops.len() } else { 0 }
+}
+
+/// Goes on at `pc` of the running function, or in its caller if `pc` is the end of the code.
+#[inline]
+pub fn resume(pc: usize, funcs: &[VerifiedFunc], frames: &mut Vec<ActiveFrame>, locals: &mut Vec<u64>) -> Flow
+    ensures {
+        (fr : Activation) (waiting : List Activation) → reverse frames.old ≡ fr ∷ waiting
+        → (pc < elim (get_elem? funcs.now fr.func_idx) [ some func ↦ length func.ops | none ↦ 0 ]
+            → (reverse frames.new ≡ record fr { pc = pc } ∷ waiting) × (locals.new ≡ locals.old) × (result ≡ Outcome.Next))
+          × (elim (get_elem? funcs.now fr.func_idx) [ some func ↦ length func.ops | none ↦ 0 ] ≤ pc
+            → (reverse frames.new ≡ waiting) × (locals.new ≡ take fr.locals_base locals.old)
+              × (result ≡ elim waiting [ [] ↦ Outcome.Finished | _ ∷ _ ↦ Outcome.Next ]))
+    }
+{
+    let Some(fr) = frames.last_mut() else { return Flow::Trapped(TrapCode::InvalidModule) };
+    if pc < code_len(funcs, fr.func_idx) {
+        fr.pc = pc;
+        return Flow::Next;
+    }
+    let base = fr.locals_base;
+    frames.pop();
+    locals.truncate(base);
+    if frames.is_empty() { Flow::Finished } else { Flow::Next }
+}
+
+/// Adds an activation of the function `idx` that is about to start, with its label.
+#[inline(always)]
+pub fn open_func(idx: usize, fr: ActiveFrame, inst: &VerifiedInstance, frames: &mut Vec<ActiveFrame>, ctrls: &mut Vec<RuntimeCtrl>)
+    ensures frames { frames.new ≡ frames.old ++ [ fr ] }
+    ensures label {
+        ctrls.new ≡ ctrls.old ++ [ record {
+          kind = LabelKind.Func; arity = fr.num_results; results = fr.num_results; stack_base = fr.stack_base;
+          target_pc = elim (get_elem? inst.now.module.funcs idx) [ some func ↦ length func.ops | none ↦ 0 ] } ]
+    }
+{
+    enter_func(ctrls, fr.num_results as usize, fr.stack_base, code_len(&inst.module.funcs, idx));
+    frames.push(fr);
+}

@@ -1,0 +1,162 @@
+from RattleGenerated.Prelude use ThisTarget
+mod TableSection {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.FunctionSection {𝓁} as Section
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.DataBytes {𝓁} use slice_window
+from Rattle.verified_wasm_core.crate.proofs.TableEntry {𝓁} use position, project
+from Rattle.verified_wasm_core.crate.proofs.TableVector {𝓁} use
+    append_zero, append_one, append_split, append_rejected, append_left_failed, entries, extend_empty
+from Rattle.verified_wasm_core.specs.TableSection use AppendsTables, ExactTableSection
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.types use types-WasmTableType as Decl
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use List, [], none, some
+from native.List use drop, length, take, take_of_length-le
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+entry_pair : (p : Decl × ℕ) → p ≡ (p.0, p.1)
+entry_pair (d, next) = refl
+
+pub table_section-append_tables-returns-then-count-eq0 :
+    needs.table_section-append_tables-returns-then-count-eq0-goal
+table_section-append_tables-returns-then-count-eq0 it =
+    rw (it.if-count-eq0.is, it.end-out)
+      (append_zero it.args.bytes.now it.args.start it.args.out.old)
+
+pub table_section-append_tables-returns-in-None :
+    needs.table_section-append_tables-returns-in-None-goal
+table_section-append_tables-returns-in-None it =
+    rw it.if-count-eq1.is
+      (append_rejected it.args.bytes.now it.args.start it.args.out.old it.args.out.new
+         (rw it.in-None.is at it.table_entry.ensures.value))
+
+pub table_section-append_tables-returns-then-count-eq1 :
+    needs.table_section-append_tables-returns-then-count-eq1-goal
+table_section-append_tables-returns-then-count-eq1 it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (entry_pair item) in
+    rw it.if-count-eq1.is
+      (append_one it.args.bytes.now it.args.start item.1 it.args.out.old it.args.out.new item.0
+         (rw eq at it.table_entry.ensures.value) it.push.ensures.value)
+
+pub table_section-append_tables-returns-in-None-2 :
+    needs.table_section-append_tables-returns-in-None-2-goal
+table_section-append_tables-returns-in-None-2 it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split (append_left_failed it.args.bytes.now it.args.start left right
+      it.args.out.old it.borrow-append_tables.new (rw it.in-None-append_tables.is at it.append_tables.ensures.value))
+
+pub table_section-append_tables-returns :
+    needs.table_section-append_tables-returns-goal
+table_section-append_tables-returns it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    let mid = it.in-Some-append_tables.field-0 in
+    rw split (append_split it.args.bytes.now it.args.start mid left right
+      it.args.out.old it.borrow-append_tables.new it.args.out.new it.append_tables-2.result
+      (rw it.in-Some-append_tables.is at it.append_tables.ensures.value) it.append_tables-2.ensures.value)
+
+-- The parser receives a bounded sub-slice. Starting at zero and taking the
+-- full sub-slice gives precisely its original bytes.
+whole : (raw : List ℕ) → take (length raw - 0) (drop 0 raw) ≡ raw
+whole raw = take_of_length-le raw (omega only)
+
+no_count : (raw : List ℕ)
+    → UlebPrefix 5 32 raw 0 (length raw) None
+    → ExactTableSection raw 0 (length raw) None
+no_count raw failed =
+    let bad : decode_uleb32 (view raw 0) ≡ none = sym failed in
+    rw (whole raw, bad) refl
+
+rejected : (raw : List ℕ) (count first : ℕ) (after : List Decl)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first)) → first ≤ length raw
+    → AppendsTables raw first count [] after None
+    → ExactTableSection raw 0 (length raw) None
+rejected raw count first after head bound failed =
+    let bad : none ≡ entries raw count first = failed ∙ extend_empty (entries raw count first) in
+    rw (whole raw, sym head, position raw first bound, sym bad) refl
+
+excess : (raw : List ℕ) (count first next : ℕ) (after : List Decl)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first)) → first ≤ length raw
+    → AppendsTables raw first count [] after (Some next) → next < length raw
+    → ExactTableSection raw 0 (length raw) None
+excess raw count first next after head bound parsed short =
+    let (b, more) = Section.suffix_before_end raw next (length raw) short (omega only) in
+    let ok : some (map project after, next) ≡ entries raw count first =
+        parsed ∙ extend_empty (entries raw count first) in
+    rw (whole raw, sym head, position raw first bound, sym ok, more) refl
+
+accepted : (raw : List ℕ) (count first : ℕ) (after : List Decl)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first)) → first ≤ length raw
+    → AppendsTables raw first count [] after (Some (length raw))
+    → ExactTableSection raw 0 (length raw) (Some after)
+accepted raw count first after head bound parsed =
+    let ok : some (map project after, length raw) ≡ entries raw count first =
+        parsed ∙ extend_empty (entries raw count first) in
+    rw (whole raw, sym head, position raw first bound, sym ok, Section.suffix_at_end raw (length raw)) refl
+
+pub table_section-table_body-returns-in-None :
+    needs.table_section-table_body-returns-in-None-goal
+table_section-table_body-returns-in-None it =
+    no_count it.args.bytes.now
+      (rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+
+pub table_section-table_body-returns-in-None-2 :
+    needs.table_section-table_body-returns-in-None-2-goal
+table_section-table_body-returns-in-None-2 it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let where_count = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    rejected it.args.bytes.now count.0 count.1 it.borrow-append_tables.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at where_count.1)
+      (rw (it.in-None-append_tables.is, it.new-tables.ensures.value) at it.append_tables.ensures.value)
+
+pub table_section-table_body-returns-then-next-len :
+    needs.table_section-table_body-returns-then-next-len-goal
+table_section-table_body-returns-then-next-len it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let where_count = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    let next = it.in-Some-append_tables.field-0 in
+    let cursor = it.append_tables.ensures.unnamed-2 next it.in-Some-append_tables.is in
+    excess it.args.bytes.now count.0 count.1 next it.borrow-append_tables.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at where_count.1)
+      (rw (it.in-Some-append_tables.is, it.new-tables.ensures.value) at it.append_tables.ensures.value)
+      (omega only (cursor.1, it.if-next-len.is, it.len-2.ensures.value))
+
+pub table_section-table_body-returns :
+    needs.table_section-table_body-returns-goal
+table_section-table_body-returns it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let where_count = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    let consumed = it.in-Some-append_tables.is ∙ ap Some (it.if-next-len.is ∙ it.len-2.ensures.value) in
+    accepted it.args.bytes.now count.0 count.1 it.borrow-append_tables.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at where_count.1)
+      (rw (consumed, it.new-tables.ensures.value) at it.append_tables.ensures.value)
+
+bounded : (raw : List ℕ) (start end : ℕ) (result : Option (List Decl))
+    → ExactTableSection (take (end - start) (drop start raw)) 0 (length (take (end - start) (drop start raw))) result
+    → ExactTableSection raw start end result
+bounded raw start end result parsed =
+    let scope = take (end - start) (drop start raw) in
+    rw (whole scope) at parsed
+
+pub table_section-decode_table_section-returns :
+    needs.table_section-decode_table_section-returns-goal
+table_section-decode_table_section-returns it =
+    bounded it.args.bytes.now it.args.start it.args.end it.table_body.result
+      (rw (it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.args.end)
+        at it.table_body.ensures.value)

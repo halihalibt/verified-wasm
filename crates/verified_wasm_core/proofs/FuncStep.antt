@@ -1,0 +1,178 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 6: `check_place` carries what is known behind an instruction to the place of it.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncStep {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.FuncBlocks {𝓁} use label_of
+from Rattle.verified_wasm_core.crate.proofs.FuncHeaders {𝓁} use
+    bare, block_checks, block_type, if_checks, lays_plain, leaves, leaving, loop_checks, nests_plain, opened_runs
+from Rattle.verified_wasm_core.crate.proofs.FuncPlaces {𝓁} use
+    Each, Laid, Layout, counted, goes_at, innermost, laid_here, moved, one_more, placed, same_labels, some_open, the_first, within_block, without
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use popped, represents, spec_state, spec_type, state_is
+from Rattle.verified_wasm_core.specs.FuncTyping use ContextIs, Fits, Goes, IsInstr, LabelsAre, LaysOutAt, Nests, NestsAt, Sound, TypesRest
+from Rattle.verified_wasm_core.specs.Typecheck use Represents, SameTypes, Steps
+from Rattle.verified_wasm_core.types use
+    func_check-BlockKind as BlockKind, func_check-OpenBlock as OpenBlock, typecheck-PolyStack as PolyStack,
+    typecheck-ValContext as ValContext, typecheck-WasmInstr as WasmInstr, types-ValType as LiveType, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Syntax use BlockType, Instr, InstrSeq, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, check_seq, empty_stack, finish_frame, pop_one, push_list
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use drop, get_elem?, length, length-append
+from std.Bool use Bool, false, true
+from std.List use append_assoc, map, reverse
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- An instruction in front: the innermost block goes from its operands to `st`, and the rest of the code is typed from there.
+in_front : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (below : List OpenBlock) (top : OpenBlock) (st : PolyStack)
+    (i : Instr) (rest : InstrSeq) (outer : List InstrSeq) → get_elem? body pc ≡ some ins → at pc ≡ (InstrSeq.scons i rest, outer)
+    → ((C : ValCtx) (labels : List (List ValType)) (before : StackState) → ContextIs ctx C → LabelsAre (below ++ [ record top { st = st } ]) labels
+        → C.return_ty ≡ get_elem? labels 0 → Represents top.st before
+        → check_instr (record C { labels = reverse labels }) i before ≡ some (spec_state st))
+    → length (below ++ [ record top { st = st } ]) ≡ suc (length outer) → Each ctx body at (below ++ [ record top { st = st } ]) rest outer
+    → LaysOutAt body at pc ins ins.op → Laid body at (pc + 1) → Sound ctx body at pc (below ++ [ top ])
+in_front ctx body at pc ins below top st i rest outer found here checks long each lays later =
+    let top' : OpenBlock = record top { st = st } in
+    let labels = same_labels below top top' refl in
+    let (typed, end, other) = moved ctx body at (below ++ [ top ]) (below ++ [ top' ]) 0 0 top' rest outer
+      (ap reverse labels) (ap (λ l. get_elem? l 0) labels) (the_first ctx body at below top' rest outer each) in
+    let first : Fits ctx body at (below ++ [ top ]) 0 top (InstrSeq.scons i rest) outer =
+      (one_more ctx (below ++ [ top ]) 0 top.st st top.result i rest
+          (λ C ls before c l r b. (spec_state st, represents st, checks C ls before c (l ∙ labels) r b)) typed,
+        end, other) in
+    (ins.op, InstrSeq.scons i rest, outer, goes_at body at pc ins ins.op _ _ found refl here,
+      counted (below ++ [ top ]) outer (length-append below [ top ] ∙ sym (length-append below [ top' ]) ∙ long),
+      innermost ctx body at below top top' (InstrSeq.scons i rest) rest outer refl first each, laid_here body at pc ins found lays later)
+
+-- An instruction without a block.
+pub plain_step : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (below : List OpenBlock) (top : OpenBlock) (st : PolyStack)
+    (i : Instr) → Nests body at → get_elem? body pc ≡ some ins → IsInstr ins i
+    → ((C : ValCtx) (labels : List (List ValType)) (before : StackState) → ContextIs ctx C → LabelsAre (below ++ [ record top { st = st } ]) labels
+        → C.return_ty ≡ get_elem? labels 0 → Represents top.st before
+        → check_instr (record C { labels = reverse labels }) i before ≡ some (spec_state st))
+    → Sound ctx body at (pc + 1) (below ++ [ record top { st = st } ]) → Sound ctx body at pc (below ++ [ top ])
+plain_step ctx body at pc ins below top st i nests found is checks (next, rest, outer, goes, counts, each, later) =
+    let here = nests_plain body at pc ins ins.op i rest outer is is (placed body at (pc + 1) next rest outer goes) (nests pc ins found) in
+    in_front ctx body at pc ins below top st i rest outer found here checks (ap (λ p. p.0) counts) each
+      (lays_plain body at pc ins ins.op i rest outer next is is (goes_at body at pc ins ins.op _ _ found refl here) goes) later
+
+-- ---- Headers
+
+-- What a header is given: the code inside, the code behind, and what is known about both.
+abbrev Inside : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (pc : ℕ) (opens : List OpenBlock) (block : OpenBlock) (op : WasmOp) (inner rest : InstrSeq)
+    (outer : List InstrSeq) → Type 0
+Inside ctx body at pc opens block op inner rest outer =
+    Goes body at (pc + 1) op inner (rest ∷ outer) × (length opens ≡ suc (length outer))
+    × Fits ctx body at (opens ++ [ block ]) 0 block inner (rest ∷ outer) × Each ctx body at opens rest outer × Laid body at (pc + 1)
+
+inside : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (pc : ℕ) (opens : List OpenBlock) (block : OpenBlock) → (opens ≡ [] → ⊥)
+    → Sound ctx body at (pc + 1) (opens ++ [ block ])
+    → (op : WasmOp) × (inner : InstrSeq) × (rest : InstrSeq) × (outer : List InstrSeq) × Inside ctx body at pc opens block op inner rest outer
+inside ctx body at pc opens block around (op, inner, [], goes, counts, each, later) =
+    absurd (empty opens around (omega only (ap (λ p. p.0) counts, length-append opens [ block ])))
+  where
+    empty : (l : List OpenBlock) → (l ≡ [] → ⊥) → length l ≡ 0 → ⊥
+    empty [] h _ = h refl
+    empty (_ ∷ _) h is = omega only is
+inside ctx body at pc opens block around (op, inner, rest ∷ outer, goes, counts, each, later) =
+    (op, inner, rest, outer, (goes, omega only (ap (λ p. p.0) counts, length-append opens [ block ]),
+      the_first ctx body at opens block inner (rest ∷ outer) each, without ctx body at opens block inner rest outer around each, later))
+
+-- The marker of a block, with what is behind it.
+marked : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (opens : List OpenBlock) (block : OpenBlock) (inner rest : InstrSeq) (outer : List InstrSeq)
+    → Fits ctx body at opens 0 block inner (rest ∷ outer) → elim block.kind [ BlockKind.Func ↦ true | _ ↦ false ] ≡ false
+    → (after : WasmOp) × Goes body at block.end_pc WasmOp.End InstrSeq.snil (rest ∷ outer) × Goes body at (block.end_pc + 1) after rest outer
+marked ctx body at opens block inner rest outer (_, end, _) kind =
+    let (rest', outer', after, is, mark, behind) = end kind in
+    let rest_is : rest ≡ rest' = ap (λ p. elim p.1 [ [] ↦ rest | first ∷ _ ↦ first ]) is in
+    let outer_is : outer ≡ outer' = ap (λ p. elim p.1 [ [] ↦ outer | _ ∷ others ↦ others ]) is in
+    (after, mark, rw (rest_is, outer_is) behind)
+
+abbrev fresh : BlockKind → Option LiveType → (mark false_pc : ℕ) → OpenBlock
+fresh kind result mark false_pc = record { st = bare; kind = kind; result = result; end_pc = mark; false_pc = false_pc }
+
+pub nests_op : (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (op : WasmOp) → Nests body at → get_elem? body pc ≡ some ins → ins.op ≡ op
+    → NestsAt body at pc ins op
+nests_op body at pc ins op nests found is = subst (λ x. NestsAt body at pc ins x) is (nests pc ins found)
+
+-- `block` and `loop`: `wrap` makes the instruction from the code inside.
+header_step : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (below : List OpenBlock) (top : OpenBlock) (st : PolyStack)
+    (kind : BlockKind) (mark : ℕ) (wrap : InstrSeq → Instr) → get_elem? body pc ≡ some ins → elim kind [ BlockKind.Func ↦ true | _ ↦ false ] ≡ false
+    → ((inner rest : InstrSeq) (outer : List InstrSeq) → at (pc + 1) ≡ (inner, rest ∷ outer) → at pc ≡ (InstrSeq.scons (wrap inner) rest, outer))
+    → ((C : ValCtx) (inner : InstrSeq) (before out : StackState)
+        → check_seq (record C { labels = label_of (fresh kind ins.block mark 0) ∷ C.labels }) inner empty_stack ≡ some out
+        → finish_frame (leaves ins.block) out ≡ true → Represents top.st before → check_instr C (wrap inner) before ≡ some (spec_state st))
+    → ((op after : WasmOp) (inner rest : InstrSeq) (outer : List InstrSeq) → at pc ≡ (InstrSeq.scons (wrap inner) rest, outer)
+        → Goes body at (pc + 1) op inner (rest ∷ outer) → Goes body at mark WasmOp.End InstrSeq.snil (rest ∷ outer) → Goes body at (mark + 1) after rest outer
+        → LaysOutAt body at pc ins ins.op)
+    → Sound ctx body at (pc + 1) (below ++ [ record top { st = st }, fresh kind ins.block mark 0 ]) → Sound ctx body at pc (below ++ [ top ])
+header_step ctx body at pc ins below top st kind mark wrap found not_func nests checks lays sound =
+    let top' : OpenBlock = record top { st = st } in
+    let block = fresh kind ins.block mark 0 in
+    let mid = below ++ [ top' ] in
+    let around = some_open below top' in
+    let (op, inner, rest, outer, (goes, long, first, each, later)) =
+      inside ctx body at pc mid block around (rw (append_assoc below [ top' ] [ block ]) sound) in
+    let here = nests inner rest outer (placed body at (pc + 1) op inner (rest ∷ outer) goes) in
+    let (after, end, behind) = marked ctx body at (mid ++ [ block ]) block inner rest outer first not_func in
+    in_front ctx body at pc ins below top st (wrap inner) rest outer found here
+      (λ C labels before c l r b.
+        let (out, ran, ends) = opened_runs ctx mid block inner C labels around first.0 c l r in
+        checks (record C { labels = reverse labels }) inner before out ran ends b)
+      long each (lays op after inner rest outer here goes end behind) later
+
+pub block_step : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (below : List OpenBlock) (top : OpenBlock) (st : PolyStack)
+    (arity base mark : ℕ) → Nests body at → get_elem? body pc ≡ some ins → ins.op ≡ WasmOp.Block arity base mark
+    → Steps [] (elim ins.block [ none ↦ [] | some ty ↦ [ ty ] ]) top.st st true → arity ≡ elim ins.block [ none ↦ 0 | some _ ↦ 1 ]
+    → Sound ctx body at (pc + 1) (below ++ [ record top { st = st }, fresh BlockKind.Block ins.block mark 0 ]) → Sound ctx body at pc (below ++ [ top ])
+block_step ctx body at pc ins below top st arity base mark nests found is steps arity_is =
+    header_step ctx body at pc ins below top st BlockKind.Block mark (Instr.block (block_type ins.block)) found refl
+      (λ inner rest outer there. nests_op body at pc ins _ nests found is (block_type ins.block) inner rest outer refl there)
+      (λ C inner before out ran ends b. rw (state_is _ _ b) (block_checks C ins.block inner _ _ out ran ends (leaving ins.block top.st st steps)))
+      (λ op after inner rest outer here goes end behind. rw is
+        (block_type ins.block, inner, rest, outer, op, after, refl, goes_at body at pc ins _ _ _ found (is ∙ ap (λ a. WasmOp.Block a base mark) arity_is) here,
+          goes, end, behind))
+
+pub loop_step : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (below : List OpenBlock) (top : OpenBlock) (st : PolyStack)
+    (arity base start mark : ℕ) → Nests body at → get_elem? body pc ≡ some ins → ins.op ≡ WasmOp.Loop arity base start mark
+    → Steps [] (elim ins.block [ none ↦ [] | some ty ↦ [ ty ] ]) top.st st true → arity ≡ elim ins.block [ none ↦ 0 | some _ ↦ 1 ]
+    → Sound ctx body at (pc + 1) (below ++ [ record top { st = st }, fresh BlockKind.Loop ins.block mark 0 ]) → Sound ctx body at pc (below ++ [ top ])
+loop_step ctx body at pc ins below top st arity base start mark nests found is steps arity_is =
+    header_step ctx body at pc ins below top st BlockKind.Loop mark (Instr.loop (block_type ins.block)) found refl
+      (λ inner rest outer there. nests_op body at pc ins _ nests found is (block_type ins.block) inner rest outer refl there)
+      (λ C inner before out ran ends b. rw (state_is _ _ b) (loop_checks C ins.block inner _ _ out ran ends (leaving ins.block top.st st steps)))
+      (λ op after inner rest outer here goes end behind. rw is
+        (block_type ins.block, inner, rest, outer, op, after, refl, goes_at body at pc ins _ _ _ found (is ∙ ap (λ a. WasmOp.Loop a base start mark) arity_is) here,
+          goes, end, behind))
+
+pub if_step : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (below : List OpenBlock) (top : OpenBlock) (mid_st st : PolyStack)
+    (arity base other mark : ℕ) → Nests body at → get_elem? body pc ≡ some ins → ins.op ≡ WasmOp.If arity base other mark → pc + 1 ≤ other
+    → Steps [ LiveType.I32 ] [] top.st mid_st true
+    → Steps [] (elim ins.block [ none ↦ [] | some ty ↦ [ ty ] ]) mid_st st true → arity ≡ elim ins.block [ none ↦ 0 | some _ ↦ 1 ]
+    → Sound ctx body at (pc + 1) (below ++ [ record top { st = st }, fresh BlockKind.Then ins.block mark other ]) → Sound ctx body at pc (below ++ [ top ])
+if_step ctx body at pc ins below top mid_st st arity base other mark nests found is ahead takes steps arity_is sound =
+    let top' : OpenBlock = record top { st = st } in
+    let result = ins.block in
+    let block = fresh BlockKind.Then result mark other in
+    let mid = below ++ [ top' ] in
+    let around = some_open below top' in
+    let (op, inner, rest, outer, (goes, long, first, each, later)) =
+      inside ctx body at pc mid block around (rw (append_assoc below [ top' ] [ block ]) sound) in
+    let (second, start, second_goes, second_typed) = first.2 refl in
+    let i = Instr.if_else (block_type result) inner second in
+    let here : at pc ≡ (InstrSeq.scons i rest, outer) =
+      nests_op body at pc ins _ nests found is (block_type result) inner second rest outer (rest ∷ outer) start refl ahead
+        (placed body at (pc + 1) op inner (rest ∷ outer) goes) second_goes in
+    let (after, end, behind) = marked ctx body at (mid ++ [ block ]) block inner rest outer first refl in
+    in_front ctx body at pc ins below top st i rest outer found here
+      (λ C labels before c l r b.
+        let (out, ran, ends) = opened_runs ctx mid block inner C labels around first.0 c l r in
+        let (out', ran', ends') = opened_runs ctx mid block second C labels around second_typed c l r in
+        rw (state_is _ _ b) (if_checks (record C { labels = reverse labels }) result inner second _ _ _ out out' (popped LiveType.I32 _ _ true takes)
+          ran ends ran' ends' (leaving result mid_st st steps)))
+      long each
+      (rw is (block_type result, inner, second, rest, outer, op, start, after, refl,
+        goes_at body at pc ins _ _ _ found (is ∙ ap (λ a. WasmOp.If a base other mark) arity_is) here, goes, second_goes, end, behind))
+      later

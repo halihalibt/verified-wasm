@@ -1,0 +1,122 @@
+-- Apply exactly the emitted fields to an arbitrary surrounding image.
+-- The two links for unreachable are in trap-list order. Replacing either
+-- field preserves the offsets of the other field and the code suffix.
+from RattleGenerated.Prelude use ThisTarget
+mod ParametricTick {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemLink use patch, patch_in
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.DropStep {𝓁} use discard, run as run_drop
+from Rattle.verified_wasm_core.crate.proofs.FuelDecode use body, size
+from Rattle.verified_wasm_core.crate.proofs.FuelRun {𝓁} use both
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix
+from Rattle.verified_wasm_core.crate.proofs.TrapJump {𝓁} use exiting, run as run_jump, width
+from Rattle.verified_wasm_core.specs.FuelStep use Metered
+from Rattle.verified_wasm_core.specs.LowerSelect use MeteredDrop, MeteredUnreachable
+from Rattle.verified_wasm_core.types use jit_divrem-TrapPadKind as Pad, jit_divrem-TrapReloc as Patch
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, Trap, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, U32, WasmModule
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, Nat, [], refl, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Feed use length_append
+use X86.Std.List
+from std.List use append_assoc
+from std.Path use ap, ◌∙◌
+
+abbrev pub fuel : List Nat
+fuel = [ 0x48, 0x8B, 0x43, 24, 0x48, 0x83, 0xE8, 1, 0x0F, 0x82, 0, 0, 0, 0, 0x48, 0x89, 0x43, 24 ]
+
+abbrev pub jump : List Nat
+jump = [ 0xE9, 0, 0, 0, 0 ]
+
+abbrev pub debit : Nat → Patch
+debit n = record { patch_pos = n + 10; kind = Pad.OutOfFuel }
+
+abbrev pub failure : Nat → Patch
+failure n = record { patch_pos = n + 19; kind = Pad.Unreachable }
+
+abbrev drop_code : List Nat
+drop_code = fuel ++ discard
+
+abbrev trap_code : List Nat
+trap_code = fuel ++ jump
+
+module _ (before after : List Byte) (d : U32) where
+  drop_link :
+      patch (List.length before + 10) d (before ++ (as_bytes drop_code ++ after))
+        ≡ before ++ (body d ++ (as_bytes discard ++ after))
+  unfolding Bits.toBytes
+  drop_link = patch_in before (as_bytes drop_code ++ after) 10 d
+
+  drop_size :
+      List.length (before ++ (as_bytes drop_code ++ after))
+        ≡ List.length (before ++ (body d ++ (as_bytes discard ++ after)))
+  drop_size =
+      rw (length_append before (as_bytes drop_code ++ after), length_append (as_bytes drop_code) after,
+          length_append before (body d ++ (as_bytes discard ++ after)),
+          length_append (body d) (as_bytes discard ++ after), size d, length_append (as_bytes discard) after) omega
+
+  trap_link : (e : U32) →
+      patch (List.length before + 19) e
+        (patch (List.length before + 10) d (before ++ (as_bytes trap_code ++ after)))
+      ≡ before ++ (body d ++ (exiting e ++ after))
+  unfolding Bits.toBytes
+  trap_link e =
+      rw (patch_in before (as_bytes trap_code ++ after) 10 d)
+        (patch_in before (body d ++ (as_bytes jump ++ after)) 19 e)
+
+  trap_size : (e : U32) →
+      List.length (before ++ (as_bytes trap_code ++ after))
+        ≡ List.length (before ++ (body d ++ (exiting e ++ after)))
+  trap_size e =
+      rw (length_append before (as_bytes trap_code ++ after), length_append (as_bytes trap_code) after,
+          length_append before (body d ++ (exiting e ++ after)), length_append (body d) (exiting e ++ after),
+          size d, length_append (exiting e) after, width e) omega
+
+module _ (old new : List Nat) (prev next : List Patch) where
+  pub dropped :
+      ((m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) →
+        (new ≡ old ++ drop_code) × (next ≡ prev ++ [ debit (List.length old) ])) →
+      MeteredDrop (List.drop (List.length old) new) old new prev next
+  unfolding exec_instr
+  dropped build m s f rest top =
+      let (built, patches) = build m s f rest in
+      let suffix = ap (List.drop (List.length old)) built ∙ drop_prefix old drop_code in
+      let action : exec_instr m Instr.drop rest s (record f { stack = top ∷ f.stack })
+            ≡ InstrOutcome.Next s f rest = refl in
+      rw suffix ((λ i. (action i, drop_code, built i, patches i)),
+        λ sb before after trap same room inside near.
+          let start = List.length before in
+          let d = rel32 (start + 10) trap in
+          let tail = as_bytes discard ++ after in
+          let within = rw (drop_size before after d) at inside in
+          let tick : Metered sb (before ++ (body d ++ tail)) start (start + 18) trap =
+            λ entry. both sb before tail d entry trap (omega only room) within near refl in
+          rw (drop_link before after d)
+            (tick, run_drop m s f rest top sb before after d))
+
+  pub trapped :
+      ((m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) →
+        (new ≡ old ++ trap_code)
+        × (next ≡ prev ++ [ debit (List.length old), failure (List.length old) ])) →
+      MeteredUnreachable (List.drop (List.length old) new) old new prev next
+  unfolding exec_instr
+  trapped build m s f rest =
+      let (built, patches) = build m s f rest in
+      let suffix = ap (List.drop (List.length old)) built ∙ drop_prefix old trap_code in
+      let action : exec_instr m Instr.unreachable rest s f ≡ InstrOutcome.Fail s Trap.Unreachable = refl in
+      rw suffix ((λ i. (action i, trap_code, built i, patches i)),
+        λ sb before after empty fault same room inside near room2 inside2 near2.
+          let start = List.length before in
+          let d = rel32 (start + 10) empty in
+          let e = rel32 (start + 19) fault in
+          let tail = exiting e ++ after in
+          let within = rw (trap_size before after d e) at inside in
+          let within2 = rw (trap_size before after d e) at inside2 in
+          let tick : Metered sb (before ++ (body d ++ tail)) start (start + 18) empty =
+            λ entry. both sb before tail d entry empty (omega only room) within near refl in
+          rw (trap_link before after d e)
+            (tick, λ entry n. run_jump m s f rest sb before after d fault entry n room2 within2 near2))

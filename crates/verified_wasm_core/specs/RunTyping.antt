@@ -1,0 +1,99 @@
+-- What the frozen validation knows in the middle of a run: `StateTyped` says that the code that is left passes the validator
+-- on the types of the operands, and that so does the code after each open block and each waiting call. A run of a validated
+-- module keeps it, by the lemmas of `proofs/RunSound.antt`.
+--
+-- The operands that the code can reach are those of the innermost block. The heights `n` and `bs` say where they end and
+-- where each open block starts. The interpreter keeps the same numbers: the length of its stack and those of its labels.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from RattleGenerated.Prelude use false, true, ◌≡◌, ◌⊎◌
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, Store, WasmVal
+from VerifiedWasmSpec.Syntax use FuncType, GlobalType, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_seq, finish_frame, resolve_func_sigs
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.List use drop, get_elem?, take
+from std.List use map, reverse
+
+-- The values have these types, one for each value.
+abbrev pub HaveTypes : List WasmVal → List ValType → Type 0
+HaveTypes values types =
+    map (λ value. elim value [
+      | WasmVal.v32 _ ↦ ValType.i32 | WasmVal.v64 _ ↦ ValType.i64 | WasmVal.vf32 _ ↦ ValType.f32 | WasmVal.vf64 _ ↦ ValType.f64
+      | WasmVal.vv128 _ ↦ ValType.v128
+    ]) values ≡ types
+
+-- The interpreter's types stand for the frozen ones.
+abbrev pub SameTypes : List LiveType → List ValType → Type 0
+SameTypes live types =
+    map (λ ty. elim ty [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ]) live ≡ types
+
+-- The code passes the validator on operands of the types `types`, with nothing else below them, and leaves `results`.
+abbrev pub Passes : ValCtx → InstrSeq → (types results : List ValType) → Type 0
+Passes C code types results =
+    (out : StackState) × (check_seq C code (record { poly = false; stack = types }) ≡ some out) × (finish_frame results out ≡ true)
+
+-- After the code of the control frame `cf`, whose operands start at the height `base`, the run goes on in what is around it.
+-- `C` is the context in which the code of the frame is checked, and `ft` its type. The contexts, the types and the heights
+-- of the frames around it follow, the next one first. The operands that the outer block has left lie between the two
+-- heights. Others may lie below them: a branch back to a loop leaves them there. The first function is around none.
+abbrev pub ContinuesIn : (final : List ValType) → CtrlFrame → (outer : List CtrlFrame) → ValCtx → List ValCtx → FuncType → List FuncType
+    → (base : ℕ) (below : List ℕ) → Type 0
+ContinuesIn final cf [] C arounds ft fts base below =
+    (let last : CtrlFrame × (ValCtx × List ValType) × (ℕ × List ℕ) = (cf, (C, ft.results), (base, below)) in last)
+    ≡ (record { kind = CtrlKind.func_k (List.length final) []; saved_stack = []; rest_code = InstrSeq.snil },
+        (record C { labels = [ final ]; return_ty = some final }, final), (0, []))
+ContinuesIn final (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = code }) (_ ∷ _) C arounds ft fts base below =
+    (around : ValCtx) × (next : FuncType) × (left : List ValType)
+    × ((let found : (ValCtx × Option ValCtx) × (ℕ × Option FuncType) × Option ℕ =
+          ((C, get_elem? arounds 0), (arity, get_elem? fts 0), elim below [ b ∷ _ ↦ some (List.length left + b) | [] ↦ none ]) in found)
+      ≡ ((record around { labels = ft.results ∷ around.labels }, some around), (List.length ft.results, some next), some base))
+    × HaveTypes (take (List.length left) saved) left
+    × Passes around code (reverse ft.results ++ left) next.results
+ContinuesIn final (record { kind = CtrlKind.loop_k param_arity arity body; saved_stack = saved; rest_code = code }) (_ ∷ _) C arounds ft fts base below =
+    (around : ValCtx) × (next : FuncType) × (left : List ValType)
+    × ((let found : (ValCtx × Option ValCtx) × ((ℕ × ℕ) × Option FuncType) × Option ℕ =
+          ((C, get_elem? arounds 0), ((param_arity, arity), get_elem? fts 0), elim below [ b ∷ _ ↦ some (List.length left + b) | [] ↦ none ]) in found)
+      ≡ ((record around { labels = ft.params ∷ around.labels }, some around), ((List.length ft.params, List.length ft.results), some next), some base))
+    × HaveTypes (take (List.length left) saved) left
+    × Passes C body (reverse ft.params) ft.results
+    × Passes around code (reverse ft.results ++ left) next.results
+ContinuesIn final (record { kind = CtrlKind.func_k arity locals; saved_stack = saved; rest_code = code }) (_ ∷ _) C arounds ft fts base below =
+    (around : ValCtx) × (next : FuncType) × (left : List ValType)
+    × ((let found : ((ValCtx × ValCtx) × Option ValCtx) × (ℕ × Option FuncType) × Option ℕ =
+          (((C, around), get_elem? arounds 0), (arity, get_elem? fts 0), elim below [ b ∷ _ ↦ some (List.length left + b) | [] ↦ none ]) in found)
+      ≡ (((record C { labels = [ ft.results ]; return_ty = some ft.results },
+              record C { locals = around.locals; labels = around.labels; return_ty = around.return_ty }), some around),
+          (List.length ft.results, some next), some base))
+    × HaveTypes locals around.locals
+    × HaveTypes (take (List.length left) saved) left
+    × Passes around code (reverse ft.results ++ left) next.results
+
+-- The same for each of the control frames, the innermost one first.
+abbrev pub Continues : (final : List ValType) → List CtrlFrame → List ValCtx → List FuncType → (heights : List ℕ) → Type 0
+Continues final cfs ctxs fts heights =
+    (i : ℕ) (cf : CtrlFrame) (outer : List CtrlFrame) (C : ValCtx) (arounds : List ValCtx) (ft : FuncType) (others : List FuncType) (base : ℕ) (below : List ℕ)
+    → drop i cfs ≡ cf ∷ outer → drop i ctxs ≡ C ∷ arounds → drop i fts ≡ ft ∷ others → drop i heights ≡ base ∷ below
+    → ContinuesIn final cf outer C arounds ft others base below
+
+-- A state from which the run goes on, or one in which it is over. Its operands end at the height `n`, not counting those
+-- that no code uses.
+abbrev pub StateTyped : WasmModule → (final : List ValType) → (n : ℕ) (heights : List ℕ) → (locals stack : List WasmVal) → List CtrlFrame → InstrSeq → Type 0
+StateTyped m final n heights locals stack cfs code =
+    ((C : ValCtx) × (ft : FuncType) × (types : List ValType) × (cf : CtrlFrame) × (outer : List CtrlFrame) × (arounds : List ValCtx) × (others : List FuncType)
+      × ((let found : ValCtx × List CtrlFrame × Option ℕ = (C, cfs, elim heights [ base ∷ _ ↦ some (List.length types + base) | [] ↦ none ]) in found)
+        ≡ (record C { types = m.types; tables = m.tables; mems = m.mems; globals = m.globals }, cf ∷ outer, some n))
+      × (resolve_func_sigs m.types m.funcs ≡ some C.funcs)
+      × HaveTypes locals C.locals
+      × HaveTypes (take (List.length types) stack) types
+      × Passes C code types ft.results
+      × Continues final (cf ∷ outer) (C ∷ arounds) (ft ∷ others) heights)
+    ⊎ (((let over : List CtrlFrame × InstrSeq × ℕ × List ℕ = (cfs, code, n, heights) in over) ≡ ([], InstrSeq.snil, List.length final, []))
+      × HaveTypes stack (reverse final))
+
+-- The globals have the types that the module declares.
+abbrev pub GlobalsTyped : WasmModule → Store → Type 0
+GlobalsTyped m s = HaveTypes s.globals (map (λ (g : GlobalType). g.val_type) m.globals)

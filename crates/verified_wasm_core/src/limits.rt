@@ -1,0 +1,43 @@
+//! The module decoder enforces the Core 2.0 memory cap on entry.
+use crate::prefix::uleb_prefix;
+use crate::types::MemLimits;
+
+ghost { from Rattle.verified_wasm_core.specs.Prefix use ValidSpecLimits };
+ghost { from Rattle.verified_wasm_core.types use types-MemLimits as ModelLimits };
+
+pub type WasmLimits = MemLimits;
+
+/// Decode one Core 2.0 limits descriptor, leaving the following bytes untouched.
+pub fn decode_limits(bytes: &[u8], pos: usize, max_bound: u32) -> Option<(WasmLimits, usize)>
+    requires { pos ≤ length bytes.now }
+    ensures { ValidSpecLimits bytes.now pos max_bound result }
+    ensures cursor { (lim : ModelLimits) (next : ℕ) → result ≡ Some (lim, next) → (pos < next) × (next ≤ length bytes.now) }
+{
+    if pos == bytes.len() {
+        return None;
+    }
+    let flag = bytes[pos];
+    if flag > 1 {
+        return None;
+    }
+    let min_read = match uleb_prefix(bytes, pos + 1, bytes.len(), 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let lo = min_read.0;
+    if flag == 0 {
+        if lo > max_bound {
+            return None;
+        }
+        return Some((MemLimits { min_pages: lo, max_pages: None }, min_read.1));
+    }
+    let max_read = match uleb_prefix(bytes, min_read.1, bytes.len(), 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let hi = max_read.0;
+    if hi < lo || hi > max_bound {
+        return None;
+    }
+    Some((MemLimits { min_pages: lo, max_pages: Some(hi) }, max_read.1))
+}

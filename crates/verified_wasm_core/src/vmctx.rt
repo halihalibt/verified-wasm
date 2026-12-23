@@ -1,0 +1,43 @@
+//! The native entry record has ten consecutive eight-byte slots.
+//! The displacements are the same constants consumed by the static
+//! RBX-relative load, store and compare encoders in jit.rt.
+use crate::jit::{
+    CTX_OFF_MEM_BASE, CTX_OFF_MEM_LEN, CTX_OFF_SCRATCH_BASE, CTX_OFF_FUEL,
+    CTX_OFF_CALL_DEPTH, CTX_OFF_RET_VAL, CTX_OFF_TRAP_CODE, CTX_OFF_GLOBALS_BASE,
+    CTX_OFF_SCRATCH_CAP, CTX_OFF_MEM_CAP_PAGES,
+};
+
+ghost { from Rattle.verified_wasm_core.specs.VmCtx use ValidVmCtxOffset };
+
+#[derive(Clone, Copy)]
+pub enum VmCtxField {
+    MemBase,
+    MemLen,
+    ScratchBase,
+    Fuel,
+    CallDepth,
+    RetVal,
+    TrapCode,
+    GlobalsBase,
+    ScratchCap,
+    MemCapPages,
+}
+
+#[inline]
+#[total]
+pub fn vmctx_offset(field: VmCtxField) -> i32
+    ensures { ValidVmCtxOffset field result }
+{
+    match field {
+        VmCtxField::MemBase => CTX_OFF_MEM_BASE,
+        VmCtxField::MemLen => CTX_OFF_MEM_LEN,
+        VmCtxField::ScratchBase => CTX_OFF_SCRATCH_BASE,
+        VmCtxField::Fuel => CTX_OFF_FUEL,
+        VmCtxField::CallDepth => CTX_OFF_CALL_DEPTH,
+        VmCtxField::RetVal => CTX_OFF_RET_VAL,
+        VmCtxField::TrapCode => CTX_OFF_TRAP_CODE,
+        VmCtxField::GlobalsBase => CTX_OFF_GLOBALS_BASE,
+        VmCtxField::ScratchCap => CTX_OFF_SCRATCH_CAP,
+        VmCtxField::MemCapPages => CTX_OFF_MEM_CAP_PAGES,
+    }
+}

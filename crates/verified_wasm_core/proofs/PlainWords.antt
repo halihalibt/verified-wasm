@@ -1,0 +1,152 @@
+-- `eval_i32_bin` and `eval_i64_bin` answer what the frozen `eval_i32_binop` and `eval_i64_binop` do, for every operator. Each
+-- operator has a contract of its own, in one of six forms, and these proofs put them together.
+from RattleGenerated.Prelude use ThisTarget
+mod PlainWords {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.needs use interp-eval_i32_bin-returns-clause-unnamed-2-goal, interp-eval_i64_bin-returns-goal
+from Rattle.verified_wasm_core.specs.ControlRun use IsPlain
+from Rattle.verified_wasm_core.specs.DivI32U use MatchesDivI32U
+from Rattle.verified_wasm_core.specs.InterpPlain use Agrees, TrapIs
+from Rattle.verified_wasm_core.specs.RemI32U use MatchesRemI32U
+from Rattle.verified_wasm_core.specs.Signed64 use MatchesSignedResult
+from Rattle.verified_wasm_core.specs.SpecResult use MatchesSpecResult
+from Rattle.verified_wasm_core.specs.Unsigned64 use MatchesSpecResult as Unsigned64
+from Rattle.verified_wasm_core.types use types-IntBinKind as IntBinKind, types-TrapCode as TrapCode, types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from VerifiedWasmSpec.Semantics use Result, Trap, abs_twos_comp, eval_i32_binop, eval_i64_binop, wasm_sdiv, wasm_srem
+from VerifiedWasmSpec.Syntax use I32BinOp, I64BinOp, Instr
+from X86.Base.Bits use Bits, toNat
+use X86.Std.BitVec
+from X86.Init use List, Option, [], none, some, ◌#◌, ◌∷◌
+from RattleGenerated.Prelude use Bool, cond, eqb, false, inl, inr, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The frozen operator of a kind.
+abbrev pub i32_op : IntBinKind → I32BinOp
+i32_op kind = elim kind [
+    | IntBinKind.Add ↦ I32BinOp.add | IntBinKind.Sub ↦ I32BinOp.sub | IntBinKind.Mul ↦ I32BinOp.mul
+    | IntBinKind.DivS ↦ I32BinOp.div_s | IntBinKind.DivU ↦ I32BinOp.div_u | IntBinKind.RemS ↦ I32BinOp.rem_s
+    | IntBinKind.RemU ↦ I32BinOp.rem_u | IntBinKind.And ↦ I32BinOp.and | IntBinKind.Or ↦ I32BinOp.or
+    | IntBinKind.Xor ↦ I32BinOp.xor | IntBinKind.Shl ↦ I32BinOp.shl | IntBinKind.ShrS ↦ I32BinOp.shr_s
+    | IntBinKind.ShrU ↦ I32BinOp.shr_u | IntBinKind.Rotl ↦ I32BinOp.rotl | IntBinKind.Rotr ↦ I32BinOp.rotr
+  ]
+
+abbrev pub i64_op : IntBinKind → I64BinOp
+i64_op kind = elim kind [
+    | IntBinKind.Add ↦ I64BinOp.add | IntBinKind.Sub ↦ I64BinOp.sub | IntBinKind.Mul ↦ I64BinOp.mul
+    | IntBinKind.DivS ↦ I64BinOp.div_s | IntBinKind.DivU ↦ I64BinOp.div_u | IntBinKind.RemS ↦ I64BinOp.rem_s
+    | IntBinKind.RemU ↦ I64BinOp.rem_u | IntBinKind.And ↦ I64BinOp.and | IntBinKind.Or ↦ I64BinOp.or
+    | IntBinKind.Xor ↦ I64BinOp.xor | IntBinKind.Shl ↦ I64BinOp.shl | IntBinKind.ShrS ↦ I64BinOp.shr_s
+    | IntBinKind.ShrU ↦ I64BinOp.shr_u | IntBinKind.Rotl ↦ I64BinOp.rotl | IntBinKind.Rotr ↦ I64BinOp.rotr
+  ]
+
+pub i32_bin_is : (kind : IntBinKind) (ins : Instr) → IsPlain (WasmOp.I32Bin kind) ins → ins ≡ Instr.i32_binop (i32_op kind)
+i32_bin_is kind ins plain = grind only plain
+
+pub i64_bin_is : (kind : IntBinKind) (ins : Instr) → IsPlain (WasmOp.I64Bin kind) ins → ins ≡ Instr.i64_binop (i64_op kind)
+i64_bin_is kind ins plain = grind only plain
+
+i32_same : (kind : IntBinKind) (op : I32BinOp) → IsPlain (WasmOp.I32Bin kind) (Instr.i32_binop op) → op ≡ i32_op kind
+i32_same kind op plain = grind only (i32_bin_is kind (Instr.i32_binop op) plain)
+
+i64_same : (kind : IntBinKind) (op : I64BinOp) → IsPlain (WasmOp.I64Bin kind) (Instr.i64_binop op) → op ≡ i64_op kind
+i64_same kind op plain = grind only (i64_bin_is kind (Instr.i64_binop op) plain)
+
+-- The unsigned divisions have one trap.
+abbrev Unsigned : {n : ℕ} → Result (Bits n) → Actual ℕ TrapCode → Type 0
+Unsigned {n} spec (Ok v) = spec ≡ Result.ok (v # n)
+Unsigned {n} spec (Err e) = (let pair : TrapCode × Result (Bits n) = (e, spec) in pair) ≡ (TrapCode.DivByZero, Result.trap Trap.DivByZero)
+
+unsigned : {n : ℕ} (spec : Result (Bits n)) (out : Actual ℕ TrapCode) → Unsigned spec out → Agrees spec out
+unsigned spec (Ok v) h = h
+unsigned spec (Err e) h = (Trap.DivByZero, rw (ap (λ p. p.0) h) refl, ap (λ p. p.1) h)
+
+signed : (op : I64BinOp) (a b : ℕ) (out : Actual ℕ TrapCode) → MatchesSignedResult op a b out → Agrees (eval_i64_binop op (a # 64) (b # 64)) out
+signed op a b (Ok v) h = h
+signed op a b (Err e) h = go (eqb b 0) h
+  where
+    go : (zero : Bool) → (let pair : TrapCode × Result (Bits 64) = (e, eval_i64_binop op (a # 64) (b # 64)) in pair)
+        ≡ cond zero (TrapCode.DivByZero, Result.trap Trap.DivByZero) (TrapCode.IntegerOverflow, Result.trap Trap.IntegerOverflow)
+        → Agrees (eval_i64_binop op (a # 64) (b # 64)) (Err e)
+    go true h = (Trap.DivByZero, rw (ap (λ p. p.0) h) refl, ap (λ p. p.1) h)
+    go false h = (Trap.IntegerOverflow, rw (ap (λ p. p.0) h) refl, ap (λ p. p.1) h)
+
+-- The two with a contract for every trap. No division answers `InvalidModule`.
+both_ways : {n : ℕ} (spec : Result (Bits n)) (out : Actual ℕ TrapCode) → MatchesSpecResult spec out
+    → (spec ≡ Result.trap Trap.InvalidModule → ⊥) → Agrees spec out
+both_ways {n} spec out h valid = go spec refl
+  where
+    go : (r : Result (Bits n)) → spec ≡ r → Agrees spec out
+    go (Result.ok v) e = let is = h.1 v e in rw is (h.0 (toNat v) is)
+    go (Result.trap Trap.OutOfFuel) e = rw (h.2.1 e) (Trap.OutOfFuel, refl, e)
+    go (Result.trap Trap.Unreachable) e = rw (h.3.1 e) (Trap.Unreachable, refl, e)
+    go (Result.trap Trap.DivByZero) e = rw (h.4.1 e) (Trap.DivByZero, refl, e)
+    go (Result.trap Trap.IntegerOverflow) e = rw (h.5.1 e) (Trap.IntegerOverflow, refl, e)
+    go (Result.trap Trap.OutOfBoundsMemory) e = rw (h.6.1 e) (Trap.OutOfBoundsMemory, refl, e)
+    go (Result.trap Trap.IndirectCallMismatch) e = rw (h.7.1 e) (Trap.IndirectCallMismatch, refl, e)
+    go (Result.trap Trap.CallStackExhausted) e = rw (h.8.1 e) (Trap.CallStackExhausted, refl, e)
+    go (Result.trap Trap.InvalidModule) e = absurd (valid e)
+
+div_valid : (a b : Bits 32) → eval_i32_binop I32BinOp.div_s a b ≡ Result.trap Trap.InvalidModule → ⊥
+unfolding eval_i32_binop wasm_sdiv
+div_valid a b h = grind only h
+
+rem_valid : (a b : Bits 32) → eval_i32_binop I32BinOp.rem_s a b ≡ Result.trap Trap.InvalidModule → ⊥
+unfolding eval_i32_binop wasm_srem
+rem_valid a b h = grind only h
+
+pub interp-eval_i32_bin-returns-clause-unnamed-2 : interp-eval_i32_bin-returns-clause-unnamed-2-goal {𝓁}
+interp-eval_i32_bin-returns-clause-unnamed-2 it = λ op plain.
+    let which : op ≡ i32_op it.args.kind = i32_same it.args.kind op plain in
+    elim it.match-kind.branch [
+      | inl way ↦ rw (which, way.in-Add.is, way.value-is) way.i32_add_sub_mul.ensures.value
+      | inr (inl way) ↦ rw (which, way.in-Sub.is, way.value-is) way.i32_add_sub_mul-in-Sub.ensures.value
+      | inr (inr (inl way)) ↦ rw (which, way.in-Mul.is, way.value-is) way.i32_add_sub_mul-in-Mul.ensures.value
+      | inr (inr (inr (inl way))) ↦ rw (which, way.in-DivU.is, way.value-is) (unsigned _ _ (word way.exec_i32_div_u.result way.exec_i32_div_u.ensures.value))
+      | inr (inr (inr (inr (inl way)))) ↦ rw (which, way.in-RemU.is, way.value-is) (unsigned _ _ (rem way.exec_i32_rem_u.result way.exec_i32_rem_u.ensures.value))
+      | inr (inr (inr (inr (inr (inl way))))) ↦
+          rw (which, way.in-DivS.is, way.value-is) (both_ways _ _ way.exec_i32_div_s.ensures.value (div_valid _ _))
+      | inr (inr (inr (inr (inr (inr (inl way)))))) ↦
+          rw (which, way.in-RemS.is, way.value-is) (both_ways _ _ way.exec_i32_rem_s.ensures.value (rem_valid _ _))
+      | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ rw (which, way.in-And.is, way.value-is) way.i32_bitwise.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ rw (which, way.in-Or.is, way.value-is) way.i32_bitwise-in-Or.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦ rw (which, way.in-Xor.is, way.value-is) way.i32_bitwise-in-Xor.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦ rw (which, way.in-Shl.is, way.value-is) way.i32_shift.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))) ↦ rw (which, way.in-ShrU.is, way.value-is) way.i32_shift-in-ShrU.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))) ↦ rw (which, way.in-ShrS.is, way.value-is) way.i32_shift-in-ShrS.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))) ↦ rw (which, way.in-Rotl.is, way.value-is) way.i32_rotate.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))))))) ↦ rw (which, way.in-Rotr.is, way.value-is) way.i32_rotate-in-Rotr.ensures.value
+    ]
+  where
+    word : (out : Actual ℕ TrapCode) → MatchesDivI32U it.args.a it.args.b out → Unsigned (eval_i32_binop I32BinOp.div_u (it.args.a # 32) (it.args.b # 32)) out
+    word (Ok _) h = h
+    word (Err _) h = h
+    rem : (out : Actual ℕ TrapCode) → MatchesRemI32U it.args.a it.args.b out → Unsigned (eval_i32_binop I32BinOp.rem_u (it.args.a # 32) (it.args.b # 32)) out
+    rem (Ok _) h = h
+    rem (Err _) h = h
+
+pub interp-eval_i64_bin-returns : interp-eval_i64_bin-returns-goal {𝓁}
+interp-eval_i64_bin-returns it = λ op plain.
+    let which : op ≡ i64_op it.args.kind = i64_same it.args.kind op plain in
+    elim it.match-kind.branch [
+      | inl way ↦ rw (which, way.in-Add.is, way.value-is) (sym (ap (λ p. p.0) way.i64_add_sub_mul.ensures.value))
+      | inr (inl way) ↦ rw (which, way.in-Sub.is, way.value-is) (sym (ap (λ p. p.0) way.i64_add_sub_mul-in-Sub.ensures.value))
+      | inr (inr (inl way)) ↦ rw (which, way.in-Mul.is, way.value-is) (sym (ap (λ p. p.0) way.i64_add_sub_mul-in-Mul.ensures.value))
+      | inr (inr (inr (inl way))) ↦ rw (which, way.in-DivU.is, way.value-is) (unsigned _ _ (word _ way.exec_i64_div_u.result way.exec_i64_div_u.ensures.value))
+      | inr (inr (inr (inr (inl way)))) ↦ rw (which, way.in-RemU.is, way.value-is) (unsigned _ _ (word _ way.exec_i64_rem_u.result way.exec_i64_rem_u.ensures.value))
+      | inr (inr (inr (inr (inr (inl way))))) ↦ rw (which, way.in-DivS.is, way.value-is) (signed _ _ _ _ way.exec_i64_div_s.ensures.value)
+      | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ rw (which, way.in-RemS.is, way.value-is) (signed _ _ _ _ way.exec_i64_rem_s.ensures.value)
+      | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ rw (which, way.in-And.is, way.value-is) way.i64_and.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ rw (which, way.in-Or.is, way.value-is) way.i64_or.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦ rw (which, way.in-Xor.is, way.value-is) way.i64_xor.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦ rw (which, way.in-Shl.is, way.value-is) way.i64_shift.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))) ↦ rw (which, way.in-ShrS.is, way.value-is) way.i64_shift-in-ShrS.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))) ↦ rw (which, way.in-ShrU.is, way.value-is) way.i64_shift-in-ShrU.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))) ↦ rw (which, way.in-Rotl.is, way.value-is) way.i64_shift-in-Rotl.ensures.value
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))))))) ↦ rw (which, way.in-Rotr.is, way.value-is) way.i64_shift-in-Rotr.ensures.value
+    ]
+  where
+    word : (op : I64BinOp) (out : Actual ℕ TrapCode) → Unsigned64 op it.args.a it.args.b out → Unsigned (eval_i64_binop op (it.args.a # 64) (it.args.b # 64)) out
+    word op (Ok _) h = h
+    word op (Err _) h = h

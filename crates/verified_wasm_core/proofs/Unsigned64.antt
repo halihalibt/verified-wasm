@@ -1,0 +1,77 @@
+-- s2-i64-div-rem-u. First relate the two operations on model words to the
+-- guarded arithmetic on naturals used in Rattle's unsigned value model.
+from RattleGenerated.Prelude use ThisTarget
+mod Unsigned64 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌<◌, ◌^◌
+from RattleX86Words.Proofs.Words use beq-zero, toNat-ofNat_of_lt
+from VerifiedWasmSockets.Sockets use Stage2Alu64Socket
+from VerifiedWasmSpec.Semantics use Result, Trap, eval_i64_binop
+from VerifiedWasmSpec.Syntax use I64BinOp, U64
+from X86.Init use ◌#◌
+use X86.Std.BitVec
+from native.Bool use eqb
+from std.Bool use cond, false
+from std.Path use sym, ◌≡◌
+
+abbrev pub checked_u64 : (ℕ → ℕ → ℕ) → ℕ → ℕ → Result U64
+checked_u64 op a b = cond (eqb b 0) (Result.trap Trap.DivByZero) (Result.ok (op a b # 64))
+
+pub div_exact : (a b : U64) → eval_i64_binop I64BinOp.div_u a b
+    ≡ checked_u64 ◌/◌ (BitVec.toNat a) (BitVec.toNat b)
+unfolding eval_i64_binop BitVec.udiv
+div_exact a b = rw (beq-zero b)
+
+pub rem_exact : (a b : U64) → eval_i64_binop I64BinOp.rem_u a b
+    ≡ checked_u64 ◌%◌ (BitVec.toNat a) (BitVec.toNat b)
+unfolding eval_i64_binop BitVec.umod
+rem_exact a b = rw (beq-zero b)
+
+pub proved_socket_s2_i64_div_u : Stage2Alu64Socket I64BinOp.div_u
+proved_socket_s2_i64_div_u = record {
+  eval = λ a b. checked_u64 ◌/◌ (BitVec.toNat a) (BitVec.toNat b);
+  exact_w3c = λ a b. sym (div_exact a b)
+}
+
+pub proved_socket_s2_i64_rem_u : Stage2Alu64Socket I64BinOp.rem_u
+proved_socket_s2_i64_rem_u = record {
+  eval = λ a b. checked_u64 ◌%◌ (BitVec.toNat a) (BitVec.toNat b);
+  exact_w3c = λ a b. sym (rem_exact a b)
+}
+
+pub div_zero : (a : ℕ) → eval_i64_binop I64BinOp.div_u (a # 64) (0 # 64) ≡ Result.trap Trap.DivByZero
+div_zero a = rw (div_exact _ _, toNat-ofNat_of_lt 64 0 omega)
+
+pub rem_zero : (a : ℕ) → eval_i64_binop I64BinOp.rem_u (a # 64) (0 # 64) ≡ Result.trap Trap.DivByZero
+rem_zero a = rw (rem_exact _ _, toNat-ofNat_of_lt 64 0 omega)
+
+pub div_ok : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → 0 < b
+    → eval_i64_binop I64BinOp.div_u (a # 64) (b # 64) ≡ Result.ok ((a / b) # 64)
+div_ok a b ha hb pos =
+    let nonzero : eqb b 0 ≡ false = grind_qf only pos in
+    rw (div_exact _ _, toNat-ofNat_of_lt 64 a ha, toNat-ofNat_of_lt 64 b hb, nonzero)
+
+pub rem_ok : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → 0 < b
+    → eval_i64_binop I64BinOp.rem_u (a # 64) (b # 64) ≡ Result.ok ((a % b) # 64)
+rem_ok a b ha hb pos =
+    let nonzero : eqb b 0 ≡ false = grind_qf only pos in
+    rw (rem_exact _ _, toNat-ofNat_of_lt 64 a ha, toNat-ofNat_of_lt 64 b hb, nonzero)
+
+-- Each instruction has two return sites. The generated ranges on a and b
+-- make conversion to the model word exact, even when the high bit is set.
+pub interp-exec_i64_div_u-returns-then-b-eq0 :
+    needs.interp-exec_i64_div_u-returns-then-b-eq0-goal
+interp-exec_i64_div_u-returns-then-b-eq0 it = rw (it.if-b-eq0.is, div_zero it.args.a)
+
+pub interp-exec_i64_div_u-returns : needs.interp-exec_i64_div_u-returns-goal
+interp-exec_i64_div_u-returns it =
+    div_ok it.args.a it.args.b it.ranges.a it.ranges.b (omega only it.if-b-eq0.is)
+
+pub interp-exec_i64_rem_u-returns-then-b-eq0 :
+    needs.interp-exec_i64_rem_u-returns-then-b-eq0-goal
+interp-exec_i64_rem_u-returns-then-b-eq0 it = rw (it.if-b-eq0.is, rem_zero it.args.a)
+
+pub interp-exec_i64_rem_u-returns : needs.interp-exec_i64_rem_u-returns-goal
+interp-exec_i64_rem_u-returns it =
+    rem_ok it.args.a it.args.b it.ranges.a it.ranges.b (omega only it.if-b-eq0.is)

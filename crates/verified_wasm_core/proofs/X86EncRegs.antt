@@ -1,0 +1,92 @@
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod X86EncRegs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+-- s3-x86-enc-{mov, alu32, alu64}: both ModR/M fields come from the actual
+-- arguments through `Reg::code` and `modrm_checked`, and the bytes from the actual `Vec` mutation.
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.specs.X86Enc use
+    DecodesOnX86ModelAlu32, DecodesOnX86ModelAlu64, DecodesOnX86ModelMov64
+from Rattle.verified_wasm_core.crate.proofs.X86EncTables use
+    alu32_bytes, alu64_bytes, alu_of, mov64_bytes, reg_num
+
+from Rattle.verified_wasm_core.crate.proofs.DivEnc {𝓁} use low_reg
+from Rattle.verified_wasm_core.crate.proofs.X86EncStream {𝓁} use emitted
+from Rattle.verified_wasm_core.types use x86_ops-AluOp as OpSel
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    as_bytes, universal_decode, x86_alu32, x86_alu64, x86_mov64, decode_add32,
+    decode_add64, decode_and32, decode_and64, decode_mov64, decode_or32, decode_or64,
+    decode_sub32, decode_sub64, decode_xor32, decode_xor64
+from VerifiedWasmSpec.X86JitSpec use DecodesX86
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, Nat, [], addNat, mulNat, false, true, ◌++◌, ◌*◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌
+from X86.State.Regs use Gpr-ofNumber
+use X86.Std.List
+from std.Path use ◌∙◌
+
+pub mov64_ok : (before after : List Nat) (d s : Nat) → d < 8 → s < 8
+    → after ≡ before ++ mov64_bytes d s
+    → (cpu : CpuModel) → DecodesX86 cpu (as_bytes (mov64_bytes d s)) (x86_mov64 (Gpr-ofNumber d) (Gpr-ofNumber s))
+mov64_ok before after d s hd hs eq cpu = universal_decode _ (decode_mov64 (low_reg d hd) (low_reg s hs)) cpu
+
+pub x86_ops-emit_mov64-returns : needs.x86_ops-emit_mov64-returns-goal
+x86_ops-emit_mov64-returns it =
+    let d = reg_num it.args.dst in
+    let s = reg_num it.args.src in
+    let cd = it.code-d.ensures.value in
+    let cs = it.code-s.ensures.value in
+    let hd : d < 8 = omega (cd.0, cd.1) in
+    let hs : s < 8 = omega (cs.0, cs.1) in
+    let byte : it.modrm_checked-m.result ≡ 0xC0 + 8 * s + d =
+        omega (it.modrm_checked-m.ensures.value.0, cd.0, cs.0) in
+    let eq : it.args.buf.new ≡ it.args.buf.old ++ mov64_bytes d s =
+        it.extend_from_bytes.ensures.value ∙ (λ i. it.args.buf.old ++ [ 0x48, 0x89, byte i ]) in
+    emitted it.args.buf.old it.args.buf.new (mov64_bytes d s) _ eq omega
+      (mov64_ok it.args.buf.old it.args.buf.new d s hd hs eq)
+
+pub alu32_decodes : (op : OpSel) (d s : Nat) → d < 8 → s < 8 → (cpu : CpuModel)
+    → DecodesX86 cpu (as_bytes (alu32_bytes op d s)) (x86_alu32 (alu_of op) (Gpr-ofNumber d) (Gpr-ofNumber s))
+alu32_decodes OpSel.Add d s hd hs = universal_decode _ (decode_add32 (low_reg d hd) (low_reg s hs))
+alu32_decodes OpSel.Sub d s hd hs = universal_decode _ (decode_sub32 (low_reg d hd) (low_reg s hs))
+alu32_decodes OpSel.And d s hd hs = universal_decode _ (decode_and32 (low_reg d hd) (low_reg s hs))
+alu32_decodes OpSel.Or d s hd hs = universal_decode _ (decode_or32 (low_reg d hd) (low_reg s hs))
+alu32_decodes OpSel.Xor d s hd hs = universal_decode _ (decode_xor32 (low_reg d hd) (low_reg s hs))
+
+pub alu64_decodes : (op : OpSel) (d s : Nat) → d < 8 → s < 8 → (cpu : CpuModel)
+    → DecodesX86 cpu (as_bytes (alu64_bytes op d s)) (x86_alu64 (alu_of op) (Gpr-ofNumber d) (Gpr-ofNumber s))
+alu64_decodes OpSel.Add d s hd hs = universal_decode _ (decode_add64 (low_reg d hd) (low_reg s hs))
+alu64_decodes OpSel.Sub d s hd hs = universal_decode _ (decode_sub64 (low_reg d hd) (low_reg s hs))
+alu64_decodes OpSel.And d s hd hs = universal_decode _ (decode_and64 (low_reg d hd) (low_reg s hs))
+alu64_decodes OpSel.Or d s hd hs = universal_decode _ (decode_or64 (low_reg d hd) (low_reg s hs))
+alu64_decodes OpSel.Xor d s hd hs = universal_decode _ (decode_xor64 (low_reg d hd) (low_reg s hs))
+
+pub x86_ops-emit_alu32-returns : needs.x86_ops-emit_alu32-returns-goal
+x86_ops-emit_alu32-returns it =
+    let op = it.args.op in
+    let d = reg_num it.args.dst in
+    let s = reg_num it.args.src in
+    let cd = it.code-d.ensures.value in
+    let cs = it.code-s.ensures.value in
+    let hd : d < 8 = omega (cd.0, cd.1) in
+    let hs : s < 8 = omega (cs.0, cs.1) in
+    let byte : it.modrm_checked-m.result ≡ 0xC0 + 8 * s + d =
+        omega (it.modrm_checked-m.ensures.value.0, cd.0, cs.0) in
+    let eq : it.args.buf.new ≡ it.args.buf.old ++ alu32_bytes op d s =
+        it.extend_from_bytes.ensures.value
+        ∙ (λ i. it.args.buf.old ++ [ it.opcode-b.ensures.value i, byte i ]) in
+    emitted it.args.buf.old it.args.buf.new (alu32_bytes op d s) _ eq omega (alu32_decodes op d s hd hs)
+
+pub x86_ops-emit_alu64-returns : needs.x86_ops-emit_alu64-returns-goal
+x86_ops-emit_alu64-returns it =
+    let op = it.args.op in
+    let d = reg_num it.args.dst in
+    let s = reg_num it.args.src in
+    let cd = it.code-d.ensures.value in
+    let cs = it.code-s.ensures.value in
+    let hd : d < 8 = omega (cd.0, cd.1) in
+    let hs : s < 8 = omega (cs.0, cs.1) in
+    let byte : it.modrm_checked-m.result ≡ 0xC0 + 8 * s + d =
+        omega (it.modrm_checked-m.ensures.value.0, cd.0, cs.0) in
+    let eq : it.args.buf.new ≡ it.args.buf.old ++ alu64_bytes op d s =
+        it.extend_from_bytes.ensures.value
+        ∙ (λ i. it.args.buf.old ++ [ 0x48, it.opcode-b.ensures.value i, byte i ]) in
+    emitted it.args.buf.old it.args.buf.new (alu64_bytes op d s) _ eq omega (alu64_decodes op d s hd hs)

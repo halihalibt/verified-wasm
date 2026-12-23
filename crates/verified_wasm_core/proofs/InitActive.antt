@@ -1,0 +1,108 @@
+-- Optional bridge for a library containing ActiveData. The executable
+-- specification above is over live Rattle fields. This proof connects it
+-- to the independent list of frozen DataSegment values and its load laws.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.StateModel use at_most, mem_length, more_than
+from Rattle.verified_wasm_core.specs.InitialMemory use
+    ValidInitialMemory
+from Rattle.verified_wasm_core.crate.proofs.InitViews use image_bytes, initial_image, initial_pages, place_live
+from Rattle.verified_wasm_core.types use
+    types-DataSegmentDef as Segment, types-TrapCode as TrapCode, types-VerifiedModule as VerifiedModule
+from RattleGenerated.Prelude use Err, Ok
+from VerifiedWasmLemmas.ActiveData use
+    FitsData, apply_data, data_first_fault, data_last_writer, data_success, last_byte
+from VerifiedWasmLemmas.DataSegmentAlgebra use segment_end, segment_fits_bounds
+from VerifiedWasmLemmas.MemByteCompose use zero_bytes_length
+from VerifiedWasmSpec.Semantics use
+    Result, Trap, effective_addr, mem_load_bytes, write_bytes_at, zero_bytes
+from VerifiedWasmSpec.Syntax use DataSegment, MemArg, U32
+from X86.Base.Bits use Byte
+from X86.Init use List, [], some, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.List use length
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub frozen_segment : Segment → DataSegment
+frozen_segment d = record { offset = d.offset; init = image_bytes d.bytes }
+
+abbrev pub initial_data : VerifiedModule → List DataSegment
+initial_data m = map frozen_segment m.datas
+
+abbrev pub initial_size : VerifiedModule → ℕ
+initial_size m = initial_pages m * 65536
+
+-- The two formulations test the same end index, since projecting the
+-- bytes from the concrete vector preserves its native length.
+pub install_projection : (mem : List Byte) (ds : List Segment)
+    → place_live mem ds ≡ apply_data mem (map frozen_segment ds)
+unfolding apply_data
+install_projection mem [] = refl
+install_projection mem (d ∷ more) =
+    let next = write_bytes_at mem d.offset (image_bytes d.bytes) in
+    rw (mem_length d.bytes, install_projection next more) refl
+
+pub allocation_success : (m : VerifiedModule) (cap : ℕ) (out : List ℕ)
+    → ValidInitialMemory m cap (Ok out)
+    → (initial_pages m ≤ cap)
+      × (apply_data (zero_bytes (initial_size m)) (initial_data m) ≡ Result.ok (image_bytes out))
+allocation_success m cap out accepted =
+    let order : (initial_pages m ≤ cap) ⊎ (cap < initial_pages m) = omega only in
+    elim order [
+      | inl fits ↦
+          let done = rw (at_most (initial_pages m) cap fits) at accepted in
+          (fits, sym (install_projection (zero_bytes (initial_size m)) m.datas) ∙ done)
+      | inr over ↦
+          let failed = rw (more_than (initial_pages m) cap over) at accepted in
+          absurd (cc only failed)
+    ]
+
+-- Every active declaration lies inside the original page allocation.
+-- This includes the end test for zero-length segments.
+pub allocation_bounds : (m : VerifiedModule) (cap : ℕ) (out : List ℕ)
+    → ValidInitialMemory m cap (Ok out)
+    → (length out ≡ initial_size m)
+      × ((i : ℕ) (d : DataSegment) → List.get? (initial_data m) i ≡ some d
+          → d.offset + List.length d.init ≤ initial_size m)
+allocation_bounds m cap out accepted =
+    let (_, ran) = allocation_success m cap out accepted in
+    let (size, all) = data_success (zero_bytes (initial_size m)) (image_bytes out) (initial_data m) ran in
+    let initial = zero_bytes_length (initial_size m) in
+    let fits : FitsData (initial_size m) (initial_data m) = rw initial at all in
+    (sym (mem_length out) ∙ size ∙ initial,
+      λ i d found.
+        let (_, _, _, _, _, sum) = segment_fits_bounds (initial_size m) d (fits i d found) in sum)
+
+-- This equation applies to an arbitrary byte address, including an
+-- address outside the allocation and any number of overlapping segments.
+pub allocation_read : (m : VerifiedModule) (cap : ℕ) (out : List ℕ) (base : U32) (arg : MemArg)
+    → ValidInitialMemory m cap (Ok out)
+    → mem_load_bytes (image_bytes out) base arg 1
+      ≡ last_byte (effective_addr base arg) (initial_data m)
+          (mem_load_bytes (zero_bytes (initial_size m)) base arg 1)
+allocation_read m cap out base arg accepted =
+    let (_, ran) = allocation_success m cap out accepted in
+    data_last_writer (zero_bytes (initial_size m)) (image_bytes out) (initial_data m) base arg ran
+
+-- Either the minimum exceeds the effective cap, or the successful prefix
+-- is followed by the first segment whose end exceeds the initial size.
+pub allocation_error : (m : VerifiedModule) (cap : ℕ) (err : TrapCode)
+    → ValidInitialMemory m cap (Err err)
+    → (err ≡ TrapCode.OutOfBoundsMemory)
+      × ((cap < initial_pages m)
+        ⊎ ((before : List DataSegment) × (bad : DataSegment) × (later : List DataSegment)
+          × (initial_data m ≡ before ++ (bad ∷ later))
+          × FitsData (initial_size m) before × (initial_size m < segment_end bad)))
+allocation_error m cap err denied =
+    let code : err ≡ TrapCode.OutOfBoundsMemory = ap (λ p. p.0) denied in
+    let image : initial_image m cap ≡ Result.trap Trap.OutOfBoundsMemory = ap (λ p. p.1) denied in
+    let order : (initial_pages m ≤ cap) ⊎ (cap < initial_pages m) = omega only in
+    (code, elim order [
+      | inr over ↦ inl over
+      | inl fits ↦
+          let seg_fault = rw (at_most (initial_pages m) cap fits) at image in
+          let failed = sym (install_projection (zero_bytes (initial_size m)) m.datas) ∙ seg_fault in
+          let witness = data_first_fault (zero_bytes (initial_size m)) (initial_data m) failed in
+          inr (rw (zero_bytes_length (initial_size m)) at witness)
+    ])

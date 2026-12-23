@@ -1,0 +1,147 @@
+-- Pin the exact bytes, relocation, link and frozen source step for both
+-- immediate widths. Nothing is assumed about either side of the code image.
+from RattleGenerated.Prelude use ThisTarget
+mod LowerConst {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.VStack {𝓁} use push as push_slot
+from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.ConstMov {𝓁} use
+    Writes, mov32, mov32_decode, mov64, mov64_decode, push_bytes, writes32, writes64
+from Rattle.verified_wasm_core.crate.proofs.ConstPayload {𝓁} use run
+from Rattle.verified_wasm_core.crate.proofs.DivRemLink use patch, patch_in
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.ExtendCwdProofs {𝓁} use length_as_bytes
+from Rattle.verified_wasm_core.crate.proofs.FuelDecode use body, size
+from Rattle.verified_wasm_core.crate.proofs.FuelGoals {𝓁} use exact_outputs
+from Rattle.verified_wasm_core.crate.proofs.FuelRun {𝓁} use both
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix, le32_bytes, le64_bytes
+from Rattle.verified_wasm_core.specs.FuelStep use Metered
+from Rattle.verified_wasm_core.specs.LowerConst use SimulatesWasmChunkOnX86Model
+from Rattle.verified_wasm_core.specs.VStack use SimulatesScratchVstackPushOnX86Model
+from Rattle.verified_wasm_core.types use jit_divrem-JitFuncState as JitFuncState,
+    jit_divrem-TrapPadKind as Pad, jit_divrem-TrapReloc as Patch
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth, as_bytes, x86_mov_imm32, x86_mov_imm64
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, U32, WasmModule
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions, encode_wasm_val64
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, Nat, [], refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Feed use length_append
+from X86.State.Regs use Gpr
+use X86.Std.List
+from X86.Syntax.Instr use Instr as MachineOp
+from std.List use append_assoc, map-append
+from std.Path use ap, sym, ◌∙◌
+
+abbrev fuel : List Nat
+fuel = [ 0x48, 0x8B, 0x43, 24, 0x48, 0x83, 0xE8, 1, 0x0F, 0x82, 0, 0, 0, 0, 0x48, 0x89, 0x43, 24 ]
+
+abbrev chunk : List Nat → List Nat
+chunk mov = fuel ++ (mov ++ push_bytes)
+
+abbrev placed : JitFuncState → List Nat → JitFuncState
+placed old mov = record {
+    code = old.code ++ chunk mov;
+    traps = old.traps ++ [ record { patch_pos = List.length old.code + 10; kind = Pad.OutOfFuel } ];
+    sp = old.sp;
+  }
+
+abbrev payload : List Nat → List Byte → List Byte
+payload mov after = as_bytes mov ++ (as_bytes push_bytes ++ after)
+
+flat : (old op imm : List Nat) →
+    (((old ++ fuel) ++ op) ++ imm) ++ push_bytes ≡ old ++ chunk (op ++ imm)
+flat old op imm =
+    rw (append_assoc (old ++ fuel) op imm,
+        append_assoc (old ++ fuel) (op ++ imm) push_bytes,
+        append_assoc old fuel ((op ++ imm) ++ push_bytes)) refl
+
+built : (old new : JitFuncState) (mov : List Nat) {code : List Nat} {traps : List Patch} →
+    new ≡ record { code = code; traps = traps; sp = old.sp } →
+    code ≡ old.code ++ chunk mov →
+    traps ≡ old.traps ++ [ record { patch_pos = List.length old.code + 10; kind = Pad.OutOfFuel } ] →
+    new ≡ placed old mov
+built old new mov end c t = end ∙ λ i. record { code = c i; traps = t i; sp = old.sp }
+
+expanded : (mov : List Nat) (after : List Byte) →
+    as_bytes (chunk mov) ++ after ≡ as_bytes fuel ++ payload mov after
+expanded mov after =
+    ap (λ rest. as_bytes fuel ++ rest)
+      (ap (λ bytes. bytes ++ after) (map-append (Bits.ofNat 8) mov push_bytes)
+        ∙ append_assoc (as_bytes mov) (as_bytes push_bytes) after)
+
+linked : (before after : List Byte) (mov : List Nat) (d : U32) →
+    patch (List.length before + 10) d (before ++ (as_bytes (chunk mov) ++ after))
+      ≡ before ++ (body d ++ payload mov after)
+unfolding Bits.toBytes
+linked before after mov d = rw (expanded mov after) (patch_in before (as_bytes fuel ++ payload mov after) 10 d)
+
+within : (before after : List Byte) (mov : List Nat) (d : U32) →
+    List.length (before ++ (as_bytes (chunk mov) ++ after))
+      ≡ List.length (before ++ (body d ++ payload mov after))
+within before after mov d =
+    rw (expanded mov after, length_append before (as_bytes fuel ++ payload mov after),
+        length_append before (body d ++ payload mov after), length_append (as_bytes fuel) (payload mov after),
+        length_append (body d) (payload mov after), size d) refl
+
+end_of : (origin : Nat) (mov : List Nat) →
+    origin + List.length (chunk mov) ≡ origin + 18 + List.length (as_bytes mov) + 14
+end_of origin mov =
+    omega only (length_append fuel (mov ++ push_bytes), length_append mov push_bytes, length_as_bytes mov)
+
+valid : (old new : JitFuncState) (ins : Instr) (top : WasmVal) (op : MachineOp) (mov : List Nat) →
+    0 < List.length (as_bytes mov) → DecodesBoth (as_bytes mov) op → Writes op (encode_wasm_val64 top) →
+    SimulatesScratchVstackPushOnX86Model 0 push_bytes →
+    ((m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) →
+      exec_instr m ins rest s f ≡ InstrOutcome.Next s (record f { stack = top ∷ f.stack }) rest) →
+    ((m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) → new ≡ placed old mov) →
+    SimulatesWasmChunkOnX86Model ins top (List.drop (List.length old.code) new.code) old new
+valid old new ins top op mov filled dec writes push source emitted m s f rest =
+    rw (emitted m s f rest, drop_prefix old.code (chunk mov))
+      ((λ exact. refl), λ sb before after trap same room inside near.
+        let origin = List.length before in
+        let d = rel32 (origin + 10) trap in
+        let beyond : origin + 18 < trap = omega only (room, end_of origin mov) in
+        let size_ok = rw (within before after mov d) at inside in
+        let first : Metered sb (before ++ (body d ++ payload mov after)) origin (origin + 18) trap =
+          λ entry. both sb before (payload mov after) d entry trap beyond size_ok near refl in
+        rw (linked before after mov d, end_of origin mov)
+          (first, λ entry start n aligned lo apart hi exact ptr lower positive.
+            run m s f rest ins top (source m s f rest) sb entry start n before (as_bytes mov) after d op
+              aligned lo apart hi exact ptr lower positive filled dec writes push))
+
+pub lower_const-lower_i64_const-returns : needs.lower_const-lower_i64_const-returns-goal
+unfolding exec_instr encode_wasm_val64
+lower_const-lower_i64_const-returns it =
+    let old = it.args.st.old in
+    let val = it.args.val in
+    let ins = Instr.i64_const (val # 64) in
+    let top = WasmVal.v64 (val # 64) in
+    let op = x86_mov_imm64 Gpr.rax (val # 64) in
+    let stack = it.append_scratch_push.ensures.value in
+    valid old it.args.st.new ins top op (mov64 val) omega (mov64_decode val)
+      (writes64 (val # 64)) (push_slot 0) (λ m s f rest. refl)
+      λ m s f rest.
+        let tick = exact_outputs old.code _ _ old.traps _ it.emit_fuel_tick.ensures.value m s f ins rest in
+        built old it.args.st.new (mov64 val) it.end-st
+          (rw (stack, it.extend_from_bytes-2.ensures.value, it.to_le_bytes.ensures.value,
+            it.extend_from_bytes.ensures.value, tick.0) (flat old.code [ 0x48, 0xB8 ] (le64_bytes val))) tick.1
+
+pub lower_const-lower_i32_const-returns : needs.lower_const-lower_i32_const-returns-goal
+unfolding exec_instr encode_wasm_val64
+lower_const-lower_i32_const-returns it =
+    let old = it.args.st.old in
+    let val = it.args.val in
+    let ins = Instr.i32_const (val # 32) in
+    let top = WasmVal.v32 (val # 32) in
+    let op = x86_mov_imm32 Gpr.rax (val # 32) in
+    let stack = it.append_scratch_push.ensures.value in
+    valid old it.args.st.new ins top op (mov32 val) omega (mov32_decode val)
+      (writes32 (val # 32)) (push_slot 0) (λ m s f rest. refl)
+      λ m s f rest.
+        let tick = exact_outputs old.code _ _ old.traps _ it.emit_fuel_tick.ensures.value m s f ins rest in
+        built old it.args.st.new (mov32 val) it.end-st
+          (rw (stack, it.extend_from_bytes-2.ensures.value, it.to_le_bytes.ensures.value,
+            it.extend_from_bytes.ensures.value, tick.0) (flat old.code [ 0xB8 ] (le32_bytes val))) tick.1

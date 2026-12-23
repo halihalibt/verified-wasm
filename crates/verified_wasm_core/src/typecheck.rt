@@ -1,0 +1,317 @@
+//! Bricks `s1-typecheck-alu-locals` and `s1-typecheck-memory`: the validator's typing rule for one plain
+//! instruction, proved equal to the frozen `VerifiedWasmSpec.Validation.check_instr` on the frame it runs in.
+
+use crate::value_type::WasmValType;
+use crate::types::{FuncTypeDef, GlobalDef, MemLoadKind, MemStoreKind, ValType, WasmOp};
+
+ghost { from Rattle.verified_wasm_core.types use types-ValType as LiveType };
+ghost {
+    from Rattle.verified_wasm_core.specs.Typecheck use
+        LoadShape, MatchesSpecStepSig, SoundAluLocalTyping, SoundMemTyping, Steps, StoreShape
+};
+ghost { from native.List use get_elem? };
+
+/// What an instruction's type may depend on: the types of the parameters and locals, whether a memory exists, the
+/// function types, the type index of each function, and the globals.
+#[derive(Drop)]
+pub struct ValContext {
+    pub locals: Vec<ValType>,
+    pub has_mem: bool,
+    pub types: Vec<FuncTypeDef>,
+    pub funcs: Vec<u32>,
+    pub globals: Vec<GlobalDef>,
+}
+
+/// A decoded instruction. `align` and `float` complete a load or store and mean nothing elsewhere. `align` is the
+/// exponent in the memarg. `float` says that the value is a float as wide as the one in `op`: `I32Load` is then
+/// `f32.load` and `I64Store` is `f64.store`. `WasmOp` has no kinds for these. `block` is the type that a block leaves.
+#[derive(Clone, Copy)]
+pub struct WasmInstr {
+    pub op: WasmOp,
+    pub align: u32,
+    pub float: bool,
+    pub block: Option<ValType>,
+}
+
+/// The operand stack of a function. The innermost frame owns the entries from `base` on, and `poly` says that its
+/// code is unreachable. `None` is an operand of unknown type, which `select` leaves in unreachable code.
+#[derive(Drop)]
+pub struct PolyStack {
+    pub stack: Vec<Option<ValType>>,
+    pub base: usize,
+    pub poly: bool,
+}
+
+/// Pops an operand of type `expected`. A refused operand stays on the stack.
+#[total]
+#[inline(always)]
+pub fn pop_type(st: &mut PolyStack, expected: ValType) -> bool
+    ensures popped { Steps [ expected ] [] st.old st.new result }
+{
+    let len = st.stack.len();
+    if len <= st.base {
+        return st.poly;
+    }
+    match st.stack[len - 1] {
+        Some(actual) => {
+            if actual != expected {
+                return false;
+            }
+            st.stack.truncate(len - 1);
+            true
+        }
+        None => {
+            // Nothing below an unknown operand is known either, so the frame is as good as empty.
+            if st.poly {
+                st.stack.truncate(st.base);
+            }
+            st.poly
+        }
+    }
+}
+
+#[total]
+#[inline(always)]
+pub fn push_type(st: &mut PolyStack, ty: ValType)
+    ensures pushed { Steps [] [ ty ] st.old st.new true }
+{
+    let len = st.stack.len();
+    if len < st.base {
+        st.base = len;
+    }
+    st.stack.push(Some(ty));
+}
+
+/// The signature `[a] -> [out]`.
+#[total]
+#[inline(always)]
+fn unary(st: &mut PolyStack, a: ValType, out: ValType) -> bool
+    ensures stepped { Steps [ a ] [ out ] st.old st.new result }
+{
+    if !pop_type(st, a) {
+        return false;
+    }
+    push_type(st, out);
+    true
+}
+
+/// The signature `[a a] -> [out]`.
+#[total]
+#[inline(always)]
+fn binary(st: &mut PolyStack, a: ValType, out: ValType) -> bool
+    ensures stepped { Steps [ a, a ] [ out ] st.old st.new result }
+{
+    if !pop_type(st, a) {
+        return false;
+    }
+    unary(st, a, out)
+}
+
+/// The signature `[i32 value] -> []` of a store.
+#[total]
+fn stored(st: &mut PolyStack, value: ValType) -> bool
+    ensures stepped { Steps [ LiveType.I32, value ] [] st.old st.new result }
+{
+    if !pop_type(st, value) {
+        return false;
+    }
+    pop_type(st, ValType::I32)
+}
+
+/// Types a constant, an integer operation, a conversion, or an access to a local. Refuses every other instruction.
+#[total]
+#[inline(always)]
+pub fn check_alu_or_local(ctx: &ValContext, ins: &WasmInstr, st: &mut PolyStack) -> bool
+    ensures { SoundAluLocalTyping ctx.now ins.now st.old st.new result }
+{
+    match ins.op {
+        WasmOp::I32Bin(_) | WasmOp::I32Rel(_) => return binary(st, ValType::I32, ValType::I32),
+        WasmOp::I64Bin(_) => return binary(st, ValType::I64, ValType::I64),
+        WasmOp::I64Rel(_) => return binary(st, ValType::I64, ValType::I32),
+        WasmOp::I32Eqz | WasmOp::I32Un(_) => return unary(st, ValType::I32, ValType::I32),
+        WasmOp::I64Un(_) => return unary(st, ValType::I64, ValType::I64),
+        WasmOp::I64Eqz | WasmOp::I32WrapI64 => return unary(st, ValType::I64, ValType::I32),
+        WasmOp::I64ExtendI32S | WasmOp::I64ExtendI32U => return unary(st, ValType::I32, ValType::I64),
+        WasmOp::I32Const(_) => {
+            push_type(st, ValType::I32);
+            return true;
+        }
+        WasmOp::I64Const(_) => {
+            push_type(st, ValType::I64);
+            return true;
+        }
+        WasmOp::F32Const(_) => {
+            push_type(st, ValType::F32);
+            return true;
+        }
+        WasmOp::F64Const(_) => {
+            push_type(st, ValType::F64);
+            return true;
+        }
+        WasmOp::LocalGet(idx) => {
+            let i = idx as usize;
+            if i >= ctx.locals.len() {
+                return false;
+            }
+            push_type(st, ctx.locals[i]);
+            return true;
+        }
+        WasmOp::LocalSet(idx) => {
+            let i = idx as usize;
+            if i >= ctx.locals.len() {
+                return false;
+            }
+            return pop_type(st, ctx.locals[i]);
+        }
+        WasmOp::LocalTee(idx) => {
+            let i = idx as usize;
+            if i >= ctx.locals.len() {
+                return false;
+            }
+            let ty = ctx.locals[i];
+            return unary(st, ty, ty);
+        }
+        _ => return false,
+    }
+}
+
+/// The type that an integer load pushes and the largest alignment exponent that it allows.
+#[total]
+pub fn load_shape(kind: MemLoadKind) -> (ValType, u32)
+    ensures shape { LoadShape kind result.0 result.1 }
+{
+    match kind {
+        MemLoadKind::I32Load => (ValType::I32, 2),
+        MemLoadKind::I64Load => (ValType::I64, 3),
+        MemLoadKind::I32Load8S | MemLoadKind::I32Load8U => (ValType::I32, 0),
+        MemLoadKind::I32Load16S | MemLoadKind::I32Load16U => (ValType::I32, 1),
+        MemLoadKind::I64Load8S | MemLoadKind::I64Load8U => (ValType::I64, 0),
+        MemLoadKind::I64Load16S | MemLoadKind::I64Load16U => (ValType::I64, 1),
+        MemLoadKind::I64Load32S | MemLoadKind::I64Load32U => (ValType::I64, 2),
+    }
+}
+
+/// The type of the value that an integer store pops and the largest alignment exponent that it allows.
+#[total]
+pub fn store_shape(kind: MemStoreKind) -> (ValType, u32)
+    ensures shape { StoreShape kind result.0 result.1 }
+{
+    match kind {
+        MemStoreKind::I32Store => (ValType::I32, 2),
+        MemStoreKind::I64Store => (ValType::I64, 3),
+        MemStoreKind::I32Store8 => (ValType::I32, 0),
+        MemStoreKind::I32Store16 => (ValType::I32, 1),
+        MemStoreKind::I64Store8 => (ValType::I64, 0),
+        MemStoreKind::I64Store16 => (ValType::I64, 1),
+        MemStoreKind::I64Store32 => (ValType::I64, 2),
+    }
+}
+
+/// Types a load, a store, `memory.size` or `memory.grow`. Refuses every other instruction.
+#[total]
+pub fn check_mem_instr(ctx: &ValContext, ins: &WasmInstr, st: &mut PolyStack) -> bool
+    ensures { SoundMemTyping ctx.now ins.now st.old st.new result }
+{
+    if !ctx.has_mem {
+        return false;
+    }
+    match ins.op {
+        WasmOp::MemLoad { kind, .. } => {
+            if ins.float {
+                match kind {
+                    MemLoadKind::I32Load => {
+                        if ins.align > 2 {
+                            return false;
+                        }
+                        return unary(st, ValType::I32, ValType::F32);
+                    }
+                    MemLoadKind::I64Load => {
+                        if ins.align > 3 {
+                            return false;
+                        }
+                        return unary(st, ValType::I32, ValType::F64);
+                    }
+                    _ => return false,
+                }
+            }
+            let (ty, max_align) = load_shape(kind);
+            if ins.align > max_align {
+                return false;
+            }
+            return unary(st, ValType::I32, ty);
+        }
+        WasmOp::MemStore { kind, .. } => {
+            if ins.float {
+                match kind {
+                    MemStoreKind::I32Store => {
+                        if ins.align > 2 {
+                            return false;
+                        }
+                        return stored(st, ValType::F32);
+                    }
+                    MemStoreKind::I64Store => {
+                        if ins.align > 3 {
+                            return false;
+                        }
+                        return stored(st, ValType::F64);
+                    }
+                    _ => return false,
+                }
+            }
+            let (ty, max_align) = store_shape(kind);
+            if ins.align > max_align {
+                return false;
+            }
+            return stored(st, ty);
+        }
+        WasmOp::MemorySize => {
+            push_type(st, ValType::I32);
+            return true;
+        }
+        WasmOp::MemoryGrow => return unary(st, ValType::I32, ValType::I32),
+        _ => return false,
+    }
+}
+
+// A signature borrows the actual vectors in the type section. Splitting
+// a nontrivial slice in half bounds recursion by the machine word width.
+// The top of the operand stack corresponds to the last parameter.
+fn pop_params(st: &mut PolyStack, params: &[WasmValType]) -> bool
+    ensures checked { Steps params.now [] st.old st.new result }
+{
+    let n = params.len();
+    if n == 0 { return true; }
+    if n == 1 { return pop_type(st, params[0]); }
+    // At an unreachable frame boundary all remaining pops are virtual.
+    if st.poly {
+        let len = st.stack.len();
+        if len == st.base { return true; }
+    }
+    let cut = n / 2;
+    if !pop_params(st, &params[cut..]) { return false; }
+    pop_params(st, &params[0..cut])
+}
+
+fn push_results(st: &mut PolyStack, results: &[WasmValType])
+    ensures appended { Steps [] results.now st.old st.new true }
+{
+    let n = results.len();
+    if n == 0 { return; }
+    if n == 1 {
+        push_type(st, results[0]);
+        return;
+    }
+    let cut = n / 2;
+    push_results(st, &results[0..cut]);
+    push_results(st, &results[cut..]);
+}
+
+/// Validate the complete signature. A failed pop leaves a mismatched
+/// operand in place so the caller can distinguish it from underflow.
+pub fn stack_step_sig(st: &mut PolyStack, params: &[WasmValType], results: &[WasmValType]) -> bool
+    ensures { MatchesSpecStepSig st.old params.now results.now st.new result }
+{
+    if !pop_params(st, params) { return false; }
+    push_results(st, results);
+    true
+}

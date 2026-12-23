@@ -1,0 +1,282 @@
+-- The linked guard, the guarded load and the guarded store against the frozen interpreter's memory accesses.
+from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Runs, Then, one, regs_at
+from Rattle.verified_wasm_core.crate.proofs.SfiGuest use outside, outside8, reads_slice, reads_slice8, writes_slice, writes_slice8
+from Rattle.verified_wasm_core.specs.SfiLowering use ReachesFromGuestAccess
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use guest_load, guest_load8, guest_store, guest_store8
+from Rattle.verified_wasm_core.crate.proofs.SfiPlaces use guest
+from Rattle.verified_wasm_core.crate.proofs.SfiReach use Entry, Good, access_bytes, arrives, guard_at, in_bounds, out_of_bounds
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use Others, frame, other, same, settle
+from RattleX86Words.Proofs.Bits use bitwise_rules, same_bits
+from RattleX86Words.Proofs.Words use zext-zext_wider, zext_self
+from VerifiedWasmJitProofs.X86EncoderProofs use decode_sfi_load32, decode_sfi_store32, decode_sfi_load8u, decode_sfi_store8
+from VerifiedWasmLemmas.SfiBounds use lemma_guest_sfi_contained
+from VerifiedWasmSpec.Semantics use Result, Trap, effective_addr, mem_load_bytes, write_bytes_at
+from VerifiedWasmSpec.Syntax use MemArg, U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    AccessContained, AllAccessesContained, IsUserState64, ModelWp, RegTable, SandboxRegions, MemoryAccess, ValidSandbox,
+    X86MachineState, read_bytes_mem, sfi_ea64, sfi_no_u32_wraparound
+use X86.Base.Bits
+from X86.Base.Address use Contents
+from X86.Base.Bits use Bits, Byte, toNat
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Base.Table use get
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, [], Nat, addBits, true, false, refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌, ◌+◌ as add_bits
+from X86.Proofs.Basics use by_cases
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from std.Path use ap, sym, ◌∙◌
+
+pub ok_not_trap : {A : Type 0} {a : A} {t : Trap} (e : ◌≡◌ {A = Result A} (Result.trap t) (Result.ok a)) → ⊥
+ok_not_trap e = cc
+
+-- The interpreter's check, read off its outcome.
+pub load_fits : (guest : List Byte) (base : U32) (arg : MemArg) (n : Nat) {bs : List Byte} → mem_load_bytes guest base arg n ≡ Result.ok bs →
+    toNat base + arg.offset + n ≤ List.length guest
+unfolding mem_load_bytes effective_addr
+load_fits guest base arg n is =
+    by_cases (toNat base + arg.offset + n ≤ᵇ List.length guest) (λ h. grind_qf only h) (λ h. absurd (ok_not_trap (rw h at is)))
+
+pub load_over : (guest : List Byte) (base : U32) (arg : MemArg) (n : Nat) {t : Trap} → mem_load_bytes guest base arg n ≡ Result.trap t →
+    List.length guest < toNat base + arg.offset + n
+unfolding mem_load_bytes effective_addr
+load_over guest base arg n is =
+    by_cases (toNat base + arg.offset + n ≤ᵇ List.length guest) (λ h. absurd (ok_not_trap (sym (rw h at is)))) (λ h. grind_qf only h)
+
+low_cl : (value : U32) → Bits.zext 8 (Bits.zext 64 value) ≡ Bits.zext 8 value
+low_cl value = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+pub address_is : (sb : SandboxRegions) → ValidSandbox sb → (base offset : U32) →
+    toNat base + toNat offset ≤ sb.mem_len →
+    toNat (add_bits (Bits.ofNat 64 sb.mem_base) (sfi_ea64 base offset)) ≡ sb.mem_base + (toNat base + toNat offset)
+address_is sb valid base offset fine =
+    let ea = sfi_no_u32_wraparound base offset in
+    unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only (ea, fine, valid.mem_bounded, valid.mem_canonical)
+
+-- Where the access itself is.
+abbrev pub past : Bool → Nat
+past zero_offset = guard_at zero_offset + 3 + 7 + 7 + 6 + 7
+
+pub all_of : (zero_offset : Bool) (offset w field : U32) (rest : List Byte) →
+    past zero_offset + List.length rest ≡ List.length (access_bytes zero_offset offset w field rest)
+unfolding Bits.toBytes
+all_of true offset w field rest = omega
+all_of false offset w field rest = omega
+
+pub laid_rest : (zero_offset : Bool) (offset w field : U32) (rest after : List Byte) →
+    List.drop (past zero_offset) (access_bytes zero_offset offset w field rest ++ after) ≡ rest ++ after
+unfolding Bits.toBytes
+laid_rest true offset w field rest after = refl
+laid_rest false offset w field rest after = refl
+
+module _ (sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState) (guest_mem : List Byte)
+    (rcx : Bits 64) (base offset w field : U32) (small : toNat w ≤ 16)
+    (zero_offset : Bool) (none : zero_offset ≡ true → offset ≡ 0 # 32) where
+
+  -- An access whose end is past the memory leaves for the exit that its jump was linked to.
+  pub leaves_for : (rest : List Byte) (exit : Nat) →
+      List.length before + List.length (access_bytes zero_offset offset w field rest) ≤ exit →
+      exit ≤ List.length (before ++ (access_bytes zero_offset offset w field rest ++ after)) → exit < 2 ^ 31 →
+      field ≡ rel32 (List.length before + (guard_at zero_offset + 19)) exit →
+      List.length guest_mem < toNat base + toNat offset + toNat w →
+      ReachesFromGuestAccess sb (before ++ (access_bytes zero_offset offset w field rest ++ after)) (List.length before) exit guest_mem
+        (Bits.zext 64 base) rcx entry (λ final. final.mem ≡ entry.mem)
+  leaves_for rest exit room inside near linked over =
+      let body = access_bytes zero_offset offset w field rest in
+      arrives sb before body after exit entry guest_mem (Bits.zext 64 base) rcx _ room inside λ cpu valid fits user given.
+        out_of_bounds sb before body after exit entry guest_mem (Bits.zext 64 base) rcx _ cpu valid fits user room inside given
+          base offset w field rest refl zero_offset none refl small (rw (← given.sized) over) near linked λ final same_mem. same_mem
+
+  -- The run of an access in bounds, up to what follows the guard.
+  module _ (rest : List Byte) (After : X86MachineState → Type 0)
+      (inside : List.length before + List.length (access_bytes zero_offset offset w field rest)
+        ≤ List.length (before ++ (access_bytes zero_offset offset w field rest ++ after)))
+      (fine : toNat base + toNat offset + toNat w ≤ List.length guest_mem) where
+    abbrev body : List Byte
+    body = access_bytes zero_offset offset w field rest
+
+    abbrev stop : Nat
+    stop = List.length before + List.length body
+
+    abbrev pub Frame_of : (cpu : CpuModel) (valid : ValidSandbox sb) → List.length (before ++ (body ++ after)) ≤ sb.code_len →
+        IsUserState64 entry.regs → Contents → Frame
+    Frame_of cpu valid fits user m = frame sb valid cpu before body after stop entry.regs user
+        (Good sb before body after stop entry guest_mem (Bits.zext 64 base) rcx After) fits omega inside m
+
+    pub passes : (k : Nat) →
+        ((cpu : CpuModel) (valid : ValidSandbox sb) (fits : List.length (before ++ (body ++ after)) ≤ sb.code_len)
+          (user : IsUserState64 entry.regs)
+          (given : Entry sb before body after stop entry guest_mem (Bits.zext 64 base) rcx After) (g : RegTable) (f : Flags) →
+          f.df ≡ entry.regs.flags.df → get g Gpr.rax ≡ sfi_ea64 base offset → get g Gpr.rdx ≡ Bits.ofNat 64 sb.mem_base →
+          Others entry.regs.gpr g →
+          Runs (Frame_of cpu valid fits user entry.mem) k (regs_at (Frame_of cpu valid fits user entry.mem) (past zero_offset) g f)) →
+        ReachesFromGuestAccess sb (before ++ (body ++ after)) (List.length before) stop guest_mem (Bits.zext 64 base) rcx entry After
+    passes k next =
+        arrives sb before body after stop entry guest_mem (Bits.zext 64 base) rcx After omega inside λ cpu valid fits user given.
+          in_bounds sb before body after stop entry guest_mem (Bits.zext 64 base) rcx After cpu valid fits user omega inside given
+            base offset w field rest refl zero_offset none refl small (rw given.sized at fine) k (next cpu valid fits user given)
+
+    module _ (cpu : CpuModel) (valid : ValidSandbox sb) (fits : List.length (before ++ (body ++ after)) ≤ sb.code_len)
+        (user : IsUserState64 entry.regs) (g : RegTable) (f : Flags) (df : f.df ≡ entry.regs.flags.df)
+        (others : Others entry.regs.gpr g) where
+      -- The end of the chunk.
+      ended : (now : Contents) (o : Nat) → o ≡ List.length body →
+          ((ip : U64) → After (record { regs = record entry.regs { rip = ip; gpr = g; flags = f }; mem = now })) →
+          Runs (Frame_of cpu valid fits user now) 0 (regs_at (Frame_of cpu valid fits user now) o g f)
+      unfolding ModelWp
+      ended now o all after_is =
+          (ap (λ n. Bits.ofNat 64 (sb.code_base + (List.length before + n))) all,
+            (tt, (after_is _, (still_user entry.regs _ g f df user, others))))
+
+      -- One last instruction, whose accesses stay in the sandbox.
+      pub last : (now : Contents) (acc : List MemoryAccess) → AllAccessesContained sb acc → (o : Nat) → o ≡ List.length body →
+          ((ip : U64) → After (record { regs = record entry.regs { rip = ip; gpr = g; flags = f }; mem = now })) →
+          Then (Frame_of cpu valid fits user entry.mem) 0 (regs_at (Frame_of cpu valid fits user now) o g f) now acc
+      last now acc held o all after_is =
+          settle sb valid cpu before body after stop entry.regs user _ fits omega inside entry.mem now 0 _ acc held
+            (ended now o all after_is)
+
+  -- The guard alone.
+  pub guard_passes : (inside : List.length before + List.length (access_bytes zero_offset offset w field [])
+        ≤ List.length (before ++ (access_bytes zero_offset offset w field [] ++ after))) →
+      toNat base + toNat offset + toNat w ≤ List.length guest_mem →
+      ReachesFromGuestAccess sb (before ++ (access_bytes zero_offset offset w field [] ++ after)) (List.length before)
+        (List.length before + List.length (access_bytes zero_offset offset w field [])) guest_mem (Bits.zext 64 base) rcx entry (λ final.
+          (final.mem ≡ entry.mem) × (get final.regs.gpr Gpr.rax ≡ sfi_ea64 base offset)
+          × (get final.regs.gpr Gpr.rdx ≡ Bits.ofNat 64 sb.mem_base)
+          × ((is_write : Bool) → AccessContained sb (record {
+              addr = toNat (add_bits (get final.regs.gpr Gpr.rdx) (get final.regs.gpr Gpr.rax)); width = toNat w; is_write = is_write })))
+  guard_passes inside fine =
+      passes [] _ inside fine 0 λ cpu valid fits user given g f df ax dx others.
+        let fine_here = rw given.sized at fine in
+        let addr : toNat (add_bits (get g Gpr.rdx) (get g Gpr.rax)) ≡ sb.mem_base + (toNat base + toNat offset) =
+          rw (ax, dx) (address_is sb valid base offset (omega only fine_here)) in
+        ended [] _ inside fine cpu valid fits user g f df others entry.mem (past zero_offset) (omega only (all_of zero_offset offset w field [])) λ ip.
+          (refl, ax, dx, λ is_write. rw addr
+            (lemma_guest_sfi_contained sb (toNat base + toNat offset) (toNat w) is_write (omega only (fine_here, valid.mem_bounded))))
+
+  abbrev pub load_bytes : List Byte
+  load_bytes = [ 0x8B # 8, 0x04 # 8, 0x02 # 8 ]
+
+  abbrev pub store_bytes : List Byte
+  store_bytes = [ 0x89 # 8, 0x0C # 8, 0x02 # 8 ]
+
+  module _ (four : toNat w ≡ 4) (After : X86MachineState → Type 0) (fine : toNat base + toNat offset + toNat w ≤ List.length guest_mem) where
+    abbrev at : Nat
+    at = toNat base + toNat offset
+
+    fine_here : List.length guest_mem ≡ sb.mem_len → at + 4 ≤ sb.mem_len
+    fine_here sized = omega only (sized, fine, four)
+
+    covered : ValidSandbox sb → List.length guest_mem ≡ sb.mem_len → (k : Nat) → k < 4 → guest sb (sb.mem_base + at + k) ≡ true
+    covered valid sized k short = grind_qf only (fine_here sized, valid.mem_bounded, short)
+
+    -- The guard and the load.
+    pub load_passes : (inside : List.length before + List.length (access_bytes zero_offset offset w field load_bytes)
+          ≤ List.length (before ++ (access_bytes zero_offset offset w field load_bytes ++ after))) →
+        ((final : X86MachineState) → final.mem ≡ entry.mem → read_bytes_mem entry.mem sb.mem_base sb.mem_len ≡ guest_mem →
+          get final.regs.gpr Gpr.rax ≡ Bits.zext 64 (Bits.ofBytes 32 (List.take 4 (List.drop at guest_mem))) → After final) →
+        ReachesFromGuestAccess sb (before ++ (access_bytes zero_offset offset w field load_bytes ++ after)) (List.length before)
+          (List.length before + List.length (access_bytes zero_offset offset w field load_bytes)) guest_mem (Bits.zext 64 base) rcx entry After
+    load_passes inside after_is =
+        passes load_bytes After inside fine 1 λ cpu valid fits user given g f df ax dx others.
+          one (Frame_of load_bytes After inside fine cpu valid fits user entry.mem) 0 (past zero_offset) 3 g f _
+            (record { bytes = _; rest = _; sized = refl; filled = omega; fits = omega only (all_of zero_offset offset w field load_bytes);
+              found = laid_rest zero_offset offset w field load_bytes after; both = decode_sfi_load32 })
+            (guest_load sb _ cpu _ _ entry.mem _ valid (still_user entry.regs _ g f df user) (sb.mem_base + at)
+              (rw (ax, dx) (address_is sb valid base offset (omega only (fine_here given.sized)))) (covered valid given.sized)
+              λ acc held. last load_bytes After inside fine cpu valid fits user _ f df
+                (λ x nax ndx ndi. other g Gpr.rax x _ nax ∙ others x nax ndx ndi) entry.mem acc held _
+                (all_of zero_offset offset w field load_bytes) λ ip. after_is _ refl given.holds
+                  (same g Gpr.rax _ ∙ ap (Bits.zext 64) (reads_slice entry.mem guest_mem sb.mem_base sb.mem_len at given.holds (fine_here given.sized))))
+
+    -- The guard and the store of the low half of RCX.
+    pub store_passes : (value : U32) → rcx ≡ Bits.zext 64 value →
+        (inside : List.length before + List.length (access_bytes zero_offset offset w field store_bytes)
+          ≤ List.length (before ++ (access_bytes zero_offset offset w field store_bytes ++ after))) →
+        ((final : X86MachineState) → read_bytes_mem final.mem sb.mem_base sb.mem_len ≡ write_bytes_at guest_mem at (Bits.toBytes value) →
+          ((a : Nat) → (a < sb.mem_base) ⊎ (sb.mem_base + sb.mem_len ≤ a) → get final.mem a ≡ get entry.mem a) → After final) →
+        ReachesFromGuestAccess sb (before ++ (access_bytes zero_offset offset w field store_bytes ++ after)) (List.length before)
+          (List.length before + List.length (access_bytes zero_offset offset w field store_bytes)) guest_mem (Bits.zext 64 base) rcx entry After
+    store_passes value is_value inside after_is =
+        passes store_bytes After inside fine 1 λ cpu valid fits user given g f df ax dx others.
+          let stored : Bits.zext 32 (get g Gpr.rcx) ≡ value =
+            ap (Bits.zext 32) (others Gpr.rcx (λ e. cc) (λ e. cc) (λ e. cc) ∙ given.at_rcx ∙ is_value)
+            ∙ zext-zext_wider 32 64 value omega ∙ zext_self value in
+          one (Frame_of store_bytes After inside fine cpu valid fits user entry.mem) 0 (past zero_offset) 3 g f _
+            (record { bytes = _; rest = _; sized = refl; filled = omega; fits = omega only (all_of zero_offset offset w field store_bytes);
+              found = laid_rest zero_offset offset w field store_bytes after; both = decode_sfi_store32 })
+            (guest_store sb _ cpu _ _ entry.mem _ valid (still_user entry.regs _ g f df user) (sb.mem_base + at)
+              (rw (ax, dx) (address_is sb valid base offset (omega only (fine_here given.sized)))) (covered valid given.sized)
+              λ now acc holds held.
+                let written = rw stored at holds in
+                last store_bytes After inside fine cpu valid fits user g f df others now acc held _
+                  (all_of zero_offset offset w field store_bytes) λ ip. after_is _
+                    (writes_slice entry.mem now guest_mem sb.mem_base sb.mem_len at value given.holds written)
+                    (outside entry.mem now sb.mem_base sb.mem_len at value (fine_here given.sized) written))
+
+  -- The same guard, followed by MOVZX EAX, [RDX + RAX] or MOV [RDX + RAX], CL.
+  abbrev pub load8_bytes : List Byte
+  load8_bytes = [ 0x0F # 8, 0xB6 # 8, 0x04 # 8, 0x02 # 8 ]
+
+  abbrev pub store8_bytes : List Byte
+  store8_bytes = [ 0x88 # 8, 0x0C # 8, 0x02 # 8 ]
+
+  module _ (single : toNat w ≡ 1) (After : X86MachineState → Type 0) (fine : toNat base + toNat offset + toNat w ≤ List.length guest_mem) where
+    abbrev at8 : Nat
+    at8 = toNat base + toNat offset
+
+    fine_here8 : List.length guest_mem ≡ sb.mem_len → at8 + 1 ≤ sb.mem_len
+    fine_here8 sized = omega only (sized, fine, single)
+
+    covered8 : ValidSandbox sb → List.length guest_mem ≡ sb.mem_len → guest sb (sb.mem_base + at8) ≡ true
+    covered8 valid sized = grind_qf only (fine_here8 sized, valid.mem_bounded)
+
+    -- The guard and the load.
+    pub load8_passes : (inside : List.length before + List.length (access_bytes zero_offset offset w field load8_bytes)
+          ≤ List.length (before ++ (access_bytes zero_offset offset w field load8_bytes ++ after))) →
+        ((final : X86MachineState) → final.mem ≡ entry.mem → read_bytes_mem entry.mem sb.mem_base sb.mem_len ≡ guest_mem →
+          get final.regs.gpr Gpr.rax ≡ Bits.zext 64 (Bits.zext 32 (Bits.ofBytes 8 (List.take 1 (List.drop at8 guest_mem)))) → After final) →
+        ReachesFromGuestAccess sb (before ++ (access_bytes zero_offset offset w field load8_bytes ++ after)) (List.length before)
+          (List.length before + List.length (access_bytes zero_offset offset w field load8_bytes)) guest_mem (Bits.zext 64 base) rcx entry After
+    load8_passes inside after_is =
+        passes load8_bytes After inside fine 1 λ cpu valid fits user given g f df ax dx others.
+          one (Frame_of load8_bytes After inside fine cpu valid fits user entry.mem) 0 (past zero_offset) 4 g f _
+            (record { bytes = _; rest = _; sized = refl; filled = omega; fits = omega only (all_of zero_offset offset w field load8_bytes);
+              found = laid_rest zero_offset offset w field load8_bytes after; both = decode_sfi_load8u })
+            (guest_load8 sb _ cpu _ _ entry.mem _ valid (still_user entry.regs _ g f df user) (sb.mem_base + at8)
+              (rw (ax, dx) (address_is sb valid base offset (omega only (fine_here8 given.sized)))) (covered8 valid given.sized)
+              λ acc held. last load8_bytes After inside fine cpu valid fits user _ f df
+                (λ x nax ndx ndi. other g Gpr.rax x _ nax ∙ others x nax ndx ndi) entry.mem acc held _
+                (all_of zero_offset offset w field load8_bytes) λ ip. after_is _ refl given.holds
+                  (same g Gpr.rax _ ∙ ap (λ b. Bits.zext 64 (Bits.zext 32 b)) (reads_slice8 entry.mem guest_mem sb.mem_base sb.mem_len at8 given.holds (fine_here8 given.sized))))
+
+    -- The guard and the store of the low byte of RCX.
+    pub store8_passes : (value : U32) → rcx ≡ Bits.zext 64 value →
+        (inside : List.length before + List.length (access_bytes zero_offset offset w field store8_bytes)
+          ≤ List.length (before ++ (access_bytes zero_offset offset w field store8_bytes ++ after))) →
+        ((final : X86MachineState) → read_bytes_mem final.mem sb.mem_base sb.mem_len ≡ write_bytes_at guest_mem at8 (Bits.toBytes (Bits.zext 8 value)) →
+          ((a : Nat) → (a < sb.mem_base) ⊎ (sb.mem_base + sb.mem_len ≤ a) → get final.mem a ≡ get entry.mem a) → After final) →
+        ReachesFromGuestAccess sb (before ++ (access_bytes zero_offset offset w field store8_bytes ++ after)) (List.length before)
+          (List.length before + List.length (access_bytes zero_offset offset w field store8_bytes)) guest_mem (Bits.zext 64 base) rcx entry After
+    store8_passes value is_value inside after_is =
+        passes store8_bytes After inside fine 1 λ cpu valid fits user given g f df ax dx others.
+          let stored : Bits.zext 8 (get g Gpr.rcx) ≡ Bits.zext 8 value =
+            ap (Bits.zext 8) (others Gpr.rcx (λ e. cc) (λ e. cc) (λ e. cc) ∙ given.at_rcx ∙ is_value)
+            ∙ low_cl value in
+          one (Frame_of store8_bytes After inside fine cpu valid fits user entry.mem) 0 (past zero_offset) 3 g f _
+            (record { bytes = _; rest = _; sized = refl; filled = omega; fits = omega only (all_of zero_offset offset w field store8_bytes);
+              found = laid_rest zero_offset offset w field store8_bytes after; both = decode_sfi_store8 })
+            (guest_store8 sb _ cpu _ _ entry.mem _ valid (still_user entry.regs _ g f df user) (sb.mem_base + at8)
+              (rw (ax, dx) (address_is sb valid base offset (omega only (fine_here8 given.sized)))) (covered8 valid given.sized)
+              λ now acc holds held.
+                let written = rw stored at holds in
+                last store8_bytes After inside fine cpu valid fits user g f df others now acc held _
+                  (all_of zero_offset offset w field store8_bytes) λ ip. after_is _
+                    (writes_slice8 entry.mem now guest_mem sb.mem_base sb.mem_len at8 (Bits.zext 8 value) given.holds written)
+                    (outside8 entry.mem now sb.mem_base sb.mem_len at8 (Bits.zext 8 value) (fine_here8 given.sized) written))

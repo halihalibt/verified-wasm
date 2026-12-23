@@ -1,0 +1,141 @@
+-- The accesses to linear memory that the interpreter shares between its types: a load of 16 bits before the extension, and
+-- the stores of 8, 16 and 64 bits.
+from RattleGenerated.Prelude use ThisTarget
+mod WideAccess {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as LeImm
+use Rattle.verified_wasm_core.crate.proofs.LoadWindow {𝓁} as LoadWindow
+use Rattle.verified_wasm_core.crate.proofs.StoreWindow {𝓁} as Window
+from Rattle.verified_wasm_core.specs.Loads use MatchesSpecMemLoad16U
+from Rattle.verified_wasm_core.specs.Stores use StoresBits
+from Rattle.verified_wasm_core.types use types-TrapCode as TrapCode
+from RattleGenerated.Prelude use Err, Ok
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, [], some, ◌#◌, ◌∷◌
+from X86.Proofs.Encode.Address use ofBytes_toBytes, valueOf, zext_self
+use X86.Std.BitVec
+use X86.Std.List
+from native.List use drop, get_elem?, length, take
+from native.Nat use mod-eq_of_lt
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+word16 : (lo hi : ℕ) → lo < 256 → hi < 256 → Bits.toNat (Bits.ofBytes 16 [ lo # 8, hi # 8 ]) ≡ lo + hi * 256
+word16 lo hi low high =
+    let source = [ lo # 8, hi # 8 ] in
+    let u = lo + hi * 256 in
+    let small : u < 2 ^ (8 * 2) = omega only (low, high) in
+    let value : valueOf source ≡ u = unfold valueOf in omega only (toNat-ofNat_of_lt 8 lo low, toNat-ofNat_of_lt 8 hi high) in
+    let bytes = LeImm.same_bytes source (LeImm.bytes_of 2 u) (sym (LeImm.length_of 2 u))
+      (value ∙ sym (LeImm.value_of 2 u ∙ mod-eq_of_lt small)) in
+    ap Bits.toNat (ap (Bits.ofBytes 16) bytes ∙ ofBytes_toBytes 16 refl 16 (u # 16) ∙ zext_self 16 (u # 16)) ∙ toNat-ofNat_of_lt 16 u small
+
+two_read : (raw : List ℕ) (start lo hi : ℕ) → get_elem? raw start ≡ some lo → get_elem? raw (suc start) ≡ some hi
+    → take 2 (drop start raw) ≡ [ lo, hi ]
+two_read raw start lo hi first second =
+    LoadWindow.window_cons raw start 1 lo first
+    ∙ ap (λ rest. lo ∷ rest) (LoadWindow.window_cons raw (suc start) 0 hi second ∙ ap (λ rest. hi ∷ rest) (LoadWindow.window_zero raw (suc (suc start))))
+
+pub loads-exec_i32_load16_u-returns-then-addr-len : needs.loads-exec_i32_load16_u-returns-then-addr-len-goal
+loads-exec_i32_load16_u-returns-then-addr-len it =
+    rw (LoadWindow.load_out_of_bounds it.args.mem.now it.args.base it.args.offset 0 2 it.ranges.base
+      (omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value))) refl
+
+pub loads-exec_i32_load16_u-returns : needs.loads-exec_i32_load16_u-returns-goal
+loads-exec_i32_load16_u-returns it =
+    let start = it.args.base + it.args.offset in
+    let lo = it.element-mem.value in let hi = it.element-mem-2.value in
+    let index : it.i.result ≡ start = omega only (it.i.is, it.addr.is) in
+    let next : it.i.result + 1 ≡ suc start = omega only index in
+    let fits : start + 2 ≤ length it.args.mem.now = omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value) in
+    rw (LoadWindow.load_in_bounds it.args.mem.now it.args.base it.args.offset 0 2 it.ranges.base fits,
+        two_read it.args.mem.now start lo hi (rw index at it.element-mem.is) (rw next at it.element-mem-2.is),
+        word16 lo hi it.ranges-mem.value it.ranges-mem-2.value, it.b0.is, it.b1.is) refl
+
+-- One lemma for the three stores: `payload` is what the frozen store writes.
+stored : (bits : ℕ) (raw payload after : List ℕ) (base offset val : ℕ) → base < 2 ^ 32 → base + offset + length payload ≤ length raw
+    → as_bytes payload ≡ Bits.toBytes (val # bits) → after ≡ Window.set_bytes raw (base + offset) payload
+    → StoresBits bits raw base offset val after (Ok tt)
+stored bits raw payload after base offset val small fits bytes is =
+    rw (← bytes, Window.store_in_bounds raw payload base offset 0 small fits, is) refl
+
+outside : (bits : ℕ) (raw payload after : List ℕ) (base offset val : ℕ) → base < 2 ^ 32 → length raw < base + offset + length payload
+    → as_bytes payload ≡ Bits.toBytes (val # bits) → after ≡ raw → StoresBits bits raw base offset val after (Err TrapCode.OutOfBoundsMemory)
+outside bits raw payload after base offset val small past bytes is =
+    rw (← bytes, Window.store_out_of_bounds raw payload base offset 0 small past, is) refl
+
+one_byte : (val : ℕ) → val < 256 → as_bytes [ val ] ≡ Bits.toBytes (val # 8)
+one_byte val small =
+    let whole : val % 256 ≡ val = mod-eq_of_lt small in
+    rw (← LeImm.first_byte 1 val omega, LeImm.no_bytes (val / 256), whole) refl
+
+abbrev le16_bytes : ℕ → List ℕ
+le16_bytes val = [ val % 256, (val / 256) % 256 ]
+
+two_bytes : (val : ℕ) → as_bytes (le16_bytes val) ≡ Bits.toBytes (val # 16)
+two_bytes val = rw (← LeImm.first_byte 2 val omega, ← LeImm.first_byte 1 (val / 256) omega, LeImm.no_bytes ((val / 256) / 256)) refl
+
+pub stores-exec_store8-returns-then-addr-len : needs.stores-exec_store8-returns-then-addr-len-goal
+stores-exec_store8-returns-then-addr-len it =
+    outside 8 it.args.mem.old [ it.args.val ] it.args.mem.new it.args.base it.args.offset it.args.val it.ranges.base
+      (omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value)) (one_byte it.args.val it.ranges.val) it.end-mem
+
+pub stores-exec_store8-returns : needs.stores-exec_store8-returns-goal
+unfolding Window.set_bytes
+stores-exec_store8-returns it =
+    let index : it.i.result ≡ it.args.base + it.args.offset = omega only (it.i.is, it.addr.is) in
+    stored 8 it.args.mem.old [ it.args.val ] it.args.mem.new it.args.base it.args.offset it.args.val it.ranges.base
+      (omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value)) (one_byte it.args.val it.ranges.val) (rw (it.end-mem, index) refl)
+
+pub stores-exec_store16-returns-then-addr-len : needs.stores-exec_store16-returns-then-addr-len-goal
+stores-exec_store16-returns-then-addr-len it =
+    outside 16 it.args.mem.old (le16_bytes it.args.val) it.args.mem.new it.args.base it.args.offset it.args.val it.ranges.base
+      (omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value)) (two_bytes it.args.val) it.end-mem
+
+pub stores-exec_store16-returns : needs.stores-exec_store16-returns-goal
+unfolding Window.set_bytes
+stores-exec_store16-returns it =
+    let start = it.args.base + it.args.offset in
+    let index : it.i.result ≡ start = omega only (it.i.is, it.addr.is) in
+    let payload = it.to_le_bytes-bytes.ensures.value in
+    let v = it.args.val in
+    let eq0 : it.element-bytes.value ≡ v % 256 = cc only (rw payload at it.element-bytes.is) in
+    let eq1 : it.element-bytes-2.value ≡ (v / 256) % 256 = cc only (rw payload at it.element-bytes-2.is) in
+    let i1 : start + 1 ≡ suc start = omega only in
+    stored 16 it.args.mem.old (le16_bytes v) it.args.mem.new it.args.base it.args.offset v it.ranges.base
+      (omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value)) (two_bytes v) (rw (it.end-mem, index, i1, eq0, eq1) refl)
+
+pub stores-exec_i64_store-returns-then-addr-len : needs.stores-exec_i64_store-returns-then-addr-len-goal
+stores-exec_i64_store-returns-then-addr-len it =
+    outside 64 it.args.mem.old (LeImm.le64_bytes it.args.val) it.args.mem.new it.args.base it.args.offset it.args.val it.ranges.base
+      (omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value)) (LeImm.le64_is_toBytes it.args.val) it.end-mem
+
+pub stores-exec_i64_store-returns : needs.stores-exec_i64_store-returns-goal
+unfolding Window.set_bytes
+stores-exec_i64_store-returns it =
+    let start = it.args.base + it.args.offset in
+    let index : it.i.result ≡ start = omega only (it.i.is, it.addr.is) in
+    let payload = it.to_le_bytes-bytes.ensures.value in
+    let v = it.args.val in
+    let eq0 : it.element-bytes.value ≡ v % 256 = cc only (rw payload at it.element-bytes.is) in
+    let eq1 : it.element-bytes-2.value ≡ (v / 256) % 256 = cc only (rw payload at it.element-bytes-2.is) in
+    let eq2 : it.element-bytes-3.value ≡ ((v / 256) / 256) % 256 = cc only (rw payload at it.element-bytes-3.is) in
+    let eq3 : it.element-bytes-4.value ≡ (((v / 256) / 256) / 256) % 256 = cc only (rw payload at it.element-bytes-4.is) in
+    let eq4 : it.element-bytes-5.value ≡ ((((v / 256) / 256) / 256) / 256) % 256 = cc only (rw payload at it.element-bytes-5.is) in
+    let eq5 : it.element-bytes-6.value ≡ (((((v / 256) / 256) / 256) / 256) / 256) % 256 = cc only (rw payload at it.element-bytes-6.is) in
+    let eq6 : it.element-bytes-7.value ≡ ((((((v / 256) / 256) / 256) / 256) / 256) / 256) % 256 = cc only (rw payload at it.element-bytes-7.is) in
+    let eq7 : it.element-bytes-8.value ≡ (((((((v / 256) / 256) / 256) / 256) / 256) / 256) / 256) % 256 = cc only (rw payload at it.element-bytes-8.is) in
+    let i1 : start + 1 ≡ suc start = omega only in
+    let i2 : start + 2 ≡ suc (suc start) = omega only in
+    let i3 : start + 3 ≡ suc (suc (suc start)) = omega only in
+    let i4 : start + 4 ≡ suc (suc (suc (suc start))) = omega only in
+    let i5 : start + 5 ≡ suc (suc (suc (suc (suc start)))) = omega only in
+    let i6 : start + 6 ≡ suc (suc (suc (suc (suc (suc start))))) = omega only in
+    let i7 : start + 7 ≡ suc (suc (suc (suc (suc (suc (suc start)))))) = omega only in
+    stored 64 it.args.mem.old (LeImm.le64_bytes v) it.args.mem.new it.args.base it.args.offset v it.ranges.base
+      (omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value)) (LeImm.le64_is_toBytes v)
+      (rw (it.end-mem, index, i1, i2, i3, i4, i5, i6, i7, eq0, eq1, eq2, eq3, eq4, eq5, eq6, eq7) refl)

@@ -1,0 +1,242 @@
+-- The binary format of the instructions (W3C WebAssembly Core, section 5.4) for the scalar part of the frozen instruction
+-- set, on the bytes `raw` of a function body. The frozen `call_indirect` is left out, since the live instruction set does not
+-- have it. A reader starts at a position and gives what it has read and the position after it.
+--
+-- `opcodes` is the table of the opcodes. `read_token` reads one instruction, or the header of a block, or one of the two
+-- markers `else` and `end`, and `read_tokens` a run of them up to the end. The grammar of the nested blocks is in `InstrNesting`.
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from VerifiedWasmLemmas.GlobalInitializers use immediate, suffix
+from VerifiedWasmLemmas.SignedImmediate use signed_stream
+from VerifiedWasmSpec.Syntax use
+    BlockType, FloatBinOp, I32BinOp, I32RelOp, I32UnOp, I64BinOp, I64RelOp, I64UnOp, Instr, InstrSeq, MemArg, MemWidth, U64, ValType
+from VerifiedWasmSpec.Validation use decode_uleb32, decode_uleb_bounded
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option, [], false, none, some, true, ◌#◌, ◌++◌, ◌∷◌
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- What follows an opcode.
+pub data Follow : Type 0 where
+  whole : Instr → Follow
+  index : (ℕ → Instr) → Follow
+  access : (MemArg → Instr) → Follow
+  memory : Instr → Follow
+  constant : ValType → Follow
+  header : (BlockType → Instr) → Follow
+  marker : Follow
+  absent : Follow
+
+-- The accesses to memory. A narrow access names the type first.
+abbrev load : ValType → MemWidth → Follow
+load ty width = Follow.access (Instr.mem_load ty width)
+abbrev store : ValType → MemWidth → Follow
+store ty width = Follow.access (Instr.mem_store ty width)
+
+abbrev i32b : I32BinOp → Follow
+i32b op = Follow.whole (Instr.i32_binop op)
+abbrev i64b : I64BinOp → Follow
+i64b op = Follow.whole (Instr.i64_binop op)
+abbrev i32r : I32RelOp → Follow
+i32r op = Follow.whole (Instr.i32_relop op)
+abbrev i64r : I64RelOp → Follow
+i64r op = Follow.whole (Instr.i64_relop op)
+abbrev f32b : FloatBinOp → Follow
+f32b op = Follow.whole (Instr.f32_binop op)
+abbrev f64b : FloatBinOp → Follow
+f64b op = Follow.whole (Instr.f64_binop op)
+
+-- A header alone stands for a block with nothing in it. `InstrNesting` puts the code inside.
+abbrev empty_block : BlockType → Instr
+empty_block bt = Instr.block bt InstrSeq.snil
+abbrev empty_loop : BlockType → Instr
+empty_loop bt = Instr.loop bt InstrSeq.snil
+abbrev empty_if : BlockType → Instr
+empty_if bt = Instr.if_else bt InstrSeq.snil InstrSeq.snil
+
+-- The opcodes from 0x00 on, sixteen in a row. `absent` is an opcode that the format does not have, or one whose
+-- instruction is not in the frozen set, or 0x11, which is `call_indirect`.
+unfoldable pub opcodes : List Follow
+opcodes =
+  -- 0x00
+  [ Follow.whole Instr.unreachable, Follow.whole Instr.nop, Follow.header empty_block, Follow.header empty_loop,
+    Follow.header empty_if, Follow.marker, Follow.absent, Follow.absent,
+    Follow.absent, Follow.absent, Follow.absent, Follow.marker,
+    Follow.index Instr.br, Follow.index Instr.br_if, Follow.absent, Follow.whole Instr.return_instr,
+  -- 0x10
+    Follow.index Instr.call, Follow.absent, Follow.absent, Follow.absent,
+    Follow.absent, Follow.absent, Follow.absent, Follow.absent,
+    Follow.absent, Follow.absent, Follow.whole Instr.drop, Follow.whole Instr.select,
+    Follow.absent, Follow.absent, Follow.absent, Follow.absent,
+  -- 0x20
+    Follow.index Instr.local_get, Follow.index Instr.local_set, Follow.index Instr.local_tee, Follow.index Instr.global_get,
+    Follow.index Instr.global_set, Follow.absent, Follow.absent, Follow.absent,
+    load ValType.i32 MemWidth.w32, load ValType.i64 MemWidth.w64, load ValType.f32 MemWidth.w32, load ValType.f64 MemWidth.w64,
+    load ValType.i32 MemWidth.w8_s, load ValType.i32 MemWidth.w8_u, load ValType.i32 MemWidth.w16_s, load ValType.i32 MemWidth.w16_u,
+  -- 0x30
+    load ValType.i64 MemWidth.w8_s, load ValType.i64 MemWidth.w8_u, load ValType.i64 MemWidth.w16_s, load ValType.i64 MemWidth.w16_u,
+    load ValType.i64 MemWidth.w32_s, load ValType.i64 MemWidth.w32_u, store ValType.i32 MemWidth.w32, store ValType.i64 MemWidth.w64,
+    store ValType.f32 MemWidth.w32, store ValType.f64 MemWidth.w64, store ValType.i32 MemWidth.w8_u, store ValType.i32 MemWidth.w16_u,
+    store ValType.i64 MemWidth.w8_u, store ValType.i64 MemWidth.w16_u, store ValType.i64 MemWidth.w32_u, Follow.memory Instr.memory_size,
+  -- 0x40
+    Follow.memory Instr.memory_grow, Follow.constant ValType.i32, Follow.constant ValType.i64, Follow.constant ValType.f32,
+    Follow.constant ValType.f64, Follow.whole Instr.i32_eqz, i32r I32RelOp.eq, i32r I32RelOp.ne,
+    i32r I32RelOp.lt_s, i32r I32RelOp.lt_u, i32r I32RelOp.gt_s, i32r I32RelOp.gt_u,
+    i32r I32RelOp.le_s, i32r I32RelOp.le_u, i32r I32RelOp.ge_s, i32r I32RelOp.ge_u,
+  -- 0x50
+    Follow.whole Instr.i64_eqz, i64r I64RelOp.eq, i64r I64RelOp.ne, i64r I64RelOp.lt_s,
+    i64r I64RelOp.lt_u, i64r I64RelOp.gt_s, i64r I64RelOp.gt_u, i64r I64RelOp.le_s,
+    i64r I64RelOp.le_u, i64r I64RelOp.ge_s, i64r I64RelOp.ge_u, Follow.absent,
+    Follow.absent, Follow.absent, Follow.absent, Follow.absent,
+  -- 0x60
+    Follow.absent, Follow.absent, Follow.absent, Follow.absent,
+    Follow.absent, Follow.absent, Follow.absent, Follow.whole (Instr.i32_unop I32UnOp.clz),
+    Follow.whole (Instr.i32_unop I32UnOp.ctz), Follow.whole (Instr.i32_unop I32UnOp.popcnt), i32b I32BinOp.add, i32b I32BinOp.sub,
+    i32b I32BinOp.mul, i32b I32BinOp.div_s, i32b I32BinOp.div_u, i32b I32BinOp.rem_s,
+  -- 0x70
+    i32b I32BinOp.rem_u, i32b I32BinOp.and, i32b I32BinOp.or, i32b I32BinOp.xor,
+    i32b I32BinOp.shl, i32b I32BinOp.shr_s, i32b I32BinOp.shr_u, i32b I32BinOp.rotl,
+    i32b I32BinOp.rotr, Follow.whole (Instr.i64_unop I64UnOp.clz), Follow.whole (Instr.i64_unop I64UnOp.ctz), Follow.whole (Instr.i64_unop I64UnOp.popcnt),
+    i64b I64BinOp.add, i64b I64BinOp.sub, i64b I64BinOp.mul, i64b I64BinOp.div_s,
+  -- 0x80
+    i64b I64BinOp.div_u, i64b I64BinOp.rem_s, i64b I64BinOp.rem_u, i64b I64BinOp.and,
+    i64b I64BinOp.or, i64b I64BinOp.xor, i64b I64BinOp.shl, i64b I64BinOp.shr_s,
+    i64b I64BinOp.shr_u, i64b I64BinOp.rotl, i64b I64BinOp.rotr, Follow.absent,
+    Follow.absent, Follow.absent, Follow.absent, Follow.absent,
+  -- 0x90
+    Follow.absent, Follow.absent, f32b FloatBinOp.add, f32b FloatBinOp.sub,
+    f32b FloatBinOp.mul, f32b FloatBinOp.div, f32b FloatBinOp.min, f32b FloatBinOp.max,
+    f32b FloatBinOp.copysign, Follow.absent, Follow.absent, Follow.absent,
+    Follow.absent, Follow.absent, Follow.absent, Follow.absent,
+  -- 0xA0
+    f64b FloatBinOp.add, f64b FloatBinOp.sub, f64b FloatBinOp.mul, f64b FloatBinOp.div,
+    f64b FloatBinOp.min, f64b FloatBinOp.max, f64b FloatBinOp.copysign, Follow.whole Instr.i32_wrap_i64,
+    Follow.absent, Follow.absent, Follow.absent, Follow.absent,
+    Follow.whole Instr.i64_extend_i32_s, Follow.whole Instr.i64_extend_i32_u ]
+
+unfoldable pub follow : ℕ → Follow
+follow b = elim (get_elem? opcodes b) [ none ↦ Follow.absent | some what ↦ what ]
+
+-- A token is an instruction, or the opcode of a marker: 5 is `else` and 11 is `end`.
+abbrev pub Token : Type 0
+Token = Instr ⊎ ℕ
+
+abbrev pub Read : Type 0 → Type 0
+Read A = Option (A × ℕ)
+
+abbrev pub word : List ℕ → ℕ → Read ℕ
+word raw p = elim (decode_uleb32 (suffix raw p)) [ none ↦ none | some (n, rest) ↦ some (n, length raw - length rest) ]
+
+abbrev pub memarg : List ℕ → ℕ → Read MemArg
+memarg raw p = elim (word raw p) [
+  | none ↦ none
+  | some (align, next) ↦ elim (word raw next) [ none ↦ none | some (offset, end) ↦ some (record { align = align; offset = offset }, end) ]
+]
+
+-- A block type is the byte 0x40, a value type, or a nonnegative signed index of 33 bits.
+abbrev pub block_type : List ℕ → ℕ → Read BlockType
+block_type raw p = elim (get_elem? raw p) [
+  | none ↦ none
+  | some b ↦ cond (eqb b 64) (some (BlockType.empty, p + 1))
+      (elim (cond (eqb b 127) (some ValType.i32) (cond (eqb b 126) (some ValType.i64) (cond (eqb b 125) (some ValType.f32)
+          (cond (eqb b 124) (some ValType.f64) (cond (eqb b 123) (some ValType.v128) none))))) [
+        | some ty ↦ some (BlockType.val ty, p + 1)
+        | none ↦ elim (decode_uleb_bounded 5 32 (signed_stream false (suffix raw p))) [
+            | none ↦ none
+            | some (idx, rest) ↦ some (BlockType.type_idx idx, length raw - length rest)
+          ]
+      ])
+]
+
+abbrev pub literal : ValType → U64 → Instr
+literal ValType.i32 w = Instr.i32_const (Bits.toNat w # 32)
+literal ValType.i64 w = Instr.i64_const w
+literal ValType.f32 w = Instr.f32_const (Bits.toNat w # 32)
+literal ValType.f64 w = Instr.f64_const w
+literal ValType.v128 w = Instr.unreachable
+
+-- What stands behind the opcode `b`, from `p` on.
+abbrev pub rest_of : List ℕ → (b p : ℕ) → Follow → Read Token
+rest_of raw b p (Follow.whole i) = some (inl i, p)
+rest_of raw b p (Follow.index make) = elim (word raw p) [ none ↦ none | some (n, next) ↦ some (inl (make n), next) ]
+rest_of raw b p (Follow.access make) = elim (memarg raw p) [ none ↦ none | some (arg, next) ↦ some (inl (make arg), next) ]
+rest_of raw b p (Follow.memory i) = elim (get_elem? raw p) [ none ↦ none | some n ↦ cond (eqb n 0) (some (inl i, p + 1)) none ]
+rest_of raw b p (Follow.constant ty) = elim (immediate (λ v. v # 64) ty raw p) [ none ↦ none | some (w, next) ↦ some (inl (literal ty w), next) ]
+rest_of raw b p (Follow.header make) = elim (block_type raw p) [ none ↦ none | some (bt, next) ↦ some (inl (make bt), next) ]
+rest_of raw b p Follow.marker = some (inr b, p)
+rest_of raw b p Follow.absent = none
+
+unfoldable pub read_token : List ℕ → ℕ → Read Token
+read_token raw p = elim (get_elem? raw p) [ none ↦ none | some b ↦ rest_of raw b (p + 1) (follow b) ]
+
+-- The tokens from `p` on, up to the end of the bytes. A token has at least one byte, so the number of the bytes is enough `fuel`.
+abbrev pub add_token : Token → Option (List Token) → Option (List Token)
+add_token token = elim [ none ↦ none | some more ↦ some (token ∷ more) ]
+
+unfoldable pub read_tokens : (fuel : ℕ) → List ℕ → ℕ → Option (List Token)
+read_tokens zero raw p = cond (leb (length raw) p) (some []) none
+read_tokens (suc fuel) raw p = cond (leb (length raw) p) (some []) (elim (read_token raw p) [
+  | none ↦ none
+  | some (token, next) ↦ add_token token (read_tokens fuel raw next)
+])
+
+-- ---- The table
+
+-- The opcodes that a piece of the table has, if the piece starts with the opcode `first`.
+unfoldable pub listed : ℕ → List Follow → List ℕ
+listed first [] = []
+listed first (Follow.absent ∷ more) = listed (suc first) more
+listed first (_ ∷ more) = first ∷ listed (suc first) more
+
+-- `b` is none of them.
+unfoldable pub Misses : List ℕ → ℕ → Type 0
+Misses [] b = Unit {0}
+Misses (k ∷ more) b = ¬ (b ≡ k) × Misses more b
+
+unfoldable pub at_place : List Follow → ℕ → Follow
+at_place table k = elim (get_elem? table k) [ none ↦ Follow.absent | some what ↦ what ]
+
+-- An opcode that a table does not list is one that it has as `absent`, or does not reach.
+pub left_out : (table : List Follow) (first k b : ℕ) → b ≡ first + k → Misses (listed first table) b → at_place table k ≡ Follow.absent
+unfolding at_place Misses listed
+left_out [] first k b is misses = refl
+left_out (Follow.absent ∷ more) first zero b is misses = refl
+left_out (Follow.absent ∷ more) first (suc k) b is misses = left_out more (suc first) k b (omega only is) misses
+left_out (Follow.whole _ ∷ more) first zero b is (other, _) = absurd (other (omega only is))
+left_out (Follow.whole _ ∷ more) first (suc k) b is (_, misses) = left_out more (suc first) k b (omega only is) misses
+left_out (Follow.index _ ∷ more) first zero b is (other, _) = absurd (other (omega only is))
+left_out (Follow.index _ ∷ more) first (suc k) b is (_, misses) = left_out more (suc first) k b (omega only is) misses
+left_out (Follow.access _ ∷ more) first zero b is (other, _) = absurd (other (omega only is))
+left_out (Follow.access _ ∷ more) first (suc k) b is (_, misses) = left_out more (suc first) k b (omega only is) misses
+left_out (Follow.memory _ ∷ more) first zero b is (other, _) = absurd (other (omega only is))
+left_out (Follow.memory _ ∷ more) first (suc k) b is (_, misses) = left_out more (suc first) k b (omega only is) misses
+left_out (Follow.constant _ ∷ more) first zero b is (other, _) = absurd (other (omega only is))
+left_out (Follow.constant _ ∷ more) first (suc k) b is (_, misses) = left_out more (suc first) k b (omega only is) misses
+left_out (Follow.header _ ∷ more) first zero b is (other, _) = absurd (other (omega only is))
+left_out (Follow.header _ ∷ more) first (suc k) b is (_, misses) = left_out more (suc first) k b (omega only is) misses
+left_out (Follow.marker ∷ more) first zero b is (other, _) = absurd (other (omega only is))
+left_out (Follow.marker ∷ more) first (suc k) b is (_, misses) = left_out more (suc first) k b (omega only is) misses
+
+-- ---- Tokens
+
+pub token_read : (raw : List ℕ) (pos b : ℕ) (what : Follow) → get_elem? raw pos ≡ some b → follow b ≡ what
+    → read_token raw pos ≡ rest_of raw b (pos + 1) what
+unfolding read_token
+token_read raw pos b what found is = rw (found, is) refl
+
+pub tokens_end : (fuel : ℕ) (raw : List ℕ) (p : ℕ) → length raw ≤ p → read_tokens fuel raw p ≡ some []
+unfolding read_tokens
+tokens_end zero raw p beyond = let yes : leb (length raw) p ≡ true = grind_qf only beyond in rw yes refl
+tokens_end (suc fuel) raw p beyond = let yes : leb (length raw) p ≡ true = grind_qf only beyond in rw yes refl
+
+pub tokens_more : (fuel : ℕ) (raw : List ℕ) (p : ℕ) (token : Token) (next : ℕ) → p < length raw → read_token raw p ≡ some (token, next)
+    → read_tokens (suc fuel) raw p ≡ add_token token (read_tokens fuel raw next)
+unfolding read_tokens
+tokens_more fuel raw p token next inside read = let no : leb (length raw) p ≡ false = grind_qf only inside in rw (no, read) refl
+
+pub tokens_fail : (fuel : ℕ) (raw : List ℕ) (p : ℕ) → p < length raw → read_token raw p ≡ none → read_tokens (suc fuel) raw p ≡ none
+unfolding read_tokens
+tokens_fail fuel raw p inside read = let no : leb (length raw) p ≡ false = grind_qf only inside in rw (no, read) refl

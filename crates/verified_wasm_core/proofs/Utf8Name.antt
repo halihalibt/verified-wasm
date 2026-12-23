@@ -1,0 +1,74 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Utf8Name {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.NameModel {𝓁} as Model
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.DataBytes {𝓁} use slice_window
+from RattleGenerated.Prelude use Some
+from Rattle.core.specs.Traits.Clone use all_equal, same
+from native.Bool use eqb
+from std.Bool use true, false
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from X86.Init use List, [], ◌++◌, ◌∷◌
+from native.List use drop, take, take-append-drop
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub byte_cursor-read_byte-returns-then-pos-len : needs.byte_cursor-read_byte-returns-then-pos-len-goal
+byte_cursor-read_byte-returns-then-pos-len it =
+    Model.byte_some it.args.bytes.now it.args.pos it.element-bytes.value (it.args.pos + 1)
+      (omega only (it.len.ensures.value, it.if-pos-len.is)) it.element-bytes.is refl
+
+pub byte_cursor-read_byte-returns : needs.byte_cursor-read_byte-returns-goal
+byte_cursor-read_byte-returns it =
+    Model.byte_none it.args.bytes.now it.args.pos
+      (omega only (it.len.ensures.value, it.if-pos-len.is))
+
+pub utf8_name-decode_name-returns-in-None : needs.utf8_name-decode_name-returns-in-None-goal
+utf8_name-decode_name-returns-in-None it =
+    Model.no_size it.args.bytes.now it.args.pos
+      (rw (it.len.ensures.value, it.in-None.is) at it.uleb_prefix.ensures.exact)
+
+pub utf8_name-decode_name-returns-then-size-len : needs.utf8_name-decode_name-returns-then-size-len-goal
+utf8_name-decode_name-returns-then-size-len it =
+    let size = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view size) in
+    let bounds = it.uleb_prefix.ensures.cursor size.0 size.1 got in
+    Model.truncated it.args.bytes.now it.args.pos size.0 size.1
+      (rw (it.len.ensures.value, got) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at bounds.1)
+      (omega only (it.len-2.ensures.value, it.if-size-len.is, it.size.is))
+
+pub utf8_name-decode_name-returns-then-scan-ne0 : needs.utf8_name-decode_name-returns-then-scan-ne0-goal
+utf8_name-decode_name-returns-then-scan-ne0 it =
+    let size = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view size) in
+    let bounds = it.uleb_prefix.ensures.cursor size.0 size.1 got in
+    let checked = Model.decoded it.args.bytes.now it.args.pos size.0 size.1 it.index-octets.result.now
+      (rw (it.len.ensures.value, got) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at bounds.1)
+      (omega only (it.len-2.ensures.value, it.if-size-len.is, it.size.is))
+      (it.index-octets.ensures.value ∙ slice_window it.args.bytes.now size.1 it.next.result
+        ∙ ap (λ n. take n (drop size.1 it.args.bytes.now)) (omega only (it.next.is, it.size.is)))
+      it.scan.result it.scan.ensures.value in
+    let failed : eqb it.scan.result 0 ≡ false = grind_qf only it.if-scan-ne0.is in
+    rw failed at checked
+
+pub utf8_name-decode_name-returns : needs.utf8_name-decode_name-returns-goal
+utf8_name-decode_name-returns it =
+    let size = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view size) in
+    let bounds = it.uleb_prefix.ensures.cursor size.0 size.1 got in
+    let checked = Model.decoded it.args.bytes.now it.args.pos size.0 size.1 it.index-octets.result.now
+      (rw (it.len.ensures.value, got) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at bounds.1)
+      (omega only (it.len-2.ensures.value, it.if-size-len.is, it.size.is))
+      (it.index-octets.ensures.value ∙ slice_window it.args.bytes.now size.1 it.next.result
+        ∙ ap (λ n. take n (drop size.1 it.args.bytes.now)) (omega only (it.next.is, it.size.is)))
+      it.scan.result it.scan.ensures.value in
+    let ok : eqb it.scan.result 0 ≡ true = grind_qf only it.if-scan-ne0.is in
+    let extended = rw it.new-name.ensures.value at it.extend_from_slice.ensures.value in
+    let copied : it.borrow-extend_from_slice.new ≡ it.index-octets.result.now =
+      extended.2 ∙ all_equal same it.index-octets.result.now extended.0 extended.1 in
+    let cursor : it.next.result ≡ size.1 + size.0 = omega only (it.next.is, it.size.is) in
+    rw (copied, cursor) (rw ok at checked)

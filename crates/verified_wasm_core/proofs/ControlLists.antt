@@ -1,0 +1,85 @@
+-- Facts on lists for proofs/Control.antt: the frozen specification's `take` and `drop` are those of `native.List`, and
+-- how both act on a stack that is read from its top.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.ControlModel use bottom
+from VerifiedWasmSpec.Semantics use WasmVal
+use X86.Std.List
+from native.List use
+    drop, drop-append, drop-drop, drop_left, length, length-append, length-drop, length-reverse, take, take-append-drop,
+    take_left
+from X86.Init use List
+from std.List use [], reverse, reverse-append, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub same_length : {A : Type 0} (xs : List A) → List.length xs ≡ length xs
+same_length [] = refl
+same_length (_ ∷ xs) = ap suc (same_length xs)
+
+pub same_take : {A : Type 0} (n : ℕ) (xs : List A) → List.take n xs ≡ take n xs
+same_take zero _ = refl
+same_take (suc n) [] = refl
+same_take (suc n) (x ∷ xs) = ap (λ r. x ∷ r) (same_take n xs)
+
+pub same_drop : {A : Type 0} (n : ℕ) (xs : List A) → List.drop n xs ≡ drop n xs
+same_drop zero _ = refl
+same_drop (suc n) [] = refl
+same_drop (suc n) (_ ∷ xs) = same_drop n xs
+
+pub take_within : {A : Type 0} (n k : ℕ) (xs more : List A) → n ≤ k → k ≤ length xs
+    → take n (take k xs ++ more) ≡ take n xs
+take_within zero _ _ _ _ _ = refl
+take_within (suc n) zero _ _ small _ = absurd (omega only small)
+take_within (suc n) (suc k) [] _ _ inside = absurd (omega only inside)
+take_within (suc n) (suc k) (x ∷ xs) more small inside =
+    ap (λ r. x ∷ r) (take_within n k xs more (omega only small) (omega only inside))
+
+pub drop_within : {A : Type 0} (n k : ℕ) (xs more : List A) → n ≤ k → k ≤ length xs
+    → drop n (take k xs ++ more) ≡ take (k - n) (drop n xs) ++ more
+drop_within zero k xs more _ _ =
+    let whole : k ≡ k - 0 = omega only in ap (λ i. take i xs ++ more) whole
+drop_within (suc n) zero _ _ small _ = absurd (omega only small)
+drop_within (suc n) (suc k) [] _ _ inside = absurd (omega only inside)
+drop_within (suc n) (suc k) (x ∷ xs) more small inside =
+    let less : suc k - suc n ≡ k - n = omega only in
+    drop_within n k xs more (omega only small) (omega only inside) ∙ ap (λ i. take i (drop n xs) ++ more) (sym less)
+
+pub length_bottom : (n : ℕ) (vals : List WasmVal) → n ≤ length vals → length (bottom n vals) ≡ n
+length_bottom n vals inside = length-drop (length vals - n) vals ∙ (omega only inside)
+
+pub bottom_append : (n : ℕ) (front back : List WasmVal) → length back ≡ n → bottom n (front ++ back) ≡ back
+bottom_append n front back size =
+    let count : length (front ++ back) - n ≡ length front = omega only (length-append front back, size) in
+    ap (λ i. drop i (front ++ back)) count ∙ drop_left front back
+
+pub bottom_bottom : (n k : ℕ) (vals : List WasmVal) → n ≤ k → k ≤ length vals → bottom n (bottom k vals) ≡ bottom n vals
+bottom_bottom n k vals small inside =
+    let count : (length vals - k) + (length (bottom k vals) - n) ≡ length vals - n =
+      omega only (length_bottom k vals inside, small, inside) in
+    drop-drop (length (bottom k vals) - n) (length vals - k) vals ∙ ap (λ i. drop i vals) count
+
+pub reverse_drop : {A : Type 0} (n : ℕ) (xs : List A) → n ≤ length xs
+    → reverse (drop (length xs - n) xs) ≡ take n (reverse xs)
+reverse_drop n xs inside =
+    let front = take (length xs - n) xs in
+    let back = drop (length xs - n) xs in
+    let whole : reverse xs ≡ reverse back ++ reverse front =
+      ap reverse (sym (take-append-drop (length xs - n) xs)) ∙ reverse-append front back in
+    let size : length (reverse back) ≡ n =
+      omega only (length-reverse back, length-drop (length xs - n) xs, inside) in
+    sym (ap (take n) whole ∙ ap (λ i. take i (reverse back ++ reverse front)) (sym size)
+      ∙ take_left (reverse back) (reverse front))
+
+pub reverse_take : {A : Type 0} (n : ℕ) (xs : List A) → n ≤ length xs
+    → reverse (take n xs) ≡ drop (length xs - n) (reverse xs)
+reverse_take n xs inside =
+    let front = take n xs in
+    let back = drop n xs in
+    let whole : reverse xs ≡ reverse back ++ reverse front =
+      ap reverse (sym (take-append-drop n xs)) ∙ reverse-append front back in
+    let size : length (reverse back) ≡ length xs - n =
+      omega only (length-reverse back, length-drop n xs) in
+    sym (ap (drop (length xs - n)) whole ∙ ap (λ i. drop i (reverse back ++ reverse front)) (sym size)
+      ∙ drop_left (reverse back) (reverse front))
+
+pub reverse_push : {A : Type 0} (xs : List A) (x : A) → reverse (xs ++ [ x ]) ≡ x ∷ reverse xs
+reverse_push xs x = reverse-append xs [ x ]

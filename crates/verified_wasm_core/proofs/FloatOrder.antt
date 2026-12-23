@@ -1,0 +1,200 @@
+-- What the float instructions other than products do with NaNs, and what the x86-model's comparison
+-- answers for each of the six instructions.
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.crate.proofs.FloatNanBridge use canonical, quiet_nan
+from Rattle.verified_wasm_core.crate.proofs.X86FloatCompare use has_one_outcome
+from Rattle.verified_wasm_core.crate.proofs.X86FloatResults use satisfies
+from RattleIeee.Arithmetic use
+    Rounding, add, sub, ties_away, ties_even, to_whole, toward_negative, toward_positive,
+    toward_zero
+from RattleIeee.Bits use nan_bits, of_bits
+from RattleIeee.Compare use eq, le, lt, ne
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize, fin, inf, is_nan, nan
+from RattleLists.Cases use by_test
+from RattleSep.Proofs.Ieee.Bits use nan_bits_is
+from X86.Base.Bits use ofBool, toNat
+from X86.Init use eqBits, eqBool, some, ◌#◌
+use X86.Std.BitVec
+from X86.State.Mxcsr use RoundMode
+from X86.Syntax.Simd use CompareKind, FloatPredicate, Inexact, RoundGrid
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Path use ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## Sums and roundings spread NaNs, and ignore which NaN they get
+
+pub add-nan-left : (f : Format) (x y : Float) → is_nan x ≡ true → is_nan (add f x y) ≡ true
+add-nan-left f (nan _ _ _) y _ = refl
+add-nan-left f (inf _) y never = absurd (grind_qf only never)
+add-nan-left f (fin _ _ _) y never = absurd (grind_qf only never)
+
+pub add-nan-right : (f : Format) (x y : Float) → is_nan y ≡ true → is_nan (add f x y) ≡ true
+add-nan-right f (nan _ _ _) _ _ = refl
+add-nan-right f (inf _) (nan _ _ _) _ = refl
+add-nan-right f (fin _ _ _) (nan _ _ _) _ = refl
+add-nan-right f _ (inf _) never = absurd (grind_qf only never)
+add-nan-right f _ (fin _ _ _) never = absurd (grind_qf only never)
+
+pub sub-nan-left : (f : Format) (x y : Float) → is_nan x ≡ true → is_nan (sub f x y) ≡ true
+sub-nan-left f (nan _ _ _) y _ = refl
+sub-nan-left f (inf _) y never = absurd (grind_qf only never)
+sub-nan-left f (fin _ _ _) y never = absurd (grind_qf only never)
+
+pub sub-nan-right : (f : Format) (x y : Float) → is_nan y ≡ true → is_nan (sub f x y) ≡ true
+sub-nan-right f (nan _ _ _) _ _ = refl
+sub-nan-right f (inf _) (nan _ _ _) _ = refl
+sub-nan-right f (fin _ _ _) (nan _ _ _) _ = refl
+sub-nan-right f _ (inf _) never = absurd (grind_qf only never)
+sub-nan-right f _ (fin _ _ _) never = absurd (grind_qf only never)
+
+pub add-canonicalize : (f : Format) (x y : Float)
+    → add f (canonicalize x) (canonicalize y) ≡ add f x y
+add-canonicalize f (nan _ _ _) (nan _ _ _) = refl
+add-canonicalize f (nan _ _ _) (inf _) = refl
+add-canonicalize f (nan _ _ _) (fin _ _ _) = refl
+add-canonicalize f (inf _) (nan _ _ _) = refl
+add-canonicalize f (inf _) (inf _) = refl
+add-canonicalize f (inf _) (fin _ _ _) = refl
+add-canonicalize f (fin _ _ _) (nan _ _ _) = refl
+add-canonicalize f (fin _ _ _) (inf _) = refl
+add-canonicalize f (fin _ _ _) (fin _ _ _) = refl
+
+pub sub-canonicalize : (f : Format) (x y : Float)
+    → sub f (canonicalize x) (canonicalize y) ≡ sub f x y
+sub-canonicalize f (nan _ _ _) (nan _ _ _) = refl
+sub-canonicalize f (nan _ _ _) (inf _) = refl
+sub-canonicalize f (nan _ _ _) (fin _ _ _) = refl
+sub-canonicalize f (inf _) (nan _ _ _) = refl
+sub-canonicalize f (inf _) (inf _) = refl
+sub-canonicalize f (inf _) (fin _ _ _) = refl
+sub-canonicalize f (fin _ _ _) (nan _ _ _) = refl
+sub-canonicalize f (fin _ _ _) (inf _) = refl
+sub-canonicalize f (fin _ _ _) (fin _ _ _) = refl
+
+pub whole-nan : (way : Rounding) (f : Format) (x : Float)
+    → is_nan x ≡ true → is_nan (to_whole way f x) ≡ true
+whole-nan toward_zero f (nan _ _ _) _ = refl
+whole-nan toward_negative f (nan _ _ _) _ = refl
+whole-nan toward_positive f (nan _ _ _) _ = refl
+whole-nan ties_away f (nan _ _ _) _ = refl
+whole-nan ties_even f (nan _ _ _) _ = refl
+whole-nan way f (inf _) never = absurd (grind_qf only never)
+whole-nan way f (fin _ _ _) never = absurd (grind_qf only never)
+
+-- ## Comparisons see a number's value and only that a NaN is one
+
+pub lt-canonicalize : (x y : Float) → lt (canonicalize x) (canonicalize y) ≡ lt x y
+lt-canonicalize (nan _ _ _) (nan _ _ _) = refl
+lt-canonicalize (nan _ _ _) (inf _) = refl
+lt-canonicalize (nan _ _ _) (fin _ _ _) = refl
+lt-canonicalize (inf _) (nan _ _ _) = refl
+lt-canonicalize (inf _) (inf _) = refl
+lt-canonicalize (inf _) (fin _ _ _) = refl
+lt-canonicalize (fin _ _ _) (nan _ _ _) = refl
+lt-canonicalize (fin _ _ _) (inf _) = refl
+lt-canonicalize (fin _ _ _) (fin _ _ _) = refl
+
+pub eq-canonicalize : (x y : Float) → eq (canonicalize x) (canonicalize y) ≡ eq x y
+eq-canonicalize (nan _ _ _) (nan _ _ _) = refl
+eq-canonicalize (nan _ _ _) (inf _) = refl
+eq-canonicalize (nan _ _ _) (fin _ _ _) = refl
+eq-canonicalize (inf _) (nan _ _ _) = refl
+eq-canonicalize (inf _) (inf _) = refl
+eq-canonicalize (inf _) (fin _ _ _) = refl
+eq-canonicalize (fin _ _ _) (nan _ _ _) = refl
+eq-canonicalize (fin _ _ _) (inf _) = refl
+eq-canonicalize (fin _ _ _) (fin _ _ _) = refl
+
+pub nan_same : (x y : Float) → is_nan x ≡ true → is_nan y ≡ true → canonicalize x ≡ canonicalize y
+nan_same (nan _ _ _) (nan _ _ _) _ _ = refl
+nan_same (inf _) _ never _ = absurd (grind_qf only never)
+nan_same (fin _ _ _) _ never _ = absurd (grind_qf only never)
+nan_same _ (inf _) _ never = absurd (grind_qf only never)
+nan_same _ (fin _ _ _) _ never = absurd (grind_qf only never)
+
+pub nan_bits-quiet : (f : Format) → nan_bits f (quiet_nan f) ≡ true
+nan_bits-quiet binary32 = refl
+nan_bits-quiet binary64 = refl
+
+pub canonical-float : (f : Format) (a : ℕ)
+    → canonicalize (of_bits f (canonical f a)) ≡ canonicalize (of_bits f a)
+canonical-float f a =
+    by_test (nan_bits f a)
+      (λ it. rw it (nan_same _ _ (sym (nan_bits_is f (quiet_nan f)) ∙ nan_bits-quiet f)
+        (sym (nan_bits_is f a) ∙ it)))
+      λ it. rw it refl
+
+pub lt-canonical : (f : Format) (a b : ℕ)
+    → lt (of_bits f (canonical f a)) (of_bits f (canonical f b)) ≡ lt (of_bits f a) (of_bits f b)
+lt-canonical f a b =
+    sym (lt-canonicalize (of_bits f (canonical f a)) (of_bits f (canonical f b)))
+    ∙ ap₂ lt (canonical-float f a) (canonical-float f b)
+    ∙ lt-canonicalize (of_bits f a) (of_bits f b)
+
+pub eq-canonical : (f : Format) (a b : ℕ)
+    → eq (of_bits f (canonical f a)) (of_bits f (canonical f b)) ≡ eq (of_bits f a) (of_bits f b)
+eq-canonical f a b =
+    sym (eq-canonicalize (of_bits f (canonical f a)) (of_bits f (canonical f b)))
+    ∙ ap₂ eq (canonical-float f a) (canonical-float f b)
+    ∙ eq-canonicalize (of_bits f a) (of_bits f b)
+
+pub satisfies-canonical : (q : FloatPredicate) (f : Format) (a b : ℕ)
+    → satisfies q (of_bits f (canonical f a)) (of_bits f (canonical f b))
+      ≡ satisfies q (of_bits f a) (of_bits f b)
+satisfies-canonical q f a b = rw (eq-canonical f a b, lt-canonical f a b, lt-canonical f b a) refl
+
+-- The predicate of each comparison instruction, as in `MatchesIeee754F32Relop`.
+abbrev pub relation : ℕ → FloatPredicate
+relation op = record {
+  less = eqb op 1 || (eqb op 2 || eqb op 4);
+  equal = eqb op 0 || (eqb op 4 || eqb op 5);
+  greater = eqb op 1 || (eqb op 3 || eqb op 5);
+  unordered = eqb op 1;
+  kind = CompareKind.quiet }
+
+
+pub relation-eq : (x y : Float) → satisfies (relation 0) x y ≡ eq x y
+relation-eq x y = grind_qf (has_one_outcome x y)
+pub relation-ne : (x y : Float) → satisfies (relation 1) x y ≡ ne x y
+relation-ne x y = grind_qf (has_one_outcome x y)
+pub relation-lt : (x y : Float) → satisfies (relation 2) x y ≡ lt x y
+relation-lt x y = grind_qf (has_one_outcome x y)
+pub relation-gt : (x y : Float) → satisfies (relation 3) x y ≡ lt y x
+relation-gt x y = grind_qf (has_one_outcome x y)
+pub relation-le : (x y : Float) → satisfies (relation 4) x y ≡ le x y
+relation-le x y = grind_qf (has_one_outcome x y)
+
+pub eq-sym : (x y : Float) → eq x y ≡ eq y x
+eq-sym (nan _ _ _) (nan _ _ _) = refl
+eq-sym (nan _ _ _) (inf _) = refl
+eq-sym (nan _ _ _) (fin _ _ _) = refl
+eq-sym (inf _) (nan _ _ _) = refl
+eq-sym (inf s) (inf t) = grind_qf
+eq-sym (inf _) (fin _ _ _) = refl
+eq-sym (fin _ _ _) (nan _ _ _) = refl
+eq-sym (fin _ _ _) (inf _) = refl
+eq-sym (fin _ _ _) (fin _ _ _) = grind_qf
+
+pub relation-ge : (x y : Float) → satisfies (relation 5) x y ≡ le y x
+relation-ge x y = grind_qf (has_one_outcome x y, eq-sym x y)
+
+pub ofBool-value : (b : Bool) → toNat (ofBool 1 b) ≡ cond b 1 0
+unfolding ofBool BitVec.toNat BitVec.ofNat
+ofBool-value true = refl
+ofBool-value false = refl
+
+-- ## The rounding that an instruction names
+
+abbrev pub grid : RoundMode → RoundGrid
+grid way = record { places = 0 # 4; mode = some way; inexact = Inexact.suppressed }
+
+-- ## Extrema: which operand, once NaNs and a zero of each sign are out of the way
+
+pub kept : (f : Format) (first : Bool) (a b : ℕ)
+    → nan_bits f a ≡ false → nan_bits f b ≡ false
+    → canonical f (cond first a b) ≡ cond first a b
+kept f true a b left _ = rw left refl
+kept f false a b _ right = rw right refl
+
+abbrev pub mixed_zeros : (minus a b : ℕ) → Bool
+mixed_zeros minus a b = (eqb a minus && eqb b 0) || (eqb a 0 && eqb b minus)

@@ -1,0 +1,20 @@
+-- Names for terms that the contracts in `specs/SimdLanes.antt` spell out. The contracts do not use them.
+from Prim.Native.Nat use ℕ
+from VerifiedWasmSpec.Semantics use eval_i32_relop
+from VerifiedWasmSpec.Syntax use I32RelOp, V128
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Init use List, ◌#◌
+use X86.Std.List
+from std.List use map
+
+-- The 128-bit value whose lanes of `w` bits are `xs`, lowest first.
+abbrev pub packed : (w : ℕ) → List ℕ → V128
+packed w xs = Bits.ofList 128 (map (λ x. x # w) xs)
+
+abbrev pub at : List ℕ → ℕ → ℕ
+at xs i = List.getD xs i 0
+
+-- Bit `i` of the mask is the frozen comparison of the sign-extended lane `i` with zero.
+abbrev pub sign_flag : ℕ → Bits 1
+sign_flag x = Bits.zext 1 (eval_i32_relop I32RelOp.lt_s (Bits.sext 32 (x # 8)) (0 # 32))

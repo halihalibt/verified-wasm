@@ -1,0 +1,267 @@
+-- Decode a size-delimited body into expanded locals and absolute positions.
+-- The framing grammar admits an opaque nonempty expression ending in 0x0b.
+-- Decoding the expression and validating control nesting are separate steps.
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from VerifiedWasmLemmas.LocalRuns use local_runs, local_runs_cut
+from VerifiedWasmLemmas.UlebPrefix use uleb_prefix_cut
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.Validation use decode_uleb32, type_allowed
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option, [], false, none, some, true, ◌#◌, ◌++◌, ◌∷◌
+use X86.Std.BitVec
+use X86.Std.Nat
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, length-drop, take
+from std.Bool use cond
+from std.List use append_assoc, map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub octets : List ℕ → ℕ → ℕ → List Byte
+octets raw start end = map (λ b. b # 8) (take (end - start) (drop start raw))
+
+abbrev encoding : ℕ → Option ValType
+encoding b =
+    cond (eqb b 127) (some ValType.i32)
+      (cond (eqb b 126) (some ValType.i64)
+        (cond (eqb b 125) (some ValType.f32)
+          (cond (eqb b 124) (some ValType.f64)
+            (cond (eqb b 123) (some ValType.v128) none))))
+
+abbrev policy : Bool → Byte → Option ValType
+policy floats b = elim (encoding (BitVec.toNat b)) [
+  | none ↦ none
+  | some ValType.v128 ↦ none
+  | some ty ↦ cond (type_allowed floats ty) (some ty) none
+]
+
+abbrev LocalResult : Type 0
+LocalResult = Option (List ValType × ℕ × List Byte)
+
+abbrev groups : Bool → Option (ℕ × List Byte) → LocalResult
+groups floats = elim [
+  | none ↦ none
+  | some (count, body) ↦ local_runs (policy floats) count 4096 body
+]
+
+abbrev pub parse_locals : Bool → List Byte → Option (List ValType × ℕ × List Byte)
+parse_locals floats input = groups floats (decode_uleb32 input)
+
+abbrev Framed : Type 0
+Framed = Option ((List ValType × ℕ × ℕ) × ℕ)
+
+abbrev pub close : List ℕ → ℕ → List ValType → ℕ → Option ((List ValType × ℕ × ℕ) × ℕ)
+close raw end locals expr =
+    cond (eqb expr end) none
+      (elim (get_elem? raw (end - 1)) [
+        | none ↦ none
+        | some b ↦ cond (eqb b 11) (some ((locals, expr, end), end)) none
+      ])
+
+abbrev pub after_locals : List ℕ → ℕ → Option (List ValType × ℕ × List Byte)
+    → Option ((List ValType × ℕ × ℕ) × ℕ)
+after_locals raw end = elim [
+  | none ↦ none
+  | some (locals, left, rest) ↦ close raw end locals (end - length rest)
+]
+
+abbrev after_size : Bool → List ℕ → Option (ℕ × List Byte) → Framed
+after_size floats raw = elim [
+  | none ↦ none
+  | some (n, remaining) ↦
+      let body = length raw - length remaining in
+      let end = body + n in
+      cond (Nat.ble n (length remaining))
+        (after_locals raw end (parse_locals floats (octets raw body end))) none
+]
+
+abbrev pub parse_entry : Bool → List ℕ → ℕ → Option ((List ValType × ℕ × ℕ) × ℕ)
+parse_entry floats raw start = after_size floats raw (decode_uleb32 (octets raw start (length raw)))
+
+-- A successful local prefix partitions the body. Both the count word and
+-- the complete run list can be replayed against any replacement expression.
+abbrev Partition : Bool → List Byte → List ValType → ℕ → List Byte → Type 0
+Partition floats input locals left rest =
+    (prefix : List Byte) × (input ≡ prefix ++ rest) × (length locals + left ≡ 4096)
+      × ((tail : List Byte) → parse_locals floats (prefix ++ tail) ≡ some (locals, left, tail))
+
+split_count : (floats : Bool) (input : List Byte) (locals : List ValType) (left : ℕ)
+    (rest : List Byte) (word : Option (ℕ × List Byte))
+    → decode_uleb32 input ≡ word → groups floats word ≡ some (locals, left, rest)
+    → Partition floats input locals left rest
+split_count floats input locals left rest none parsed ok = absurd (cc only ok)
+split_count floats input locals left rest (some (n, body)) parsed ok =
+    let (word, first, _, _, read_count) = uleb_prefix_cut 5 32 input n body parsed in
+    let (used, second, exact, _, _, read_groups) = local_runs_cut (policy floats) n 4096 body locals left rest ok in
+    let replay : (tail : List Byte) → parse_locals floats ((word ++ used) ++ tail) ≡ some (locals, left, tail) =
+        λ tail. rw (append_assoc word used tail, read_count (used ++ tail)) (read_groups tail) in
+    (word ++ used, first ∙ ap (λ bs. word ++ bs) second ∙ sym (append_assoc word used rest), exact, replay)
+
+pub local_prefix_cut : (floats : Bool) (input : List Byte) (locals : List ValType) (left : ℕ) (rest : List Byte)
+    → parse_locals floats input ≡ some (locals, left, rest)
+    → (prefix : List Byte) × (input ≡ prefix ++ rest) × (length locals + left ≡ 4096)
+      × ((tail : List Byte) → parse_locals floats (prefix ++ tail) ≡ some (locals, left, tail))
+local_prefix_cut floats input locals left rest ok =
+    split_count floats input locals left rest (decode_uleb32 input) refl ok
+
+length_octets : (xs : List ℕ) → length (map (λ b. b # 8) xs) ≡ length xs
+length_octets [] = refl
+length_octets (_ ∷ xs) = ap suc (length_octets xs)
+
+length_part : (n : ℕ) (xs : List ℕ) → n ≤ length xs → length (take n xs) ≡ n
+length_part zero xs fits = refl
+length_part (suc n) [] fits = absurd (omega only fits)
+length_part (suc n) (_ ∷ xs) fits = ap suc (length_part n xs (omega only fits))
+
+pub octets_length : (raw : List ℕ) (start end : ℕ) → end ≤ length raw
+    → length (octets raw start end) ≡ end - start
+octets_length raw start end inside =
+    length_octets (take (end - start) (drop start raw))
+      ∙ length_part (end - start) (drop start raw) (omega only (inside, length-drop start raw))
+
+pub entry_truncated : (floats : Bool) (raw : List ℕ) (start n body : ℕ)
+    → decode_uleb32 (octets raw start (length raw)) ≡ some (n, octets raw body (length raw))
+    → length raw - body < n → parse_entry floats raw start ≡ none
+entry_truncated floats raw start n body parsed short =
+    let rejected : Nat.ble n (length raw - body) ≡ false =
+        test (Nat.ble n (length raw - body)) refl in
+    rw (parsed, octets_length raw body (length raw) (omega only), rejected) refl
+  where
+    test : (b : Bool) → Nat.ble n (length raw - body) ≡ b → b ≡ false
+    test false _ = refl
+    test true allowed = absurd (omega only (short, Nat.le_of_ble n (length raw - body) allowed))
+
+-- Recover the absolute payload start from the suffix length, even for
+-- a non-minimal yet permitted size encoding. Locals see only this payload.
+pub entry_payload : (floats : Bool) (raw : List ℕ) (start n body end : ℕ)
+    → decode_uleb32 (octets raw start (length raw)) ≡ some (n, octets raw body (length raw))
+    → body ≤ length raw → n ≤ length raw - body → end ≡ body + n
+    → parse_entry floats raw start ≡ after_locals raw end (parse_locals floats (octets raw body end))
+entry_payload floats raw start n body end parsed inside fits limit =
+    let back : length raw - (length raw - body) ≡ body = omega only inside in
+    rw (parsed, octets_length raw body (length raw) (omega only), back,
+        Nat.ble_of_le n (length raw - body) fits, limit) refl
+
+pub entry_expression : (raw : List ℕ) (end expr : ℕ) (locals : List ValType) (left : ℕ)
+    → expr ≤ end → end ≤ length raw
+    → after_locals raw end (some (locals, left, octets raw expr end)) ≡ close raw end locals expr
+entry_expression raw end expr locals left before inside =
+    let back : end - (end - expr) ≡ expr = omega only before in
+    rw (octets_length raw expr end inside, back) refl
+
+-- Counted vectors in one shared input. A reader returns a row and an
+-- absolute next cursor. This permits zero-copy ranges in the result and
+-- makes the final consumed position observable, including for no rows.
+abbrev pub Reader : Type 0 → Type 0
+Reader A = ℕ → Option (A × ℕ)
+
+abbrev pub Prefix : Type 0 → Type 0
+Prefix A = Option (List A × ℕ)
+
+abbrev pub extend : {A : Type 0} → List A → Prefix A → Prefix A
+extend before = elim [ none ↦ none | some (later, rest) ↦ some (before ++ later, rest) ]
+
+-- Count records in wire order. Each reader advances the shared cursor.
+-- The left half supplies the starting offset of the right half.
+unfoldable pub scan : {A : Type 0} → Reader A → ℕ → ℕ → Prefix A
+scan read zero start = some ([], start)
+scan read (suc count) start = elim (read start) [
+  | none ↦ none
+  | some (d, mid) ↦ elim (scan read count mid) [
+      | none ↦ none
+      | some (ds, end) ↦ some (d ∷ ds, end)
+    ]
+]
+
+abbrev pub follow : {A : Type 0} → Reader A → ℕ → Prefix A → Prefix A
+follow read count = elim [
+  | none ↦ none
+  | some (gs, mid) ↦ extend gs (scan read count mid)
+]
+
+pub extend_empty : {A : Type 0} (out : Prefix A) → extend [] out ≡ out
+extend_empty none = refl
+extend_empty (some (gs, next)) = refl
+
+extend_twice : {A : Type 0} (before first : List A) (out : Prefix A)
+    → extend (before ++ first) out ≡ extend before (extend first out)
+extend_twice before first none = refl
+extend_twice before first (some (later, rest)) = ap (λ vs. some (vs, rest)) (append_assoc before first later)
+
+pub follow_extend : {A : Type 0} (read : Reader A) (before : List A)
+    (right : ℕ) (first : Prefix A)
+    → follow read right (extend before first) ≡ extend before (follow read right first)
+follow_extend read before right none = refl
+follow_extend read before right (some (gs, mid)) =
+    extend_twice before gs (scan read right mid)
+
+-- Prepending one record commutes with the continuation, including
+-- either rejection. This proves splitting without altering the cursor.
+abbrev one : {A : Type 0} → Reader A → ℕ → Option (A × ℕ) → Prefix A
+one read n = elim [
+  | none ↦ none
+  | some (g, mid) ↦ extend [ g ] (scan read n mid)
+]
+
+through : {A : Type 0} (read : Reader A) (left right : ℕ) (head : Option (A × ℕ))
+    → ((mid : ℕ) → scan read (left + right) mid
+        ≡ follow read right (scan read left mid))
+    → one read (left + right) head ≡ follow read right (one read left head)
+through read left right none induction = refl
+through read left right (some (g, mid)) induction =
+    ap (extend [ g ]) (induction mid) ∙ sym (follow_extend read [ g ] right (scan read left mid))
+
+pub scan_split : {A : Type 0} (read : Reader A) (left right start : ℕ)
+    → scan read (left + right) start ≡ follow read right (scan read left start)
+unfolding scan
+scan_split read zero right start =
+    let sum : zero + right ≡ right = omega in
+    ap (λ count. scan read count start) sum ∙ sym (extend_empty (scan read right start))
+scan_split read (suc left) right start =
+    let sum : suc left + right ≡ suc (left + right) = omega in
+    ap (λ count. scan read count start) sum ∙
+      through read left right (read start) (scan_split read left right)
+
+pub scan_join : {A : Type 0} (read : Reader A) (left right start mid next : ℕ) (first later : List A)
+    → scan read left start ≡ some (first, mid)
+    → scan read right mid ≡ some (later, next)
+    → scan read (left + right) start ≡ some (first ++ later, next)
+scan_join read left right start mid next first later front back =
+    scan_split read left right start ∙ ap (follow read right) front ∙ ap (extend first) back
+
+-- Successful parsing exposes exactly the declared number of records.
+cons_count : {A : Type 0} (g : A) (count : ℕ) (out : Prefix A) (gs : List A) (next : ℕ)
+    → extend [ g ] out ≡ some (gs, next)
+    → ((rest : List A) (end : ℕ) → out ≡ some (rest, end) → length rest ≡ count)
+    → length gs ≡ suc count
+cons_count g count none gs next parsed shorter = absurd (cc only parsed)
+cons_count g count (some (rest, end)) gs next parsed shorter =
+    let same : gs ≡ g ∷ rest = cc only parsed in
+    rw same (omega only (shorter rest end refl))
+
+entry_count : {A : Type 0} (read : Reader A) (count : ℕ)
+    (head : Option (A × ℕ)) (gs : List A) (next : ℕ)
+    → one read count head ≡ some (gs, next)
+    → ((mid : ℕ) (rest : List A) (end : ℕ)
+        → scan read count mid ≡ some (rest, end) → length rest ≡ count)
+    → length gs ≡ suc count
+entry_count read count none gs next parsed shorter = absurd (cc only parsed)
+entry_count read count (some (g, mid)) gs next parsed shorter =
+    cons_count g count (scan read count mid) gs next parsed (shorter mid)
+
+pub scan_count : {A : Type 0} (read : Reader A) (count start : ℕ)
+    (gs : List A) (next : ℕ)
+    → scan read count start ≡ some (gs, next) → length gs ≡ count
+unfolding scan
+scan_count read zero start gs next parsed =
+    let empty : gs ≡ [] = cc only parsed in rw empty refl
+scan_count read (suc count) start gs next parsed =
+    entry_count read count (read start) gs next parsed
+      (scan_count read count)
+
+-- The count in the code vector is the number of framed bodies, even
+-- when the locals or instruction ranges of adjacent entries coincide.
+pub body_count : (floats : Bool) (raw : List ℕ) (n start : ℕ)
+    (rows : List (List ValType × ℕ × ℕ)) (end : ℕ)
+    → scan (parse_entry floats raw) n start ≡ some (rows, end)
+    → length rows ≡ n
+body_count floats raw n start rows end = scan_count (parse_entry floats raw) n start rows end

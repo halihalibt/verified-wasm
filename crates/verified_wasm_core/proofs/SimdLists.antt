@@ -1,0 +1,301 @@
+-- The vector operations, from their lanes.
+from RattleGenerated.Prelude use ThisTarget
+mod SimdLists {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use inl, inr, ⊤
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌
+use Rattle.verified_wasm_core.crate.proofs.LoadWindow {𝓁} as Window
+from Rattle.verified_wasm_core.crate.proofs.SimdSmall {𝓁} use flag_value
+from Rattle.verified_wasm_core.crate.proofs.SimdWords {𝓁} use
+    add32, add64, at_found, bitwise_and, bitwise_andnot, bitwise_not, bitwise_or, bitwise_xor, byte_op, each, listed
+from Rattle.verified_wasm_core.crate.proofs.SimdTerms use at
+from RattleX86Words.Proofs.Lanes use ofList-eq-ofNat
+from RattleX86Words.Proofs.Words use toNat-ofBool, toNat-ofNat_of_lt, zext-ofNat_of_lt
+from VerifiedWasmSpec.Semantics use Result, decode_load_val, eval_i32_binop, eval_i32_relop, eval_i64_binop
+from VerifiedWasmSpec.Syntax use I32RelOp
+use X86.Base.Bits
+use X86.Std.BitVec
+from X86.Init use List, [], some, ◌#◌, ◌∷◌
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use cond
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+word_injective : (x y : Bits.Bits 32) → Result.ok x ≡ Result.ok y → x ≡ y
+word_injective x y same = ap (λ outcome. elim outcome [ Result.ok v ↦ v | Result.trap _ ↦ x ]) same
+
+pub simd_lanes-eval_i32x4_add-returns : needs.simd_lanes-eval_i32x4_add-returns-goal
+unfolding eval_i32_binop
+simd_lanes-eval_i32x4_add-returns it =
+    let xs = [
+        it.element-a.value, it.element-a-2.value, it.element-a-3.value, it.element-a-4.value
+      ] in
+    let a_is : it.args.a ≡ xs = listed it.args.a xs it.ranges.a-length (
+        (it.element-a.is, (it.element-a-2.is, (it.element-a-3.is, (it.element-a-4.is, tt))))) in
+    let ys = [
+        it.element-b.value, it.element-b-2.value, it.element-b-3.value, it.element-b-4.value
+      ] in
+    let b_is : it.args.b ≡ ys = listed it.args.b ys it.ranges.b-length (
+        (it.element-b.is, (it.element-b-2.is, (it.element-b-3.is, (it.element-b-4.is, tt))))) in
+    let out = [
+        it.i32_add_sub_mul.result, it.i32_add_sub_mul-2.result, it.i32_add_sub_mul-3.result, it.i32_add_sub_mul-4.result
+      ] in
+    rw (a_is, b_is) (add32 xs ys out refl refl refl (each 4
+      (λ i. BitVec.add (at xs i # 32) (at ys i # 32) ≡ (at out i # 32))
+      (word_injective _ _ it.i32_add_sub_mul.ensures.value,
+       (word_injective _ _ it.i32_add_sub_mul-2.ensures.value,
+        (word_injective _ _ it.i32_add_sub_mul-3.ensures.value,
+         (word_injective _ _ it.i32_add_sub_mul-4.ensures.value, tt))))))
+
+pub simd_lanes-eval_i64x2_add-returns : needs.simd_lanes-eval_i64x2_add-returns-goal
+unfolding eval_i64_binop
+simd_lanes-eval_i64x2_add-returns it =
+    let xs = [
+        it.element-a.value, it.element-a-2.value
+      ] in
+    let a_is : it.args.a ≡ xs = listed it.args.a xs it.ranges.a-length (
+        (it.element-a.is, (it.element-a-2.is, tt))) in
+    let ys = [
+        it.element-b.value, it.element-b-2.value
+      ] in
+    let b_is : it.args.b ≡ ys = listed it.args.b ys it.ranges.b-length (
+        (it.element-b.is, (it.element-b-2.is, tt))) in
+    let out = [ it.i64_add_sub_mul.result, it.i64_add_sub_mul-2.result ] in
+    let lane = λ (x y : Bits.Bits 64) (same : Result.ok x ≡ Result.ok y).
+      ap (λ outcome. elim outcome [ Result.ok v ↦ v | Result.trap _ ↦ x ]) same in
+    rw (a_is, b_is) (add64 xs ys out refl refl refl (each 2
+      (λ i. BitVec.add (at xs i # 64) (at ys i # 64) ≡ (at out i # 64))
+      (sym (lane _ _ (ap (λ step. step.0) it.i64_add_sub_mul.ensures.value)),
+       (sym (lane _ _ (ap (λ step. step.0) it.i64_add_sub_mul-2.ensures.value)), tt))))
+
+pub simd_lanes-eval_i32x4_extmul_low_u-returns : needs.simd_lanes-eval_i32x4_extmul_low_u-returns-goal
+simd_lanes-eval_i32x4_extmul_low_u-returns it =
+    let a0 = at_found it.args.a 0 _ it.element-a.is in
+    let a1 = at_found it.args.a 1 _ it.element-a-2.is in
+    let a2 = at_found it.args.a 2 _ it.element-a-3.is in
+    let a3 = at_found it.args.a 3 _ it.element-a-4.is in
+    let b0 = at_found it.args.b 0 _ it.element-b.is in
+    let b1 = at_found it.args.b 1 _ it.element-b-2.is in
+    let b2 = at_found it.args.b 2 _ it.element-b-3.is in
+    let b3 = at_found it.args.b 3 _ it.element-b-4.is in
+    rw (a0, a1, a2, a3, b0, b1, b2, b3,
+        zext-ofNat_of_lt 32 16 it.element-a.value it.ranges-a0.a0,
+        zext-ofNat_of_lt 32 16 it.element-a-2.value it.ranges-a1.a1,
+        zext-ofNat_of_lt 32 16 it.element-a-3.value it.ranges-a2.a2,
+        zext-ofNat_of_lt 32 16 it.element-a-4.value it.ranges-a3.a3,
+        zext-ofNat_of_lt 32 16 it.element-b.value it.ranges-b0.b0,
+        zext-ofNat_of_lt 32 16 it.element-b-2.value it.ranges-b1.b1,
+        zext-ofNat_of_lt 32 16 it.element-b-3.value it.ranges-b2.b2,
+        zext-ofNat_of_lt 32 16 it.element-b-4.value it.ranges-b3.b3,
+        it.i32_add_sub_mul.ensures.value, it.i32_add_sub_mul-2.ensures.value,
+        it.i32_add_sub_mul-3.ensures.value, it.i32_add_sub_mul-4.ensures.value) refl
+
+head_at : (xs : List ℕ) (i : ℕ) → elim (drop i xs) [ [] ↦ 0 | v ∷ _ ↦ v ] ≡ at xs i
+head_at [] zero = refl
+head_at [] (suc i) = refl
+head_at (x ∷ xs) zero = refl
+head_at (x ∷ xs) (suc i) = head_at xs i
+
+found_head : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ some x → elim (drop i xs) [ [] ↦ 0 | v ∷ _ ↦ v ] ≡ x
+found_head xs i x found = head_at xs i ∙ at_found xs i x found
+
+pub simd_small-pick-returns : needs.simd_small-pick-returns-goal
+simd_small-pick-returns it = elim it.if-j-lt16.branch [
+      | inl way ↦ rw (found_head it.args.a.now it.args.j _ way.element-a.is, way.value-is) (grind_qf only way.if-j-lt16.is)
+      | inr way ↦ rw (way.value-is) (grind_qf only way.if-j-lt16.is)
+    ]
+
+-- The frozen comparison of an index with 16 decides the lane.
+picked : (xs : List ℕ) (j r : ℕ) → j < 2 ^ 8 → r ≡ cond (ltb j 16) (elim (drop j xs) [ [] ↦ 0 | v ∷ _ ↦ v ]) 0
+    → cond (eqb (Bits.toNat (eval_i32_relop I32RelOp.lt_u (Bits.zext 32 (j # 8)) (16 # 32))) 1) (at xs j # 8) (0 # 8) ≡ (r # 8)
+unfolding eval_i32_relop Bits.ult
+picked xs j r small is =
+    rw (sym (head_at xs j), zext-ofNat_of_lt 32 8 j small, toNat-ofBool 32 _ omega, toNat-ofNat_of_lt 32 j (omega only small),
+        toNat-ofNat_of_lt 32 16 omega, is) (grind_qf only)
+
+pub simd_small-eval_i8x16_swizzle-returns : needs.simd_small-eval_i8x16_swizzle-returns-goal
+simd_small-eval_i8x16_swizzle-returns it =
+    let j0 = at_found it.args.idx 0 _ it.element-idx.is in
+    let j1 = at_found it.args.idx 1 _ it.element-idx-2.is in
+    let j2 = at_found it.args.idx 2 _ it.element-idx-3.is in
+    let j3 = at_found it.args.idx 3 _ it.element-idx-4.is in
+    let j4 = at_found it.args.idx 4 _ it.element-idx-5.is in
+    let j5 = at_found it.args.idx 5 _ it.element-idx-6.is in
+    let j6 = at_found it.args.idx 6 _ it.element-idx-7.is in
+    let j7 = at_found it.args.idx 7 _ it.element-idx-8.is in
+    let j8 = at_found it.args.idx 8 _ it.element-idx-9.is in
+    let j9 = at_found it.args.idx 9 _ it.element-idx-10.is in
+    let j10 = at_found it.args.idx 10 _ it.element-idx-11.is in
+    let j11 = at_found it.args.idx 11 _ it.element-idx-12.is in
+    let j12 = at_found it.args.idx 12 _ it.element-idx-13.is in
+    let j13 = at_found it.args.idx 13 _ it.element-idx-14.is in
+    let j14 = at_found it.args.idx 14 _ it.element-idx-15.is in
+    let j15 = at_found it.args.idx 15 _ it.element-idx-16.is in
+    rw (
+        j0, j1, j2, j3, j4, j5, j6, j7, j8, j9, j10, j11, j12, j13, j14, j15,
+        picked it.args.a _ _ it.ranges-j0.j0 it.pick.ensures.value,
+        picked it.args.a _ _ it.ranges-j1.j1 it.pick-2.ensures.value,
+        picked it.args.a _ _ it.ranges-j2.j2 it.pick-3.ensures.value,
+        picked it.args.a _ _ it.ranges-j3.j3 it.pick-4.ensures.value,
+        picked it.args.a _ _ it.ranges-j4.j4 it.pick-5.ensures.value,
+        picked it.args.a _ _ it.ranges-j5.j5 it.pick-6.ensures.value,
+        picked it.args.a _ _ it.ranges-j6.j6 it.pick-7.ensures.value,
+        picked it.args.a _ _ it.ranges-j7.j7 it.pick-8.ensures.value,
+        picked it.args.a _ _ it.ranges-j8.j8 it.pick-9.ensures.value,
+        picked it.args.a _ _ it.ranges-j9.j9 it.pick-10.ensures.value,
+        picked it.args.a _ _ it.ranges-j10.j10 it.pick-11.ensures.value,
+        picked it.args.a _ _ it.ranges-j11.j11 it.pick-12.ensures.value,
+        picked it.args.a _ _ it.ranges-j12.j12 it.pick-13.ensures.value,
+        picked it.args.a _ _ it.ranges-j13.j13 it.pick-14.ensures.value,
+        picked it.args.a _ _ it.ranges-j14.j14 it.pick-15.ensures.value,
+        picked it.args.a _ _ it.ranges-j15.j15 it.pick-16.ensures.value) refl
+
+pub simd_small-eval_i8x16_bitmask-returns : needs.simd_small-eval_i8x16_bitmask-returns-goal
+simd_small-eval_i8x16_bitmask-returns it =
+    let a0 = at_found it.args.a 0 _ it.element-a.is in
+    let a1 = at_found it.args.a 1 _ it.element-a-2.is in
+    let a2 = at_found it.args.a 2 _ it.element-a-3.is in
+    let a3 = at_found it.args.a 3 _ it.element-a-4.is in
+    let a4 = at_found it.args.a 4 _ it.element-a-5.is in
+    let a5 = at_found it.args.a 5 _ it.element-a-6.is in
+    let a6 = at_found it.args.a 6 _ it.element-a-7.is in
+    let a7 = at_found it.args.a 7 _ it.element-a-8.is in
+    let a8 = at_found it.args.a 8 _ it.element-a-9.is in
+    let a9 = at_found it.args.a 9 _ it.element-a-10.is in
+    let a10 = at_found it.args.a 10 _ it.element-a-11.is in
+    let a11 = at_found it.args.a 11 _ it.element-a-12.is in
+    let a12 = at_found it.args.a 12 _ it.element-a-13.is in
+    let a13 = at_found it.args.a 13 _ it.element-a-14.is in
+    let a14 = at_found it.args.a 14 _ it.element-a-15.is in
+    let a15 = at_found it.args.a 15 _ it.element-a-16.is in
+    ofList-eq-ofNat 32 _
+    ∙ rw (
+        a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15,
+        flag_value it.element-a.value it.ranges-a0.a0,
+        flag_value it.element-a-2.value it.ranges-a1.a1,
+        flag_value it.element-a-3.value it.ranges-a2.a2,
+        flag_value it.element-a-4.value it.ranges-a3.a3,
+        flag_value it.element-a-5.value it.ranges-a4.a4,
+        flag_value it.element-a-6.value it.ranges-a5.a5,
+        flag_value it.element-a-7.value it.ranges-a6.a6,
+        flag_value it.element-a-8.value it.ranges-a7.a7,
+        flag_value it.element-a-9.value it.ranges-a8.a8,
+        flag_value it.element-a-10.value it.ranges-a9.a9,
+        flag_value it.element-a-11.value it.ranges-a10.a10,
+        flag_value it.element-a-12.value it.ranges-a11.a11,
+        flag_value it.element-a-13.value it.ranges-a12.a12,
+        flag_value it.element-a-14.value it.ranges-a13.a13,
+        flag_value it.element-a-15.value it.ranges-a14.a14,
+        flag_value it.element-a-16.value it.ranges-a15.a15)
+      (ap (λ v. v # 32) (omega only (it.q0.is, it.q1.is, it.q2.is, it.q3.is)))
+
+pub simd_lanes-eval_v128_bitwise-returns : needs.simd_lanes-eval_v128_bitwise-returns-goal
+simd_lanes-eval_v128_bitwise-returns it =
+    let xs = [
+        it.element-a.value, it.element-a-2.value, it.element-a-3.value, it.element-a-4.value,
+        it.element-a-5.value, it.element-a-6.value, it.element-a-7.value, it.element-a-8.value,
+        it.element-a-9.value, it.element-a-10.value, it.element-a-11.value, it.element-a-12.value,
+        it.element-a-13.value, it.element-a-14.value, it.element-a-15.value, it.element-a-16.value
+      ] in
+    let a_is : it.args.a ≡ xs = listed it.args.a xs it.ranges.a-length (
+        (it.element-a.is, (it.element-a-2.is, (it.element-a-3.is, (it.element-a-4.is, (it.element-a-5.is,
+        (it.element-a-6.is, (it.element-a-7.is, (it.element-a-8.is, (it.element-a-9.is, (it.element-a-10.is,
+        (it.element-a-11.is, (it.element-a-12.is, (it.element-a-13.is, (it.element-a-14.is,
+        (it.element-a-15.is, (it.element-a-16.is, tt))))))))))))))))) in
+    let ys = [
+        it.element-b.value, it.element-b-2.value, it.element-b-3.value, it.element-b-4.value,
+        it.element-b-5.value, it.element-b-6.value, it.element-b-7.value, it.element-b-8.value,
+        it.element-b-9.value, it.element-b-10.value, it.element-b-11.value, it.element-b-12.value,
+        it.element-b-13.value, it.element-b-14.value, it.element-b-15.value, it.element-b-16.value
+      ] in
+    let b_is : it.args.b ≡ ys = listed it.args.b ys it.ranges.b-length (
+        (it.element-b.is, (it.element-b-2.is, (it.element-b-3.is, (it.element-b-4.is, (it.element-b-5.is,
+        (it.element-b-6.is, (it.element-b-7.is, (it.element-b-8.is, (it.element-b-9.is, (it.element-b-10.is,
+        (it.element-b-11.is, (it.element-b-12.is, (it.element-b-13.is, (it.element-b-14.is,
+        (it.element-b-15.is, (it.element-b-16.is, tt))))))))))))))))) in
+    let small_a = each 16 (λ i. at xs i < 2 ^ 8) (
+        it.ranges-a0.a0, (it.ranges-a1.a1, (it.ranges-a2.a2, (it.ranges-a3.a3, (it.ranges-a4.a4,
+        (it.ranges-a5.a5, (it.ranges-a6.a6, (it.ranges-a7.a7, (it.ranges-a8.a8, (it.ranges-a9.a9,
+        (it.ranges-a10.a10, (it.ranges-a11.a11, (it.ranges-a12.a12, (it.ranges-a13.a13, (it.ranges-a14.a14,
+        (it.ranges-a15.a15, tt)))))))))))))))) in
+    let small_b = each 16 (λ i. at ys i < 2 ^ 8) (
+        it.ranges-b0.b0, (it.ranges-b1.b1, (it.ranges-b2.b2, (it.ranges-b3.b3, (it.ranges-b4.b4,
+        (it.ranges-b5.b5, (it.ranges-b6.b6, (it.ranges-b7.b7, (it.ranges-b8.b8, (it.ranges-b9.b9,
+        (it.ranges-b10.b10, (it.ranges-b11.b11, (it.ranges-b12.b12, (it.ranges-b13.b13, (it.ranges-b14.b14,
+        (it.ranges-b15.b15, tt)))))))))))))))) in
+    let op = it.args.op in
+    let out = [
+        it.bitwise_byte.result, it.bitwise_byte-2.result, it.bitwise_byte-3.result, it.bitwise_byte-4.result,
+        it.bitwise_byte-5.result, it.bitwise_byte-6.result, it.bitwise_byte-7.result,
+        it.bitwise_byte-8.result, it.bitwise_byte-9.result, it.bitwise_byte-10.result,
+        it.bitwise_byte-11.result, it.bitwise_byte-12.result, it.bitwise_byte-13.result,
+        it.bitwise_byte-14.result, it.bitwise_byte-15.result, it.bitwise_byte-16.result
+      ] in
+    let out_is = each 16 (λ i. at out i ≡ byte_op op (at xs i) (at ys i)) (
+        it.bitwise_byte.ensures.value, (it.bitwise_byte-2.ensures.value, (it.bitwise_byte-3.ensures.value,
+        (it.bitwise_byte-4.ensures.value, (it.bitwise_byte-5.ensures.value, (it.bitwise_byte-6.ensures.value,
+        (it.bitwise_byte-7.ensures.value, (it.bitwise_byte-8.ensures.value, (it.bitwise_byte-9.ensures.value,
+        (it.bitwise_byte-10.ensures.value, (it.bitwise_byte-11.ensures.value,
+        (it.bitwise_byte-12.ensures.value, (it.bitwise_byte-13.ensures.value,
+        (it.bitwise_byte-14.ensures.value, (it.bitwise_byte-15.ensures.value, (it.bitwise_byte-16.ensures.value, tt)))))))))))))))) in
+    rw (a_is, b_is) (choose op it.requires
+      (bitwise_not op xs ys out refl refl refl small_a small_b out_is)
+      (bitwise_and op xs ys out refl refl refl small_a small_b out_is)
+      (bitwise_andnot op xs ys out refl refl refl small_a small_b out_is)
+      (bitwise_or op xs ys out refl refl refl small_a small_b out_is)
+      (bitwise_xor op xs ys out refl refl refl small_a small_b out_is))
+  where
+    choose : {A : Type 0} {n a o x r : A} (op : ℕ) → op < 5 → {m : A}
+        → (op ≡ 0 → n ≡ r) → (op ≡ 1 → a ≡ r) → (op ≡ 2 → m ≡ r) → (op ≡ 3 → o ≡ r) → (op ≡ 4 → x ≡ r)
+        → cond (eqb op 0) n (cond (eqb op 1) a (cond (eqb op 2) m (cond (eqb op 3) o x))) ≡ r
+    choose zero _ p0 p1 p2 p3 p4 = p0 refl
+    choose (suc zero) _ p0 p1 p2 p3 p4 = p1 refl
+    choose (suc (suc zero)) _ p0 p1 p2 p3 p4 = p2 refl
+    choose (suc (suc (suc zero))) _ p0 p1 p2 p3 p4 = p3 refl
+    choose (suc (suc (suc (suc zero)))) _ p0 p1 p2 p3 p4 = p4 refl
+    choose (suc (suc (suc (suc (suc op))))) five p0 p1 p2 p3 p4 = absurd omega
+
+pub simd_lanes-exec_v128_load-returns-then-addr-len : needs.simd_lanes-exec_v128_load-returns-then-addr-len-goal
+simd_lanes-exec_v128_load-returns-then-addr-len it =
+    rw (Window.load_out_of_bounds it.args.mem.now it.args.base it.args.offset 0 16 it.ranges.base
+      (omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value))) refl
+
+-- Consecutive elements from `start + k` on.
+abbrev Reads : List ℕ → ℕ → ℕ → List ℕ → Type 0
+Reads raw start k [] = ⊤
+Reads raw start k (byte ∷ rest) = (get_elem? raw (start + k) ≡ some byte) × Reads raw start (1 + k) rest
+
+window : (raw bytes : List ℕ) (start k : ℕ) → Reads raw start k bytes → take (length bytes) (drop (start + k) raw) ≡ bytes
+window raw [] start k _ = Window.window_zero raw (start + k)
+window raw (byte ∷ rest) start k found =
+    let next : suc (start + k) ≡ start + (1 + k) = omega in
+    Window.window_cons raw (start + k) (length rest) byte found.0
+    ∙ ap (λ from. byte ∷ take (length rest) (drop from raw)) next
+    ∙ ap (λ more. byte ∷ more) (window raw rest start (1 + k) found.1)
+
+pub simd_lanes-exec_v128_load-returns : needs.simd_lanes-exec_v128_load-returns-goal
+unfolding decode_load_val Bits.ofBytes
+simd_lanes-exec_v128_load-returns it =
+    let raw = it.args.mem.now in
+    let start = it.args.base + it.args.offset in
+    let bs = [
+        it.element-mem.value, it.element-mem-2.value, it.element-mem-3.value, it.element-mem-4.value,
+        it.element-mem-5.value, it.element-mem-6.value, it.element-mem-7.value, it.element-mem-8.value,
+        it.element-mem-9.value, it.element-mem-10.value, it.element-mem-11.value, it.element-mem-12.value,
+        it.element-mem-13.value, it.element-mem-14.value, it.element-mem-15.value, it.element-mem-16.value
+      ] in
+    let index : it.i.result ≡ start = omega only (it.i.is, it.addr.is) in
+    let first : get_elem? raw (it.i.result + 0) ≡ some it.element-mem.value =
+      ap (get_elem? raw) omega ∙ it.element-mem.is in
+    let reads : Reads raw it.i.result 0 bs = (first,
+      (it.element-mem-2.is, (it.element-mem-3.is, (it.element-mem-4.is, (it.element-mem-5.is,
+      (it.element-mem-6.is, (it.element-mem-7.is, (it.element-mem-8.is, (it.element-mem-9.is,
+      (it.element-mem-10.is, (it.element-mem-11.is, (it.element-mem-12.is, (it.element-mem-13.is,
+      (it.element-mem-14.is, (it.element-mem-15.is, (it.element-mem-16.is, tt)))))))))))))))) in
+    let bytes : take 16 (drop start raw) ≡ bs =
+      ap (λ from. take 16 (drop from raw)) (omega only index) ∙ window raw bs it.i.result 0 reads in
+    let read = Window.load_in_bounds raw it.args.base it.args.offset 0 16 it.ranges.base
+      (omega only (it.addr.is, it.if-addr-len.is, it.len.ensures.value))
+      ∙ ap (λ items. Result.ok (Window.memory_bytes items)) bytes in
+    (read, λ width. rw read refl)

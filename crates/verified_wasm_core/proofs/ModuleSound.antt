@@ -1,0 +1,363 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 14: a module that the live validator accepts is one that the frozen
+-- validation accepts.
+from RattleGenerated.Prelude use ThisTarget
+mod ModuleSound {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.BodyTree {𝓁} use of_map, read_body, size_of_map
+from Rattle.verified_wasm_core.crate.proofs.FuncPlaces {𝓁} use Layout
+from Rattle.verified_wasm_core.crate.proofs.FuncPlain {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.ModuleFuncs {𝓁} use row_view, sig_view, window
+from Rattle.verified_wasm_core.crate.proofs.ModuleLayout {𝓁} use Placed, Table, all_places, op_at
+from Rattle.verified_wasm_core.specs.ControlRun use LowersFunc, LowersModule
+from Rattle.verified_wasm_core.specs.ControlFrames use GoesOnAt
+from Rattle.verified_wasm_core.specs.FuncTyping use ContextIs, Goes, LaysOut, TypesFunc, TypesModule
+from Rattle.verified_wasm_core.types use
+    local_groups-WasmCodeBody as Entry, typecheck-ValContext as ValContext, typecheck-WasmInstr as WasmInstr, types-DataSegmentDef as DataDef, types-ExportDef as ExportDef, types-ExportKind as ExportKind,
+    types-FloatBinKind as FloatBinKind,
+    types-FuncTypeDef as FuncTypeDef, types-GlobalDef as GlobalDef, types-MemLimits as MemLimits, types-ValType as LiveType,
+    types-VerifiedFunc as VerifiedFunc,
+    types-VerifiedModule as VerifiedModule, types-WasmOp as WasmOp, types-WasmTableType as WasmTableType
+from VerifiedWasmLemmas.CodeBodies use bodies, each_body, read_functions
+from VerifiedWasmSpec.Syntax use
+    DataSegment, Export, ExportDesc, FuncBody, FuncType, GlobalType, InstrSeq, MemType, TableType, ValType, WasmModule, eqValType
+from VerifiedWasmSpec.Validation use
+    StackState, TypedInstrs, ValCtx, check_seq, empty_stack, export_valid, finish_frame, limits_valid, push_list, resolve_func_sigs, validate_func, validate_module
+from RattleGenerated.Prelude use eqb
+from X86.Base.Prelude use compareNat, leb_iff, ltb_iff, ◌<ᵇ◌, ◌≤ᵇ◌
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, !◌, ◌#◌, ◌==◌, ◌&&◌, ◌++◌, ◌∷◌
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+pub get_map : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → List.get? (map f xs) i ≡ some (f x)
+unfolding List.get?
+get_map f [] i x found = absurd (cc only found)
+get_map f (y ∷ _) zero x found = ap (λ o. elim o [ none ↦ none | some t ↦ some (f t) ]) found
+get_map f (_ ∷ xs) (suc i) x found = get_map f xs i x found
+
+all_get : {A : Type 0} (p : A → Bool) (xs : List A) → ((i : ℕ) (x : A) → List.get? xs i ≡ some x → p x ≡ true) → List.all xs p ≡ true
+unfolding List.all List.get?
+all_get p [] h = refl
+all_get p (x ∷ xs) h = rw (h 0 x refl) (all_get p xs (λ i y found. h (suc i) y found))
+
+all_map : {A B : Type 0} (f : A → B) (p : B → Bool) (xs : List A) → ((i : ℕ) (x : A) → get_elem? xs i ≡ some x → p (f x) ≡ true)
+    → List.all (map f xs) p ≡ true
+unfolding List.all
+all_map f p [] h = refl
+all_map f p (x ∷ xs) h = rw (h 0 x refl) (all_map f p xs (λ i y found. h (suc i) y found))
+
+there_is : {A : Type 0} (xs : List A) (i : ℕ) → i < length xs → (x : A) × (get_elem? xs i ≡ some x)
+there_is [] i h = absurd (omega only h)
+there_is (x ∷ xs) zero h = (x, refl)
+there_is (x ∷ xs) (suc i) h = there_is xs i (omega only h)
+
+inside : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → i < length xs
+inside [] i x found = absurd (cc only found)
+inside (y ∷ xs) zero x found = omega only
+inside (y ∷ xs) (suc i) x found = let h = inside xs i x found in omega only h
+
+-- ---- The functions together
+
+abbrev Frozen : Type 0
+Frozen = FuncBody × Layout
+
+abbrev Together : (P : ℕ → VerifiedFunc → FuncBody → Layout → Type 0) → List VerifiedFunc → Type 0
+Together P funcs =
+    (bodies : List FuncBody) × (at : Table) × (map (λ func. func.type_idx) bodies ≡ map (λ func. func.type_idx) funcs)
+    × (length bodies ≡ length funcs)
+    × ((k : ℕ) (fb : FuncBody) → List.get? bodies k ≡ some fb → (func : VerifiedFunc) × (get_elem? funcs k ≡ some func) × P k func fb (at k))
+    × ((k : ℕ) (func : VerifiedFunc) → get_elem? funcs k ≡ some func → (fb : FuncBody) × (List.get? bodies k ≡ some fb) × P k func fb (at k))
+
+together : (P : ℕ → VerifiedFunc → FuncBody → Layout → Type 0) (funcs : List VerifiedFunc)
+    → ((k : ℕ) (func : VerifiedFunc) (fb : FuncBody) (lay : Layout) → P k func fb lay → fb.type_idx ≡ func.type_idx)
+    → ((k : ℕ) (func : VerifiedFunc) → get_elem? funcs k ≡ some func → (fb : FuncBody) × (lay : Layout) × P k func fb lay)
+    → Together P funcs
+unfolding List.get?
+together P [] types each = ([], λ _ _. (InstrSeq.snil, []), refl, refl, λ k fb found. absurd (cc only found), λ k func found. absurd (cc only found))
+together P (func ∷ funcs) types each =
+    let (fb, lay, holds) = each 0 func refl in
+    let (bodies, at, idxs, size, from, to) = together (λ k. P (suc k)) funcs (λ k. types (suc k)) (λ k func found. each (suc k) func found) in
+    let all : Table = λ k. elim k [ zero ↦ lay | suc k ↦ at k ] in
+    (fb ∷ bodies, all, rw (types 0 func fb lay holds, idxs) refl, ap suc size, back all fb lay holds refl bodies (λ k. from k), front all fb lay holds refl bodies (λ k. to k))
+  where
+    back : (all : Table) (fb : FuncBody) (lay : Layout) → P 0 func fb lay → all 0 ≡ lay → (bodies : List FuncBody)
+        → ((k : ℕ) (fb : FuncBody) → List.get? bodies k ≡ some fb → (func : VerifiedFunc) × (get_elem? funcs k ≡ some func) × P (suc k) func fb (all (suc k)))
+        → (k : ℕ) (fb' : FuncBody) → List.get? (fb ∷ bodies) k ≡ some fb' → (func' : VerifiedFunc) × (get_elem? (func ∷ funcs) k ≡ some func') × P k func' fb' (all k)
+    back all fb lay holds is bodies from zero fb' found =
+      let same : fb ≡ fb' = cc only found in (func, refl, rw is (subst (λ (b : FuncBody). P 0 func b lay) same holds))
+    back all fb lay holds is bodies from (suc k) fb' found = from k fb' found
+
+    front : (all : Table) (fb : FuncBody) (lay : Layout) → P 0 func fb lay → all 0 ≡ lay → (bodies : List FuncBody)
+        → ((k : ℕ) (func : VerifiedFunc) → get_elem? funcs k ≡ some func → (fb : FuncBody) × (List.get? bodies k ≡ some fb) × P (suc k) func fb (all (suc k)))
+        → (k : ℕ) (func' : VerifiedFunc) → get_elem? (func ∷ funcs) k ≡ some func' → (fb' : FuncBody) × (List.get? (fb ∷ bodies) k ≡ some fb') × P k func' fb' (all k)
+    front all fb lay holds is bodies to zero func' found =
+      let same : func ≡ func' = cc only found in (fb, refl, rw is (subst (λ (f : VerifiedFunc). P 0 f fb lay) same holds))
+    front all fb lay holds is bodies to (suc k) func' found = to k func' found
+
+-- The function `idx` with its frozen body and its layout.
+abbrev Sits : ValContext → List Entry → List ℕ → ℕ → VerifiedFunc → FuncBody → Layout → Type 0
+Sits ctx rows section idx func fb lay =
+    (sig : FuncTypeDef) × (body : List WasmInstr) × (op : WasmOp)
+    × (get_elem? ctx.funcs idx ≡ some func.type_idx) × (get_elem? ctx.types func.type_idx ≡ some sig) × (fb.type_idx ≡ func.type_idx)
+    × (map (λ ins. ins.op) body ≡ func.ops) × (func.num_params ≡ length sig.params) × (func.num_results ≡ length sig.results)
+    × (func.total_locals ≡ func.num_params + length fb.locals) × (List.all fb.locals (λ t. ! (t == ValType.v128)) ≡ true)
+    × LaysOut body lay × Goes body lay 0 op fb.body []
+    × ((C : ValCtx) → ContextIs (record ctx { locals = [] }) (record C { locals = [] })
+        → TypedInstrs (record C {
+              locals = (sig_view sig).params ++ fb.locals; labels = [ (sig_view sig).results ]; return_ty = some (sig_view sig).results
+            }) fb.body [] (sig_view sig).results)
+    × (row : Entry) × (get_elem? rows idx ≡ some row) × (fb.locals ≡ map view row.locals)
+    × (read_body (map sig_view ctx.types) (window section row) ≡ some fb.body)
+
+pub length_map : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+length_map f [] = refl
+length_map f (x ∷ xs) = ap suc (length_map f xs)
+
+sits : (ctx : ValContext) (rows : List Entry) (section : List ℕ) (idx : ℕ) (func : VerifiedFunc) (row : Entry) → get_elem? rows idx ≡ some row
+    → TypesFunc read_body ctx row.locals (window section row) idx func
+    → ((pc : ℕ) (op : WasmOp) → get_elem? func.ops pc ≡ some op
+        → elim op [
+          | WasmOp.SignExtend _ ↦ false | WasmOp.F32Abs ↦ false | WasmOp.F32Neg ↦ false | WasmOp.F64Abs ↦ false | WasmOp.F64Neg ↦ false
+          | WasmOp.FloatUn _ ↦ false | WasmOp.FloatConvert _ ↦ false | WasmOp.MemoryCopy ↦ false | WasmOp.MemoryFill ↦ false | WasmOp.Simd _ ↦ false | WasmOp.BrTable _ _ ↦ false
+          | WasmOp.FloatBin kind ↦ elim kind [ FloatBinKind.F32Rel _ ↦ false | FloatBinKind.F64Rel _ ↦ false | _ ↦ true ]
+          | _ ↦ true
+          ] ≡ true)
+    → ((i : ℕ) (ty : LiveType) → get_elem? func.local_types i ≡ some ty → elim ty [ LiveType.V128 ↦ false | _ ↦ true ] ≡ true)
+    → (fb : FuncBody) × (lay : Layout) × Sits ctx rows section idx func fb lay
+sits ctx rows section idx func row row_is typed core scalar =
+    let (sig, ft, locals, body, lay, op, code, names, counts, reads, laid, goes, checks) = typed core scalar in
+    let ft_is : ft ≡ sig_view sig = cc only names in
+    let locals_are : locals ≡ map view row.locals = cc only names in
+    let params : func.num_params ≡ length sig.params = sym (cc only counts) in
+    let total : func.total_locals ≡ length sig.params + length row.locals = sym (cc only counts) in
+    (record { type_idx = func.type_idx; locals = locals; body = code }, lay, (sig, body, op, cc only names, cc only names, refl, cc only counts, params,
+      sym (cc only counts), total ∙ rw (params, locals_are, length_map view row.locals) refl, cc only counts, laid, goes, rw ft_is at checks,
+      row, row_is, locals_are, reads))
+
+-- ---- The frozen module
+
+there_too : {A : Type 0} (xs : List A) (k : ℕ) (x : A) → get_elem? xs k ≡ some x → List.get? xs k ≡ some x
+unfolding List.get?
+there_too [] k x is = absurd (cc only is)
+there_too (_ ∷ xs) zero x is = is
+there_too (_ ∷ xs) (suc k) x is = there_too xs k x is
+
+abbrev global_view : GlobalDef → GlobalType
+global_view g = record { mutable = g.mutable; val_type = view g.val_type }
+
+abbrev memory_view : Option MemLimits → List MemType
+memory_view memory = elim memory [ none ↦ [] | some lim ↦ [ record { limits = record { min = lim.min_pages; max = lim.max_pages } } ] ]
+
+abbrev table_view : WasmTableType → TableType
+table_view t = record { limits = record { min = t.limits.min_pages; max = t.limits.max_pages } }
+
+abbrev export_view : ExportDef → Export
+export_view e = record {
+    name = map (λ b. b # 8) e.name;
+    desc = elim e.kind [
+      | ExportKind.Func ↦ ExportDesc.func e.index | ExportKind.Table ↦ ExportDesc.table e.index
+      | ExportKind.Mem ↦ ExportDesc.mem e.index | ExportKind.Global ↦ ExportDesc.global e.index
+    ]
+  }
+
+abbrev data_view : DataDef → DataSegment
+data_view d = record { offset = d.offset; init = map (λ b. b # 8) d.bytes }
+
+abbrev frozen : VerifiedModule → List FuncBody → WasmModule
+frozen vm bodies = record {
+    types = map sig_view vm.types; funcs = bodies; tables = map table_view vm.tables; mems = memory_view vm.memory;
+    globals = map global_view vm.globals; exports = map export_view vm.exports; datas = map data_view vm.datas
+  }
+
+both : {x y : Bool} → x ≡ true → y ≡ true → (x && y) ≡ true
+both h k = rw (h, k) refl
+
+at_most : (m n : ℕ) → m ≤ n → (m ≤ᵇ n) ≡ true
+at_most m n h = (leb_iff m n).1 h
+
+memory_ok : (memory : Option MemLimits)
+    → ((lim : MemLimits) → memory ≡ some lim
+        → (lim.min_pages ≤ 65536) × ((max : ℕ) → lim.max_pages ≡ some max → (lim.min_pages ≤ max) × (max ≤ 65536)))
+    → ((length (memory_view memory) ≤ᵇ 1) ≡ true) × (List.all (memory_view memory) (λ mt. limits_valid 65536 mt.limits) ≡ true)
+unfolding List.all limits_valid
+memory_ok none fits = (refl, refl)
+memory_ok (some lim) fits = (refl, both (both (at_most _ _ (fits lim refl).0) (upper lim.max_pages (fits lim refl).1)) refl)
+  where
+    upper : (most : Option ℕ) → ((max : ℕ) → most ≡ some max → (lim.min_pages ≤ max) × (max ≤ 65536))
+        → elim most [ none ↦ true | some hi ↦ (lim.min_pages ≤ᵇ hi) && (hi ≤ᵇ 65536) ] ≡ true
+    upper none _ = refl
+    upper (some max) h = both (at_most _ _ (h max refl).0) (at_most _ _ (h max refl).1)
+
+export_ok : (m : WasmModule) (e : ExportDef) (kind : ExportKind) → e.kind ≡ kind
+    → elim kind [
+      | ExportKind.Func ↦ e.index < length m.funcs | ExportKind.Table ↦ e.index < length m.tables
+      | ExportKind.Mem ↦ e.index < length m.mems | ExportKind.Global ↦ e.index < length m.globals
+    ] → export_valid m (export_view e) ≡ true
+unfolding export_valid
+export_ok m e ExportKind.Func is h = rw is ((ltb_iff _ _).1 h)
+export_ok m e ExportKind.Table is h = rw is ((ltb_iff _ _).1 h)
+export_ok m e ExportKind.Mem is h = rw is ((ltb_iff _ _).1 h)
+export_ok m e ExportKind.Global is h = rw is ((ltb_iff _ _).1 h)
+
+resolved : (types : List FuncType) (bodies : List FuncBody)
+    → ((k : ℕ) (fb : FuncBody) → List.get? bodies k ≡ some fb → (ft : FuncType) × (List.get? types fb.type_idx ≡ some ft))
+    → (sigs : List FuncType) × (resolve_func_sigs types bodies ≡ some sigs)
+      × ((k : ℕ) (fb : FuncBody) (ft : FuncType) → List.get? bodies k ≡ some fb → List.get? types fb.type_idx ≡ some ft → List.get? sigs k ≡ some ft)
+unfolding resolve_func_sigs List.get?
+resolved types [] h = ([], refl, λ k fb ft found _. absurd (cc only found))
+resolved types (fb ∷ rest) h =
+    let (ft, is) = h 0 fb refl in
+    let (sigs, tail_is, each) = resolved types rest (λ k. h (suc k)) in
+    (ft ∷ sigs, rw (is, tail_is) refl, more ft is sigs each)
+  where
+    more : (ft : FuncType) → List.get? types fb.type_idx ≡ some ft → (sigs : List FuncType)
+        → ((k : ℕ) (fb : FuncBody) (ft : FuncType) → List.get? rest k ≡ some fb → List.get? types fb.type_idx ≡ some ft → List.get? sigs k ≡ some ft)
+        → (k : ℕ) (fb' : FuncBody) (ft' : FuncType) → List.get? (fb ∷ rest) k ≡ some fb' → List.get? types fb'.type_idx ≡ some ft' → List.get? (ft ∷ sigs) k ≡ some ft'
+    more ft is sigs each zero fb' ft' found type =
+      let same : fb ≡ fb' = cc only found in sym is ∙ ap (λ (b : FuncBody). List.get? types b.type_idx) same ∙ type
+    more ft is sigs each (suc k) fb' ft' found type = each k fb' ft' found type
+
+func_ok : (m : WasmModule) (sigs : List FuncType) (fb : FuncBody) (ft : FuncType) → List.get? m.types fb.type_idx ≡ some ft
+    → TypedInstrs (record {
+        types = m.types; funcs = sigs; tables = m.tables; mems = m.mems; globals = m.globals; locals = ft.params ++ fb.locals;
+        labels = [ ft.results ]; return_ty = some ft.results
+      }) fb.body [] ft.results
+    → validate_func m sigs fb ≡ true
+unfolding validate_func push_list
+func_ok m sigs fb ft type typed = rw type (verdict (check_seq _ fb.body empty_stack) typed)
+  where
+    verdict : (out : Option StackState) → elim out [ none ↦ ⊥ | some out ↦ finish_frame ft.results out ≡ true ]
+        → elim out [ none ↦ false | some out ↦ finish_frame ft.results out ] ≡ true
+    verdict none bad = absurd bad
+    verdict (some out) good = good
+
+-- The context of a module without its functions' own part.
+abbrev context : WasmModule → List FuncType → ValCtx
+context m sigs = record {
+    types = m.types; funcs = sigs; tables = m.tables; mems = m.mems; globals = m.globals; locals = []; labels = []; return_ty = none
+  }
+
+memory_is : (memory : Option MemLimits) (has_mem : Bool) → has_mem ≡ elim memory [ some _ ↦ true | none ↦ false ]
+    → (List.isEmpty (memory_view memory) ≡ cond has_mem false true) × (cond has_mem 1 0 ≡ length (memory_view memory))
+unfolding List.isEmpty
+memory_is none has_mem is = rw is (refl, refl)
+memory_is (some lim) has_mem is = rw is (refl, refl)
+
+module_ok : (m : WasmModule) (sigs : List FuncType) → (length m.mems ≤ᵇ 1) ≡ true → List.all m.mems (λ mt. limits_valid 65536 mt.limits) ≡ true
+    → List.all m.exports (export_valid m) ≡ true → resolve_func_sigs m.types m.funcs ≡ some sigs → List.all m.funcs (validate_func m sigs) ≡ true
+    → validate_module m ≡ true
+unfolding validate_module
+module_ok m sigs few limited exported sigs_are checked = rw (few, limited, exported, sigs_are, checked) refl
+
+module_sound : (floats : Bool) (raw : List ℕ) (vm : VerifiedModule) (ctx : ValContext) (rows : List Entry) (section : List ℕ) → ctx.types ≡ vm.types → ctx.globals ≡ vm.globals
+    → ctx.has_mem ≡ elim vm.memory [ some _ ↦ true | none ↦ false ] → length vm.funcs ≡ length ctx.funcs
+    → length vm.funcs ≡ length rows
+    → ((k : ℕ) (func : VerifiedFunc) (row : Entry) → get_elem? vm.funcs k ≡ some func → get_elem? rows k ≡ some row
+        → TypesFunc read_body ctx row.locals (window section row) k func)
+    → ((types : List FuncType) → read_functions floats types raw ≡ bodies types section (map row_view rows))
+    → ((k : ℕ) (e : ExportDef) → get_elem? vm.exports k ≡ some e → elim e.kind [
+        | ExportKind.Func ↦ e.index < length ctx.funcs | ExportKind.Table ↦ e.index < length vm.tables
+        | ExportKind.Mem ↦ e.index < cond ctx.has_mem 1 0 | ExportKind.Global ↦ e.index < length vm.globals
+      ])
+    → ((lim : MemLimits) → vm.memory ≡ some lim
+        → (lim.min_pages ≤ 65536) × ((max : ℕ) → lim.max_pages ≡ some max → (lim.min_pages ≤ max) × (max ≤ 65536)))
+    → TypesModule (read_functions floats) raw vm
+module_sound floats raw vm ctx rows section types_are globals_are has_mem size all_rows typed reads exports limits no_imports core scalar =
+    let (fbs, at, idxs, count, from, to) = together (Sits ctx rows section) vm.funcs (λ k func fb lay h. h.5)
+      (λ k func found.
+        let (row, row_is) = there_is rows k (let near = inside vm.funcs k func found in omega only (near, all_rows)) in
+        sits ctx rows section k func row row_is (typed k func row found row_is) (λ pc op h. core k pc func op found h) (λ i ty h. scalar k i func ty found h)) in
+    let m = frozen vm fbs in
+    let Fits : (ℕ → VerifiedFunc → FuncBody → Type 0) = λ k func fb. Sits ctx rows section k func fb (at k) in
+    let type_at : ((k : ℕ) (func : VerifiedFunc) (fb : FuncBody) (h : Fits k func fb) → List.get? m.types fb.type_idx ≡ some (sig_view h.0)) =
+      λ k func fb h. get_map sig_view vm.types fb.type_idx h.0 (cc only (h.4, h.5, types_are)) in
+    let (sigs, sigs_are, sig_at) = resolved m.types fbs (λ k fb found. let (func, _, h) = from k fb found in (sig_view h.0, type_at k func fb h)) in
+    let (few, limited) = memory_ok vm.memory limits in
+    let (mems_are, mems_count) = memory_is vm.memory ctx.has_mem has_mem in
+    let context_is : ContextIs (record ctx { locals = [] }) (context m sigs) =
+      (rw (mems_are, globals_are) refl, λ idx ti sig entry type.
+        let (func, there) = there_is vm.funcs idx (let near = inside ctx.funcs idx ti entry in omega only (near, size)) in
+        let (fb, found, h) = to idx func there in
+        let sig_is : h.0 ≡ sig = cc only (h.3, h.4, entry, type) in
+        sig_at idx fb (sig_view sig) found (type_at idx func fb h ∙ ap (λ s. some (sig_view s)) sig_is)) in
+    let exported : List.all m.exports (export_valid m) ≡ true =
+      all_map export_view (export_valid m) vm.exports (λ k e found. export_ok m e e.kind refl
+        (rw (count ∙ size, length_map table_view vm.tables, sym mems_count, length_map global_view vm.globals) (exports k e found))) in
+    let checked : List.all m.funcs (validate_func m sigs) ≡ true =
+      all_get (validate_func m sigs) fbs (λ k fb found.
+        let (func, _, h) = from k fb found in func_ok m sigs fb (sig_view h.0) (type_at k func fb h) (h.13 (context m sigs) context_is)) in
+    let valid : validate_module m ≡ true = module_ok m sigs few limited exported sigs_are checked in
+    let places = all_places m vm.funcs at (λ idx func found. let (fb, _, h) = to idx func found in (h.1, h.6, h.11)) in
+    let lowered : ((idx : ℕ) (fb : FuncBody) → List.get? m.funcs idx ≡ some fb → LowersFunc m vm.funcs at idx fb) =
+      λ idx fb found.
+        let (func, there, h) = from idx fb found in
+        (h.2, rw (there, sym (op_at h.1 func.ops 0 h.6), ap (λ g. g.0) h.12, ap (λ g. g.1) h.12) refl,
+          λ func' there'. let same : func ≡ func' = cc only (there, there') in subst (λ (f : VerifiedFunc).
+              ◌≡◌ {A = Option (ℕ × ℕ) × ℕ × Bool} (some (f.num_params, f.num_results), f.total_locals, List.all fb.locals (λ t. ! (t == ValType.v128)))
+                (elim (List.get? m.types fb.type_idx) [ some ty ↦ some (length ty.params, length ty.results) | none ↦ none ], f.num_params + length fb.locals, true))
+            same
+            (rw (type_at idx func fb h, h.9, h.7, h.8, h.10, length_map view h.0.params, length_map view h.0.results) refl)) in
+    let written : bodies m.types section (map row_view rows) ≡ some (map (λ func. (func.locals, func.body)) fbs) =
+      each_body m.types section (map row_view rows) (map (λ (func : FuncBody). (func.locals, func.body)) fbs)
+        (size_of_map row_view rows ∙ sym all_rows ∙ sym count ∙ sym (size_of_map (λ (func : FuncBody). (func.locals, func.body)) fbs))
+        (λ k entry pair entry_is pair_is.
+          let (row, row_is, entry_of) = of_map row_view rows k entry entry_is in
+          let (fb, fb_is, pair_of) = of_map (λ (func : FuncBody). (func.locals, func.body)) fbs k pair pair_is in
+          let (func, _, h) = from k fb (there_too fbs k fb fb_is) in
+          let same_row : h.14 ≡ row = cc only (h.15, row_is) in
+          (cc only (entry_of, pair_of, h.16, same_row),
+            cc only (entry_of, pair_of, h.17, same_row, types_are))) in
+    (m, at, valid, (lowered, places), reads m.types ∙ written, rw idxs refl)
+
+pub validator-decode_and_validate_module-returns-2 : needs.validator-decode_and_validate_module-returns-2-goal
+validator-decode_and_validate_module-returns-2 it vm is =
+    let raw = it.in_ok-raw.field-0 in
+    let ctx : ValContext = record {
+        locals = it.new.result; has_mem = it.is_some-has_mem.result; types = raw.types; funcs = raw.func_type_indices; globals = raw.globals
+      } in
+    let done : VerifiedModule = record {
+        imports = raw.imports; config = it.args.cfg; types = it.borrow-validate_funcs-3.new.types; funcs = it.borrow-validate_funcs-4.new;
+        tables = raw.tables; elements = raw.elements; memory = raw.memory; globals = it.borrow-validate_funcs-3.new.globals; exports = raw.exports;
+        datas = raw.datas; start = raw.start
+      } in
+    let same : done ≡ vm = cc only is in
+    subst (TypesModule (read_functions it.args.cfg.wasm_floats_enabled) it.args.bytes.now) same (λ no_imports.
+      let none_first : raw.imports.functions ≡ 0 = elim it.not-then-is_empty.branch [
+          | inl way ↦ absurd (cc only (way.if-is_empty.is, it.is_empty-2.ensures.value, ap (λ l. eqb (length l) 0) no_imports))
+          | inr way ↦ way.if-first-ne0.is
+        ] in
+      let codes = it.if-not-rejected_code.codes in
+      let section = it.if-not-rejected_code.section.now in
+      let (typed, count, all_rows, kept) = it.validate_funcs.ensures.value it.in_ok-validate_funcs.field-0 it.in_ok-validate_funcs.is 0
+        (none_first ∙ rw it.new-funcs.ensures.value refl) (rw it.new-funcs.ensures.value (refl, omega only))
+        (λ k func row found _. absurd (cc only (found, it.new-funcs.ensures.value))) in
+      let read : ((types : List FuncType) → read_functions it.args.cfg.wasm_floats_enabled types it.args.bytes.now ≡ bodies types section (map row_view codes)) =
+        elim it.if-not-rejected_code.branch [
+          | inl way ↦ λ types.
+            let (_, _, reads) = way.code_entries-rows.ensures.value way.in-Some-code_entries.field-0.0 way.in-Some-code_entries.field-0.1
+              way.in-Some-code_entries.field-0.2 way.in-Some-code_entries.is in
+            let section_is : section ≡ drop way.in-Some-code_entries.field-0.1 (take way.in-Some-code_entries.field-0.2 it.args.bytes.now) =
+              ap (λ s. s.now) way.section-is ∙ way.index-section.ensures.value in
+            rw (way.codes-is, section_is) (reads types)
+          | inr way ↦ absurd (cc only (way.if-not-rejected_code.is, it.if-rejected_code.is))
+        ] in
+      let globals_are : ctx.globals ≡ done.globals = sym (ap (λ (c : ValContext). c.globals) kept) in
+      module_sound it.args.cfg.wasm_floats_enabled it.args.bytes.now done ctx codes section (sym (ap (λ (c : ValContext). c.types) kept)) globals_are it.is_some-has_mem.ensures.value
+        (omega only count) (all_rows ∙ ap length it.deref-3.ensures.value)
+        (λ k func row found row_is. subst (λ n. TypesFunc read_body ctx row.locals (window section row) n func) (from_zero k)
+          (typed k func row found (ap (λ l. get_elem? l k) it.deref-3.ensures.value ∙ row_is)))
+        read
+        (λ k e found. rw (it.len.ensures.value, it.deref-2.ensures.value,
+            it.is_some.ensures.value ∙ sym it.is_some-has_mem.ensures.value, it.len-2.ensures.value, globals_are) at
+          it.exports_fit.ensures.value it.if-not-exports_fit.is k e (omega only) (cc only (found, it.deref.ensures.value)))
+        (it.limits_fit.ensures.value it.if-not-limits_fit.is) no_imports)
+  where
+    from_zero : (k : ℕ) → 0 + k ≡ k
+    from_zero k = omega only

@@ -1,0 +1,144 @@
+//! Fixed-width SIMD on integer lanes. Arrays list the lanes of a `v128` from the lowest. Each public function carries
+//! the exact contract of its socket, and is built from the proved scalar operation where there is one.
+use crate::arith32::i32_add_sub_mul;
+use crate::arith64::i64_add_sub_mul;
+use crate::bitops32::i32_shift;
+use crate::types::TrapCode;
+use crate::word_convert::extend_i32_s;
+pub type WasmTrap = TrapCode;
+
+ghost {
+    from Rattle.verified_wasm_core.specs.SimdLanes use
+        LaneUpdated, MatchesSpecMemLoad128, MatchesSpecSimdBitwise, MatchesSpecSimdI32x4Add,
+        MatchesSpecSimdI64x2Add, MatchesW3CI32x4ExtmulLowU, MatchesW3CI32x4Shl, MatchesW3CI64x2ExtmulLowS
+};
+ghost { from Prim.Native.Nat use bit_and, bit_or, bit_xor };
+ghost { from native.Bool use eqb, ltb };
+ghost { from std.Bool use cond };
+
+#[total]
+pub fn exec_v128_load(mem: &[u8], base: u32, offset: u32) -> Result<[u8; 16], WasmTrap>
+    ensures { MatchesSpecMemLoad128 mem.now base offset result }
+{
+    let addr = (base as u64) + (offset as u64);
+    if addr + 16 > mem.len() as u64 {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let i = addr as usize;
+    Ok([
+        mem[i], mem[i + 1], mem[i + 2], mem[i + 3], mem[i + 4], mem[i + 5], mem[i + 6], mem[i + 7],
+        mem[i + 8], mem[i + 9], mem[i + 10], mem[i + 11], mem[i + 12], mem[i + 13], mem[i + 14], mem[i + 15],
+    ])
+}
+
+#[inline]
+#[total]
+fn bitwise_byte(op: u8, x: u8, y: u8) -> u8
+    ensures {
+        result ≡ cond (eqb op 0) (bit_xor x 255) (cond (eqb op 1) (bit_and x y)
+          (cond (eqb op 2) (bit_and x (bit_xor y 255)) (cond (eqb op 3) (bit_or x y) (bit_xor x y))))
+    }
+{
+    if op == 0 {
+        return x ^ 255;
+    }
+    if op == 1 {
+        return x & y;
+    }
+    if op == 2 {
+        return x & (y ^ 255);
+    }
+    if op == 3 { x | y } else { x ^ y }
+}
+
+/// 0 to 4 are `v128.not`, `and`, `andnot`, `or` and `xor`.
+#[total]
+pub fn eval_v128_bitwise(op: u8, a: [u8; 16], b: [u8; 16]) -> [u8; 16]
+    requires { op < 5 }
+    ensures { MatchesSpecSimdBitwise op a b result }
+{
+    let [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15] = a;
+    let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15] = b;
+    [
+        bitwise_byte(op, a0, b0), bitwise_byte(op, a1, b1), bitwise_byte(op, a2, b2), bitwise_byte(op, a3, b3),
+        bitwise_byte(op, a4, b4), bitwise_byte(op, a5, b5), bitwise_byte(op, a6, b6), bitwise_byte(op, a7, b7),
+        bitwise_byte(op, a8, b8), bitwise_byte(op, a9, b9), bitwise_byte(op, a10, b10), bitwise_byte(op, a11, b11),
+        bitwise_byte(op, a12, b12), bitwise_byte(op, a13, b13), bitwise_byte(op, a14, b14), bitwise_byte(op, a15, b15),
+    ]
+}
+
+#[total]
+pub fn eval_i32x4_splat(x: u32) -> [u32; 4]
+    ensures { result ≡ [ x, x, x, x ] }
+{
+    [x, x, x, x]
+}
+
+#[total]
+pub fn eval_i32x4_replace_lane(v: [u32; 4], lane: u8, x: u32) -> [u32; 4]
+    requires { lane < 4 }
+    ensures { LaneUpdated v lane x result }
+{
+    let [a, b, c, d] = v;
+    if lane == 0 {
+        return [x, b, c, d];
+    }
+    if lane == 1 {
+        return [a, x, c, d];
+    }
+    if lane == 2 {
+        return [a, b, x, d];
+    }
+    [a, b, c, x]
+}
+
+#[total]
+pub fn eval_i32x4_add(a: [u32; 4], b: [u32; 4]) -> [u32; 4]
+    ensures { MatchesSpecSimdI32x4Add a b result }
+{
+    let [a0, a1, a2, a3] = a;
+    let [b0, b1, b2, b3] = b;
+    [i32_add_sub_mul(0, a0, b0), i32_add_sub_mul(0, a1, b1), i32_add_sub_mul(0, a2, b2), i32_add_sub_mul(0, a3, b3)]
+}
+
+/// Shift counts are taken modulo the lane width.
+#[total]
+pub fn eval_i32x4_shl(a: [u32; 4], k: u32) -> [u32; 4]
+    ensures { MatchesW3CI32x4Shl a (k % 32) result }
+{
+    let [a0, a1, a2, a3] = a;
+    let n = k % 32;
+    [i32_shift(0, a0, n), i32_shift(0, a1, n), i32_shift(0, a2, n), i32_shift(0, a3, n)]
+}
+
+#[total]
+pub fn eval_i32x4_extmul_low_u(a: [u16; 8], b: [u16; 8]) -> [u32; 4]
+    ensures { MatchesW3CI32x4ExtmulLowU a b result }
+{
+    let [a0, a1, a2, a3, _, _, _, _] = a;
+    let [b0, b1, b2, b3, _, _, _, _] = b;
+    [
+        i32_add_sub_mul(2, a0 as u32, b0 as u32), i32_add_sub_mul(2, a1 as u32, b1 as u32),
+        i32_add_sub_mul(2, a2 as u32, b2 as u32), i32_add_sub_mul(2, a3 as u32, b3 as u32),
+    ]
+}
+
+#[total]
+pub fn eval_i64x2_add(a: [u64; 2], b: [u64; 2]) -> [u64; 2]
+    ensures { MatchesSpecSimdI64x2Add a b result }
+{
+    let [a0, a1] = a;
+    let [b0, b1] = b;
+    [i64_add_sub_mul(0, a0, b0), i64_add_sub_mul(0, a1, b1)]
+}
+
+#[total]
+pub fn eval_i64x2_extmul_low_s(a: [i32; 4], b: [i32; 4]) -> [i64; 2]
+    ensures { MatchesW3CI64x2ExtmulLowS a b result }
+{
+    let [a0, a1, _, _] = a;
+    let [b0, b1, _, _] = b;
+    let lo = i64_add_sub_mul(2, extend_i32_s(a0.cast_unsigned()), extend_i32_s(b0.cast_unsigned()));
+    let hi = i64_add_sub_mul(2, extend_i32_s(a1.cast_unsigned()), extend_i32_s(b1.cast_unsigned()));
+    [lo.cast_signed(), hi.cast_signed()]
+}

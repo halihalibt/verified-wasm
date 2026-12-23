@@ -1,0 +1,246 @@
+-- From the runs of the linked accesses to what the specification says of the guard, of byte, word, dword and qword accesses.
+from RattleGenerated.Prelude use ThisTarget
+mod SfiFollow {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.SfiAccess use load_over, ok_not_trap
+from Rattle.verified_wasm_core.specs.SfiLowering use FollowsMemoryOutcome, SimulatesMemoryChunkOnX86Model, SimulatesSfiBoundsGuardOnX86Model
+from Rattle.verified_wasm_core.crate.proofs.SfiWidths use
+    Access, Payload, operand, payload, typed_operand, access_type, access_kind, access_width, read_suffix, write_suffix, encoded
+from Rattle.verified_wasm_core.crate.proofs.SfiStep {𝓁} use
+    Placed, access_code, arg, guard_follows, leaves, linked, load_follows, store_follows, store_over, trap_at
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as JitFuncState, jit_divrem-TrapPadKind as TrapPadKind, jit_divrem-TrapReloc as TrapReloc
+from VerifiedWasmSpec.Semantics use
+    Frame, InstrOutcome, Result, Store, Trap, WasmVal, decode_load_val, effective_addr, encode_store_val, eqTrap, exec_instr,
+    mem_byte_width, mem_load_bytes, mem_store_bytes
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, MemArg, MemWidth, U32, ValType, WasmModule
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions, X86MachineState, encode_wasm_val64, val_has_type
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+use X86.Std.BitVec
+from X86.Proofs.Basics use by_cases
+from X86.Init use Bool, List, Nat, [], false, true, refl, ◌#◌, ◌++◌, ◌==◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+from std.Path use ap, sym, ◌∙◌
+
+drop_prefix : {A : Type 0} (old more : List A) → List.drop (List.length old) (old ++ more) ≡ more
+drop_prefix [] more = refl
+drop_prefix (a ∷ old) more = drop_prefix old more
+
+pub guard_simulates : (zero_offset : Bool) (offset width at : Nat) → (zero_offset ≡ true → offset # 32 ≡ 0 # 32) → width ≤ 16 →
+    (old new : List TrapReloc) → new ≡ old ++ trap_at zero_offset at →
+    SimulatesSfiBoundsGuardOnX86Model at offset width (access_code zero_offset offset width []) old new
+guard_simulates zero_offset offset width at none small old new is =
+    rw (is, drop_prefix old (trap_at zero_offset at))
+      ((λ guest base align check checked. refl),
+       λ guest base align rcx sb before after exits entry sized placed.
+          rw (← sized) (guard_follows offset align zero_offset none before after exits sb entry guest base width small rcx placed))
+
+abbrev stack_of : InstrOutcome → List WasmVal
+stack_of (InstrOutcome.Next _ fr _) = fr.stack
+stack_of _ = []
+
+abbrev store_of : Store → InstrOutcome → Store
+store_of _ (InstrOutcome.Next s _ _) = s
+store_of other _ = other
+
+abbrev top_of : WasmVal → List WasmVal → WasmVal
+top_of _ (v ∷ _) = v
+top_of other [] = other
+
+abbrev trap_of : InstrOutcome → Trap
+trap_of (InstrOutcome.Fail _ t) = t
+trap_of _ = Trap.InvalidModule
+
+next_not_fail : {s s' : Store} {fr : Frame} {rest : InstrSeq} {t : Trap} → InstrOutcome.Next s fr rest ≡ InstrOutcome.Fail s' t → ⊥
+next_not_fail e = cc
+
+invalid : (t : Trap) → Trap.InvalidModule ≡ t → (t == Trap.InvalidModule) ≡ false → ⊥
+invalid t is fine = cc
+
+trap_is : {A : Type 0} {t u : Trap} (e : ◌≡◌ {A = Result A} (Result.trap t) (Result.trap u)) → t ≡ u
+trap_is {A} {t} e = ap (λ r. elim r [ Result.ok _ ↦ t | Result.trap v ↦ v ]) e
+
+-- The interpreter's access traps in one way only.
+load_trap : (guest : List Byte) (base : U32) (a : MemArg) (n : Nat) (t : Trap) → mem_load_bytes guest base a n ≡ Result.trap t → t ≡ Trap.OutOfBoundsMemory
+unfolding mem_load_bytes effective_addr
+load_trap guest base a n t is = 
+    by_cases (toNat base + a.offset + n ≤ᵇ List.length guest) (λ h. absurd (ok_not_trap (sym (rw h at is)))) (λ h. trap_is (sym (rw h at is)))
+
+store_trap : (guest : List Byte) (base : U32) (a : MemArg) (bs : List Byte) (t : Trap) → mem_store_bytes guest base a bs ≡ Result.trap t → t ≡ Trap.OutOfBoundsMemory
+unfolding mem_store_bytes effective_addr BitVec.toNat
+store_trap guest base a bs t is = 
+    by_cases (toNat base + a.offset + List.length bs ≤ᵇ List.length guest) (λ h. absurd (ok_not_trap (sym (rw h at is))))
+      (λ h. trap_is (sym (rw h at is)))
+
+module _ (sb : SandboxRegions) (image : List Byte) (start stop : Nat) (exits : TrapPadKind → Nat) (guest : List Byte) (x y : WasmVal)
+    (tl : List WasmVal) (entry : X86MachineState) where
+  not_typed : (s : Store) → FollowsMemoryOutcome (InstrOutcome.Fail s Trap.InvalidModule) sb image start stop exits guest x y tl entry
+  not_typed s =
+      (λ s2 fr2 rest2 next. absurd (next_not_fail (sym next)), λ s2 t bad fine. absurd (invalid t (ap trap_of bad) fine))
+
+abbrev load_code : Access → Bool → Nat → List Nat
+load_code size zero_offset offset = access_code zero_offset offset (access_width size) (read_suffix size)
+
+abbrev store_code : Access → Bool → Nat → List Nat
+store_code size zero_offset offset = access_code zero_offset offset (access_width size) (write_suffix size)
+
+no_push : (w : WasmVal) (tl : List WasmVal) → tl ≡ w ∷ tl → ⊥
+no_push w tl e = (let n = ap List.length e in absurd (omega only n))
+
+module _ (size : Access) (zero_offset : Bool) (offset align : Nat) (none : zero_offset ≡ true → offset # 32 ≡ 0 # 32) (small : access_width size ≤ 16) where
+  abbrev loads : Instr
+  loads = Instr.mem_load (access_type size) (access_kind size) (arg offset align)
+
+  abbrev stores : Instr
+  stores = Instr.mem_store (access_type size) (access_kind size) (arg offset align)
+
+  -- One step of the interpreter, by what its access gives.
+  abbrev loaded : (r : Result (List Byte)) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal) → InstrOutcome
+  loaded r s fr rest tl = elim r [
+      | Result.ok bs ↦ InstrOutcome.Next s (record fr { stack = decode_load_val (access_type size) (access_kind size) bs ∷ tl }) rest
+      | Result.trap t ↦ InstrOutcome.Fail s t
+    ]
+
+  abbrev stored : (r : Result (List Byte)) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal) → InstrOutcome
+  stored r s fr rest tl = elim r [
+      | Result.ok new_mem ↦ InstrOutcome.Next (record s { mem = new_mem }) (record fr { stack = tl }) rest
+      | Result.trap t ↦ InstrOutcome.Fail s t
+    ]
+
+  load_step : (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (a : U32) (tl : List WasmVal) →
+      exec_instr m loads rest s (record fr { stack = WasmVal.v32 a ∷ tl }) ≡ loaded (mem_load_bytes s.mem a (arg offset align) (access_width size)) s fr rest tl
+  unfolding exec_instr decode_load_val encode_store_val mem_byte_width
+  load_step m s fr rest a tl = refl
+
+  store_step : (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (a : U32) (v : Payload size) (tl : List WasmVal) →
+      exec_instr m stores rest s (record fr { stack = operand size v ∷ WasmVal.v32 a ∷ tl })
+      ≡ stored (mem_store_bytes s.mem a (arg offset align) (encoded size v)) s fr rest tl
+  unfolding exec_instr decode_load_val encode_store_val mem_byte_width
+  store_step m s fr rest a v tl = refl
+
+  load_length : (r : Result (List Byte)) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal) {s' : Store} {fr' : Frame}
+      {rest' : InstrSeq} → loaded r s fr rest tl ≡ InstrOutcome.Next s' fr' rest' → List.length fr'.stack ≡ suc (List.length tl)
+  load_length (Result.ok bs) s fr rest tl next = ap (λ o. List.length (stack_of o)) (sym next)
+  load_length (Result.trap t) s fr rest tl next = absurd (next_not_fail (sym next))
+
+  store_length : (r : Result (List Byte)) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal) {s' : Store} {fr' : Frame}
+      {rest' : InstrSeq} → stored r s fr rest tl ≡ InstrOutcome.Next s' fr' rest' → List.length fr'.stack ≡ List.length tl
+  store_length (Result.ok bs) s fr rest tl next = ap (λ o. List.length (stack_of o)) (sym next)
+  store_length (Result.trap t) s fr rest tl next = absurd (next_not_fail (sym next))
+
+  module _ (sb : SandboxRegions) (before after : List Byte) (exits : TrapPadKind → Nat) (entry : X86MachineState)
+      (s : Store) (fr : Frame) (rest : InstrSeq) (a : U32) (tl : List WasmVal) where
+    load_outcome : (y : WasmVal) → Placed zero_offset offset (access_width size) none small (read_suffix size) before after exits →
+        (r : Result (List Byte)) → mem_load_bytes s.mem a (arg offset align) (access_width size) ≡ r →
+        FollowsMemoryOutcome (loaded r s fr rest tl) sb (linked zero_offset offset (access_width size) none small (read_suffix size) before after exits)
+          (List.length before) (List.length before + List.length (load_code size zero_offset offset)) exits s.mem (WasmVal.v32 a) y tl entry
+    unfolding encode_wasm_val64
+    load_outcome y placed (Result.ok bs) is =
+        (λ s2 fr2 rest2 next. load_follows offset align zero_offset none before after exits sb entry s.mem a size _ small placed _ bs is
+            λ final same held ax.
+              (rw (same) held ∙ ap (λ o. (store_of s o).mem) next, (λ x _. ap (λ m. get m x) same),
+                λ v top. ax ∙ ap encode_wasm_val64 (ap (top_of v) (ap stack_of next ∙ top))),
+         λ s2 t bad _. absurd (next_not_fail bad))
+    load_outcome y placed (Result.trap t) is =
+        (λ s2 fr2 rest2 next. absurd (next_not_fail (sym next)),
+         λ s2 u bad _. rw (← ap trap_of bad, load_trap s.mem a (arg offset align) (access_width size) t is)
+            (leaves zero_offset offset (access_width size) none small (read_suffix size) before after exits placed sb entry s.mem a _
+              (load_over s.mem a (arg offset align) (access_width size) is)))
+
+    store_outcome : (v : Payload size) → Placed zero_offset offset (access_width size) none small (write_suffix size) before after exits →
+        (r : Result (List Byte)) → mem_store_bytes s.mem a (arg offset align) (encoded size v) ≡ r →
+        FollowsMemoryOutcome (stored r s fr rest tl) sb (linked zero_offset offset (access_width size) none small (write_suffix size) before after exits)
+          (List.length before) (List.length before + List.length (store_code size zero_offset offset)) exits s.mem (WasmVal.v32 a)
+          (operand size v) tl entry
+    unfolding encode_wasm_val64
+    store_outcome v placed (Result.ok new_mem) is =
+        (λ s2 fr2 rest2 next. store_follows offset align zero_offset none before after exits sb entry s.mem a size v small placed _ new_mem is
+            λ final written same.
+              (written ∙ ap (λ o. (store_of s o).mem) next, same,
+                λ w top. absurd (no_push w tl (ap stack_of next ∙ top))),
+         λ s2 t bad _. absurd (next_not_fail bad))
+    store_outcome v placed (Result.trap t) is =
+        (λ s2 fr2 rest2 next. absurd (next_not_fail (sym next)),
+         λ s2 u bad _. rw (← ap trap_of bad, store_trap s.mem a (arg offset align) (encoded size v) t is)
+            (leaves zero_offset offset (access_width size) none small (write_suffix size) before after exits placed sb entry s.mem a _
+              (store_over size s.mem a (arg offset align) v is)))
+
+  load_count : (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (x : WasmVal) (tl : List WasmVal) {s' : Store} {fr' : Frame}
+      {rest' : InstrSeq} → exec_instr m loads rest s (record fr { stack = x ∷ tl }) ≡ InstrOutcome.Next s' fr' rest' →
+      List.length fr'.stack ≡ suc (List.length tl)
+  unfolding exec_instr
+  load_count m s fr rest (WasmVal.v32 a) tl next = load_length _ s fr rest tl (sym (load_step m s fr rest a tl) ∙ next)
+  load_count m s fr rest (WasmVal.v64 _) tl next = absurd (next_not_fail (sym next))
+  load_count m s fr rest (WasmVal.vf32 _) tl next = absurd (next_not_fail (sym next))
+  load_count m s fr rest (WasmVal.vf64 _) tl next = absurd (next_not_fail (sym next))
+  load_count m s fr rest (WasmVal.vv128 _) tl next = absurd (next_not_fail (sym next))
+
+  store_count : (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (x : WasmVal) (y : WasmVal) (tl : List WasmVal)
+      {s' : Store} {fr' : Frame} {rest' : InstrSeq} →
+      exec_instr m stores rest s (record fr { stack = y ∷ x ∷ tl }) ≡ InstrOutcome.Next s' fr' rest' → List.length fr'.stack ≡ List.length tl
+  unfolding exec_instr
+  store_count m s fr rest (WasmVal.v32 a) y tl next = 
+      store_length (mem_store_bytes s.mem a (arg offset align) (encode_store_val (access_kind size) y)) s fr rest tl next
+  store_count m s fr rest (WasmVal.v64 _) y tl next = absurd (next_not_fail (sym next))
+  store_count m s fr rest (WasmVal.vf32 _) y tl next = absurd (next_not_fail (sym next))
+  store_count m s fr rest (WasmVal.vf64 _) y tl next = absurd (next_not_fail (sym next))
+  store_count m s fr rest (WasmVal.vv128 _) y tl next = absurd (next_not_fail (sym next))
+
+  module _ (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal)
+      (sb : SandboxRegions) (before after : List Byte) (exits : TrapPadKind → Nat) (entry : X86MachineState) where
+    load_runs : (x y : WasmVal) → Placed zero_offset offset (access_width size) none small (read_suffix size) before after exits →
+        FollowsMemoryOutcome (exec_instr m loads rest s (record fr { stack = x ∷ tl })) sb
+          (linked zero_offset offset (access_width size) none small (read_suffix size) before after exits)
+          (List.length before) (List.length before + List.length (load_code size zero_offset offset)) exits s.mem x y tl entry
+    unfolding exec_instr
+    load_runs (WasmVal.v32 a) y placed =
+        rw (load_step m s fr rest a tl) (load_outcome sb before after exits entry s fr rest a tl y placed _ refl)
+    load_runs (WasmVal.v64 _) y placed = not_typed _ _ _ _ exits _ _ _ _ _ s
+    load_runs (WasmVal.vf32 _) y placed = not_typed _ _ _ _ exits _ _ _ _ _ s
+    load_runs (WasmVal.vf64 _) y placed = not_typed _ _ _ _ exits _ _ _ _ _ s
+    load_runs (WasmVal.vv128 _) y placed = not_typed _ _ _ _ exits _ _ _ _ _ s
+
+    store_runs : (x y : WasmVal) → val_has_type y (access_type size) ≡ true →
+        Placed zero_offset offset (access_width size) none small (write_suffix size) before after exits →
+        FollowsMemoryOutcome (exec_instr m stores rest s (record fr { stack = y ∷ x ∷ tl })) sb
+          (linked zero_offset offset (access_width size) none small (write_suffix size) before after exits)
+          (List.length before) (List.length before + List.length (store_code size zero_offset offset)) exits s.mem x y tl entry
+    unfolding exec_instr val_has_type
+    store_runs (WasmVal.v32 a) y typed placed =
+        let v = payload size y in
+        rw (typed_operand size y typed, store_step m s fr rest a v tl)
+          (store_outcome sb before after exits entry s fr rest a tl v placed _ refl)
+    store_runs (WasmVal.v64 _) y typed placed = not_typed _ _ _ _ exits _ _ _ _ _ s
+    store_runs (WasmVal.vf32 _) y typed placed = not_typed _ _ _ _ exits _ _ _ _ _ s
+    store_runs (WasmVal.vf64 _) y typed placed = not_typed _ _ _ _ exits _ _ _ _ _ s
+    store_runs (WasmVal.vv128 _) y typed placed = not_typed _ _ _ _ exits _ _ _ _ _ s
+
+  pub load_simulates : (old new : JitFuncState) → new ≡ record {
+          code = old.code ++ load_code size zero_offset offset; traps = old.traps ++ trap_at zero_offset (List.length old.code); sp = old.sp } →
+      SimulatesMemoryChunkOnX86Model loads ValType.i64 (λ x _. [ x ]) (List.drop (List.length old.code) new.code) old new
+  load_simulates old new is =
+      rw (is, drop_prefix old.code (load_code size zero_offset offset), drop_prefix old.traps (trap_at zero_offset (List.length old.code)))
+        ((λ m s s' fr fr' rest rest' x y tl next.
+            let sp : old.sp ≡ old.sp + List.length fr'.stack - List.length (x ∷ tl) = omega only (load_count m s fr rest x tl next) in
+            ap (λ n. record {
+              code = old.code ++ load_code size zero_offset offset; traps = old.traps ++ trap_at zero_offset (List.length old.code); sp = n }) sp),
+         λ m s fr rest x y tl sb before after exits entry sized typed placed.
+            rw (← sized) (load_runs m s fr rest tl sb before after exits entry x y placed))
+
+  pub store_simulates : (old new : JitFuncState) → new ≡ record {
+          code = old.code ++ store_code size zero_offset offset; traps = old.traps ++ trap_at zero_offset (List.length old.code);
+          sp = old.sp - 2 } →
+      SimulatesMemoryChunkOnX86Model stores (access_type size) (λ x y. [ y, x ]) (List.drop (List.length old.code) new.code) old new
+  store_simulates old new is =
+      rw (is, drop_prefix old.code (store_code size zero_offset offset), drop_prefix old.traps (trap_at zero_offset (List.length old.code)))
+        ((λ m s s' fr fr' rest rest' x y tl next.
+            let sp : old.sp - 2 ≡ old.sp + List.length fr'.stack - List.length (y ∷ x ∷ tl) =
+              omega only (store_count m s fr rest x y tl next) in
+            ap (λ n. record {
+              code = old.code ++ store_code size zero_offset offset; traps = old.traps ++ trap_at zero_offset (List.length old.code); sp = n }) sp),
+         λ m s fr rest x y tl sb before after exits entry sized typed placed.
+            rw (← sized) (store_runs m s fr rest tl sb before after exits entry x y typed placed))

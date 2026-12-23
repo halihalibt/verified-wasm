@@ -1,0 +1,503 @@
+-- The opcode table of the live decoder is the one of the grammar, `opcodes`: one proof for each opcode.
+from RattleGenerated.Prelude use ThisTarget
+mod InstrOpcodes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from VerifiedWasmLemmas.InstrEncoding use Misses, at_place, follow, left_out, listed, opcodes
+from VerifiedWasmSpec.Syntax use
+    FloatBinOp, I32BinOp, I32RelOp, I32UnOp, I64BinOp, I64RelOp, I64UnOp, Instr, MemWidth, ValType
+from std.Logic use inl, inr
+from std.Path use refl
+
+pub instr_decode-form-returns-in_0 : needs.instr_decode-form-returns-in_0-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_0 it = rw it.in_0.is (Instr.unreachable, refl, inr (inl refl))
+
+pub instr_decode-form-returns-in_1 : needs.instr_decode-form-returns-in_1-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_1 it = rw it.in_1.is (Instr.nop, refl, inr (inl refl))
+
+pub instr_decode-form-returns-in_2 : needs.instr_decode-form-returns-in_2-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_2 it = rw it.in_2.is refl
+
+pub instr_decode-form-returns-in_3 : needs.instr_decode-form-returns-in_3-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_3 it = rw it.in_3.is refl
+
+pub instr_decode-form-returns-in_4 : needs.instr_decode-form-returns-in_4-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_4 it = rw it.in_4.is refl
+
+pub instr_decode-form-returns-in_5 : needs.instr_decode-form-returns-in_5-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_5 it = rw it.in_5.is (refl, refl)
+
+pub instr_decode-form-returns-in_11 : needs.instr_decode-form-returns-in_11-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_11 it = rw it.in_11.is (refl, refl)
+
+pub instr_decode-form-returns-in_12 : needs.instr_decode-form-returns-in_12-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_12 it = rw it.in_12.is refl
+
+pub instr_decode-form-returns-in_13 : needs.instr_decode-form-returns-in_13-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_13 it = rw it.in_13.is refl
+
+pub instr_decode-form-returns-in_15 : needs.instr_decode-form-returns-in_15-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_15 it = rw it.in_15.is (Instr.return_instr, refl, inl refl)
+
+pub instr_decode-form-returns-in_16 : needs.instr_decode-form-returns-in_16-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_16 it = rw it.in_16.is refl
+
+pub instr_decode-form-returns-in_26 : needs.instr_decode-form-returns-in_26-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_26 it = rw it.in_26.is (Instr.drop, refl, inr (inl refl))
+
+pub instr_decode-form-returns-in_27 : needs.instr_decode-form-returns-in_27-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_27 it = rw it.in_27.is (Instr.select, refl, inr (inl refl))
+
+pub instr_decode-form-returns-in_32 : needs.instr_decode-form-returns-in_32-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_32 it = rw it.in_32.is refl
+
+pub instr_decode-form-returns-in_33 : needs.instr_decode-form-returns-in_33-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_33 it = rw it.in_33.is refl
+
+pub instr_decode-form-returns-in_34 : needs.instr_decode-form-returns-in_34-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_34 it = rw it.in_34.is refl
+
+pub instr_decode-form-returns-in_35 : needs.instr_decode-form-returns-in_35-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_35 it = rw it.in_35.is refl
+
+pub instr_decode-form-returns-in_36 : needs.instr_decode-form-returns-in_36-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_36 it = rw it.in_36.is refl
+
+pub instr_decode-form-returns-in_40 : needs.instr_decode-form-returns-in_40-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_40 it = rw it.in_40.is (Instr.mem_load ValType.i32 MemWidth.w32, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_41 : needs.instr_decode-form-returns-in_41-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_41 it = rw it.in_41.is (Instr.mem_load ValType.i64 MemWidth.w64, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_42 : needs.instr_decode-form-returns-in_42-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_42 it = rw it.in_42.is (Instr.mem_load ValType.f32 MemWidth.w32, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_43 : needs.instr_decode-form-returns-in_43-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_43 it = rw it.in_43.is (Instr.mem_load ValType.f64 MemWidth.w64, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_44 : needs.instr_decode-form-returns-in_44-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_44 it = rw it.in_44.is (Instr.mem_load ValType.i32 MemWidth.w8_s, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_45 : needs.instr_decode-form-returns-in_45-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_45 it = rw it.in_45.is (Instr.mem_load ValType.i32 MemWidth.w8_u, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_46 : needs.instr_decode-form-returns-in_46-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_46 it = rw it.in_46.is (Instr.mem_load ValType.i32 MemWidth.w16_s, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_47 : needs.instr_decode-form-returns-in_47-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_47 it = rw it.in_47.is (Instr.mem_load ValType.i32 MemWidth.w16_u, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_48 : needs.instr_decode-form-returns-in_48-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_48 it = rw it.in_48.is (Instr.mem_load ValType.i64 MemWidth.w8_s, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_49 : needs.instr_decode-form-returns-in_49-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_49 it = rw it.in_49.is (Instr.mem_load ValType.i64 MemWidth.w8_u, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_50 : needs.instr_decode-form-returns-in_50-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_50 it = rw it.in_50.is (Instr.mem_load ValType.i64 MemWidth.w16_s, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_51 : needs.instr_decode-form-returns-in_51-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_51 it = rw it.in_51.is (Instr.mem_load ValType.i64 MemWidth.w16_u, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_52 : needs.instr_decode-form-returns-in_52-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_52 it = rw it.in_52.is (Instr.mem_load ValType.i64 MemWidth.w32_s, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_53 : needs.instr_decode-form-returns-in_53-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_53 it = rw it.in_53.is (Instr.mem_load ValType.i64 MemWidth.w32_u, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_54 : needs.instr_decode-form-returns-in_54-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_54 it = rw it.in_54.is (Instr.mem_store ValType.i32 MemWidth.w32, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_55 : needs.instr_decode-form-returns-in_55-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_55 it = rw it.in_55.is (Instr.mem_store ValType.i64 MemWidth.w64, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_56 : needs.instr_decode-form-returns-in_56-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_56 it = rw it.in_56.is (Instr.mem_store ValType.f32 MemWidth.w32, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_57 : needs.instr_decode-form-returns-in_57-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_57 it = rw it.in_57.is (Instr.mem_store ValType.f64 MemWidth.w64, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_58 : needs.instr_decode-form-returns-in_58-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_58 it = rw it.in_58.is (Instr.mem_store ValType.i32 MemWidth.w8_u, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_59 : needs.instr_decode-form-returns-in_59-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_59 it = rw it.in_59.is (Instr.mem_store ValType.i32 MemWidth.w16_u, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_60 : needs.instr_decode-form-returns-in_60-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_60 it = rw it.in_60.is (Instr.mem_store ValType.i64 MemWidth.w8_u, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_61 : needs.instr_decode-form-returns-in_61-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_61 it = rw it.in_61.is (Instr.mem_store ValType.i64 MemWidth.w16_u, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_62 : needs.instr_decode-form-returns-in_62-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_62 it = rw it.in_62.is (Instr.mem_store ValType.i64 MemWidth.w32_u, refl, λ _ _. refl)
+
+pub instr_decode-form-returns-in_63 : needs.instr_decode-form-returns-in_63-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_63 it = rw it.in_63.is (Instr.memory_size, refl, refl)
+
+pub instr_decode-form-returns-in_64 : needs.instr_decode-form-returns-in_64-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_64 it = rw it.in_64.is (Instr.memory_grow, refl, refl)
+
+pub instr_decode-form-returns-in_65 : needs.instr_decode-form-returns-in_65-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_65 it = rw it.in_65.is refl
+
+pub instr_decode-form-returns-in_66 : needs.instr_decode-form-returns-in_66-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_66 it = rw it.in_66.is refl
+
+pub instr_decode-form-returns-in_67 : needs.instr_decode-form-returns-in_67-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_67 it = rw it.in_67.is refl
+
+pub instr_decode-form-returns-in_68 : needs.instr_decode-form-returns-in_68-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_68 it = rw it.in_68.is refl
+
+pub instr_decode-form-returns-in_69 : needs.instr_decode-form-returns-in_69-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_69 it = rw it.in_69.is (Instr.i32_eqz, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_70 : needs.instr_decode-form-returns-in_70-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_70 it = rw it.in_70.is (Instr.i32_relop I32RelOp.eq, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_71 : needs.instr_decode-form-returns-in_71-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_71 it = rw it.in_71.is (Instr.i32_relop I32RelOp.ne, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_72 : needs.instr_decode-form-returns-in_72-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_72 it = rw it.in_72.is (Instr.i32_relop I32RelOp.lt_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_73 : needs.instr_decode-form-returns-in_73-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_73 it = rw it.in_73.is (Instr.i32_relop I32RelOp.lt_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_74 : needs.instr_decode-form-returns-in_74-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_74 it = rw it.in_74.is (Instr.i32_relop I32RelOp.gt_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_75 : needs.instr_decode-form-returns-in_75-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_75 it = rw it.in_75.is (Instr.i32_relop I32RelOp.gt_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_76 : needs.instr_decode-form-returns-in_76-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_76 it = rw it.in_76.is (Instr.i32_relop I32RelOp.le_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_77 : needs.instr_decode-form-returns-in_77-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_77 it = rw it.in_77.is (Instr.i32_relop I32RelOp.le_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_78 : needs.instr_decode-form-returns-in_78-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_78 it = rw it.in_78.is (Instr.i32_relop I32RelOp.ge_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_79 : needs.instr_decode-form-returns-in_79-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_79 it = rw it.in_79.is (Instr.i32_relop I32RelOp.ge_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_80 : needs.instr_decode-form-returns-in_80-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_80 it = rw it.in_80.is (Instr.i64_eqz, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_81 : needs.instr_decode-form-returns-in_81-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_81 it = rw it.in_81.is (Instr.i64_relop I64RelOp.eq, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_82 : needs.instr_decode-form-returns-in_82-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_82 it = rw it.in_82.is (Instr.i64_relop I64RelOp.ne, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_83 : needs.instr_decode-form-returns-in_83-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_83 it = rw it.in_83.is (Instr.i64_relop I64RelOp.lt_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_84 : needs.instr_decode-form-returns-in_84-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_84 it = rw it.in_84.is (Instr.i64_relop I64RelOp.lt_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_85 : needs.instr_decode-form-returns-in_85-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_85 it = rw it.in_85.is (Instr.i64_relop I64RelOp.gt_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_86 : needs.instr_decode-form-returns-in_86-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_86 it = rw it.in_86.is (Instr.i64_relop I64RelOp.gt_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_87 : needs.instr_decode-form-returns-in_87-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_87 it = rw it.in_87.is (Instr.i64_relop I64RelOp.le_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_88 : needs.instr_decode-form-returns-in_88-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_88 it = rw it.in_88.is (Instr.i64_relop I64RelOp.le_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_89 : needs.instr_decode-form-returns-in_89-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_89 it = rw it.in_89.is (Instr.i64_relop I64RelOp.ge_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_90 : needs.instr_decode-form-returns-in_90-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_90 it = rw it.in_90.is (Instr.i64_relop I64RelOp.ge_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_103 : needs.instr_decode-form-returns-in_103-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_103 it = rw it.in_103.is (Instr.i32_unop I32UnOp.clz, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_104 : needs.instr_decode-form-returns-in_104-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_104 it = rw it.in_104.is (Instr.i32_unop I32UnOp.ctz, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_105 : needs.instr_decode-form-returns-in_105-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_105 it = rw it.in_105.is (Instr.i32_unop I32UnOp.popcnt, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_106 : needs.instr_decode-form-returns-in_106-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_106 it = rw it.in_106.is (Instr.i32_binop I32BinOp.add, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_107 : needs.instr_decode-form-returns-in_107-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_107 it = rw it.in_107.is (Instr.i32_binop I32BinOp.sub, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_108 : needs.instr_decode-form-returns-in_108-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_108 it = rw it.in_108.is (Instr.i32_binop I32BinOp.mul, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_109 : needs.instr_decode-form-returns-in_109-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_109 it = rw it.in_109.is (Instr.i32_binop I32BinOp.div_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_110 : needs.instr_decode-form-returns-in_110-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_110 it = rw it.in_110.is (Instr.i32_binop I32BinOp.div_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_111 : needs.instr_decode-form-returns-in_111-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_111 it = rw it.in_111.is (Instr.i32_binop I32BinOp.rem_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_112 : needs.instr_decode-form-returns-in_112-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_112 it = rw it.in_112.is (Instr.i32_binop I32BinOp.rem_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_113 : needs.instr_decode-form-returns-in_113-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_113 it = rw it.in_113.is (Instr.i32_binop I32BinOp.and, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_114 : needs.instr_decode-form-returns-in_114-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_114 it = rw it.in_114.is (Instr.i32_binop I32BinOp.or, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_115 : needs.instr_decode-form-returns-in_115-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_115 it = rw it.in_115.is (Instr.i32_binop I32BinOp.xor, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_116 : needs.instr_decode-form-returns-in_116-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_116 it = rw it.in_116.is (Instr.i32_binop I32BinOp.shl, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_117 : needs.instr_decode-form-returns-in_117-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_117 it = rw it.in_117.is (Instr.i32_binop I32BinOp.shr_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_118 : needs.instr_decode-form-returns-in_118-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_118 it = rw it.in_118.is (Instr.i32_binop I32BinOp.shr_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_119 : needs.instr_decode-form-returns-in_119-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_119 it = rw it.in_119.is (Instr.i32_binop I32BinOp.rotl, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_120 : needs.instr_decode-form-returns-in_120-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_120 it = rw it.in_120.is (Instr.i32_binop I32BinOp.rotr, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_121 : needs.instr_decode-form-returns-in_121-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_121 it = rw it.in_121.is (Instr.i64_unop I64UnOp.clz, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_122 : needs.instr_decode-form-returns-in_122-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_122 it = rw it.in_122.is (Instr.i64_unop I64UnOp.ctz, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_123 : needs.instr_decode-form-returns-in_123-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_123 it = rw it.in_123.is (Instr.i64_unop I64UnOp.popcnt, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_124 : needs.instr_decode-form-returns-in_124-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_124 it = rw it.in_124.is (Instr.i64_binop I64BinOp.add, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_125 : needs.instr_decode-form-returns-in_125-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_125 it = rw it.in_125.is (Instr.i64_binop I64BinOp.sub, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_126 : needs.instr_decode-form-returns-in_126-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_126 it = rw it.in_126.is (Instr.i64_binop I64BinOp.mul, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_127 : needs.instr_decode-form-returns-in_127-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_127 it = rw it.in_127.is (Instr.i64_binop I64BinOp.div_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_128 : needs.instr_decode-form-returns-in_128-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_128 it = rw it.in_128.is (Instr.i64_binop I64BinOp.div_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_129 : needs.instr_decode-form-returns-in_129-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_129 it = rw it.in_129.is (Instr.i64_binop I64BinOp.rem_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_130 : needs.instr_decode-form-returns-in_130-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_130 it = rw it.in_130.is (Instr.i64_binop I64BinOp.rem_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_131 : needs.instr_decode-form-returns-in_131-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_131 it = rw it.in_131.is (Instr.i64_binop I64BinOp.and, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_132 : needs.instr_decode-form-returns-in_132-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_132 it = rw it.in_132.is (Instr.i64_binop I64BinOp.or, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_133 : needs.instr_decode-form-returns-in_133-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_133 it = rw it.in_133.is (Instr.i64_binop I64BinOp.xor, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_134 : needs.instr_decode-form-returns-in_134-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_134 it = rw it.in_134.is (Instr.i64_binop I64BinOp.shl, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_135 : needs.instr_decode-form-returns-in_135-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_135 it = rw it.in_135.is (Instr.i64_binop I64BinOp.shr_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_136 : needs.instr_decode-form-returns-in_136-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_136 it = rw it.in_136.is (Instr.i64_binop I64BinOp.shr_u, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_137 : needs.instr_decode-form-returns-in_137-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_137 it = rw it.in_137.is (Instr.i64_binop I64BinOp.rotl, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_138 : needs.instr_decode-form-returns-in_138-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_138 it = rw it.in_138.is (Instr.i64_binop I64BinOp.rotr, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_146 : needs.instr_decode-form-returns-in_146-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_146 it = rw it.in_146.is (Instr.f32_binop FloatBinOp.add, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_147 : needs.instr_decode-form-returns-in_147-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_147 it = rw it.in_147.is (Instr.f32_binop FloatBinOp.sub, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_148 : needs.instr_decode-form-returns-in_148-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_148 it = rw it.in_148.is (Instr.f32_binop FloatBinOp.mul, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_149 : needs.instr_decode-form-returns-in_149-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_149 it = rw it.in_149.is (Instr.f32_binop FloatBinOp.div, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_150 : needs.instr_decode-form-returns-in_150-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_150 it = rw it.in_150.is (Instr.f32_binop FloatBinOp.min, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_151 : needs.instr_decode-form-returns-in_151-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_151 it = rw it.in_151.is (Instr.f32_binop FloatBinOp.max, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_152 : needs.instr_decode-form-returns-in_152-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_152 it = rw it.in_152.is (Instr.f32_binop FloatBinOp.copysign, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_160 : needs.instr_decode-form-returns-in_160-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_160 it = rw it.in_160.is (Instr.f64_binop FloatBinOp.add, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_161 : needs.instr_decode-form-returns-in_161-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_161 it = rw it.in_161.is (Instr.f64_binop FloatBinOp.sub, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_162 : needs.instr_decode-form-returns-in_162-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_162 it = rw it.in_162.is (Instr.f64_binop FloatBinOp.mul, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_163 : needs.instr_decode-form-returns-in_163-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_163 it = rw it.in_163.is (Instr.f64_binop FloatBinOp.div, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_164 : needs.instr_decode-form-returns-in_164-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_164 it = rw it.in_164.is (Instr.f64_binop FloatBinOp.min, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_165 : needs.instr_decode-form-returns-in_165-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_165 it = rw it.in_165.is (Instr.f64_binop FloatBinOp.max, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_166 : needs.instr_decode-form-returns-in_166-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_166 it = rw it.in_166.is (Instr.f64_binop FloatBinOp.copysign, refl, inr (inr (inr (inr refl))))
+
+pub instr_decode-form-returns-in_167 : needs.instr_decode-form-returns-in_167-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_167 it = rw it.in_167.is (Instr.i32_wrap_i64, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_172 : needs.instr_decode-form-returns-in_172-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_172 it = rw it.in_172.is (Instr.i64_extend_i32_s, refl, inr (inr (inl refl)))
+
+pub instr_decode-form-returns-in_173 : needs.instr_decode-form-returns-in_173-goal
+unfolding opcodes follow
+instr_decode-form-returns-in_173 it = rw it.in_173.is (Instr.i64_extend_i32_u, refl, inr (inr (inl refl)))
+
+-- An opcode that the live decoder does not know is one that the table leaves out.
+pub instr_decode-form-returns-in_default : needs.instr_decode-form-returns-in_default-goal
+unfolding opcodes follow at_place Misses listed
+instr_decode-form-returns-in_default it = left_out opcodes 0 it.args.b it.args.b (omega) it.in_default.is

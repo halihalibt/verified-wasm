@@ -1,0 +1,48 @@
+-- The bytes that `lower_br_table` appends: 34 of them for any table, then a `jmp rel32` for each slot.
+from RattleGenerated.Prelude use ThisTarget
+mod BrTableBytes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ◌*◌, ◌+◌, ◌<◌
+from Rattle.verified_wasm_core.crate.proofs.BrTableRun use header
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use le32_bytes, le32_is_toBytes
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+use X86.Base.Bits
+use X86.Std.BitVec
+from X86.Init use List, [], Nat, refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+from native.List use drop, length, replicate, take
+from std.List use foldr
+from std.Path use ap, sym, ◌∙◌
+
+abbrev pub slots : Nat → List Nat
+slots n = foldr {A = Nat} (λ _ more. 0xE9 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ more) [] (replicate n 0)
+
+pub slots_length : (n : Nat) → length (slots n) ≡ 5 * n
+unfolding replicate
+slots_length zero = refl
+slots_length (suc n) = omega (slots_length n)
+
+pub slots_join : (a b : Nat) → slots a ++ slots b ≡ slots (a + b)
+unfolding replicate
+slots_join zero b = ap slots omega
+slots_join (suc a) b = ap (λ l. 0xE9 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ l) (slots_join a b) ∙ ap slots (let next : suc (a + b) ≡ suc a + b = omega in next)
+
+-- Slot `k` starts with the opcode.
+pub slot_opcode : (n k : Nat) → k < n → take 1 (drop (5 * k) (slots n)) ≡ [ 0xE9 ]
+unfolding replicate
+slot_opcode zero k past = absurd (omega only past)
+slot_opcode (suc n) zero _ = refl
+slot_opcode (suc n) (suc k) inside =
+    ap (λ o. take 1 (drop o (slots (suc n)))) (let five : 5 * suc k ≡ suc (suc (suc (suc (suc (5 * k))))) = omega in five)
+      ∙ slot_opcode n k (omega only inside)
+
+abbrev pub header_bytes : Nat → List Nat
+header_bytes n =
+    [ 0x48, 0x81, 0xF8 ] ++ (le32_bytes n ++ ([ 0x0F, 0x82, 5, 0, 0, 0, 0xB8 ] ++ (le32_bytes n
+      ++ [ 0x48, 0x8D, 0x04, 0x80, 0x48, 0x8D, 0x0D, 5, 0, 0, 0, 0x48, 0x01, 0xC8, 0xFF, 0xE0 ])))
+
+pub header_is : (n : Nat) → as_bytes (header_bytes n) ≡ header (n # 32)
+unfolding Bits.toBytes Bits.lane BitVec.ofNat Bits.slice Bits.zext BitVec.setWidth BitVec.toNat BitVec.◌>>>◌
+header_is n = ap (λ l. [ 0x48 # 8, 0x81 # 8, 0xF8 # 8 ] ++ (l ++ ([ 0x0F # 8, 0x82 # 8, 5 # 8, 0 # 8, 0 # 8, 0 # 8, 0xB8 # 8 ] ++ (l
+      ++ [ 0x48 # 8, 0x8D # 8, 0x04 # 8, 0x80 # 8, 0x48 # 8, 0x8D # 8, 0x0D # 8, 5 # 8, 0 # 8, 0 # 8, 0 # 8,
+           0x48 # 8, 0x01 # 8, 0xC8 # 8, 0xFF # 8, 0xE0 # 8 ])))) (le32_is_toBytes n)

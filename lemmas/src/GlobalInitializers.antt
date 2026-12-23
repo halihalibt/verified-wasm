@@ -1,0 +1,293 @@
+-- Section 6 in the scalar constant-expression profile. The frozen syntax
+-- stores GlobalType but omits the initializer. Keep the corresponding
+-- 64-bit slot next to its type, including every float payload bit.
+from Prim.Native.Nat use zero, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from VerifiedWasmLemmas.SignatureTable use vector_tag
+from VerifiedWasmLemmas.SignedImmediate use parse_s32
+from VerifiedWasmSpec.Semantics use Result, WasmVal, decode_load_val, mem_load_bytes
+from VerifiedWasmSpec.Syntax use GlobalType, MemWidth, U64, ValType
+from VerifiedWasmSpec.Validation use decode_uleb64
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option, [], false, none, some, true, ◌#◌, ◌++◌, ◌∷◌
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, take
+from std.Bool use cond
+from std.List use append_assoc, map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Declaration : Type 0
+Declaration = GlobalType × U64
+
+abbrev pub suffix : List ℕ → ℕ → List Byte
+suffix raw p = map (λ b. b # 8) (take (length raw - p) (drop p raw))
+
+-- The two unsigned high-part tests are the SLEB64 decoder's sign rules.
+-- Parameterizing the final representation lets the signed decoder and the
+-- initializer reader use the same grammar, including redundant sign groups.
+abbrev pub high_part : {A : Type 0} → A → (ℕ → ℕ → A) → ℕ → ℕ → ℕ → ℕ → A
+high_part reject accept low high groups next =
+    let span = 2 ^ (7 * groups) in
+    let distance = span - 1 - high in
+    cond (leb 10 groups) reject
+      (cond (leb span high) reject
+        (cond (leb (span / 2) high)
+          (cond (leb (2 ^ 56) distance) reject
+             (accept (18446744073709551615 - ((127 - low) + 128 * distance)) next))
+          (cond (leb (2 ^ 56) high) reject (accept (low + 128 * high) next))))
+
+abbrev pub wide : {A : Type 0} → A → (ℕ → ℕ → A) → List ℕ → ℕ → A
+wide reject accept raw p =
+    let first = p + 1 in
+    let tail = suffix raw first in
+    elim (get_elem? raw p) [
+      | none ↦ reject
+      | some b ↦ cond (leb 128 b)
+          (elim (decode_uleb64 tail) [
+            | none ↦ reject
+            | some (high, rest) ↦
+                let next = length raw - length rest in
+                high_part reject accept (b % 128) high (next - first) next
+          ])
+          (cond (leb 64 b)
+            (accept (18446744073709551615 - (127 - b)) first)
+            (accept b first))
+    ]
+
+map_cond : {A B : Type 0} (f : A → B) (test : Bool) (x y : A)
+    → f (cond test x y) ≡ cond test (f x) (f y)
+map_cond f false x y = refl
+map_cond f true x y = refl
+
+map_high : {A B : Type 0} (f : A → B) (reject : A) (accept : ℕ → ℕ → A) (lo h n p : ℕ)
+    → f (high_part reject accept lo h n p) ≡ high_part (f reject) (λ v i. f (accept v i)) lo h n p
+map_high f reject accept lo h n p =
+    let span = 2 ^ (7 * n) in
+    let distance = span - 1 - h in
+    let neg = accept (18446744073709551615 - ((127 - lo) + 128 * distance)) p in
+    let pos = accept (lo + 128 * h) p in
+    let negative = cond (leb (2 ^ 56) distance) reject neg in
+    let positive = cond (leb (2 ^ 56) h) reject pos in
+    let joined = cond (leb (span / 2) h) negative positive in
+    rw (map_cond f (leb 10 n) reject (cond (leb span h) reject joined),
+        map_cond f (leb span h) reject joined, map_cond f (leb (span / 2) h) negative positive,
+        map_cond f (leb (2 ^ 56) distance) reject neg, map_cond f (leb (2 ^ 56) h) reject pos) refl
+
+abbrev tail_value : {A : Type 0} → A → (ℕ → ℕ → A) → ℕ → ℕ → ℕ → Option (ℕ × List Byte) → A
+tail_value reject accept low first size = elim [
+  | none ↦ reject
+  | some (high, rest) ↦
+      let next = size - length rest in
+      high_part reject accept low high (next - first) next
+]
+
+map_tail : {A B : Type 0} (f : A → B) (reject : A) (accept : ℕ → ℕ → A)
+    (low first size : ℕ) (decoded : Option (ℕ × List Byte))
+    → f (tail_value reject accept low first size decoded)
+      ≡ tail_value (f reject) (λ v i. f (accept v i)) low first size decoded
+map_tail f reject accept low first size none = refl
+map_tail f reject accept low first size (some (high, rest)) =
+    map_high f reject accept low high (size - length rest - first) (size - length rest)
+
+pub wide_map : {A B : Type 0} (f : A → B) (reject : A) (accept : ℕ → ℕ → A) (raw : List ℕ) (p : ℕ)
+    → f (wide reject accept raw p) ≡ wide (f reject) (λ v i. f (accept v i)) raw p
+wide_map f reject accept raw p = go (get_elem? raw p) refl
+  where
+    go : (head : Option ℕ) → get_elem? raw p ≡ head →
+        f (wide reject accept raw p) ≡ wide (f reject) (λ v i. f (accept v i)) raw p
+    go none absent = rw absent refl
+    go (some b) found =
+      let first = p + 1 in
+      let tail = decode_uleb64 (suffix raw first) in
+      let long = tail_value reject accept (b % 128) first (length raw) tail in
+      let neg = accept (18446744073709551615 - (127 - b)) first in
+      let pos = accept b first in
+      rw (found, map_cond f (leb 128 b) long (cond (leb 64 b) neg pos),
+          map_cond f (leb 64 b) neg pos, map_tail f reject accept (b % 128) first (length raw) tail) refl
+
+abbrev pub Payload : Type 0
+Payload = Option (U64 × ℕ)
+
+-- A one-byte scalar type fixes the single permitted opcode.
+abbrev pub opcode : ValType → ℕ
+opcode ValType.i32 = 65
+opcode ValType.i64 = 66
+opcode ValType.f32 = 67
+opcode ValType.f64 = 68
+opcode ValType.v128 = 0
+
+abbrev pub word32 : List ℕ → ℕ → Payload
+word32 raw p = elim (parse_s32 (suffix raw p)) [
+    | none ↦ none
+    | some (v, rest) ↦ some (v # 64, length raw - length rest)
+  ]
+
+-- Read the immediate in a dedicated four- or eight-byte window at base
+-- zero. The decoder cursor need not fit in a 32-bit guest memory index.
+abbrev pub value32 : List ℕ → Result ℕ
+value32 bytes = elim (mem_load_bytes (map (λ b. b # 8) bytes) (0 # 32) (record { align = 0; offset = 0 }) 4) [
+  | Result.ok bs ↦ Result.ok (Bits.toNat (Bits.ofBytes 32 bs))
+  | Result.trap t ↦ Result.trap t
+]
+
+abbrev pub value64 : List ℕ → Result WasmVal
+value64 bytes = elim (mem_load_bytes (map (λ b. b # 8) bytes) (0 # 32) (record { align = 0; offset = 0 }) 8) [
+  | Result.ok bs ↦ Result.ok (decode_load_val ValType.i64 MemWidth.w64 bs)
+  | Result.trap t ↦ Result.trap t
+]
+
+abbrev pub float32 : List ℕ → ℕ → Payload
+float32 raw p = cond (leb (p + 4) (length raw))
+    (elim (value32 (take 4 (drop p raw))) [
+      | Result.ok n ↦ some (n # 64, p + 4) | Result.trap _ ↦ none ]) none
+
+abbrev pub float64 : List ℕ → ℕ → Payload
+float64 raw p = cond (leb (p + 8) (length raw))
+    (elim (value64 (take 8 (drop p raw))) [
+      | Result.ok (WasmVal.v64 n) ↦ some (n, p + 8) | _ ↦ none ]) none
+
+abbrev pub immediate : (ℕ → U64) → ValType → List ℕ → ℕ → Payload
+immediate encode ValType.i32 raw p = word32 raw p
+immediate encode ValType.i64 raw p = wide none (λ v i. some (encode v, i)) raw p
+immediate encode ValType.f32 raw p = float32 raw p
+immediate encode ValType.f64 raw p = float64 raw p
+immediate encode ValType.v128 raw p = none
+
+abbrev pub tag_for : Bool → ℕ → Option ValType
+tag_for floats b = vector_tag floats (b # 8)
+
+abbrev pub marked : List ℕ → ℕ → Option ValType → Option GlobalType
+marked raw pos = elim [
+  | none ↦ none
+  | some ty ↦ elim (get_elem? raw pos) [
+      | none ↦ none
+      | some flag ↦ cond (leb flag 1)
+          (some (record { val_type = ty; mutable = eqb flag 1 })) none
+    ]
+]
+
+abbrev pub global_head : Bool → List ℕ → ℕ → Option GlobalType
+global_head floats raw p = elim (get_elem? raw p) [
+  | none ↦ none
+  | some b ↦ marked raw (p + 1) (tag_for floats b)
+]
+
+pub header_fields : (floats : Bool) (raw : List ℕ) (p b : ℕ) (ty : Option ValType)
+    → get_elem? raw p ≡ some b → tag_for floats b ≡ ty
+    → global_head floats raw p ≡ marked raw (p + 1) ty
+header_fields floats raw p b ty found classified = rw (found, classified) refl
+
+abbrev pub expression : (ℕ → U64) → ValType → List ℕ → ℕ → Payload
+expression encode ty raw p = elim (get_elem? raw p) [
+  | none ↦ none
+  | some op ↦ cond (eqb op (opcode ty)) (immediate encode ty raw (p + 1)) none
+]
+
+abbrev pub global_entry : (ℕ → U64) → Bool → List ℕ → ℕ → Option (Declaration × ℕ)
+global_entry encode floats raw p = elim (global_head floats raw p) [
+  | none ↦ none
+  | some gt ↦ elim (expression encode gt.val_type raw (p + 2)) [
+      | none ↦ none
+      | some (word, next) ↦ elim (get_elem? raw next) [
+          | none ↦ none
+          | some end ↦ cond (eqb end 11) (some ((gt, word), next + 1)) none
+        ]
+    ]
+]
+
+abbrev pub Prefix : Type 0
+Prefix = Option (List Declaration × ℕ)
+
+abbrev pub extend : List Declaration → Prefix → Prefix
+extend before = elim [ none ↦ none | some (later, rest) ↦ some (before ++ later, rest) ]
+
+-- This parser is deliberately linear in the declaration count. An emitter
+-- can use a balanced traversal as justified by globals_split below.
+unfoldable pub globals : (ℕ → U64) → Bool → List ℕ → ℕ → ℕ → Prefix
+globals encode floats raw zero start = some ([], start)
+globals encode floats raw (suc count) start = elim (global_entry encode floats raw start) [
+  | none ↦ none
+  | some (g, mid) ↦ elim (globals encode floats raw count mid) [
+      | none ↦ none
+      | some (gs, end) ↦ some (g ∷ gs, end)
+    ]
+]
+
+abbrev pub follow : (ℕ → U64) → Bool → List ℕ → ℕ → Prefix → Prefix
+follow encode floats raw count = elim [
+  | none ↦ none
+  | some (gs, mid) ↦ extend gs (globals encode floats raw count mid)
+]
+
+pub extend_empty : (out : Prefix) → extend [] out ≡ out
+extend_empty none = refl
+extend_empty (some (gs, next)) = refl
+
+extend_twice : (before first : List Declaration) (out : Prefix)
+    → extend (before ++ first) out ≡ extend before (extend first out)
+extend_twice before first none = refl
+extend_twice before first (some (later, rest)) = ap (λ vs. some (vs, rest)) (append_assoc before first later)
+
+pub follow_extend : (encode : ℕ → U64) (floats : Bool) (raw : List ℕ) (before : List Declaration)
+    (right : ℕ) (first : Prefix)
+    → follow encode floats raw right (extend before first) ≡ extend before (follow encode floats raw right first)
+follow_extend encode floats raw before right none = refl
+follow_extend encode floats raw before right (some (gs, mid)) =
+    extend_twice before gs (globals encode floats raw right mid)
+
+-- Prepending one declaration commutes with the continuation, including
+-- either rejection. This proves splitting without altering the cursor.
+abbrev one : (ℕ → U64) → Bool → List ℕ → ℕ → Option (Declaration × ℕ) → Prefix
+one encode floats raw n = elim [
+  | none ↦ none
+  | some (g, mid) ↦ extend [ g ] (globals encode floats raw n mid)
+]
+
+through : (encode : ℕ → U64) (floats : Bool) (raw : List ℕ) (left right : ℕ) (head : Option (Declaration × ℕ))
+    → ((mid : ℕ) → globals encode floats raw (left + right) mid
+        ≡ follow encode floats raw right (globals encode floats raw left mid))
+    → one encode floats raw (left + right) head ≡ follow encode floats raw right (one encode floats raw left head)
+through encode floats raw left right none induction = refl
+through encode floats raw left right (some (g, mid)) induction =
+    ap (extend [ g ]) (induction mid) ∙ sym (follow_extend encode floats raw [ g ] right (globals encode floats raw left mid))
+
+pub globals_split : (encode : ℕ → U64) (floats : Bool) (raw : List ℕ) (left right start : ℕ)
+    → globals encode floats raw (left + right) start ≡ follow encode floats raw right (globals encode floats raw left start)
+unfolding globals
+globals_split encode floats raw zero right start =
+    let sum : zero + right ≡ right = omega in
+    ap (λ count. globals encode floats raw count start) sum ∙ sym (extend_empty (globals encode floats raw right start))
+globals_split encode floats raw (suc left) right start =
+    let sum : suc left + right ≡ suc (left + right) = omega in
+    ap (λ count. globals encode floats raw count start) sum ∙
+      through encode floats raw left right (global_entry encode floats raw start) (globals_split encode floats raw left right)
+
+-- Successful parsing exposes exactly the declared number of globals.
+cons_count : (g : Declaration) (count : ℕ) (out : Prefix) (gs : List Declaration) (next : ℕ)
+    → extend [ g ] out ≡ some (gs, next)
+    → ((rest : List Declaration) (end : ℕ) → out ≡ some (rest, end) → length rest ≡ count)
+    → length gs ≡ suc count
+cons_count g count none gs next parsed shorter = absurd (cc only parsed)
+cons_count g count (some (rest, end)) gs next parsed shorter =
+    let same : gs ≡ g ∷ rest = cc only parsed in
+    rw same (omega only (shorter rest end refl))
+
+entry_count : (encode : ℕ → U64) (floats : Bool) (raw : List ℕ) (count : ℕ)
+    (head : Option (Declaration × ℕ)) (gs : List Declaration) (next : ℕ)
+    → one encode floats raw count head ≡ some (gs, next)
+    → ((mid : ℕ) (rest : List Declaration) (end : ℕ)
+        → globals encode floats raw count mid ≡ some (rest, end) → length rest ≡ count)
+    → length gs ≡ suc count
+entry_count encode floats raw count none gs next parsed shorter = absurd (cc only parsed)
+entry_count encode floats raw count (some (g, mid)) gs next parsed shorter =
+    cons_count g count (globals encode floats raw count mid) gs next parsed (shorter mid)
+
+pub globals_count : (encode : ℕ → U64) (floats : Bool) (raw : List ℕ) (count start : ℕ)
+    (gs : List Declaration) (next : ℕ)
+    → globals encode floats raw count start ≡ some (gs, next) → length gs ≡ count
+unfolding globals
+globals_count encode floats raw zero start gs next parsed =
+    let empty : gs ≡ [] = cc only parsed in rw empty refl
+globals_count encode floats raw (suc count) start gs next parsed =
+    entry_count encode floats raw count (global_entry encode floats raw start) gs next parsed
+      (globals_count encode floats raw count)

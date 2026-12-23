@@ -1,0 +1,225 @@
+-- Proofs of the bricks `s1-typecheck-br-table-indirect` and `s2-ctrl-br-table`. The contracts are in specs/BranchTable.antt.
+from RattleGenerated.Prelude use ThisTarget
+mod BranchTable {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.BranchLabels use
+    accepts, accepts_is, accepts_none, count_of, cut_state, fits, is_one, label_at, no_label, size_is, types_of
+from Rattle.verified_wasm_core.crate.proofs.Typecheck {𝓁} use frame, nothing_above, pop_empty, pop_known, pop_unknown, same_type, top_of
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use popped, represents, same_types, spec_state, spec_type, state_is, types_are
+from Rattle.verified_wasm_core.specs.Typecheck use Represents, SameTypes
+from Rattle.verified_wasm_core.types use typecheck-PolyStack as PolyStack, types-ValType as LiveType
+from VerifiedWasmSpec.Syntax use Instr, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, pop_list, pop_one, poly_stack
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌&&◌, ◌++◌, ◌==◌, ◌∷◌
+from native.List use drop, get_elem?, length, length-take, take, take-append-drop
+from std.Bool use Bool, beq, cond, false, true
+from std.List use map, reverse
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- `label_fits`
+
+abbrev listed : Option LiveType → List LiveType
+listed label = elim label [ none ↦ [] | some ty ↦ ty ∷ [] ]
+
+listed_types : (label : Option LiveType) → SameTypes (listed label) (types_of label)
+listed_types none = same_types []
+listed_types (some ty) = same_types (ty ∷ [])
+
+one_fits : (ty : ValType) (s x : StackState) (r : Bool) → pop_one ty s ≡ cond r (some x) none → r ≡ fits (ty ∷ []) s
+unfolding pop_list
+one_fits ty s x true pops = rw pops refl
+one_fits ty s x false pops = rw pops refl
+
+to_fits : (st : PolyStack) (label : Option LiveType) (ty : LiveType) (state x : StackState) (types : List ValType) (r : Bool)
+    → label ≡ some ty → Represents st state → SameTypes (listed label) types
+    → pop_one (spec_type ty) (spec_state st) ≡ cond r (some x) none → r ≡ fits types state
+to_fits st label ty state x types r is rep same pops =
+    let types_is : types ≡ spec_type ty ∷ [] = types_are (listed label) types same ∙ ap (λ l. map spec_type (listed l)) is in
+    rw (types_is, state_is st state rep) (one_fits (spec_type ty) (spec_state st) x r pops)
+
+pub label_arity-label_fits-returns-else-label : needs.label_arity-label_fits-returns-else-label-goal
+unfolding pop_list
+label_arity-label_fits-returns-else-label it state types rep same =
+    let types_is : types ≡ [] = types_are _ types same ∙ ap (λ l. map spec_type (listed l)) it.in-None.is in
+    rw types_is refl
+
+pub label_arity-label_fits-returns-then-len-base : needs.label_arity-label_fits-returns-then-len-base-goal
+label_arity-label_fits-returns-then-len-base it state types rep same =
+    let st = it.args.st.now in
+    let bare = nothing_above st.stack st.base (omega only (it.if-len-base.is, it.len-len.ensures.value)) in
+    to_fits st it.args.label it.in-Some.field-0 state (frame st.poly []) types st.poly it.in-Some.is rep same
+      (rw bare (pop_empty (spec_type it.in-Some.field-0) st.poly))
+
+pub label_arity-label_fits-returns : needs.label_arity-label_fits-returns-goal
+label_arity-label_fits-returns it state types rep same =
+    let st = it.args.st.now in
+    let ty = it.in-Some.field-0 in
+    let top = top_of st.stack st.base it.len-len.result it.element-value.value it.len-len.ensures.value it.if-len-base.is
+      (cc only (it.element-value.is, it.deref.ensures.value)) in
+    let below = reverse (drop st.base (take (it.len-len.result - 1) st.stack)) in
+    elim it.match-deref.branch [
+      | inl way ↦
+        let actual = way.in-Some-deref.field-0 in
+        let same_as = same_type it.this-call actual ty way.eq.result way.eq.ensures.value in
+        to_fits st it.args.label ty state (frame st.poly below) types it.match-deref.value it.in-Some.is rep same
+          (rw (top, way.in-Some-deref.is) (pop_known ty actual st.poly below it.match-deref.value (same_as ∙ sym way.value-is)))
+      | inr way ↦
+        to_fits st it.args.label ty state (frame st.poly []) types it.match-deref.value it.in-Some.is rep same
+          (rw (top, way.in-None-deref.is, way.value-is) (pop_unknown (spec_type ty) st.poly below))
+    ]
+
+-- ---- `targets_fit`
+
+singleton : {A : Type 0} (xs : List A) (x : A) → length xs ≡ 1 → get_elem? xs 0 ≡ some x → xs ≡ x ∷ []
+singleton [] x len first = absurd (omega only len)
+singleton (y ∷ []) x len first = ap (λ o. elim o [ none ↦ y | some v ↦ v ] ∷ []) first
+singleton (y ∷ z ∷ xs) x len first = absurd (omega only len)
+
+all_append : {A : Type 0} (xs ys : List A) (f : A → Bool) → List.all (xs ++ ys) f ≡ (List.all xs f && List.all ys f)
+all_append [] ys f = refl
+all_append (x ∷ xs) ys f = grind_qf (all_append xs ys f)
+
+pub label_arity-targets_fit-returns-then-l-len : needs.label_arity-targets_fit-returns-then-l-len-goal
+label_arity-targets_fit-returns-then-l-len it C state has rep =
+    let only = singleton it.args.targets.now it.element-targets.value (sym it.len-count.ensures.value ∙ it.if-count-eq1.is) it.element-targets.is in
+    let missing = no_label it.args.frames.now C it.element-targets.value has
+      (omega only (it.len.ensures.value, it.l.is, it.if-l-len.is)) in
+    rw (only, accepts_none C state (count_of it.args.shared) it.element-targets.value missing) refl
+
+pub label_arity-targets_fit-returns-then-count-eq1 : needs.label_arity-targets_fit-returns-then-count-eq1-goal
+label_arity-targets_fit-returns-then-count-eq1 it C state has rep =
+    let frames = it.args.frames.now in
+    let t = it.element-targets.value in
+    let label = it.label_type-label.result in
+    let only = singleton it.args.targets.now t (sym it.len-count.ensures.value ∙ it.if-count-eq1.is) it.element-targets.is in
+    let place : it.len-then-count-eq1.result - 1 - it.l.result ≡ length frames - 1 - t =
+      omega only (it.len-then-count-eq1.ensures.value, it.l.is) in
+    let at_t : List.get? C.labels t ≡ some (types_of label) =
+      label_at frames C t it.element-frames.value has (omega only (it.len.ensures.value, it.l.is, it.if-l-len.is))
+        (subst (λ k. get_elem? frames k ≡ some it.element-frames.value) place it.element-frames.is)
+      ∙ ap (λ a. some (types_of a)) (sym it.label_type-label.ensures.value) in
+    let verdict = accepts_is C state t label it.args.shared at_t in
+    let sizes : beq it.is_some.result it.is_some-then-count-eq1.result ≡ beq (is_one label) (is_one it.args.shared) =
+      λ i. beq (it.is_some.ensures.value i) (it.is_some-then-count-eq1.ensures.value i) in
+    rw only
+      (elim it.after-if-is_some-is_some.branch [
+        | inl way ↦
+          rw (way.value-is, verdict, sym sizes ∙ way.if-is_some-is_some.is,
+              sym (way.label_fits.ensures.value state _ rep (listed_types label)) ∙ way.if-label_fits.is) refl
+        | inr way ↦ elim way.not-then-is_some-is_some.branch [
+          | inl other ↦ rw (way.value-is, verdict, sym sizes ∙ other.if-is_some-is_some.is) refl
+          | inr other ↦
+            rw (way.value-is, verdict, sym sizes ∙ other.if-is_some-is_some.is,
+                sym (other.label_fits.ensures.value state _ rep (listed_types label)) ∙ other.if-label_fits.is) refl
+        ]
+      ])
+
+pub label_arity-targets_fit-returns : needs.label_arity-targets_fit-returns-goal
+label_arity-targets_fit-returns it C state has rep =
+    let xs = it.args.targets.now in
+    let half = it.half.result in
+    let ok = accepts C state (count_of it.args.shared) in
+    let whole : List.all xs ok ≡ (List.all (take half xs) ok && List.all (drop half xs) ok) =
+      ap (λ l. List.all l ok) (sym (take-append-drop half xs)) ∙ all_append (take half xs) (drop half xs) ok in
+    let low : List.all (take half xs) ok ≡ it.targets_fit.result =
+      ap (λ l. List.all l ok) (sym it.index.ensures.value) ∙ sym (it.targets_fit.ensures.value C state has rep) in
+    rw (whole, low)
+      (elim it.after-if-targets_fit.branch [
+        | inl way ↦
+          rw (way.value-is, way.if-targets_fit.is, sym way.index-then-targets_fit.ensures.value,
+              sym (way.targets_fit-then-targets_fit.ensures.value C state has rep), way.if-targets_fit-then-targets_fit.is) refl
+        | inr way ↦ elim way.not-then-targets_fit.branch [
+          | inl other ↦ rw (way.value-is, other.if-targets_fit.is) refl
+          | inr other ↦
+            rw (way.value-is, other.if-targets_fit.is, sym other.index-then-targets_fit.ensures.value,
+                sym (other.targets_fit-then-targets_fit.ensures.value C state has rep), other.if-targets_fit-then-targets_fit.is) refl
+        ]
+      ])
+
+-- ---- `check_br_table`
+
+same_size : (a : Option LiveType) (r : Bool) → cond (beq (is_one a) (is_one a)) r false ≡ r
+same_size none r = refl
+same_size (some _) r = refl
+
+pub label_arity-check_br_table-returns-then-not-pop_type : needs.label_arity-check_br_table-returns-then-not-pop_type-goal
+label_arity-check_br_table-returns-then-not-pop_type it C before after has b a =
+    rw (state_is _ before b, popped LiveType.I32 _ _ _ it.pop_type.ensures.popped, it.if-not-pop_type.is) refl
+
+pub label_arity-check_br_table-returns-then-last-depth : needs.label_arity-check_br_table-returns-then-last-depth-goal
+label_arity-check_br_table-returns-then-last-depth it C before after has b a =
+    let missing = no_label it.args.ctx.now.frames.now C it.args.default_lbl has
+      (omega only (it.len-depth.ensures.value, it.last.is, it.if-last-depth.is)) in
+    rw (state_is _ before b, popped LiveType.I32 _ _ _ it.pop_type.ensures.popped, it.if-not-pop_type.is,
+        accepts_none C (spec_state it.borrow-pop_type.new) _ it.args.default_lbl missing) refl
+
+pub label_arity-check_br_table-returns-then-not-targets_fit : needs.label_arity-check_br_table-returns-then-not-targets_fit-goal
+label_arity-check_br_table-returns-then-not-targets_fit it C before after has b a =
+    let frames = it.args.ctx.now.frames.now in
+    let below = it.borrow-pop_type.new in
+    let last = it.args.default_lbl in
+    let shared = it.label_type-shared.result in
+    let place : it.len-depth.result - 1 - it.last.result ≡ length frames - 1 - last = omega only (it.len-depth.ensures.value, it.last.is) in
+    let at_last : List.get? C.labels last ≡ some (types_of shared) =
+      label_at frames C last it.element-ctx-frames.value has (omega only (it.len-depth.ensures.value, it.last.is, it.if-last-depth.is))
+        (subst (λ k. get_elem? frames k ≡ some it.element-ctx-frames.value) place it.element-ctx-frames.is)
+      ∙ ap (λ l. some (types_of l)) (sym it.label_type-shared.ensures.value) in
+    let size : List.length (elim (List.get? C.labels last) [ none ↦ [] | some types ↦ types ]) ≡ count_of shared =
+      ap (λ o. List.length (elim o [ none ↦ [] | some types ↦ types ])) at_last ∙ size_is shared in
+    let first = ap (λ k. accepts C (spec_state below) k last) size ∙ accepts_is C (spec_state below) last shared shared at_last ∙ same_size shared _
+      ∙ sym (it.label_fits.ensures.value (spec_state below) _ (represents below) (listed_types shared)) in
+    rw (state_is _ before b, popped LiveType.I32 _ _ _ it.pop_type.ensures.popped, it.if-not-pop_type.is, first, size)
+      (elim it.after-if-not-label_fits-2.branch [
+        | inl way ↦ rw way.if-not-label_fits.is refl
+        | inr way ↦
+          rw (way.if-not-label_fits.is, sym (way.targets_fit.ensures.value C (spec_state below) has (represents below)),
+              way.if-not-targets_fit.is) refl
+      ])
+
+pub label_arity-check_br_table-returns : needs.label_arity-check_br_table-returns-goal
+label_arity-check_br_table-returns it C before after has b a =
+    let frames = it.args.ctx.now.frames.now in
+    let below = it.borrow-pop_type.new in
+    let last = it.args.default_lbl in
+    let shared = it.label_type-shared.result in
+    let place : it.len-depth.result - 1 - it.last.result ≡ length frames - 1 - last = omega only (it.len-depth.ensures.value, it.last.is) in
+    let at_last : List.get? C.labels last ≡ some (types_of shared) =
+      label_at frames C last it.element-ctx-frames.value has (omega only (it.len-depth.ensures.value, it.last.is, it.if-last-depth.is))
+        (subst (λ k. get_elem? frames k ≡ some it.element-ctx-frames.value) place it.element-ctx-frames.is)
+      ∙ ap (λ l. some (types_of l)) (sym it.label_type-shared.ensures.value) in
+    let size : List.length (elim (List.get? C.labels last) [ none ↦ [] | some types ↦ types ]) ≡ count_of shared =
+      ap (λ o. List.length (elim o [ none ↦ [] | some types ↦ types ])) at_last ∙ size_is shared in
+    let first = ap (λ k. accepts C (spec_state below) k last) size ∙ accepts_is C (spec_state below) last shared shared at_last ∙ same_size shared _
+      ∙ sym (it.label_fits.ensures.value (spec_state below) _ (represents below) (listed_types shared)) in
+    let ends : spec_state it.args.st.new ≡ poly_stack =
+      ap spec_state it.end-st
+        ∙ cut_state (record { stack = it.borrow-truncate.new; base = below.base; poly = true }) refl
+            (rw it.truncate.ensures.keeps (omega (length-take below.base below.stack))) in
+    rw (state_is _ before b, state_is _ after a, ends, popped LiveType.I32 _ _ _ it.pop_type.ensures.popped, it.if-not-pop_type.is, first, size,
+        it.if-not-label_fits.is, sym (it.targets_fit.ensures.value C (spec_state below) has (represents below)), it.if-not-targets_fit.is) refl
+
+-- ---- `dispatch_br_table`
+
+same_get : {A : Type 0} (xs : List A) (i : ℕ) → List.get? xs i ≡ get_elem? xs i
+same_get [] i = refl
+same_get (x ∷ xs) zero = refl
+same_get (x ∷ xs) (suc i) = same_get xs i
+
+past_end : {A : Type 0} (xs : List A) (i : ℕ) → length xs ≤ i → List.get? xs i ≡ none
+past_end [] i _ = refl
+past_end (x ∷ xs) zero beyond = absurd (omega only beyond)
+past_end (x ∷ xs) (suc i) beyond = past_end xs i (omega only beyond)
+
+pub label_arity-dispatch_br_table-returns : needs.label_arity-dispatch_br_table-returns-goal
+label_arity-dispatch_br_table-returns it =
+    let xs = it.args.targets.now in
+    elim it.if-i-len.branch [
+      | inl way ↦
+        rw (way.value-is, same_get xs it.args.idx, ap (get_elem? xs) (sym it.i.is) ∙ way.element-targets.is) refl
+      | inr way ↦
+        rw (way.value-is, past_end xs it.args.idx (omega only (it.i.is, it.len.ensures.value, way.if-i-len.is))) refl
+    ]

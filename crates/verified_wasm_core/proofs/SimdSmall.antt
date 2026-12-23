@@ -1,0 +1,143 @@
+-- One lane of each operation on 8-bit and 16-bit lanes.
+from RattleGenerated.Prelude use ThisTarget
+mod SimdSmall {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.BitOps32 {𝓁} use shr_exact
+from Rattle.verified_wasm_core.crate.proofs.SimdTerms use sign_flag
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌+ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleLemmas.Integers use extent
+from RattleLemmas.Widths use of_ℤ, w16, w32, w8
+from RattleX86Words.Conversions use to_Int
+from RattleX86Words.Proofs.Integers use from_Int-add, from_Int-to_Int, to_Int-from_Int
+from RattleX86Words.Proofs.Signed use ofInt-add, sext-eq-ofInt, toInt-ofInt, toInt_by_sign
+from RattleX86Words.Proofs.Bits use msb-eq-leb
+from RattleX86Words.Proofs.Widths use slt-eq-ltb_ℤ, toNat-ofInt_at_width, toNat-sext_at_width
+from RattleX86Words.Proofs.Words use eq-ofNat, ofNat-mod, toNat-add, toNat-ofNat_of_lt, zext-eq-ofNat, zext-ofNat_of_lt
+from VerifiedWasmSpec.Semantics use Result, eval_i32_binop, eval_i32_relop
+from X86.Arith.Lanes use clamp, saturateSigned, saturateUnsigned
+use X86.Base.Bits
+from X86.Init use ◌#◌
+use X86.Std.BitVec
+use X86.Std.Int
+from native.Bool use ltb
+from native.Nat use div-le_self, mod-eq_of_lt
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+add_words : (x y : ℕ) → x + y < 2 ^ 32 → BitVec.add (x # 32) (y # 32) ≡ ((x + y) # 32)
+add_words x y fits =
+    eq-ofNat _ _ (rw (toNat-add, toNat-ofNat_of_lt 32 x (omega only fits), toNat-ofNat_of_lt 32 y (omega only fits))
+      (mod-eq_of_lt fits))
+
+pub simd_small-add_pair-returns : needs.simd_small-add_pair-returns-goal
+unfolding eval_i32_binop
+simd_small-add_pair-returns it =
+    let hx = it.ranges.x in let hy = it.ranges.y in
+    rw (zext-ofNat_of_lt 32 8 it.args.x hx, zext-ofNat_of_lt 32 8 it.args.y hy,
+        zext-ofNat_of_lt 32 16 (it.args.x + it.args.y) (omega only (hx, hy)))
+      (ap Result.ok (add_words it.args.x it.args.y (omega only (hx, hy))))
+
+ok_injective : (x y : Bits.Bits 32) → Result.ok x ≡ Result.ok y → x ≡ y
+ok_injective x y same = ap (λ outcome. elim outcome [ Result.ok v ↦ v | Result.trap _ ↦ x ]) same
+
+pub simd_small-shr_u16-returns : needs.simd_small-shr_u16-returns-goal
+simd_small-shr_u16-returns it =
+    let x = it.args.x in let r = it.i32_shift.result in
+    let small : x < 2 ^ 32 = omega only it.ranges.x in
+    let shifted = x / 2 ^ (it.args.k % 32) in
+    let less : shifted ≤ x = div-le_self x _ in
+    let same : r ≡ shifted =
+      sym (toNat-ofNat_of_lt 32 r it.i32_shift.range)
+      ∙ ap Bits.toNat (ok_injective _ _ (sym it.i32_shift.ensures.value ∙ shr_exact x it.args.k small it.ranges.k))
+      ∙ toNat-ofNat_of_lt 32 shifted (omega only (less, small)) in
+    let bounded : r < 2 ^ 16 = omega only (same, less, it.ranges.x) in
+    rw (mod-eq_of_lt {n = r} {m = 65536} bounded, zext-ofNat_of_lt 32 16 x it.ranges.x, zext-ofNat_of_lt 32 16 r bounded)
+      it.i32_shift.ensures.value
+
+pub simd_small-shl_u8-returns : needs.simd_small-shl_u8-returns-goal
+simd_small-shl_u8-returns it =
+    let r = it.i32_shift.result in
+    rw (zext-ofNat_of_lt 32 8 it.args.x it.ranges.x, it.i32_shift.ensures.value, zext-eq-ofNat 8 (r # 32),
+        toNat-ofNat_of_lt 32 r it.i32_shift.range, ofNat-mod 8 r) refl
+
+toInt_small : (s : ℕ) → s < 2 ^ 31 → Bits.toInt (s # 32) ≡ Int.ofNat s
+toInt_small s small =
+    rw (toInt_by_sign, msb-eq-leb, toNat-ofNat_of_lt 32 s (omega only small)) (grind_qf only small)
+
+saturate_u8 : (s : ℕ) → saturateUnsigned 8 (Int.ofNat s) ≡ (cond (ltb s 256) s 255 # 8)
+unfolding saturateUnsigned clamp Bits.ofInt BitVec.ofInt
+saturate_u8 s = grind_qf
+
+pub simd_small-add_sat_u8-returns : needs.simd_small-add_sat_u8-returns-goal
+unfolding eval_i32_binop
+simd_small-add_sat_u8-returns it =
+    let x = it.args.x in let y = it.args.y in let hx = it.ranges.x in let hy = it.ranges.y in
+    let chosen : cond (ltb (x + y) 256) (x + y) 255 ≡ it.if-s-lt256.value = grind_qf only (it.if-s-lt256.branch, it.s.is) in
+    rw (zext-ofNat_of_lt 32 8 x hx, zext-ofNat_of_lt 32 8 y hy)
+      (ap (λ s. Result.ok (saturateUnsigned 8 (Bits.toInt s))) (add_words x y (omega only (hx, hy)))
+       ∙ ap (λ s. Result.ok (saturateUnsigned 8 s)) (toInt_small (x + y) (omega only (hx, hy)))
+       ∙ ap Result.ok (saturate_u8 (x + y))
+       ∙ ap (λ s. Result.ok (s # 8)) chosen)
+
+flag_bit : (b : Bool) → Bits.toNat (Bits.zext 1 (Bits.ofBool 32 b)) ≡ cond b 1 0
+unfolding Bits.ofBool Bits.zext BitVec.setWidth BitVec.toNat BitVec.ofNat
+flag_bit false = refl
+flag_bit true = refl
+
+pub flag_value : (x : ℕ) → x < 2 ^ 8 → Bits.toNat (sign_flag x) ≡ x / 128
+unfolding eval_i32_relop
+flag_value x small =
+    let wide = toNat-sext_at_width w8 w32 refl refl omega (x # 8) in
+    rw (flag_bit, slt-eq-ltb_ℤ w32 refl, wide, toNat-ofNat_of_lt 8 x small, toNat-ofNat_of_lt 32 0 omega)
+      (grind_qf only small)
+
+-- Signed 16-bit lanes.
+extended : (z : ℤ) → extent z < 2 ^ 15 → Bits.sext 32 (of_ℤ w16 z # 16) ≡ Bits.ofInt 32 (to_Int z)
+extended z fits =
+    let pattern : Bits.ofInt 16 (to_Int z) ≡ (of_ℤ w16 z # 16) =
+      eq-ofNat _ _ (toNat-ofInt_at_width w16 refl z (omega only fits)) in
+    ap (Bits.sext 32) (sym pattern)
+    ∙ sext-eq-ofInt 32 (Bits.ofInt 16 (to_Int z))
+    ∙ ap (Bits.ofInt 32) (toInt-ofInt 16 (to_Int z) omega (rw (from_Int-to_Int z) fits))
+
+sum_value : (x y s : ℤ) → extent x < 2 ^ 15 → extent y < 2 ^ 15 → s ≡ x +ℤ y → extent s < 2 ^ 31
+    → Bits.toInt (BitVec.add (Bits.sext 32 (of_ℤ w16 x # 16)) (Bits.sext 32 (of_ℤ w16 y # 16))) ≡ to_Int s
+sum_value x y s hx hy is hs =
+    let total : Int.add (to_Int x) (to_Int y) ≡ to_Int s =
+      sym (to_Int-from_Int _)
+      ∙ ap to_Int (from_Int-add (to_Int x) (to_Int y) ∙ ap₂ ◌+ℤ◌ (from_Int-to_Int x) (from_Int-to_Int y) ∙ sym is) in
+    rw (extended x hx, extended y hy, ← (ofInt-add 32 (to_Int x) (to_Int y)), total)
+      (toInt-ofInt 32 (to_Int s) omega (rw (from_Int-to_Int s) hs))
+
+mod _ (s : ℤ) where
+  unfolding saturateSigned clamp Bits.ofInt BitVec.ofInt
+  above : pos 32767 <ℤ s → saturateSigned 16 (to_Int s) ≡ (of_ℤ w16 (pos 32767) # 16)
+  above is = grind_qf
+  under : s <ℤ neg_ℤ (pos 32768) → saturateSigned 16 (to_Int s) ≡ (of_ℤ w16 (neg_ℤ (pos 32768)) # 16)
+  under is = grind_qf
+
+inside : (s : ℤ) → neg_ℤ (pos 32768) ≤ℤ s → s ≤ℤ pos 32767 → saturateSigned 16 (to_Int s) ≡ (of_ℤ w16 s # 16)
+unfolding saturateSigned clamp
+inside s low high =
+    let kept : clamp (Int.neg (Int.ofNat 32768)) (Int.ofNat 32767) (to_Int s) ≡ to_Int s = grind_qf in
+    ap (Bits.ofInt 16) kept ∙ eq-ofNat _ _ (toNat-ofInt_at_width w16 refl s grind_qf)
+
+pub simd_small-add_sat_i16-returns-then-s-gt : needs.simd_small-add_sat_i16-returns-then-s-gt-goal
+unfolding eval_i32_binop
+simd_small-add_sat_i16-returns-then-s-gt it =
+    ap (λ v. Result.ok (saturateSigned 16 v)) (sum_value it.args.x it.args.y it.s.result grind_qf grind_qf it.s.is grind_qf)
+    ∙ ap Result.ok (above it.s.result it.if-s-gt.is)
+
+pub simd_small-add_sat_i16-returns-then-s-lt : needs.simd_small-add_sat_i16-returns-then-s-lt-goal
+unfolding eval_i32_binop
+simd_small-add_sat_i16-returns-then-s-lt it =
+    ap (λ v. Result.ok (saturateSigned 16 v)) (sum_value it.args.x it.args.y it.s.result grind_qf grind_qf it.s.is grind_qf)
+    ∙ ap Result.ok (under it.s.result it.if-s-lt.is)
+
+pub simd_small-add_sat_i16-returns : needs.simd_small-add_sat_i16-returns-goal
+unfolding eval_i32_binop
+simd_small-add_sat_i16-returns it =
+    ap (λ v. Result.ok (saturateSigned 16 v)) (sum_value it.args.x it.args.y it.s.result grind_qf grind_qf it.s.is grind_qf)
+    ∙ ap Result.ok (inside it.s.result it.if-s-lt.is it.if-s-gt.is)

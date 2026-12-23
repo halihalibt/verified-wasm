@@ -1,0 +1,32 @@
+from RattleGenerated.Prelude use ThisTarget
+mod TypeViews {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-FuncTypeDef as LiveSig, types-ValType as LiveType
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Syntax use FuncType, ValType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, [], none, some, true, ◌#◌, ◌++◌, ◌∷◌
+from native.List use drop, take
+from Prim.Native.Nat use ◌-◌
+from std.List use map
+from std.Path use ◌≡◌
+
+abbrev pub vector_slice : List ℕ → ℕ → ℕ → List Byte
+vector_slice raw start end = map (λ b. b # 8) (take (end - start) (drop start raw))
+
+abbrev pub vector_view : LiveType → ValType
+vector_view = elim [
+  | LiveType.I32 ↦ ValType.i32
+  | LiveType.I64 ↦ ValType.i64
+  | LiveType.F32 ↦ ValType.f32
+  | LiveType.F64 ↦ ValType.f64
+  | LiveType.V128 ↦ ValType.v128
+]
+
+abbrev pub entry_view : LiveSig → FuncType
+entry_view sig = record {
+    params = map vector_view sig.params;
+    results = map vector_view sig.results;
+  }

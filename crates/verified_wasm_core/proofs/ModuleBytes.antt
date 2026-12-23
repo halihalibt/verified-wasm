@@ -1,0 +1,106 @@
+-- Proofs of brick `s1-instr-core-decoder`, part 11: the code entries that the live decoder gives are those of the module's bytes.
+from RattleGenerated.Prelude use ThisTarget
+mod ModuleBytes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.ModuleFuncs {𝓁} use row_view
+from Rattle.verified_wasm_core.types use local_groups-WasmCodeBody as Entry
+from VerifiedWasmLemmas.CodeBodies use bodies, entries, find_code, frame, frame_goes_on, read_functions
+from VerifiedWasmSpec.Syntax use FuncType, ValType
+use X86.Std.List
+use X86.Std.BitVec
+from X86.Init use List, Option, [], none, some
+from native.Bool use eqb, leb
+from native.List use drop, length, take
+from std.Bool use Bool, false, true
+from std.List use map
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The walk over the sections
+
+over : (fuel : ℕ) (raw : List ℕ) (pos : ℕ) → length raw ≤ pos → find_code (suc fuel) raw pos ≡ some none
+unfolding find_code
+over fuel raw pos far =
+    let is : leb (length raw) pos ≡ true = grind only far in rw is refl
+
+not_over : (raw : List ℕ) (pos : ℕ) → pos < length raw → leb (length raw) pos ≡ false
+not_over raw pos near = grind only near
+
+broken : (fuel : ℕ) (raw : List ℕ) (pos : ℕ) → pos < length raw → frame raw pos ≡ none → find_code (suc fuel) raw pos ≡ none
+unfolding find_code
+broken fuel raw pos near is = rw (not_over raw pos near, is) refl
+
+here : (fuel : ℕ) (raw : List ℕ) (pos start end next : ℕ) → pos < length raw → frame raw pos ≡ some (10, start, end, next)
+    → find_code (suc fuel) raw pos ≡ some (some (start, end))
+unfolding find_code
+here fuel raw pos start end next near is = rw (not_over raw pos near, is) refl
+
+further_on : (fuel : ℕ) (raw : List ℕ) (pos id start end next : ℕ) → pos < length raw → frame raw pos ≡ some (id, start, end, next) → ¬ (id ≡ 10)
+    → find_code (suc fuel) raw pos ≡ find_code fuel raw next
+unfolding find_code
+further_on fuel raw pos id start end next near is other =
+    let no : eqb id 10 ≡ false = grind only other in rw (not_over raw pos near, is, no) refl
+
+pub decoder-locate_code-returns-then-pos-len : needs.decoder-locate_code-returns-then-pos-len-goal
+decoder-locate_code-returns-then-pos-len it fuel _ =
+    over fuel it.args.bytes.now it.args.pos (omega only (it.len.ensures.value, it.if-pos-len.is))
+
+pub decoder-locate_code-returns-else-next_section : needs.decoder-locate_code-returns-else-next_section-goal
+decoder-locate_code-returns-else-next_section it fuel _ =
+    broken fuel it.args.bytes.now it.args.pos (omega only (it.len.ensures.value, it.if-pos-len.is)) (sym it.next_section-id.ensures.value ∙ it.in-None.is)
+
+pub decoder-locate_code-returns-then-id-eq10 : needs.decoder-locate_code-returns-then-id-eq10-goal
+decoder-locate_code-returns-then-id-eq10 it fuel _ =
+    let (id, start, end, next) = it.in-Some.field-0 in
+    here fuel it.args.bytes.now it.args.pos it.in-Some.field-0.1 it.in-Some.field-0.2 it.in-Some.field-0.3 (omega only (it.len.ensures.value, it.if-pos-len.is))
+      (sym it.next_section-id.ensures.value ∙ it.in-Some.is ∙ ap (λ (n : ℕ). some (n, it.in-Some.field-0.1, it.in-Some.field-0.2, it.in-Some.field-0.3)) it.if-id-eq10.is)
+
+pub decoder-locate_code-returns-then-id-eq10-clause-unnamed-2 : needs.decoder-locate_code-returns-then-id-eq10-clause-unnamed-2-goal
+decoder-locate_code-returns-then-id-eq10-clause-unnamed-2 it start end is =
+    let (_, before, inside, _) = frame_goes_on it.args.bytes.now it.args.pos it.in-Some.field-0.0 it.in-Some.field-0.1 it.in-Some.field-0.2 it.in-Some.field-0.3
+      (sym it.next_section-id.ensures.value ∙ it.in-Some.is) in
+    let start_is : it.in-Some.field-0.1 ≡ start = cc only is in
+    let end_is : it.in-Some.field-0.2 ≡ end = cc only is in
+    (omega only (before, start_is, end_is), omega only (inside, end_is))
+
+pub decoder-locate_code-returns : needs.decoder-locate_code-returns-goal
+decoder-locate_code-returns it fuel enough =
+    let near : it.args.pos < length it.args.bytes.now = omega only (it.len.ensures.value, it.if-pos-len.is) in
+    let framed : frame it.args.bytes.now it.args.pos ≡ some it.in-Some.field-0 = sym it.next_section-id.ensures.value ∙ it.in-Some.is in
+    let (first, second, _, same) = frame_goes_on it.args.bytes.now it.args.pos it.in-Some.field-0.0 it.in-Some.field-0.1 it.in-Some.field-0.2 it.in-Some.field-0.3 framed in
+    let on : it.args.pos < it.in-Some.field-0.3 = omega only (first, second, same) in
+    further_on fuel it.args.bytes.now it.args.pos it.in-Some.field-0.0 it.in-Some.field-0.1 it.in-Some.field-0.2 it.in-Some.field-0.3 near framed it.if-id-eq10.is
+    ∙ less fuel enough near on
+  where
+    less : (fuel : ℕ) → length it.args.bytes.now ≤ it.args.pos + fuel → it.args.pos < length it.args.bytes.now → it.args.pos < it.in-Some.field-0.3
+        → find_code fuel it.args.bytes.now it.in-Some.field-0.3 ≡ it.locate_code.result
+    less zero enough near on = absurd (omega only (enough, near))
+    less (suc fuel) enough near on = it.locate_code.ensures.value fuel (omega only (enough, on))
+
+-- ---- The entries
+
+pub decoder-code_entries-returns-else-found : needs.decoder-code_entries-returns-else-found-goal
+unfolding bodies read_functions
+decoder-code_entries-returns-else-found it rows start end is =
+    let start_is : 0 ≡ start = cc only is in
+    let end_is : 0 ≡ end = cc only is in
+    let rows_are : [] ≡ rows = sym it.new.ensures.value ∙ cc only is in
+    let none_found : find_code (suc (length it.args.bytes.now)) it.args.bytes.now 8 ≡ some none =
+      it.locate_code-found.ensures.value (length it.args.bytes.now) (omega only) ∙ it.in-Some.is ∙ ap some it.in-None-found.is in
+    (omega only (start_is, end_is), omega only end_is, λ types. rw (none_found, sym rows_are) refl)
+
+pub decoder-code_entries-returns : needs.decoder-code_entries-returns-goal
+unfolding read_functions
+decoder-code_entries-returns it rows start end is =
+    let raw = it.args.bytes.now in
+    let start_is : it.in-Some-found.field-0.0 ≡ start = cc only is in
+    let end_is : it.in-Some-found.field-0.1 ≡ end = cc only is in
+    let rows_are : it.in-Some-code_table.field-0 ≡ rows = cc only is in
+    let found : find_code (suc (length raw)) raw 8 ≡ some (some (start, end)) =
+      it.locate_code-found.ensures.value (length raw) (omega only) ∙ it.in-Some.is ∙ ap some it.in-Some-found.is ∙ rw (start_is, end_is) refl in
+    let (before, inside) = it.locate_code-found.ensures.unnamed-2 start end (it.in-Some.is ∙ ap some it.in-Some-found.is ∙ rw (start_is, end_is) refl) in
+    let section : it.index.result.now ≡ drop start (take end raw) = it.index.ensures.value ∙ rw (start_is, end_is) refl in
+    let table : some (map row_view rows) ≡ entries it.args.floats (drop start (take end raw)) =
+      rw (sym section) (rw (it.in-Some-code_table.is, rows_are) at it.code_table-rows.ensures.value) in
+    (before, inside, λ types. rw (found, sym table) refl)

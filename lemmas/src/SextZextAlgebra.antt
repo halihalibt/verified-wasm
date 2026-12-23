@@ -1,0 +1,125 @@
+-- General-width zero/sign-extension composition algebra for `X86.Base.Bits`.
+-- Widths are universally quantified and related only by the stated order
+-- hypotheses, so every law applies at the Wasm 8/16/32 -> 32/64 extension
+-- sites (and at any other widths) without a per-width unfolding.
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Init use
+    Nat, addNat, divNat, false, inl, inr, modNat, mulNat, refl, subNat, suc, true, ◌%◌, ◌*◌, ◌+◌,
+    ◌-◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+use X86.Std.BitVec
+from native.Nat use
+    add-mod_right, add-mul-mod_self_left, mod-eq_of_lt, one-le-pow, pow-add, pow-le-pow_right
+from std.Path use ap, sym, ◌∙◌
+
+-- The value of a zero-extension is the source value reduced at the target
+-- width; every composition law below is read off this equation.
+toNat_zext : {n : Nat} (m : Nat) (x : Bits n) → Bits.toNat (Bits.zext m x) ≡ Bits.toNat x % 2 ^ m
+unfolding Bits.zext BitVec.setWidth BitVec.ofNat BitVec.toNat
+toNat_zext m x = refl
+
+-- Monotonicity of the modulus, in the form the extension laws consume it.
+pow_le_of_le : {n m : Nat} → n ≤ m → 2 ^ n ≤ 2 ^ m
+pow_le_of_le h = pow-le-pow_right omega h
+
+-- A value already below the smaller modulus is unchanged by reduction at
+-- any wider modulus, and reduction at a narrower modulus afterwards still
+-- recovers it.  This is the arithmetic heart of both wrap laws.
+mod_pow_of_lt : {n m : Nat} (a : Nat) → a < 2 ^ n → n ≤ m → a % 2 ^ m ≡ a
+mod_pow_of_lt a h hnm = mod-eq_of_lt (omega (h, pow_le_of_le hnm))
+
+-- Sign-extension, read on values: below the sign threshold the value is
+-- preserved; at or above it, the value grows by exactly the difference of
+-- the two moduli.  The threshold fact is kept in each branch so downstream
+-- sign arguments do not have to reconstruct which case they are in.
+toNat_sext_cases : {n m : Nat} (x : Bits n)
+    → n ≤ m
+    → ((2 * Bits.toNat x < 2 ^ n) × (Bits.toNat (Bits.sext m x) ≡ Bits.toNat x))
+      ⊎ ((2 ^ n ≤ 2 * Bits.toNat x) × (Bits.toNat (Bits.sext m x) + 2 ^ n ≡ Bits.toNat x + 2 ^ m))
+unfolding Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt BitVec.toNat BitVec.ofNat
+toNat_sext_cases {n} {m} x hnm =
+    grind (BitVec.toNat_lt x, pow_le_of_le hnm, one-le-pow n 2 omega, one-le-pow m 2 omega)
+
+-- Splitting a wider modulus at a narrower width.
+pow_split_of_le : {n m : Nat} → n ≤ m → 2 ^ m ≡ 2 ^ n * 2 ^ (m - n)
+pow_split_of_le {n} {m} h =
+    let split : m ≡ n + (m - n) = omega in ap (λ e. 2 ^ e) split ∙ pow-add 2 n (m - n)
+
+-- Zero-extending in two steps, through any intermediate width at least
+-- the source width, is the direct zero-extension to the final width.
+-- (The intermediate step is value-preserving, so the final width is
+-- unconstrained: this covers widening chains and a final truncation.)
+pub zext_zext_trans :
+    {n m k : Nat} (x : Bits n) → n ≤ m → Bits.zext k (Bits.zext m x) ≡ Bits.zext k x
+zext_zext_trans {n} {m} {k} x hnm = BitVec.ext _ _ (
+    toNat_zext k (Bits.zext m x)
+    ∙ ap (λ z. z % 2 ^ k) (toNat_zext m x)
+    ∙ ap (λ z. z % 2 ^ k) (mod_pow_of_lt _ (BitVec.toNat_lt x) hnm)
+    ∙ sym (toNat_zext k x))
+
+-- Sign-extending a value that was zero-extended into a strictly wider
+-- word is just zero-extension: the pad bit above the source is zero, so
+-- the intermediate sign bit is clear and no sign fill ever happens,
+-- whatever the final width.
+pub sext_zext_absorb :
+    {n m k : Nat} (x : Bits n) → n < m → Bits.sext k (Bits.zext m x) ≡ Bits.zext k x
+unfolding Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt Bits.zext BitVec.setWidth
+    BitVec.ofNat BitVec.toNat
+sext_zext_absorb {n} {m} {k} x hnm = BitVec.ext _ _ (
+    grind (BitVec.toNat_lt x, pow_le_of_le {n = suc n} {m = m} hnm, one-le-pow n 2 omega,
+      one-le-pow m 2 omega, one-le-pow k 2 omega))
+
+-- Wrapping a sign-extension back to the source width recovers the
+-- source exactly: the sign fill lives entirely above the source bits.
+pub zext_sext_wrap : {n m : Nat} (x : Bits n) → n ≤ m → X86.Base.Bits.zext n (X86.Base.Bits.sext m x) ≡ x
+zext_sext_wrap {n} {m} x hnm = BitVec.ext _ _ (
+    toNat_zext n (Bits.sext m x) ∙ elim (toNat_sext_cases x hnm) [
+      | inl p ↦ ap (λ z. z % 2 ^ n) p.1 ∙ mod-eq_of_lt (BitVec.toNat_lt x)
+      | inr p ↦
+          sym (add-mod_right _ (2 ^ n))
+          ∙ ap (λ z. z % 2 ^ n) p.1
+          ∙ ap (λ z. (Bits.toNat x + z) % 2 ^ n) (pow_split_of_le hnm)
+          ∙ add-mul-mod_self_left _ (2 ^ n) _
+          ∙ mod-eq_of_lt (BitVec.toNat_lt x)
+    ])
+
+-- Sign-extending in two widening steps is the direct sign-extension.
+-- Each step is read through `toNat_sext_cases`; the threshold facts in
+-- the branches rule out the mixed sign cases, and the remaining value
+-- equations compose.
+pub sext_sext_trans :
+    {n m k : Nat} (x : Bits n) → n ≤ m → m ≤ k → Bits.sext k (Bits.sext m x) ≡ Bits.sext k x
+sext_sext_trans {n} {m} {k} x hnm hmk =
+    let hnk : n ≤ k = omega (hnm, hmk) in
+    BitVec.ext _ _ (
+      grind (toNat_sext_cases x hnm, toNat_sext_cases (Bits.sext m x) hmk,
+        toNat_sext_cases {m = k} x hnk, BitVec.toNat_lt x, BitVec.toNat_lt (Bits.sext m x),
+        BitVec.toNat_lt (Bits.sext k x), BitVec.toNat_lt (Bits.sext k (Bits.sext m x)),
+        pow_le_of_le hnm, pow_le_of_le hmk))
+
+-- The sign bit of a word, read against the same threshold that drives
+-- sign-extension.
+msb_cases : {m : Nat} (y : Bits m)
+    → 1 ≤ m
+    → ((2 * Bits.toNat y < 2 ^ m) × (Bits.msb y ≡ false))
+      ⊎ ((2 ^ m ≤ 2 * Bits.toNat y) × (Bits.msb y ≡ true))
+unfolding Bits.msb Bits.bit BitVec.getLsbD BitVec.◌>>>◌ BitVec.ofNat BitVec.toNat
+msb_cases {m} y hm =
+    grind (BitVec.toNat_lt y, one-le-pow m 2 omega, pow_le_of_le {n = m - 1} {m = m} omega)
+
+-- Sign-extension to a wider (or equal) width preserves the sign bit.
+pub sext_msb_preserved :
+    {n m : Nat} (x : Bits n) → 1 ≤ n → n ≤ m → Bits.msb (Bits.sext m x) ≡ Bits.msb x
+sext_msb_preserved {n} {m} x hn hnm = grind (toNat_sext_cases x hnm, msb_cases x hn,
+    msb_cases (Bits.sext m x) (omega (hn, hnm)), BitVec.toNat_lt x, BitVec.toNat_lt (Bits.sext m x),
+    pow_le_of_le hnm)
+
+-- A zero-extension into a wider word keeps the source value, hence in
+-- particular stays below the source modulus, not merely the target one.
+pub zext_range_bound : {n m : Nat} (x : Bits n)
+    → n ≤ m
+    → (Bits.toNat (Bits.zext m x) ≡ Bits.toNat x) × (Bits.toNat (Bits.zext m x) < 2 ^ n)
+zext_range_bound {n} {m} x hnm =
+    let value : Bits.toNat (Bits.zext m x) ≡ Bits.toNat x =
+      toNat_zext m x ∙ mod_pow_of_lt _ (BitVec.toNat_lt x) hnm in
+    (value, omega (value, BitVec.toNat_lt x))

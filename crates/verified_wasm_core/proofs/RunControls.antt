@@ -1,0 +1,199 @@
+-- One operation of a run of a valid module, for each arm of `step_instr` and `step_run`: the contract of the step and the
+-- heights that it leaves give the next state of the run.
+from RattleGenerated.Prelude use ThisTarget
+mod RunControls {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.ControlBranch use blocks
+from Rattle.verified_wasm_core.crate.proofs.ControlCall use counts_are
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use Inside, Open, Runs, counted, injected, inside
+from Rattle.verified_wasm_core.crate.proofs.ControlOps {𝓁} use block_type
+from Rattle.verified_wasm_core.crate.proofs.ControlRun use accepts_branch_if, accepts_call, function_at, no_operand, other_word, popped_state, zero_word
+from Rattle.verified_wasm_core.crate.proofs.RunBlocks use control_heights, opened
+from Rattle.verified_wasm_core.crate.proofs.RunFollows use
+    Left, TakesAt, branch_at, branch_fits, control_follows, end_at, end_follows, open_is, return_is, run_accepts, takes_at
+from Rattle.verified_wasm_core.crate.proofs.RunStates use branch_heights, return_heights
+from Rattle.verified_wasm_core.crate.proofs.RunSound use end_heights
+from Rattle.verified_wasm_core.specs.ControlRun use HoldsRun, SimulatesControl, SkipsElse
+from Rattle.verified_wasm_core.specs.ControlFrames use IsBlockType
+from Rattle.verified_wasm_core.crate.proofs.RunModel use Follows, LeavesAt, LeavesWithin, bases, heights
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use FuncsOk, GlobalsOk, StateOk, outcome
+from Rattle.verified_wasm_core.types use
+    control-Flow as Flow, callframe-RuntimeCtrl as RuntimeCtrl, interp-VerifiedInstance as VerifiedInstance,
+    state-ActiveFrame as ActiveFrame, types-VerifiedFunc as VerifiedFunc, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Semantics use Frame, Store, WasmVal
+from VerifiedWasmSpec.Syntax use BlockType, FuncType, Instr, InstrSeq, ValType, WasmModule
+use X86.Std.List
+use X86.Std.BitVec
+from X86.Init use List, Option, [], eqBits, none, some, if◌then◌else◌, ◌==◌, ◌#◌, ◌∷◌
+from native.List use get_elem?, length, take
+from std.Bool use Bool, false, true
+from std.List use reverse
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+opens : (m : WasmModule) (bt : BlockType) (arity n : ℕ) (bs : List ℕ) → IsBlockType m bt arity → opened m bt n bs ≡ (n, n ∷ bs)
+unfolding opened
+opens m bt arity n bs is = let (ft, found, none_in, _) = block_type m bt arity is in
+    let whole : n - 0 ≡ n = omega in
+    rw (found, none_in, whole) refl
+
+there_is : (list : List ℕ) (i : ℕ) → i < length list → (x : ℕ) × (get_elem? list i ≡ some x)
+there_is [] i h = absurd (omega h)
+there_is (x ∷ _) zero h = (x, refl)
+there_is (_ ∷ list) (suc i) h = there_is list i (omega h)
+
+is_zero : {A : Type 0} (n : ℕ) → (n ≡ 0 → A) → (¬ (n ≡ 0) → A) → A
+is_zero zero here other = here refl
+is_zero (suc n) here other = other (λ h. omega h)
+
+mod _ {m : WasmModule} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {inst : VerifiedInstance} {frames : List ActiveFrame}
+    {ctrls : List RuntimeCtrl} {vstack arena : List ℕ} {s : Store} {f : Frame} {code : InstrSeq} {frames' : List ActiveFrame} {ctrls' : List RuntimeCtrl}
+    {vstack' arena' : List ℕ} (sigs : List FuncType) (final : List ValType) (flow : Flow) (fuel : ℕ) (funcs : FuncsOk m sigs) (gl : GlobalsOk m s)
+    (ok : StateOk m sigs final (length vstack) (bases (reverse ctrls)) f.locals f.stack f.ctrls code) where
+
+  abbrev Run : WasmOp → Type 0
+  Run op = HoldsRun m inst at op frames ctrls vstack arena s f code
+
+  abbrev Simulates : WasmOp → Type 0
+  Simulates op = SimulatesControl op inst frames ctrls vstack arena frames' ctrls' vstack' arena' flow
+
+  abbrev Goal : Type 0
+  Goal = Follows m at sigs final inst frames' ctrls' vstack' arena' fuel (outcome m (suc fuel) s f code) flow
+
+  -- The heights after a branch are those that the frozen typing has for it.
+  branch_is : {op : WasmOp} → Run op → (depth : ℕ) (after : ℕ × List ℕ) → LeavesAt depth ctrls after → after ≡ branch_heights depth f.ctrls (bases (reverse ctrls))
+  branch_is run depth after (label, there, after_is) =
+      let here = inside run.1 in
+      after_is ∙ sym (branch_at (rw (sym here.ctrls_are) at here.runs) depth label there)
+
+  -- The operands of the innermost block, `n` of them under `more` others, are enough for the branch.
+  fits : {op : WasmOp} → (run : Run op) → (depth n many : ℕ) (after : ℕ × List ℕ) → TakesAt depth n f.ctrls → length (inside run.1).low + n ≡ many
+      → LeavesWithin many depth ctrls after → LeavesAt depth ctrls after
+  fits run depth n many after enough room (label, there, after_is) =
+      let here = inside run.1 in
+      (label, there, after_is (omega only (branch_fits (rw (sym here.ctrls_are) at here.runs) depth n label there enough, room)))
+
+  pub block_follows : (arity base mark : ℕ) → Run (WasmOp.Block arity base mark) → Simulates (WasmOp.Block arity base mark)
+      → heights vstack' ctrls' ≡ (length vstack, length vstack ∷ bases (reverse ctrls)) → Goal
+  unfolding control_heights
+  block_follows arity base mark run simulates high =
+      let (fr, waiting, frames_are, _, place, _, _, _) = run.1 in
+      let (bt, body, rest, first, after, code_is, bt_is, _, _) = run.0.1 fr.func_idx fr.pc (WasmOp.Block arity base mark) code f.ctrls place in
+      control_follows {inst = inst} sigs final funcs run gl ok flow (Instr.block bt body) rest fuel refl code_is refl simulates
+        (λ _. high ∙ sym (opens m bt arity (length vstack) (bases (reverse ctrls)) bt_is))
+
+  pub loop_follows : (arity base start mark : ℕ) → Run (WasmOp.Loop arity base start mark) → Simulates (WasmOp.Loop arity base start mark)
+      → heights vstack' ctrls' ≡ (length vstack, length vstack ∷ bases (reverse ctrls)) → Goal
+  unfolding control_heights
+  loop_follows arity base start mark run simulates high =
+      let (fr, waiting, frames_are, _, place, _, _, _) = run.1 in
+      let (bt, body, rest, first, code_is, bt_is, _) = run.0.1 fr.func_idx fr.pc (WasmOp.Loop arity base start mark) code f.ctrls place in
+      control_follows {inst = inst} sigs final funcs run gl ok flow (Instr.loop bt body) rest fuel refl code_is refl simulates
+        (λ _. high ∙ sym (opens m bt arity (length vstack) (bases (reverse ctrls)) bt_is))
+
+  pub if_follows : (arity base other mark : ℕ) → Run (WasmOp.If arity base other mark) → Simulates (WasmOp.If arity base other mark)
+      → (flow ≡ Flow.Next → heights vstack' ctrls' ≡ (length vstack - 1, (length vstack - 1) ∷ bases (reverse ctrls))) → Goal
+  unfolding control_heights
+  if_follows arity base other_pc mark run simulates high =
+      let (fr, waiting, frames_are, _, place, _, _, _) = run.1 in
+      let (bt, body, other, rest, first, second, after, code_is, bt_is, _, _, _) = run.0.1 fr.func_idx fr.pc (WasmOp.If arity base other_pc mark) code f.ctrls place in
+      control_follows {inst = inst} sigs final funcs run gl ok flow (Instr.if_else bt body other) rest fuel refl code_is refl simulates
+        (λ h. high h ∙ sym (opens m bt arity (length vstack - 1) (bases (reverse ctrls)) bt_is))
+
+  pub br_follows : (target base arity depth : ℕ) → Run (WasmOp.Br depth target base arity) → Simulates (WasmOp.Br depth target base arity)
+      → (flow ≡ Flow.Next → LeavesWithin (length vstack) depth ctrls (heights vstack' ctrls')) → Goal
+  unfolding control_heights
+  br_follows target base arity depth run simulates high =
+      let (fr, waiting, frames_are, _, place, _, _, _) = run.1 in
+      let (rest, next, code_is, _) = run.0.1 fr.func_idx fr.pc (WasmOp.Br depth target base arity) code f.ctrls place in
+      let (label, labels, ctrls_are, accepts) = run_accepts {inst = inst} sigs final funcs run ok in
+      let here = inside run.1 in
+      let label_is : label ≡ here.label = cc only (ctrls_are, here.ctrls_are) in
+      let enough : TakesAt depth (length here.live) f.ctrls = takes_at _ _ (rw (code_is, label_is, sym here.live_top) at accepts) in
+      control_follows {inst = inst} sigs final funcs run gl ok flow (Instr.br depth) rest fuel refl code_is refl simulates
+        (λ h. branch_is run depth (heights vstack' ctrls') (fits run depth (length here.live) (length vstack) _ enough (sym (counted here.low vstack here.live here.held)) (high h)))
+
+  pub return_follows : (arity : ℕ) → Run (WasmOp.Return arity) → Simulates (WasmOp.Return arity)
+      → (flow ≡ Flow.Next → LeavesAt (blocks (reverse ctrls)) ctrls (heights vstack' ctrls')) → Goal
+  unfolding control_heights
+  return_follows arity run simulates high =
+      let (fr, waiting, frames_are, _, place, _, _, _) = run.1 in
+      let (rest, next, code_is, _) = run.0.1 fr.func_idx fr.pc (WasmOp.Return arity) code f.ctrls place in
+      go rest code_is
+    where
+      runs : Runs inst.module.funcs at ((inside run.1).fr ∷ (inside run.1).waiting) (reverse ctrls) f.ctrls (inside run.1).low (inside run.1).lo
+      runs = rw (sym (inside run.1).ctrls_are) at (inside run.1).runs
+      out : flow ≡ Flow.Next → heights vstack' ctrls' ≡ branch_heights (Open f.ctrls) f.ctrls (bases (reverse ctrls))
+      out h = branch_is run (Open f.ctrls) (heights vstack' ctrls') (subst (λ k. LeavesAt k ctrls (heights vstack' ctrls')) (open_is runs) (high h))
+      go : (rest : InstrSeq) → (code ≡ InstrSeq.scons Instr.return_instr rest) ⊎ (code ≡ InstrSeq.scons (Instr.br (Open f.ctrls)) rest) → Goal
+      go rest (inl code_is) =
+          control_follows {inst = inst} sigs final funcs run gl ok flow Instr.return_instr rest fuel refl code_is refl simulates (λ h. out h ∙ sym (return_is runs))
+      go rest (inr code_is) =
+          control_follows {inst = inst} sigs final funcs run gl ok flow (Instr.br (Open f.ctrls)) rest fuel refl code_is refl simulates out
+
+  pub br_if_follows : (target base arity depth : ℕ) → Run (WasmOp.BrIf depth target base arity) → Simulates (WasmOp.BrIf depth target base arity)
+      → ((cond : ℕ) → get_elem? vstack (length vstack - 1) ≡ some cond → flow ≡ Flow.Next
+          → (cond % 2 ^ 32 ≡ 0 → heights vstack' ctrls' ≡ (length vstack - 1, bases (reverse ctrls)))
+            × (¬ (cond % 2 ^ 32 ≡ 0) → LeavesWithin (length vstack - 1) depth ctrls (heights vstack' ctrls'))) → Goal
+  unfolding control_heights
+  br_if_follows target base arity depth run simulates high =
+      let (fr, waiting, frames_are, _, place, _, _, _) = run.1 in
+      let (rest, next, code_is, _) = run.0.1 fr.func_idx fr.pc (WasmOp.BrIf depth target base arity) code f.ctrls place in
+      let (label, labels, ctrls_are, accepts) = run_accepts {inst = inst} sigs final funcs run ok in
+      let (c, below, live_is, accepted) = accepts_branch_if depth f.ctrls _ (rw code_is at accepts) in
+      let here = inside run.1 in
+      let label_is : label ≡ here.label = cc only (ctrls_are, here.ctrls_are) in
+      let live_is' : here.live ≡ WasmVal.v32 c ∷ below = here.live_top ∙ ap (λ l. take (length vstack - l.stack_base) f.stack) (sym label_is) ∙ live_is in
+      let enough : TakesAt depth (length below) f.ctrls = takes_at _ _ accepted in
+      let room : length here.low + length below ≡ length vstack - 1 =
+        omega only (counted here.low vstack here.live here.held, ap length live_is') in
+      let some_there : ¬ (length vstack ≡ 0) = no_operand {vstack = vstack} {operands = f.stack} (WasmVal.v32 c) below label live_is in
+      let (x, top) = there_is vstack (length vstack - 1) (omega some_there) in
+      let (low, stack_is, slot, _, _) = popped_state label labels (WasmVal.v32 c) below x (take (length vstack - 1) vstack) run.1 ctrls_are live_is top refl in
+      let after : flow ≡ Flow.Next → heights vstack' ctrls' ≡ (if c == 0 # 32 then (length vstack - 1, bases (reverse ctrls)) else branch_heights depth f.ctrls (bases (reverse ctrls))) =
+        λ h. let (zero_there, other_there) = high x top h in
+          is_zero (x % 2 ^ 32) (λ z. rw (zero_word x (x % 2 ^ 32) c slot refl z).1 (zero_there z))
+            (λ z. rw (other_word x (x % 2 ^ 32) c slot refl z).1 (branch_is run depth (heights vstack' ctrls')
+              (fits run depth (length below) (length vstack - 1) _ enough room (other_there z)))) in
+      control_follows {inst = inst} sigs final funcs run gl ok flow (Instr.br_if depth) rest fuel refl code_is refl simulates (rw stack_is after)
+
+  pub call_follows : (idx : ℕ) → Run (WasmOp.Call idx) → Simulates (WasmOp.Call idx)
+      → ((func : VerifiedFunc) → get_elem? inst.module.funcs idx ≡ some func → flow ≡ Flow.Next
+          → heights vstack' ctrls' ≡ (length vstack - func.num_params, (length vstack - func.num_params) ∷ bases (reverse ctrls))) → Goal
+  unfolding control_heights
+  call_follows idx run simulates high =
+      let (fr, waiting, frames_are, _, place, _, _, _) = run.1 in
+      let (rest, next, code_is, _) = run.0.1 fr.func_idx fr.pc (WasmOp.Call idx) code f.ctrls place in
+      let (label, labels, ctrls_are, accepts) = run_accepts {inst = inst} sigs final funcs run ok in
+      let (body, ty, body_is, type_is, _) = accepts_call m idx _ (rw code_is at accepts) in
+      let lowered = run.0.0 idx body body_is in
+      let (func, func_is, _) = function_at {funcs = inst.module.funcs} {at = at} {idx = idx} {pc = 0} {cfs = []} lowered.1 in
+      let (params, _, _, _) = counts_are {m = m} {funcs = inst.module.funcs} {at = at} {idx = idx} {body = body} func ty lowered func_is type_is in
+      control_follows {inst = inst} sigs final funcs run gl ok flow (Instr.call idx) rest fuel refl code_is refl simulates
+        (rw (body_is, type_is, sym params) (high func func_is))
+
+mod _ {m : WasmModule} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {inst : VerifiedInstance} {frames : List ActiveFrame}
+    {ctrls : List RuntimeCtrl} {vstack arena : List ℕ} {s : Store} {f : Frame} {code : InstrSeq} {frames' : List ActiveFrame} {ctrls' : List RuntimeCtrl}
+    {vstack' arena' : List ℕ} (sigs : List FuncType) (final : List ValType) (flow : Flow) (fuel : ℕ) (gl : GlobalsOk m s)
+    (ok : StateOk m sigs final (length vstack) (bases (reverse ctrls)) f.locals f.stack f.ctrls code) where
+
+  -- The two operations that take no fuel.
+  pub marker_follows : FuncsOk m sigs → HoldsRun m inst at WasmOp.End frames ctrls vstack arena s f code
+      → SimulatesControl WasmOp.End inst frames ctrls vstack arena frames' ctrls' vstack' arena' flow
+      → ((label : RuntimeCtrl) (labels : List RuntimeCtrl) → reverse ctrls ≡ label ∷ labels → flow ≡ Flow.Next
+          → heights vstack' ctrls' ≡ (label.stack_base + label.results, bases labels))
+      → Follows m at sigs final inst frames' ctrls' vstack' arena' fuel (outcome m fuel s f code) flow
+  marker_follows funcs run simulates high =
+      let here = inside run.1 in
+      let code_is = (run.0.1 here.fr.func_idx here.fr.pc WasmOp.End code f.ctrls here.place).0 in
+      end_follows {inst = inst} sigs final funcs run gl ok flow fuel refl code_is simulates
+        (λ h. high here.label here.labels here.ctrls_are h ∙ sym (end_at here.runs) ∙ ap (λ ls. end_heights f.ctrls (bases ls)) (sym here.ctrls_are))
+
+  pub jump_follows : (mark : ℕ) → HoldsRun m inst at (WasmOp.ElseJump mark) frames ctrls vstack arena s f code
+      → SkipsElse mark inst frames ctrls vstack arena frames' ctrls' vstack' arena' flow → heights vstack' ctrls' ≡ heights vstack ctrls
+      → Follows m at sigs final inst frames' ctrls' vstack' arena' fuel (outcome m fuel s f code) flow
+  jump_follows mark run skips high =
+      let (op', run', ended) = skips m at s f code run in
+      let flow_is : flow ≡ Flow.Next = cc only ended in
+      rw flow_is (s, f, code, ((op', run'), gl, subst (λ h. StateOk m sigs final h.0 h.1 f.locals f.stack f.ctrls code) (sym high) ok), refl)

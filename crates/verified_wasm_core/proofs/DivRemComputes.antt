@@ -1,0 +1,150 @@
+-- Every outcome of each linked chunk, from the frozen model's entry conditions.
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use arrives, frame_of, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemChunks use Wanted, least, ones
+from Rattle.verified_wasm_core.crate.proofs.DivRemLayout use cmp_len, guard_bytes, least_end, quotient_bytes, remainder_bytes, test_len, unsigned_bytes, unsigned_room, remainder_room, quotient_room
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use Arrives, Computes, Kept, Trapped, rel32
+from Rattle.verified_wasm_core.crate.proofs.DivRemMachine use low, width
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Runs, regs_at
+from Rattle.verified_wasm_core.crate.proofs.DivRemTails use rd_wr, signed_quotient, signed_remainder
+from Rattle.verified_wasm_core.crate.proofs.DivRemWhole use Out, overflow_exits, quotient_runs, remainder_runs, unsigned_runs, zero_exits
+from VerifiedWasmSpec.Semantics use Result, Trap, wasm_sdiv, wasm_srem
+from VerifiedWasmSpec.Syntax use U32
+from VerifiedWasmSpec.X86JitSpec use RegTable, SandboxRegions, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Base.Table use get
+from X86.Init use Bool, List, Nat, eqBits, true, false, refl, if◌then◌else◌, ◌&&◌, ◌#◌, ◌++◌, ◌==◌, ◌≡◌
+from X86.Proofs.Basics use by_cases, eq_of_beq
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr
+use X86.Std.List
+from X86.Std.BitVec use udiv, umod
+from std.Bool use cond
+from std.Path use ap, ◌∙◌
+
+abbrev pub unsigned_result : {n : Nat} (rem : Bool) (a b : Bits n) → Result (Bits n)
+unsigned_result {n} rem a b = if b == 0 # n then Result.trap Trap.DivByZero else Result.ok (cond rem (umod a b) (udiv a b))
+
+-- How a chunk is run from the frozen entry conditions, to its end with a value or to a trap exit.
+module _ (wide : Bool) (sb : SandboxRegions) (before body after : List Byte)
+    (entry : X86MachineState) (a b : Bits (width wide)) (stop : Nat)
+    (inside : stop ≤ List.length (before ++ (body ++ after))) (short : stop < 2 ^ 31) where
+  abbrev start : Nat
+  start = List.length before
+
+  value_arrives : start + List.length body ≡ stop → (v : Bits (width wide)) →
+      ((C : Frame) (g : RegTable) (f : Flags) (ax : low wide g Gpr.rax ≡ a) (cx : low wide g Gpr.rcx ≡ b) →
+        C.stop < 2 ^ 31 → C.body ≡ body → C.size ≡ List.length body → C.start + C.size ≡ C.stop →
+        Wanted C wide g f a b ax cx v → (k : Nat) × Runs C k (regs_at C 0 g f)) →
+      Arrives sb (before ++ (body ++ after)) start stop entry a b λ final.
+        (get final.regs.gpr Gpr.rax ≡ Bits.zext 64 v) × Kept entry final
+  value_arrives ends v runs =
+      arrives sb before body after stop entry a b (λ final. (get final.regs.gpr Gpr.rax ≡ Bits.zext 64 v) × Kept entry final)
+        (omega ends) inside λ cpu valid here usr ax cx.
+        runs (frame_of sb before body after stop entry a b (λ final. (get final.regs.gpr Gpr.rax ≡ Bits.zext 64 v) × Kept entry final)
+            cpu valid entry here (omega ends) inside usr) entry.regs.gpr entry.regs.flags
+          (ap (Bits.zext (width wide)) ax ∙ rd_wr wide a) (ap (Bits.zext (width wide)) cx ∙ rd_wr wide b) short refl refl ends
+          λ g f df value kept. (tt, (value, (refl, still_user entry.regs _ g f df usr, kept)))
+
+  trap_arrives : start + List.length body ≤ stop →
+      ((C : Frame) (g : RegTable) (f : Flags) (ax : low wide g Gpr.rax ≡ a) (cx : low wide g Gpr.rcx ≡ b) →
+        (short_stop : C.stop < 2 ^ 31) → C.body ≡ body → C.size ≡ List.length body → C.start ≡ start → C.stop ≡ stop →
+        Out C wide g f a b ax cx short_stop → (k : Nat) × Runs C k (regs_at C 0 g f)) →
+      Arrives sb (before ++ (body ++ after)) start stop entry a b (Trapped entry a)
+  trap_arrives room runs =
+      arrives sb before body after stop entry a b (Trapped entry a) room inside λ cpu valid here usr ax cx.
+        runs (frame_of sb before body after stop entry a b (Trapped entry a) cpu valid entry here room inside usr) entry.regs.gpr entry.regs.flags
+          (ap (Bits.zext (width wide)) ax ∙ rd_wr wide a) (ap (Bits.zext (width wide)) cx ∙ rd_wr wide b) short refl refl refl refl
+          λ g f df (same, kept). (tt, (same ∙ ax, (refl, still_user entry.regs _ g f df usr, kept)))
+
+  zero_arrives : (more : List Byte) →
+      body ≡ guard_bytes wide (rel32 (start + (0 + test_len wide + 6 - 4)) stop) ++ more →
+      test_len wide + 6 ≤ List.length body → start + List.length body ≤ stop → b ≡ 0 # width wide →
+      Arrives sb (before ++ (body ++ after)) start stop entry a b (Trapped entry a)
+  zero_arrives more is fits room zero_b =
+      trap_arrives room λ C g f ax cx short_stop same sized at_start at_stop out.
+        (2, zero_exits C wide g f a b ax cx short_stop more
+          (rw (at_start, at_stop) (same ∙ is)) (rw sized fits) zero_b out)
+
+-- Where the displacement fields for the two exits are, from the start of the chunk.
+abbrev pub zero_field : Bool → Nat
+zero_field wide = 0 + test_len wide + 6 - 4
+
+abbrev pub overflow_field : Bool → Nat
+overflow_field wide = least_end wide (0 + test_len wide + 6 + cmp_len wide + 6) + 6 - 4
+
+field_end : (wide : Bool) → overflow_field wide + 4 ≡ least_end wide (0 + test_len wide + 6 + cmp_len wide + 6) + 6
+field_end true = refl
+field_end false = refl
+
+field_back : (wide : Bool) → overflow_field wide + 4 - 4 ≡ overflow_field wide
+field_back true = refl
+field_back false = refl
+
+and_parts : (x y : Bool) → (x && y) ≡ true → (x ≡ true) × (y ≡ true)
+and_parts true y both = (refl, both)
+and_parts false y both = absurd cc
+
+module _ (wide : Bool) (sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState)
+    (a b : Bits (width wide)) (zero_exit overflow_exit : Nat) where
+  abbrev z : U32
+  z = rel32 (List.length before + zero_field wide) zero_exit
+
+  abbrev v : U32
+  v = rel32 (List.length before + overflow_field wide) overflow_exit
+
+  -- The exits are after the chunk and inside an image of less than 2 GiB.
+  abbrev pub Reachable : (body : List Byte) (exit : Nat) → Type 0
+  Reachable body exit =
+      (List.length before + List.length body ≤ exit) × (exit ≤ List.length (before ++ (body ++ after))) × (exit < 2 ^ 31)
+
+  abbrev pub Whole : Result (Bits (width wide)) → List Byte → Type 0
+  Whole result body =
+      Computes result sb (before ++ (body ++ after)) (List.length before) (List.length before + List.length body)
+        zero_exit overflow_exit entry a b
+
+  pub unsigned_computes : (rem : Bool) → Reachable (unsigned_bytes wide rem z) zero_exit →
+      Whole (unsigned_result rem a b) (unsigned_bytes wide rem z)
+  unsigned_computes rem (room, inside, short) =
+      let body = unsigned_bytes wide rem z in
+      by_cases (b == 0 # width wide)
+        (λ zero_b. rw zero_b (zero_arrives wide sb before body after entry a b zero_exit inside short _ refl
+          (unsigned_room wide rem z) room (eq_of_beq b (0 # width wide) zero_b)))
+        (λ nonzero. rw nonzero
+          (value_arrives wide sb before body after entry a b _ (omega (room, inside)) (omega (room, short)) refl
+            (cond rem (umod a b) (udiv a b)) λ C g f ax cx short_stop is sized stops wanted.
+            (5, unsigned_runs C wide g f a b ax cx short_stop rem z is sized stops nonzero wanted)))
+
+  pub remainder_computes : Reachable (remainder_bytes wide z) zero_exit → Whole (wasm_srem a b) (remainder_bytes wide z)
+  unfolding wasm_srem
+  remainder_computes (room, inside, short) =
+      let body = remainder_bytes wide z in
+      by_cases (b == 0 # width wide)
+        (λ zero_b. rw zero_b (zero_arrives wide sb before body after entry a b zero_exit inside short _ refl
+          (omega (remainder_room wide z)) room (eq_of_beq b (0 # width wide) zero_b)))
+        (λ nonzero. rw nonzero
+          (value_arrives wide sb before body after entry a b _ (omega (room, inside)) (omega (room, short)) refl
+            (signed_remainder a b) λ C g f ax cx short_stop is sized stops wanted.
+            remainder_runs C wide g f a b ax cx short_stop z is sized stops nonzero wanted))
+
+  pub quotient_computes :
+      Reachable (quotient_bytes wide z v) zero_exit → Reachable (quotient_bytes wide z v) overflow_exit →
+      Whole (wasm_sdiv (least wide) (ones wide) a b) (quotient_bytes wide z v)
+  unfolding wasm_sdiv
+  quotient_computes (room, inside, short) (room', inside', short') =
+      let body = quotient_bytes wide z v in
+      by_cases (b == 0 # width wide)
+        (λ zero_b. rw zero_b (zero_arrives wide sb before body after entry a b zero_exit inside short _ refl
+          (omega (quotient_room wide z v)) room (eq_of_beq b (0 # width wide) zero_b)))
+        (λ nonzero. rw nonzero (by_cases ((a == least wide) && (b == ones wide))
+          (λ both. rw both
+            (let (a_least, b_ones) = and_parts (a == least wide) (b == ones wide) both in
+              trap_arrives wide sb before body after entry a b overflow_exit inside' short' room' λ C g f ax cx short_stop is sized at_start at_stop out.
+              overflow_exits C wide g f a b ax cx short_stop z (overflow_field wide + 4) (field_end wide)
+                (rw (at_start, at_stop, field_back wide) is) (rw (at_start, at_stop, field_back wide) sized)
+                (eq_of_beq a (least wide) a_least) (eq_of_beq b (ones wide) b_ones) nonzero out))
+          (λ differs. rw differs
+            (value_arrives wide sb before body after entry a b _ (omega (room, inside)) (omega (room, short)) refl
+              (signed_quotient a b) λ C g f ax cx short_stop is sized stops wanted.
+              quotient_runs C wide g f a b ax cx short_stop z v is sized stops nonzero differs wanted))))

@@ -1,0 +1,16 @@
+//! Stage 3, s3-sfi-4gib-guard-lowering. Compute the wasm32 effective address
+//! in 64 bits. This prefix is shared with the explicit bounds-check path.
+
+ghost { from Rattle.verified_wasm_core.specs.GuardEaRun use Simulates4GiBGuardEaOnX86Model, AppendsGuardEa };
+
+/// RAX starts with the zero-extended index. Writing EDX zero-extends the
+/// immediate, so the 64-bit addition retains a possible carry past bit 31.
+#[total]
+pub fn emit_guard_page_ea(buf: &mut Vec<u8>, offset: u32)
+    ensures { AppendsGuardEa buf.old offset buf.new }
+    ensures { Simulates4GiBGuardEaOnX86Model offset (drop (length buf.old) buf.new) }
+{
+    buf.extend_from_bytes(&[0xBA]);
+    buf.extend_from_bytes(&offset.to_le_bytes());
+    buf.extend_from_bytes(&[0x48, 0x01, 0xD0]);
+}

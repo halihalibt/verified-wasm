@@ -1,0 +1,150 @@
+-- ValueTyping: the value type of a runtime value, and the validator's
+-- stack operations read as equations on lists of types.
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use known, type_of, types_of
+from VerifiedWasmSpec.Semantics use WasmVal, decode_load_val, default_val
+from VerifiedWasmSpec.Syntax use MemWidth, U32, U64, V128, ValType, eqValType
+from VerifiedWasmSpec.Validation use
+    StackState, finish_frame, pop_any, pop_list, pop_one, push_list, step_sig
+from X86.Base.Bits use Byte
+from X86.Init use
+    Bool, List, Nat, Option, [], addNat, false, none, refl, some, suc, true, zero, ◌++◌, ◌+◌, ◌==◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+use X86.Std.Nat
+from std.List use append_assoc, append-nil, reverse, reverse-cons
+from X86.Proofs.Basics use by_cases
+
+pub types_of_append : (xs ys : List WasmVal) → types_of (xs ++ ys) ≡ types_of xs ++ types_of ys
+types_of_append [] ys = grind
+types_of_append (x ∷ xs) ys = grind (types_of_append xs ys)
+
+pub types_of_length : (xs : List WasmVal) → List.length (types_of xs) ≡ List.length xs
+types_of_length [] = grind
+types_of_length (x ∷ xs) = grind (types_of_length xs)
+
+pub types_of_take : (n : Nat) (xs : List WasmVal) → types_of (List.take n xs) ≡ List.take n (types_of xs)
+types_of_take zero xs = grind
+types_of_take (suc n) [] = grind
+types_of_take (suc n) (x ∷ xs) = grind (types_of_take n xs)
+
+pub types_of_drop : (n : Nat) (xs : List WasmVal) → types_of (List.drop n xs) ≡ List.drop n (types_of xs)
+types_of_drop zero xs = grind
+types_of_drop (suc n) [] = grind
+types_of_drop (suc n) (x ∷ xs) = grind (types_of_drop n xs)
+
+pub types_of_get : (xs : List WasmVal) (i : Nat) (t : ValType) → List.get? (types_of xs) i ≡ some t
+    → (v : WasmVal) × (List.get? xs i ≡ some v) × (type_of v ≡ t)
+types_of_get [] i t h = grind h
+types_of_get (x ∷ xs) zero t h = (x, grind, grind h)
+types_of_get (x ∷ xs) (suc i) t h = grind (h, types_of_get xs i t)
+
+pub types_of_set : (xs : List WasmVal) (i : Nat) (v : WasmVal) → List.get? (types_of xs) i ≡ some (type_of v)
+    → types_of (List.set xs i v) ≡ types_of xs
+types_of_set [] i v h = grind
+types_of_set (x ∷ xs) zero v h = grind h
+types_of_set (x ∷ xs) (suc i) v h = grind (h, types_of_set xs i v)
+
+pub default_val_typed : (t : ValType) → type_of (default_val t) ≡ t
+unfolding default_val
+default_val_typed ValType.i32 = refl
+default_val_typed ValType.i64 = refl
+default_val_typed ValType.f32 = refl
+default_val_typed ValType.f64 = refl
+default_val_typed ValType.v128 = refl
+
+pub default_vals_typed : (ts : List ValType) → types_of (List.map default_val ts) ≡ ts
+default_vals_typed [] = grind
+default_vals_typed (t ∷ ts) = grind (default_val_typed t, default_vals_typed ts)
+
+-- On a known stack, popping a list of types removes exactly that list.
+pub pop_list_known : (xs ts : List ValType) (out : StackState) → pop_list xs (known ts) ≡ some out
+    → (rest : List ValType) × (ts ≡ xs ++ rest) × (out ≡ known rest)
+unfolding pop_list pop_one
+pop_list_known [] ts out h = (ts, grind, grind h)
+pop_list_known (x ∷ xs) [] out h = grind h
+pop_list_known (x ∷ xs) (t ∷ ts) out h =
+    by_cases (t == x)
+      (λ e. let (rest, h1, h2) = pop_list_known xs ts out (grind (h, e)) in (rest, grind (h1, e), h2))
+      (λ e. grind (h, e))
+
+-- Popping one type.
+pub pop_one_known : (t : ValType) (ts : List ValType) (st : StackState) → pop_one t (known ts) ≡ some st
+    → (r : List ValType) × (ts ≡ t ∷ r) × (st ≡ known r)
+unfolding pop_one
+pop_one_known t [] st h = grind h
+pop_one_known t (x ∷ r) st h = by_cases (x == t) (λ e. (r, grind e, grind (h, e))) (λ e. grind (h, e))
+
+pub push_list_known : (xs ts : List ValType) → push_list xs (known ts) ≡ known (reverse xs ++ ts)
+unfolding push_list
+push_list_known [] ts = grind
+push_list_known (x ∷ xs) ts = grind (push_list_known xs (x ∷ ts), reverse-cons x xs, append_assoc (reverse xs) [ x ] ts)
+
+pub step_sig_known : (ins outs ts : List ValType) (out : StackState) → step_sig ins outs (known ts) ≡ some out
+    → (rest : List ValType) × (ts ≡ reverse ins ++ rest) × (out ≡ known (reverse outs ++ rest))
+unfolding step_sig
+step_sig_known ins outs ts out h = go (pop_list (reverse ins) (known ts)) refl h
+  where
+    go : (r : Option StackState) → pop_list (reverse ins) (known ts) ≡ r → step_sig ins outs (known ts) ≡ some out
+        → (rest : List ValType) × (ts ≡ reverse ins ++ rest) × (out ≡ known (reverse outs ++ rest))
+    go none e h = grind (e, h)
+    go (some st) e h =
+        let (rest, h1, h2) = pop_list_known (reverse ins) ts st e in
+        (rest, h1, grind (e, h, h2, push_list_known outs rest))
+
+pub finish_known : (results ts : List ValType) → finish_frame results (known ts) ≡ true → ts ≡ reverse results
+unfolding finish_frame
+finish_known results ts h = go (pop_list (reverse results) (known ts)) refl h
+  where
+    go : (r : Option StackState) → pop_list (reverse results) (known ts) ≡ r → finish_frame results (known ts) ≡ true
+        → ts ≡ reverse results
+    go none e h = grind (e, h)
+    go (some st) e h =
+        let (rest, h1, h2) = pop_list_known (reverse results) ts st e in last st rest e h h1 h2
+      where
+        last : (st : StackState) (rest : List ValType) → pop_list (reverse results) (known ts) ≡ some st
+            → finish_frame results (known ts) ≡ true → ts ≡ reverse results ++ rest → st ≡ known rest → ts ≡ reverse results
+        last st [] e h h1 h2 = grind (h1, append-nil (reverse results))
+        last st (r ∷ rest) e h h1 h2 = grind (e, h, h2)
+
+-- A value on top of a typed stack, by its type.
+pub top_any : (stk : List WasmVal) (t : ValType) (ts : List ValType) → types_of stk ≡ t ∷ ts
+    → (v : WasmVal) × (tl : List WasmVal) × (stk ≡ v ∷ tl) × (type_of v ≡ t) × (types_of tl ≡ ts)
+top_any [] t ts h = grind h
+top_any (v ∷ tl) t ts h = (v, tl, refl, grind h, grind h)
+
+pub top_i32 : (stk : List WasmVal) (ts : List ValType) → types_of stk ≡ ValType.i32 ∷ ts
+    → (a : U32) × (tl : List WasmVal) × (stk ≡ WasmVal.v32 a ∷ tl) × (types_of tl ≡ ts)
+top_i32 [] ts h = grind h
+top_i32 (WasmVal.v32 a ∷ tl) ts h = (a, tl, refl, grind h)
+top_i32 (_ ∷ tl) ts h = grind h
+
+pub top_i64 : (stk : List WasmVal) (ts : List ValType) → types_of stk ≡ ValType.i64 ∷ ts
+    → (a : U64) × (tl : List WasmVal) × (stk ≡ WasmVal.v64 a ∷ tl) × (types_of tl ≡ ts)
+top_i64 [] ts h = grind h
+top_i64 (WasmVal.v64 a ∷ tl) ts h = (a, tl, refl, grind h)
+top_i64 (_ ∷ tl) ts h = grind h
+
+pub top_f32 : (stk : List WasmVal) (ts : List ValType) → types_of stk ≡ ValType.f32 ∷ ts
+    → (a : U32) × (tl : List WasmVal) × (stk ≡ WasmVal.vf32 a ∷ tl) × (types_of tl ≡ ts)
+top_f32 [] ts h = grind h
+top_f32 (WasmVal.vf32 a ∷ tl) ts h = (a, tl, refl, grind h)
+top_f32 (_ ∷ tl) ts h = grind h
+
+pub top_f64 : (stk : List WasmVal) (ts : List ValType) → types_of stk ≡ ValType.f64 ∷ ts
+    → (a : U64) × (tl : List WasmVal) × (stk ≡ WasmVal.vf64 a ∷ tl) × (types_of tl ≡ ts)
+top_f64 [] ts h = grind h
+top_f64 (WasmVal.vf64 a ∷ tl) ts h = (a, tl, refl, grind h)
+top_f64 (_ ∷ tl) ts h = grind h
+
+pub top_v128 : (stk : List WasmVal) (ts : List ValType) → types_of stk ≡ ValType.v128 ∷ ts
+    → (a : V128) × (tl : List WasmVal) × (stk ≡ WasmVal.vv128 a ∷ tl) × (types_of tl ≡ ts)
+top_v128 [] ts h = grind h
+top_v128 (WasmVal.vv128 a ∷ tl) ts h = (a, tl, refl, grind h)
+top_v128 (_ ∷ tl) ts h = grind h
+
+pub decode_load_typed : (t : ValType) (w : MemWidth) (bs : List Byte) → type_of (decode_load_val t w bs) ≡ t
+unfolding decode_load_val
+decode_load_typed ValType.i32 w bs = grind
+decode_load_typed ValType.i64 w bs = grind
+decode_load_typed ValType.f32 w bs = grind
+decode_load_typed ValType.f64 w bs = grind
+decode_load_typed ValType.v128 w bs = grind

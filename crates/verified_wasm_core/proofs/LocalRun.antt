@@ -1,0 +1,331 @@
+-- Relate the charged machine state to exec_instr. The frame pointer
+-- addresses slots in declaration order. The top points at the free
+-- slot before a get and at the last occupied slot for a set or tee.
+from RattleGenerated.Prelude use ThisTarget
+mod LocalRun {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.ConstPayload {𝓁} use preserved
+from Rattle.verified_wasm_core.crate.proofs.DivRemLink use patch, patch_in
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.ExtendCwdProofs {𝓁} use length_as_bytes
+from Rattle.verified_wasm_core.crate.proofs.FuelDecode use body, size
+from Rattle.verified_wasm_core.crate.proofs.FuelRun {𝓁} use Paid, both, continue_paid
+from Rattle.verified_wasm_core.crate.proofs.LocalAccess {𝓁} use payload
+from Rattle.verified_wasm_core.crate.proofs.LocalFrames {𝓁} use
+    Outside, below, local_value, next_free, place_top, replace, top_value
+from Rattle.verified_wasm_core.crate.proofs.LocalTransfer {𝓁} use
+    Moved, advanced, count, dest_addr, initial, load_addr, transfer
+from Rattle.verified_wasm_core.crate.proofs.ParametricTick {𝓁} use fuel
+from Rattle.verified_wasm_core.specs.FuelStep use Metered, Reaches
+from Rattle.verified_wasm_core.specs.LowerLocals use LocalExecution
+from Rattle.verified_wasm_core.types use vstack-LocalOpKind as Op
+from VerifiedWasmJitProofs.LoweringProofs use model_wp_mono
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, StepResult, Store, WasmVal, apply_fuel, exec_instr, step
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, U32, U64, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, HasSlotVals, IsUserState64, MemoryAccess, ModelWp, SandboxRegions,
+    X86MachineState, encode_wasm_val64, read_u64_mem
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get
+from X86.Init use List, Nat, [], inl, refl, some, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from X86.Proofs.Bytes use Contents-read_congr
+from X86.Proofs.Encode.Feed use length_append
+from X86.State.Regs use Gpr
+use X86.Std.List
+from std.List use append_assoc, reverse, reverse-cons
+from std.Logic use ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub op : Op → Nat → Instr
+op kind i = elim kind [
+  | Op.Get ↦ Instr.local_get i | Op.Set ↦ Instr.local_set i | Op.Tee ↦ Instr.local_tee i ]
+
+abbrev pub input : Op → Frame → WasmVal → Frame
+input kind f v = elim kind [
+  | Op.Get ↦ f | Op.Set ↦ record f { stack = v ∷ f.stack } | Op.Tee ↦ record f { stack = v ∷ f.stack } ]
+
+abbrev pub output : Op → Nat → Frame → WasmVal → WasmVal → Frame
+output kind i f v x = elim kind [
+  | Op.Get ↦ record f { stack = x ∷ f.stack }
+  | Op.Set ↦ record f { locals = List.set f.locals i v }
+  | Op.Tee ↦ record f { locals = List.set f.locals i v; stack = v ∷ f.stack } ]
+
+abbrev pub changed : Op → Nat → Frame → Nat
+changed kind i f = elim kind [
+  | Op.Get ↦ List.length f.locals + List.length (reverse f.stack)
+  | Op.Set ↦ i | Op.Tee ↦ i ]
+
+abbrev pub chosen : Op → WasmVal → WasmVal → WasmVal
+chosen kind v x = elim kind [ Op.Get ↦ x | Op.Set ↦ v | Op.Tee ↦ v ]
+
+abbrev pub chunk : Op → Nat → List Nat
+chunk kind i = fuel ++ payload kind i
+
+pub source : (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) (v x : WasmVal)
+    (i : Nat) (kind : Op) → List.get? f.locals i ≡ some x →
+    exec_instr m (op kind i) rest s (input kind f v) ≡ InstrOutcome.Next s (output kind i f v x) rest
+unfolding exec_instr
+source m s f rest v x i Op.Get pos = rw pos refl
+source m s f rest v x i Op.Set _ = refl
+source m s f rest v x i Op.Tee _ = refl
+
+module _ (f : Frame) (v x : WasmVal) (i base : Nat) (inside : i < List.length f.locals)
+    (pos : List.get? f.locals i ≡ some x) where
+  abbrev bottom : Nat
+  bottom = base + 8 * List.length f.locals
+
+  abbrev top : Nat
+  top = bottom + 8 * List.length (reverse f.stack)
+
+  abbrev loc : Nat
+  loc = base + 8 * i
+
+  abbrev word : Op → U64
+  word kind = encode_wasm_val64 (chosen kind v x)
+
+  layout : (kind : Op) → (input kind f v).locals ≡ f.locals
+  layout Op.Get = refl
+  layout Op.Set = refl
+  layout Op.Tee = refl
+
+  inptr : (kind : Op) → bottom + 8 * List.length (reverse (input kind f v).stack) ≡ initial kind top
+  inptr Op.Get = refl
+  inptr Op.Set = next_free bottom v f.stack
+  inptr Op.Tee = next_free bottom v f.stack
+
+  outptr : (kind : Op) → bottom + 8 * List.length (reverse (output kind i f v x).stack) ≡ advanced kind top
+  outptr Op.Get = next_free bottom x f.stack
+  outptr Op.Set = refl
+  outptr Op.Tee = next_free bottom v f.stack
+
+  written_at : (kind : Op) → base + 8 * changed kind i f ≡ dest_addr kind loc top
+  written_at Op.Get = omega
+  written_at Op.Set = refl
+  written_at Op.Tee = refl
+
+  writable : (kind : Op) → base ≤ dest_addr kind loc top
+  writable Op.Get = omega
+  writable Op.Set = omega
+  writable Op.Tee = omega
+
+  room : (kind : Op) (end_pos : Nat) → initial kind top ≤ end_pos → advanced kind top ≤ end_pos →
+      top + 8 ≤ end_pos
+  room Op.Get end_pos _ hi = hi
+  room Op.Set end_pos hi _ = hi
+  room Op.Tee end_pos hi _ = hi
+
+  load : (kind : Op) (m : Contents) →
+      HasSlotVals m base f.locals → HasSlotVals m bottom (reverse (input kind f v).stack) →
+      read_u64_mem m (load_addr kind loc top) ≡ word kind
+  load Op.Get m locals _ = local_value m base f.locals i x pos locals
+  load Op.Set m _ stack =
+      (top_value m bottom (reverse f.stack) v (rw (← reverse-cons v f.stack) stack)).1
+  load Op.Tee m _ stack =
+      (top_value m bottom (reverse f.stack) v (rw (← reverse-cons v f.stack) stack)).1
+
+  save : (kind : Op) (a b : Contents) →
+      HasSlotVals a base f.locals → HasSlotVals a bottom (reverse (input kind f v).stack) →
+      Outside a b (dest_addr kind loc top) →
+      read_u64_mem b (dest_addr kind loc top) ≡ word kind →
+      HasSlotVals b base (output kind i f v x).locals × HasSlotVals b bottom (reverse (output kind i f v x).stack)
+  save Op.Get a b locals stack keep stored =
+      let prior = below a b bottom top (reverse f.stack) omega keep stack in
+      (below a b base top f.locals omega keep locals,
+       rw (reverse-cons x f.stack) (place_top b bottom top (reverse f.stack) x refl prior stored))
+  save Op.Set a b locals stack keep stored =
+      let prior = (top_value a bottom (reverse f.stack) v (rw (← reverse-cons v f.stack) stack)).0 in
+      (replace a b base loc f.locals i v refl keep locals stored,
+       preserved a b loc bottom (reverse f.stack) (omega only inside) keep prior)
+  save Op.Tee a b locals stack keep stored =
+      (replace a b base loc f.locals i v refl keep locals stored,
+       preserved a b loc bottom (reverse (v ∷ f.stack)) (omega only inside) keep stack)
+
+  module _ (kind : Op) (m : WasmModule) (s : Store) (rest : InstrSeq)
+      (sb : SandboxRegions) (entry : X86MachineState) (n : Nat) where
+    abbrev ctx : Nat
+    ctx = toNat (get entry.regs.gpr Gpr.rbx)
+
+    abbrev slot : Nat
+    slot = ctx + 24
+
+    abbrev target : Nat
+    target = dest_addr kind loc top
+
+    abbrev src : Frame
+    src = input kind f v
+
+    abbrev dst : Frame
+    dst = output kind i f v x
+
+    abbrev Good : X86MachineState → Type 0
+    Good final =
+        let actual = toNat (read_u64_mem final.mem slot) in
+        (step m (suc n) s src (InstrSeq.scons (op kind i) rest) ≡ StepResult.Running actual s dst rest)
+        × (actual ≡ n) × IsUserState64 final.regs
+        × (get final.regs.gpr Gpr.rax ≡ word kind)
+        × (toNat (get final.regs.gpr Gpr.rsi) ≡ advanced kind top)
+        × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rsi → get final.regs.gpr r ≡ get entry.regs.gpr r)
+        × (read_u64_mem final.mem target ≡ word kind)
+        × HasSlotVals final.mem base dst.locals × HasSlotVals final.mem bottom (reverse dst.stack)
+        × ((p : Nat) → (p < slot) ⊎ (slot + 8 ≤ p) → (p < target) ⊎ (target + 8 ≤ p) →
+            get final.mem p ≡ get entry.mem p)
+
+    finish : (paid : X86MachineState) → Paid slot n entry paid → ctx + 80 ≤ base →
+        HasSlotVals paid.mem base f.locals → HasSlotVals paid.mem bottom (reverse src.stack) →
+        (final : X86MachineState) (acc : List MemoryAccess) →
+        AllAccessesContained sb acc × Moved paid target (advanced kind top) (word kind) final →
+        AllAccessesContained sb acc × Good final
+    unfolding apply_fuel read_u64_mem
+    finish paid ((_, kept), remaining, outside, metered) apart locals stack final acc
+        (safe, (user, ax, ptr, regs, stored, preserve)) =
+        let left : slot + 8 ≤ target = omega only (apart, writable kind) in
+        let unchanged : read_u64_mem final.mem slot ≡ read_u64_mem paid.mem slot =
+          Contents-read_congr _ _ (List.range' slot 8) 64
+            (λ p hit. preserve p (inl (grind_qf only (hit, left)))) in
+        let equal = ap toNat unchanged in
+        let actual = toNat (read_u64_mem paid.mem slot) in
+        let (updated, operands) = save kind paid.mem final.mem locals stack preserve stored in
+        (safe, (metered m s src (op kind i) rest ∙ ap (apply_fuel actual) (source m s f rest v x i kind pos)
+            ∙ ap (λ k. StepResult.Running k s dst rest) (sym equal),
+          equal ∙ remaining, user, ax, ptr, (λ r ra rs. regs r ra rs ∙ kept r ra), stored,
+          updated, operands, λ p a b. preserve p b ∙ outside p a))
+
+    metered_run : (before after : List Byte) (field : U32) → i < 2 ^ 28 →
+        let part = as_bytes (payload kind i) in
+        let image = before ++ (body field ++ (part ++ after)) in
+        let stop = List.length before + 18 + List.length part in
+        ctx % 8 ≡ 0 → sb.scratch_base ≤ ctx → ctx + 80 ≤ base → base % 8 ≡ 0 →
+        initial kind top ≤ sb.scratch_base + sb.scratch_cap →
+        advanced kind top ≤ sb.scratch_base + sb.scratch_cap →
+        toNat (get entry.regs.gpr Gpr.rbp) ≡ base →
+        toNat (get entry.regs.gpr Gpr.rsi) ≡ initial kind top →
+        HasSlotVals entry.mem base f.locals → HasSlotVals entry.mem bottom (reverse src.stack) →
+        toNat (read_u64_mem entry.mem slot) ≡ suc n →
+        Reaches sb image (List.length before) stop entry Good
+    metered_run before after field short aligned lo apart exact src_hi dst_hi bp ptr locals stack positive =
+        let part = as_bytes (payload kind i) in
+        let tail = part ++ after in
+        let image = before ++ (body field ++ tail) in
+        let stop = List.length before + 18 + List.length part in
+        let prefix = before ++ body field in
+        let join = append_assoc before (body field) tail in
+        let len : List.length prefix ≡ List.length before + 18 =
+          rw (length_append before (body field), size field) refl in
+        let within : stop ≤ List.length image = omega only (length_append before (body field ++ tail),
+          length_append (body field) tail, length_append part after, size field) in
+        let hi = room kind _ src_hi dst_hi in
+        continue_paid sb before tail field entry stop Good (omega only (size field)) within
+          aligned lo (omega only (apart, hi)) (count kind) n positive λ cpu valid fits paid charged rip.
+          let ((user, kept), _, uncharged, _) = charged in
+          let values = preserved entry.mem paid.mem slot base f.locals (omega only apart) uncharged locals in
+          let operands = preserved entry.mem paid.mem slot bottom (reverse src.stack)
+            (omega only apart) uncharged stack in
+          let used = transfer sb prefix after cpu paid base top i (word kind) short valid user
+            (omega only (lo, apart)) exact (omega only inside) hi (omega only exact)
+            (ap toNat (kept Gpr.rbp (λ e. absurd cc)) ∙ bp) kind (rw join fits) (rw len rip)
+            (ap toNat (kept Gpr.rsi (λ e. absurd cc)) ∙ ptr) (load kind paid.mem values operands) in
+          let complete : ModelWp (count kind) cpu sb (prefix ++ tail)
+              (Bits.ofNat 64 (sb.code_base + (List.length prefix + List.length part))) paid
+              (λ final acc. AllAccessesContained sb acc × Good final) =
+            model_wp_mono (count kind) paid (finish paid charged apart values operands) used in
+          rw (join, len) at complete
+
+  -- Transport only the layout inputs. The frame, linked image, reads,
+  -- writes and postcondition remain the same on the two sides.
+  abbrev Arrangement : Type 0
+  Arrangement = List WasmVal × Nat × Nat × Nat
+
+  abbrev requirements : Op → WasmModule → Store → InstrSeq → SandboxRegions →
+      List Byte → List Byte → U32 → X86MachineState → Nat → Arrangement → Type 0
+  requirements kind m s rest sb before after field entry n positions =
+      let src = input kind f v in
+      let dst = output kind i f v x in
+      let start = base + 8 * List.length positions.0 in
+      let src_ptr = positions.1 in
+      let dst_ptr = positions.2 in
+      let change = positions.3 in
+      let ctx = toNat (get entry.regs.gpr Gpr.rbx) in
+      let slot = ctx + 24 in
+      let part = as_bytes (payload kind i) in
+      let image = before ++ (body field ++ (part ++ after)) in
+      i < 2 ^ 28 → ctx % 8 ≡ 0 → sb.scratch_base ≤ ctx → ctx + 80 ≤ base → base % 8 ≡ 0 →
+      src_ptr ≤ sb.scratch_base + sb.scratch_cap → dst_ptr ≤ sb.scratch_base + sb.scratch_cap →
+      toNat (get entry.regs.gpr Gpr.rbp) ≡ base → toNat (get entry.regs.gpr Gpr.rsi) ≡ src_ptr →
+      HasSlotVals entry.mem base positions.0 → HasSlotVals entry.mem start (reverse src.stack) →
+      toNat (read_u64_mem entry.mem slot) ≡ suc n →
+      Reaches sb image (List.length before) (List.length before + 18 + List.length part) entry (λ final.
+        let actual = toNat (read_u64_mem final.mem slot) in
+        (step m (suc n) s src (InstrSeq.scons (op kind i) rest) ≡ StepResult.Running actual s dst rest)
+        × (actual ≡ n) × IsUserState64 final.regs
+        × (get final.regs.gpr Gpr.rax ≡ word kind) × (toNat (get final.regs.gpr Gpr.rsi) ≡ dst_ptr)
+        × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rsi → get final.regs.gpr r ≡ get entry.regs.gpr r)
+        × (read_u64_mem final.mem change ≡ word kind)
+        × HasSlotVals final.mem base dst.locals × HasSlotVals final.mem start (reverse dst.stack)
+        × ((p : Nat) → (p < slot) ⊎ (slot + 8 ≤ p) → (p < change) ⊎ (change + 8 ≤ p) →
+            get final.mem p ≡ get entry.mem p))
+
+  abbrev requested : Op → Arrangement
+  requested kind =
+      let src = input kind f v in
+      let dst = output kind i f v x in
+      let start = base + 8 * List.length src.locals in
+      (src.locals, start + 8 * List.length (reverse src.stack),
+       start + 8 * List.length (reverse dst.stack), base + 8 * changed kind i f)
+
+  positions_agree : (kind : Op) → requested kind ≡
+      (f.locals, initial kind top, advanced kind top, dest_addr kind loc top)
+  positions_agree kind =
+      let src = input kind f v in
+      let dst = output kind i f v x in
+      let start = base + 8 * List.length src.locals in
+      let from_stack : start + 8 * List.length (reverse src.stack) ≡ initial kind top =
+        ap (λ xs. base + 8 * List.length xs + 8 * List.length (reverse src.stack)) (layout kind) ∙ inptr kind in
+      let to_stack : start + 8 * List.length (reverse dst.stack) ≡ advanced kind top =
+        ap (λ xs. base + 8 * List.length xs + 8 * List.length (reverse dst.stack)) (layout kind) ∙ outptr kind in
+      λ j. (layout kind j, from_stack j, to_stack j, written_at kind j)
+
+  checked : (kind : Op) (m : WasmModule) (s : Store) (rest : InstrSeq)
+      (sb : SandboxRegions) (before after : List Byte) (field : U32) (entry : X86MachineState) (n : Nat) →
+      requirements kind m s rest sb before after field entry n (requested kind)
+  checked kind m s rest sb before after field entry n =
+      subst (requirements kind m s rest sb before after field entry n)
+        (sym (positions_agree kind)) (metered_run kind m s rest sb entry n before after field)
+
+module _ (kind : Op) (i : Nat) (before after : List Byte) (d : U32) where
+  abbrev tail : List Byte
+  tail = as_bytes (payload kind i) ++ after
+
+  linked : patch (List.length before + 10) d (before ++ (as_bytes (chunk kind i) ++ after))
+      ≡ before ++ (body d ++ tail)
+  unfolding Bits.toBytes
+  linked = patch_in before (as_bytes fuel ++ tail) 10 d
+
+  within : List.length (before ++ (as_bytes (chunk kind i) ++ after))
+      ≡ List.length (before ++ (body d ++ tail))
+  within =
+      rw (length_append before (as_bytes fuel ++ tail), length_append (as_bytes fuel) tail,
+          length_append before (body d ++ tail), length_append (body d) tail, size d) refl
+
+stop_at : (kind : Op) (i start : Nat) →
+    start + List.length (chunk kind i) ≡ start + 18 + List.length (as_bytes (payload kind i))
+stop_at kind i start = omega only (length_append fuel (payload kind i), length_as_bytes (payload kind i))
+
+pub execute : (kind : Op) (i origin : Nat) (m : WasmModule) (s : Store) (f : Frame)
+    (rest : InstrSeq) (v x : WasmVal) → i < List.length f.locals → List.get? f.locals i ≡ some x →
+    i < 2 ^ 28 → LocalExecution (chunk kind i) origin m s rest (op kind i)
+      (input kind f v) (output kind i f v x) (changed kind i f) (chosen kind v x)
+execute kind i origin m s f rest v x inside pos short =
+    (source m s f rest v x i kind pos, λ sb before after trap same room bounded near.
+      let start = List.length before in
+      let d = rel32 (start + 10) trap in
+      let post = as_bytes (payload kind i) ++ after in
+      let fits = rw (within kind i before after d) at bounded in
+      let beyond : start + 18 < trap = omega only (room, stop_at kind i start) in
+      let meter : Metered sb (before ++ (body d ++ post)) start (start + 18) trap =
+        λ entry. both sb before post d entry trap beyond fits near refl in
+      rw (linked kind i before after d, stop_at kind i start)
+        (meter, λ entry base n. checked f v x i base inside pos kind m s rest sb before after d entry n short))

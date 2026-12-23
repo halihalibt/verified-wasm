@@ -1,0 +1,99 @@
+-- One width index for decoding, machine, operand and interpreter rules.
+mod SfiWidths where
+
+from VerifiedWasmSpec.Semantics use WasmVal, encode_store_val, mem_byte_width
+from VerifiedWasmSpec.Syntax use MemWidth, ValType
+from VerifiedWasmSpec.X86JitSpec use val_has_type
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Init use Bool, List, Nat, [], false, true, refl, ◌#◌, ◌∷◌, ◌≡◌
+use X86.Std.BitVec
+use X86.Std.List
+
+-- This index fixes the instruction, register type, byte count and suffix together.
+pub data Access : Type 0 where
+  half : Bool → Access
+  octet : Access
+  dword : Access
+  qword : Access
+
+abbrev pub access_kind : Access → MemWidth
+access_kind (Access.half true) = MemWidth.w16_s
+access_kind (Access.half false) = MemWidth.w16_u
+access_kind Access.octet = MemWidth.w8_u
+access_kind Access.dword = MemWidth.w32
+access_kind Access.qword = MemWidth.w64
+
+abbrev pub access_type : Access → ValType
+access_type Access.qword = ValType.i64
+access_type _ = ValType.i32
+
+abbrev pub access_width : Access → Nat
+access_width size = mem_byte_width (access_kind size)
+
+abbrev pub read_suffix : Access → List Nat
+read_suffix (Access.half true) = [ 0x0F, 0xBF, 0x04, 0x02 ]
+read_suffix (Access.half false) = [ 0x0F, 0xB7, 0x04, 0x02 ]
+read_suffix Access.octet = [ 0x0F, 0xB6, 0x04, 0x02 ]
+read_suffix Access.dword = [ 0x8B, 0x04, 0x02 ]
+read_suffix Access.qword = [ 0x48, 0x8B, 0x04, 0x02 ]
+
+abbrev pub write_suffix : Access → List Nat
+write_suffix (Access.half _) = [ 0x66, 0x89, 0x0C, 0x02 ]
+write_suffix Access.octet = [ 0x88, 0x0C, 0x02 ]
+write_suffix Access.dword = [ 0x89, 0x0C, 0x02 ]
+write_suffix Access.qword = [ 0x48, 0x89, 0x0C, 0x02 ]
+
+abbrev pub Payload : Access → Type 0
+Payload Access.qword = Bits 64
+Payload _ = Bits 32
+
+abbrev pub operand : (size : Access) → Payload size → WasmVal
+operand (Access.half _) v = WasmVal.v32 v
+operand Access.octet v = WasmVal.v32 v
+operand Access.dword v = WasmVal.v32 v
+operand Access.qword v = WasmVal.v64 v
+
+abbrev pub payload : (size : Access) → WasmVal → Payload size
+payload (Access.half _) (WasmVal.v32 v) = v
+payload Access.octet (WasmVal.v32 v) = v
+payload Access.dword (WasmVal.v32 v) = v
+payload Access.qword (WasmVal.v64 v) = v
+payload (Access.half _) _ = 0 # 32
+payload Access.octet _ = 0 # 32
+payload Access.dword _ = 0 # 32
+payload Access.qword _ = 0 # 64
+
+pub typed_operand : (size : Access) (y : WasmVal) → val_has_type y (access_type size) ≡ true → y ≡ operand size (payload size y)
+unfolding val_has_type
+typed_operand (Access.half _) (WasmVal.v32 v) ok = refl
+typed_operand Access.octet (WasmVal.v32 v) ok = refl
+typed_operand (Access.half _) (WasmVal.v64 v) ok = absurd cc
+typed_operand Access.octet (WasmVal.v64 v) ok = absurd cc
+typed_operand (Access.half _) (WasmVal.vf32 v) ok = absurd cc
+typed_operand Access.octet (WasmVal.vf32 v) ok = absurd cc
+typed_operand (Access.half _) (WasmVal.vf64 v) ok = absurd cc
+typed_operand Access.octet (WasmVal.vf64 v) ok = absurd cc
+typed_operand (Access.half _) (WasmVal.vv128 v) ok = absurd cc
+typed_operand Access.octet (WasmVal.vv128 v) ok = absurd cc
+typed_operand Access.dword (WasmVal.v32 v) ok = refl
+typed_operand Access.dword (WasmVal.v64 v) ok = absurd cc
+typed_operand Access.dword (WasmVal.vf32 v) ok = absurd cc
+typed_operand Access.dword (WasmVal.vf64 v) ok = absurd cc
+typed_operand Access.dword (WasmVal.vv128 v) ok = absurd cc
+typed_operand Access.qword (WasmVal.v32 v) ok = absurd cc
+typed_operand Access.qword (WasmVal.v64 v) ok = refl
+typed_operand Access.qword (WasmVal.vf32 v) ok = absurd cc
+typed_operand Access.qword (WasmVal.vf64 v) ok = absurd cc
+typed_operand Access.qword (WasmVal.vv128 v) ok = absurd cc
+
+abbrev pub encoded : (size : Access) → Payload size → List Byte
+encoded size v = encode_store_val (access_kind size) (operand size v)
+
+pub encoded_width : (size : Access) (v : Payload size) → List.length (encoded size v) ≡ access_width size
+unfolding encode_store_val mem_byte_width Bits.toBytes
+encoded_width Access.dword v = refl
+encoded_width (Access.half false) v = refl
+encoded_width (Access.half true) v = refl
+encoded_width Access.octet v = refl
+encoded_width Access.qword v = refl

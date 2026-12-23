@@ -1,0 +1,169 @@
+-- The run of the jump table on the x86-model, from the first instruction to the end of the slot that the index picks.
+from Prim.Native.Nat use suc, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.BrTableMachine use
+    adds, cmp_count, compares, decode_add, decode_below, decode_cmp, decode_jump_rax, decode_load, decode_slot, decode_table_address,
+    decode_times_five, jump_rax, jumps_to, loads, locates, scales, table_address, times_five
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use reaches, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemChunks use landed, small
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here, Runs, hops, one, pos, regs_at
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use jump_not_taken, jump_taken
+from Rattle.verified_wasm_core.crate.proofs.DivRemTails use other
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth, x86_alu64, x86_jcc_rel32, x86_jmp_rel32, x86_mov_imm32
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use IsUserState64, RegTable
+from X86.Arith.Scalar use Cond-holds
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌
+from X86.Base.Table use get, get_set, set
+from X86.Init use Bool, List, [], Nat, addBits, false, inl, inr, min, refl, true, ◌#◌, ◌++◌, ◌≡◌, ◌∷◌, ◌+◌ as add_bits
+from X86.State.Control use Flags
+from X86.State.Mode use Regs-mode
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use AluOp
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Cond
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The 34 bytes before the slots.
+abbrev pub header : U32 → List Byte
+header n =
+    (0x48 # 8 ∷ 0x81 # 8 ∷ 0xF8 # 8 ∷ Bits.toBytes n)
+    ++ ((0x0F # 8 ∷ 0x82 # 8 ∷ Bits.toBytes (5 # 32))
+    ++ ((0xB8 # 8 ∷ Bits.toBytes n)
+    ++ [ 0x48 # 8, 0x8D # 8, 0x04 # 8, 0x80 # 8, 0x48 # 8, 0x8D # 8, 0x0D # 8, 5 # 8, 0 # 8, 0 # 8, 0 # 8,
+         0x48 # 8, 0x01 # 8, 0xC8 # 8, 0xFF # 8, 0xE0 # 8 ]))
+
+-- Everything but RAX and RCX is as in `g`.
+abbrev pub Same : (g g' : RegTable) → Type 0
+Same g g' = (r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rcx → get g' r ≡ get g r
+
+keeps : (g g' : RegTable) (x : Gpr) (v : U64) → (x ≡ Gpr.rax) ⊎ (x ≡ Gpr.rcx) → Same g g' → Same g (set g' x v)
+keeps g g' x v (inl e) same r not_ax not_cx = other g' x r v (λ is. not_ax (is ∙ e)) ∙ same r not_ax not_cx
+keeps g g' x v (inr e) same r not_ax not_cx = other g' x r v (λ is. not_cx (is ∙ e)) ∙ same r not_ax not_cx
+
+five_times : (i : Nat) → i < 2 ^ 25 → add_bits (Bits.ofNat 64 i) (BitVec.◌<<<◌ (Bits.ofNat 64 i) 2) ≡ Bits.ofNat 64 (5 * i)
+unfolding BitVec.◌<<<◌ BitVec.add BitVec.ofNat BitVec.toNat
+five_times i small_index = BitVec.ext _ _ (omega only small_index)
+
+sum : (a b : Nat) → add_bits (Bits.ofNat 64 a) (Bits.ofNat 64 b) ≡ Bits.ofNat 64 (a + b)
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+sum a b = BitVec.ext _ _ omega
+
+zext_number : (x : U32) → Bits.zext 64 x ≡ Bits.ofNat 64 (toNat x)
+unfolding Bits.zext BitVec.setWidth BitVec.ofNat BitVec.toNat
+zext_number x = refl
+
+zext_value : (x : U32) → toNat (Bits.zext 64 x) ≡ toNat x
+unfolding Bits.zext BitVec.setWidth BitVec.ofNat BitVec.toNat
+zext_value x = omega (BitVec.toNat_lt x)
+
+sext_small : (x : U32) → toNat x < 2 ^ 24 → toNat (Bits.sext 64 x) ≡ toNat x
+unfolding Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt BitVec.ofNat BitVec.toNat
+sext_small x few = grind_qf only few
+
+five_ahead : Bits.sext 64 (5 # 32) ≡ 5 # 64
+unfolding Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt BitVec.ofNat BitVec.toNat
+five_ahead = refl
+
+module _ (C : Frame) (n idx : U32) (tail : List Byte) (g : RegTable) (f : Flags) where
+  abbrev count : Nat
+  count = toNat n
+
+  abbrev slot : Nat
+  slot = min (toNat idx) count
+
+  pub record Setting : Type 0 where
+    pub laid : C.body ++ C.after ≡ header n ++ tail
+    pub few : count < 2 ^ 24
+    pub sized : C.size ≡ 34 + 5 * (count + 1)
+    pub user : IsUserState64 C.r
+    pub clear : f.df ≡ C.r.flags.df
+    pub ax : get g Gpr.rax ≡ Bits.zext 64 idx
+
+  module _ (S : Setting) where
+    at : (o len : Nat) (ins : Instr) (bytes rest : List Byte) → List.length bytes ≡ len → 0 < len → o + len ≤ 34 →
+        List.drop o (header n ++ tail) ≡ bytes ++ rest → DecodesBoth bytes ins → Here C o len ins
+    at o len ins bytes rest sized filled fits found both = record {
+      bytes = bytes; rest = rest; sized = sized; filled = filled; fits = rw S.sized (omega only fits);
+      found = ap (List.drop o) S.laid ∙ found; both = both;
+    }
+
+    low : (o : Nat) → o ≤ C.size → C.sb.code_base + (C.start + o) < 2 ^ 47
+    low o within = omega only (within, C.near, C.room, C.inside)
+
+    -- From the scaling of the clamped index to the slot, and out of it.
+    module _ (stop_low : C.stop < 2 ^ 31)
+        (linked : Here C (34 + 5 * slot) 5 (x86_jmp_rel32 (Bits.sext 64 (rel32 (C.start + (34 + 5 * slot) + 1) C.stop))))
+        (good : (g' : RegTable) (f' : Flags) → Same g g' → f'.df ≡ f.df →
+          C.Q (record { regs = record C.r { rip = Bits.ofNat 64 (C.sb.code_base + C.stop); gpr = g'; flags = f' }; mem = C.m }) []) where
+      bounded : slot ≤ count
+      bounded = omega
+
+      from_slot : (g' : RegTable) (f' : Flags) → Same g g' → f'.df ≡ f.df → Runs C 1 (regs_at C (34 + 5 * slot) g' f')
+      from_slot g' f' same df =
+          let o = 34 + 5 * slot in
+          let ends : C.start + o + 5 ≤ C.stop = omega only (S.sized, C.room, bounded) in
+          let target_low : C.sb.code_base + C.stop < 2 ^ 47 = omega only (C.near, C.inside) in
+          let there : add_bits (pos C (o + 5)) (Bits.sext 64 (rel32 (C.start + o + 1) C.stop)) ≡ Bits.ofNat 64 (C.sb.code_base + C.stop) =
+            ap (λ p. add_bits (Bits.ofNat 64 (C.sb.code_base + p)) (Bits.sext 64 (rel32 (C.start + o + 1) C.stop))) omega
+              ∙ reaches C.sb.code_base (C.start + o + 1) C.stop (omega only (ends, stop_low)) stop_low target_low in
+          hops C 0 o g' f' _ _ linked there (rw (small target_low) target_low) (landed C g' f' (good g' f' same df))
+
+      from_scaling : (g' : RegTable) (f' : Flags) → Same g g' → f'.df ≡ f.df → get g' Gpr.rax ≡ Bits.ofNat 64 slot →
+          Runs C 5 (regs_at C 18 g' f')
+      unfolding Bits.toBytes
+      from_scaling g' f' same df ax =
+          let first = C.sb.code_base + (C.start + 34) in
+          let scaled = Bits.ofNat 64 (5 * slot) in
+          let g1 = set g' Gpr.rax scaled in
+          let g2 = set g1 Gpr.rcx (Bits.ofNat 64 first) in
+          let entry = Bits.ofNat 64 (C.sb.code_base + (C.start + (34 + 5 * slot))) in
+          let g3 = set g2 Gpr.rax entry in
+          let ax2 : get g2 Gpr.rax ≡ scaled = get_set g1 Gpr.rcx Gpr.rax _ ∙ get_set g' Gpr.rax Gpr.rax _ in
+          let cx2 : get g2 Gpr.rcx ≡ Bits.ofNat 64 first = get_set g1 Gpr.rcx Gpr.rcx _ in
+          let same3 : Same g g3 = keeps g g2 Gpr.rax _ (inl refl) (keeps g g1 Gpr.rcx _ (inr refl) (keeps g g' Gpr.rax _ (inl refl) same)) in
+          let near_entry : C.sb.code_base + (C.start + (34 + 5 * slot)) < 2 ^ 47 =
+            low (34 + 5 * slot) (rw S.sized (omega only bounded)) in
+          one C 4 18 4 g' f' times_five (at 18 4 _ _ _ refl omega omega refl decode_times_five)
+            (scales C.sb C.code C.cpu _ _ C.m _ scaled (rw ax (five_times slot (omega only (bounded, S.few))))
+              (one C 3 22 7 g1 f' table_address (at 22 7 _ _ _ refl omega omega refl decode_table_address)
+                (locates C.sb C.code C.cpu _ _ C.m _ (Bits.ofNat 64 first) (sum _ 5 ∙ ap (Bits.ofNat 64) omega)
+                  (one C 2 29 3 g2 f' _ (at 29 3 _ _ _ refl omega omega refl decode_add)
+                    (adds C.sb C.code C.cpu _ _ C.m _ entry (rw (ax2, cx2) (sum _ _ ∙ ap (Bits.ofNat 64) omega))
+                      λ f3 df3. one C 1 32 2 g3 f3 jump_rax (at 32 2 _ _ _ refl omega omega refl decode_jump_rax)
+                        (jumps_to C.sb C.code C.cpu _ _ C.m _ entry (still_user C.r _ g3 f3 (df3 ∙ df ∙ S.clear) S.user)
+                          (get_set g2 Gpr.rax Gpr.rax _) (rw (small near_entry) near_entry)
+                          (from_slot g3 f3 same3 (df3 ∙ df))))))))
+
+      pub runs : (k : Nat) × Runs C k (regs_at C 0 g f)
+      unfolding Bits.toBytes Cond-holds Regs-mode
+      runs =
+          let cmp = at 0 7 (cmp_count n) _ _ refl omega omega refl (decode_cmp n) in
+          let jb = at 7 6 _ _ _ refl omega omega refl (decode_below (5 # 32)) in
+          let count_value : toNat (Bits.sext 64 n) ≡ count = sext_small n S.few in
+          let index_value : toNat (get g Gpr.rax) ≡ toNat idx = ap toNat S.ax ∙ zext_value idx in
+          let same : Same g g = λ _ _ _. refl in
+          let below : (toNat (get g Gpr.rax) <ᵇ toNat (Bits.sext 64 n)) ≡ (toNat idx <ᵇ count) = rw (index_value, count_value) refl in
+          elim (toNat idx <ᵇ count) as (λ b. (toNat idx <ᵇ count) ≡ b → (k : Nat) × Runs C k (regs_at C 0 g f)) [
+            | true ↦ λ inside.
+              let picked : slot ≡ toNat idx = grind_qf only inside in
+              (7, one C 6 0 7 g f _ cmp (compares C.sb C.code C.cpu _ _ C.m _ n λ f1 cf df1.
+                one C 5 7 6 g f1 _ jb (jump_taken C.sb C.code C.cpu _ (regs_at C 13 g f1) C.m _ Cond.below _ (pos C 18) (cf ∙ below ∙ inside)
+                  S.user.long_mode (rw five_ahead (sum _ 5 ∙ ap (Bits.ofNat 64) omega))
+                  (rw (small (low 18 (rw S.sized omega))) (low 18 (rw S.sized omega)))
+                  (from_scaling g f1 same df1 (S.ax ∙ zext_number idx ∙ ap (Bits.ofNat 64) (sym picked))))))
+            | false ↦ λ outside.
+              let picked : slot ≡ count = grind_qf only outside in
+              let g1 = set g Gpr.rax (Bits.zext 64 n) in
+              (8, one C 7 0 7 g f _ cmp (compares C.sb C.code C.cpu _ _ C.m _ n λ f1 cf df1.
+                one C 6 7 6 g f1 _ jb (jump_not_taken C.sb C.code C.cpu _ (regs_at C 13 g f1) C.m _ Cond.below _ (cf ∙ below ∙ outside)
+                  (one C 5 13 5 g f1 _ (at 13 5 _ _ _ refl omega omega refl (decode_load n))
+                    (loads C.sb C.code C.cpu _ _ C.m _ n
+                      (from_scaling g1 f1 (keeps g g Gpr.rax _ (inl refl) same) df1
+                        (get_set g Gpr.rax Gpr.rax _ ∙ zext_number n ∙ ap (Bits.ofNat 64) (sym picked))))))))
+          ] refl

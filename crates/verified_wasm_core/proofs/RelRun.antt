@@ -1,0 +1,193 @@
+-- Three fetches in the original code image, with an arbitrary prefix and
+-- suffix. The first step computes flags. The next two materialize an i32.
+from Prim.Native.Nat use ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use step
+from Rattle.verified_wasm_core.crate.proofs.RelMachine use
+    Tests, extended, finish, movzx, setcc, written
+from Rattle.verified_wasm_core.crate.proofs.X86EncTables use cond_of, setcc_bytes
+from Rattle.verified_wasm_core.specs.LowerCompare use ComparisonFrame
+from Rattle.verified_wasm_core.types use
+    x86_enc-CondCode as Code, jit_divrem-JitFuncState as JitFuncState
+from VerifiedWasmJitProofs.LoweringProofs use prove_chunk_sim_via_wp
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, as_bytes, decode_movzx_eax_al, x86_movzx_eax_al, x86_setcc_al,
+    decode_seta_al, decode_setae_al, decode_setb_al, decode_setbe_al, decode_sete_al,
+    decode_setg_al, decode_setge_al, decode_setl_al, decode_setle_al, decode_setne_al
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, MemoryAccess, ModelWp, RegTable, SandboxRegions,
+    SimulatesChunkOnModel, ValidSandbox, X86MachineState
+from X86.Arith.Scalar use Cond-holds
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, [], refl, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Feed use length_append
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.List
+from X86.Syntax.Instr use Instr as MachineOp
+from std.List use append_assoc, map-append
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev middle : Code → List Byte
+middle c = as_bytes (setcc_bytes c)
+
+abbrev last : List Byte
+last = as_bytes [ 0x0F, 0xB6, 0xC0 ]
+
+abbrev pub image_part : List Byte → Code → List Byte
+image_part first c = first ++ (middle c ++ last)
+
+-- As in X86EncFlow, dispatch to the frozen two-vendor decoder facts.
+decodes : (c : Code) → DecodesBoth (middle c) (x86_setcc_al (cond_of c))
+decodes Code.Eq = decode_sete_al
+decodes Code.Ne = decode_setne_al
+decodes Code.Below = decode_setb_al
+decodes Code.BelowEq = decode_setbe_al
+decodes Code.Above = decode_seta_al
+decodes Code.AboveEq = decode_setae_al
+decodes Code.Less = decode_setl_al
+decodes Code.LessEq = decode_setle_al
+decodes Code.Greater = decode_setg_al
+decodes Code.GreaterEq = decode_setge_al
+
+cut : (xs ys : List Byte) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+cut [] ys = refl
+cut (_ ∷ xs) ys = cut xs ys
+
+abbrev Done : X86MachineState → U64 → U32 → (X86MachineState → List MemoryAccess → Type 0) → Type 0
+Done entry ip out post =
+    (flags : Flags) → flags.df ≡ entry.regs.flags.df →
+    post (record { regs = record entry.regs {
+      rip = ip; flags = flags; gpr = set entry.regs.gpr Gpr.rax (Bits.zext 64 out)
+    }; mem = entry.mem }) []
+
+-- The flags from CMP or TEST are inputs to SETcc. No requirement about
+-- the other condition codes or the previous contents of AH and above.
+pair : (cpu : CpuModel) (sb : SandboxRegions) (code after : List Byte) (at_pos stop : Nat)
+    (entry : X86MachineState) (c : Code) (out : U32)
+    (post : X86MachineState → List MemoryAccess → Type 0) →
+    let ip = Bits.ofNat 64 (sb.code_base + stop) in
+    sb.code_base + List.length code < 2 ^ 47 → stop ≤ List.length code → at_pos + 6 ≡ stop →
+    List.drop at_pos code ≡ middle c ++ (last ++ after) →
+    List.drop (at_pos + 3) code ≡ last ++ after →
+    Done entry ip out post →
+    (f : Flags) → f.df ≡ entry.regs.flags.df → Bits.ofBool 32 (Cond-holds f (cond_of c)) ≡ out →
+    let r = record entry.regs { rip = Bits.ofNat 64 (sb.code_base + at_pos); flags = f } in
+    ModelWp 2 cpu sb code ip (record { regs = r; mem = entry.mem }) post
+unfolding ModelWp
+pair cpu sb code after at_pos stop entry c out post low inside end found1 found2 done f df ok =
+    let ip = Bits.ofNat 64 (sb.code_base + stop) in
+    let next = Bits.ofNat 64 (sb.code_base + (at_pos + 3)) in
+    let final = Bits.ofNat 64 (sb.code_base + (at_pos + 3 + 3)) in
+    let arrived : final ≡ ip = ap (λ k. Bits.ofNat 64 (sb.code_base + k)) (omega only end) in
+    let r = record entry.regs { rip = Bits.ofNat 64 (sb.code_base + at_pos); flags = f } in
+    let yes = Cond-holds f (cond_of c) in
+    let g = written entry.regs.gpr yes in
+    let s = record r { rip = next; gpr = g } in
+    let exact = finish entry.regs.gpr yes out ok in
+    let settled = subst (λ q. post (record { regs = q; mem = entry.mem }) [])
+      (λ i. record entry.regs { rip = sym arrived i; flags = f; gpr = sym exact i }) (done f df) in
+    step cpu sb code r entry.mem 1 at_pos stop (middle c) (last ++ after) (x86_setcc_al (cond_of c))
+      post low (decodes c) omega found1 (omega only end) inside (omega only (end, inside)) refl
+      (setcc cpu r next sb code entry.mem
+        (λ r' m trace. ModelWp 1 cpu sb code ip (record { regs = r'; mem = m })
+          (λ fin more. post fin (trace ++ more))) (cond_of c)
+        (step cpu sb code s entry.mem 0 (at_pos + 3) stop last after x86_movzx_eax_al
+          post low decode_movzx_eax_al omega found2 (omega only end) inside (omega only (end, inside)) refl
+          (movzx cpu s final sb code entry.mem
+            (λ r' m trace. ModelWp 0 cpu sb code ip (record { regs = r'; mem = m })
+              (λ fin more. post fin (trace ++ more))) (arrived, settled))))
+
+module _ (first : List Byte) (ins : MachineOp) (c : Code) (inputs : RegTable → Type 0) (out : U32)
+    (positive : 0 < List.length first) (dec : DecodesBoth first ins)
+    (test : Tests ins (cond_of c) inputs out) where
+  abbrev body : List Byte
+  body = image_part first c
+
+  run : (cpu : CpuModel) (sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState)
+      (post : X86MachineState → List MemoryAccess → Type 0) →
+      let image = before ++ (body ++ after) in
+      let ip = Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)) in
+      ValidSandbox sb → List.length image ≤ sb.code_len →
+      entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+      inputs entry.regs.gpr → Done entry ip out post → ModelWp 3 cpu sb image ip entry post
+  run cpu sb before after entry post valid fits rip reads done =
+      let image = before ++ (body ++ after) in
+      let start = List.length before in
+      let pos = start + List.length first in
+      let stop = start + List.length body in
+      let ip = Bits.ofNat 64 (sb.code_base + stop) in
+      let low : sb.code_base + List.length image < 2 ^ 47 = omega only (valid.code_canonical, fits) in
+      let inside : stop ≤ List.length image =
+        omega only (length_append before (body ++ after), length_append body after) in
+      let end : pos + 6 ≡ stop = omega only (length_append first (middle c ++ last)) in
+      let tail = middle c ++ (last ++ after) in
+      let split : body ++ after ≡ first ++ tail = append_assoc first (middle c ++ last) after in
+      let found1 : List.drop pos image ≡ tail =
+        drop_in before (body ++ after) (List.length first)
+        ∙ ap (List.drop (List.length first)) split ∙ cut first tail in
+      let offset : pos + 3 ≡ start + (List.length first + 3) = omega in
+      let found2 : List.drop (pos + 3) image ≡ last ++ after =
+        ap (λ n. List.drop n image) offset
+        ∙ drop_in before (body ++ after) (List.length first + 3)
+        ∙ ap (List.drop (List.length first + 3)) split ∙ drop_in first tail 3 in
+      step cpu sb image entry.regs entry.mem 2 start stop first tail ins post low dec positive
+        (cut before (body ++ after) ∙ split) (omega only (positive, end)) inside (omega only (end, inside)) rip
+        (test cpu entry.regs (Bits.ofNat 64 (sb.code_base + pos)) sb image entry.mem
+          (λ r m trace. ModelWp 2 cpu sb image ip (record { regs = r; mem = m })
+            (λ final more. post final (trace ++ more))) reads
+          (pair cpu sb image after pos stop entry c out post low inside end found1 found2 done))
+
+  sim : (sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState) →
+      let ip = Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)) in
+      let word = Bits.zext 64 out in
+      SimulatesChunkOnModel sb (before ++ (body ++ after))
+        (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before))
+          × inputs st.regs.gpr) ip
+        (λ final. (get final.regs.gpr Gpr.rax ≡ word)
+          × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax word)
+          × (final.mem ≡ entry.mem) × IsUserState64 final.regs)
+  sim sb before after entry =
+      let ip = Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)) in
+      let word = Bits.zext 64 out in
+      prove_chunk_sim_via_wp λ cpu st valid fits usr (same, rip, reads).
+        let g = set st.regs.gpr Gpr.rax word in
+        let post : X86MachineState → List MemoryAccess → Type 0 =
+          λ final acc. AllAccessesContained sb acc
+            × ((get final.regs.gpr Gpr.rax ≡ word)
+              × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax word)
+              × (final.mem ≡ entry.mem) × IsUserState64 final.regs) in
+        (3, run cpu sb before after st post valid fits rip reads λ flags df.
+          (tt, (unfold get set in refl, ap (λ s. set s.regs.gpr Gpr.rax word) same,
+            ap (λ s. s.mem) same, still_user st.regs ip g flags df usr)))
+
+  installed : (old new : JitFuncState) → as_bytes new.code ≡ as_bytes old.code ++ body →
+      (cpu : CpuModel) (sb : SandboxRegions) (tail : List Byte) (entry : X86MachineState) →
+      let image = as_bytes new.code ++ tail in
+      let stop = Bits.ofNat 64 (sb.code_base + List.length (as_bytes new.code)) in
+      ValidSandbox sb → List.length image ≤ sb.code_len →
+      entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length (as_bytes old.code)) →
+      inputs entry.regs.gpr →
+      ModelWp 3 cpu sb image stop entry (λ final acc.
+        (final.regs.rip ≡ stop) × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax (Bits.zext 64 out))
+        × (final.regs.flags.df ≡ entry.regs.flags.df) × (final.mem ≡ entry.mem) × (acc ≡ []))
+  installed old new exact cpu sb tail entry =
+      let prefix = as_bytes old.code in
+      let stop = Bits.ofNat 64 (sb.code_base + (List.length prefix + List.length body)) in
+      let post : X86MachineState → List MemoryAccess → Type 0 =
+        λ final acc. (final.regs.rip ≡ stop) × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax (Bits.zext 64 out))
+          × (final.regs.flags.df ≡ entry.regs.flags.df) × (final.mem ≡ entry.mem) × (acc ≡ []) in
+      rw (exact, length_append prefix body, append_assoc prefix body tail)
+        (λ valid fits rip reads. run cpu sb prefix tail entry post valid fits rip reads
+          λ flags df. (refl, refl, df, refl, refl))
+
+  pub frame : (chunk : List Nat) (old new : JitFuncState) →
+      as_bytes chunk ≡ body → new.code ≡ old.code ++ chunk → ComparisonFrame chunk old new inputs out
+  frame chunk old new same placed =
+      let exact = ap as_bytes placed ∙ map-append (Bits.ofNat 8) old.code chunk
+            ∙ ap (λ bs. as_bytes old.code ++ bs) same in
+      (rw same sim, installed old new exact)

@@ -1,0 +1,30 @@
+-- The frozen Instr type has no float-to-int operation. Apply the Core
+-- truncation rule directly to a frozen binary64 word. A finite normal
+-- word has magnitude (2^52 + fraction) * 2^(exponent - 1075).
+-- Subnormals, both zeros and exponents below 1023 all map to zero.
+-- From exponent 1055 upward every finite magnitude is at least 2^32.
+-- NaN and infinity trap. The ABI merges both with finite overflow.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.verified_wasm_core.types use types-TrapCode as Fault
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from VerifiedWasmSpec.Semantics use is_nan_f64
+use X86.Base.Bits
+from X86.Init use ◌#◌
+from native.Bool use leb
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+abbrev pub MatchesW3CTruncF64S : ℕ → Actual ℕ Fault → Type 0
+MatchesW3CTruncF64S bits result =
+    let w = bits # 64 in
+    let e = Bits.field w 52 11 in
+    let fraction = Bits.field w 0 52 in
+    let q = ((2 ^ 52) + fraction) / (2 ^ (1075 - e)) in
+    let overflow : Actual ℕ Fault = Err Fault.IntegerOverflow in
+    result ≡ cond (is_nan_f64 w) overflow
+      (cond (leb 1055 e) overflow
+        (cond (leb 1023 e)
+          (cond (leb (2 ^ 63) bits)
+            (cond (leb q (2 ^ 31)) (Ok (((2 ^ 32) - q) % (2 ^ 32))) overflow)
+            (cond (leb (2 ^ 31) q) overflow (Ok q)))
+          (Ok 0)))

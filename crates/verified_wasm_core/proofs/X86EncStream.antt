@@ -1,0 +1,54 @@
+from RattleGenerated.Prelude use ThisTarget
+mod X86EncStream {𝓁} ⦃this_target : ThisTarget⦄ where
+
+-- One lemma turns "the emitter appended these bytes" plus "these bytes decode to this instruction"
+-- into the stream contract: parse with any continuation and fetch at the matching RIP.
+-- The suffix-parse and fetch lemmas are those of the DIV/IDIV encoder proof.
+from Rattle.verified_wasm_core.specs.X86Enc use EmitStream, EmitStreamWith
+from Rattle.verified_wasm_core.crate.proofs.DivEnc {𝓁} use drop_prefix, feed_suffix, fetch_chunk
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.X86JitSpec use DecodesX86, x86_64_user_dialect
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Config.Config use CpuModel, CpuModel-has
+from X86.Config.Feature use Feature
+from X86.Decode.Decoder use decode
+from X86.Proofs.Encode.Feed use Parser-feed
+from X86.Init use Bool, List, Nat, Option, [], some, true, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌
+from X86.Syntax.Instr use Instr
+use X86.Std.List
+from std.List use append_assoc, map-append
+
+pub emitted : (before after bytes : List Nat) (ins : Instr)
+    → after ≡ before ++ bytes
+    → 0 < List.length (as_bytes bytes)
+    → ((cpu : CpuModel) → DecodesX86 cpu (as_bytes bytes) ins)
+    → EmitStream before after bytes ins
+emitted before after bytes ins eq positive decodes =
+    let added : List.drop (List.length before) after ≡ bytes = rw eq (drop_prefix before bytes) in
+    let parse : (cpu : CpuModel) (apx : Bool) (tail : List Byte)
+        → Parser-feed (decode (x86_64_user_dialect cpu apx))
+            (as_bytes (List.drop (List.length before) after) ++ tail) ≡ some (ins, tail) =
+        λ cpu apx tail. rw added (feed_suffix (decode (x86_64_user_dialect cpu apx))
+          (as_bytes bytes) tail ((decodes cpu).out apx)) in
+    ((λ i. (eq i, λ cpu apx tail. parse cpu apx tail i)),
+     λ cpu sb r tail rip.
+        rw (eq, map-append (Bits.ofNat 8) before bytes, append_assoc (as_bytes before) (as_bytes bytes) tail)
+          (fetch_chunk cpu sb r (as_bytes before) (as_bytes bytes) tail ins positive (decodes cpu) rip))
+
+pub emitted_with : (need : Feature) (before after bytes : List Nat) (ins : Instr)
+    → after ≡ before ++ bytes
+    → 0 < List.length (as_bytes bytes)
+    → ((cpu : CpuModel) → CpuModel-has cpu need ≡ true → DecodesX86 cpu (as_bytes bytes) ins)
+    → EmitStreamWith need before after bytes ins
+emitted_with need before after bytes ins eq positive decodes =
+    let added : List.drop (List.length before) after ≡ bytes = rw eq (drop_prefix before bytes) in
+    let parse : (cpu : CpuModel) → CpuModel-has cpu need ≡ true → (apx : Bool) (tail : List Byte)
+        → Parser-feed (decode (x86_64_user_dialect cpu apx))
+            (as_bytes (List.drop (List.length before) after) ++ tail) ≡ some (ins, tail) =
+        λ cpu has apx tail. rw added (feed_suffix (decode (x86_64_user_dialect cpu apx))
+          (as_bytes bytes) tail ((decodes cpu has).out apx)) in
+    ((λ i. (eq i, λ cpu has apx tail. parse cpu has apx tail i)),
+     λ cpu has sb r tail rip.
+        rw (eq, map-append (Bits.ofNat 8) before bytes, append_assoc (as_bytes before) (as_bytes bytes) tail)
+          (fetch_chunk cpu sb r (as_bytes before) (as_bytes bytes) tail ins positive (decodes cpu has) rip))

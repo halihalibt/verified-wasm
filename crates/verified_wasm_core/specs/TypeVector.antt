@@ -1,0 +1,49 @@
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-FuncTypeDef as LiveSig, types-ValType as LiveType
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Syntax use FuncType, ValType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, [], none, some, true, ◌#◌, ◌++◌, ◌∷◌
+from native.List use drop, take
+from Prim.Native.Nat use ◌-◌
+from std.List use map
+from std.Path use ◌≡◌
+
+abbrev pub ExactTypeVector : (Bool → Bool → List Byte → SpecOption (List ValType × List Byte))
+    → List ℕ → ℕ → ℕ → Bool → Bool → Option (List LiveType × ℕ) → Type 0
+ExactTypeVector parse_vector raw start end floats single result =
+    let vector_slice = λ (i : ℕ). map (λ b. b # 8) (take (end - i) (drop i raw)) in
+    let vector_view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32
+      | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32
+      | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let expected : SpecOption (List ValType × List Byte) = parse_vector floats single (vector_slice start) in
+    (elim result [
+      | None ↦ none
+      | Some (types, next) ↦ some (map vector_view types, vector_slice next)
+    ]) ≡ expected
+
+abbrev pub AppendsTypes : (Bool → ℕ → List Byte → SpecOption (List ValType × List Byte))
+    → List ℕ → ℕ → ℕ → ℕ → Bool → List LiveType → List LiveType → Option ℕ → Type 0
+AppendsTypes vector_tags raw start end count floats before after result =
+    let vector_slice = λ (i : ℕ). map (λ b. b # 8) (take (end - i) (drop i raw)) in
+    let vector_view : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32
+      | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32
+      | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let declared : SpecOption (List ValType × List Byte) = vector_tags floats count (vector_slice start) in
+    let observed : SpecOption (List ValType × List Byte) = elim result [
+      | None ↦ none
+      | Some next ↦ some (map vector_view after, vector_slice next)
+    ] in
+    observed ≡ elim declared [
+      | none ↦ none
+      | some (types, rest) ↦ some (map vector_view before ++ types, rest)
+    ]

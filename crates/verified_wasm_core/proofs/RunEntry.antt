@@ -1,0 +1,369 @@
+-- The entry point of the interpreter: the arguments as the first locals, the first state of the run, and the receipt.
+from RattleGenerated.Prelude use ThisTarget
+mod RunEntry {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.ControlCall use arguments_hold, counts_are
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use EndOf, Runs, bits, heads, holds, injected, map_length, no_operands
+from Rattle.verified_wasm_core.crate.proofs.ControlRun use function_at, within
+from Rattle.verified_wasm_core.crate.proofs.RunExample use IsInstance, argument, loop_runs, store, tree
+from Rattle.verified_wasm_core.crate.proofs.RunOutcomes use initial, metered
+from Rattle.verified_wasm_core.crate.proofs.RunSound use start_ok, valid_module_funcs
+from Rattle.verified_wasm_core.crate.proofs.RunValues use types_of_length
+from Rattle.verified_wasm_core.crate.proofs.StateModel use is_32, narrow as narrow_bits
+from Rattle.verified_wasm_core.specs.ControlFrames use HoldsFrames
+from Rattle.verified_wasm_core.crate.proofs.RunBridge use ready_out
+from Rattle.verified_wasm_core.crate.proofs.RunModel use narrow, type_is
+from Rattle.verified_wasm_core.specs.InterpRun use HoldsStore, MatchesSpecRunMetered, ReceiptIs
+from Rattle.verified_wasm_core.specs.InterpState use HoldsSlots
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use outcome, type_of, types_of
+from Rattle.verified_wasm_core.types use
+    callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl, interp-VerifiedInstance as VerifiedInstance,
+    state-ActiveFrame as ActiveFrame, types-EngineConfig as EngineConfig, types-ExecReceipt as ExecReceipt, types-ValType as LiveType
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, Result, WasmVal, default_val, run_metered
+from VerifiedWasmSpec.Syntax use InstrSeq, ValType, eqValType
+from VerifiedWasmSpec.X86JitSpec use decode_wasm_val64, encode_wasm_val64
+from X86.Base.Bits use Bits, toNat
+use X86.Base.Bits
+from X86.Init use List, Option, [], none, some, !◌, ◌#◌, ◌&&◌, ◌++◌, ◌==◌, ◌∷◌
+use X86.Std.List
+from native.Bool use eqb
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use append_assoc, append-nil, map, zip_with
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+past : {A : Type 0} (list : List A) (i : ℕ) → length list ≤ i → get_elem? list i ≡ none
+past [] i h = refl
+past (_ ∷ _) zero h = absurd (omega h)
+past (_ ∷ list) (suc i) h = past list i (omega h)
+
+gone : {A : Type 0} (list : List A) (i : ℕ) → length list ≤ i → drop i list ≡ []
+gone [] zero h = refl
+gone [] (suc i) h = refl
+gone (_ ∷ _) zero h = absurd (omega h)
+gone (_ ∷ list) (suc i) h = gone list i (omega h)
+
+opened : {A : Type 0} (list : List A) (i : ℕ) (x : A) → get_elem? list i ≡ some x → drop i list ≡ x ∷ drop (suc i) list
+opened [] i x h = absurd (cc only h)
+opened (first ∷ list) zero x h = ap (λ a. a ∷ list) (injected h)
+opened (first ∷ list) (suc i) x h = opened list i x h
+
+-- The slots of the arguments: the low half of one of a 32-bit type, and all of another one.
+abbrev Slots : List LiveType → List ℕ → List ℕ
+Slots params args = zip_with (λ ty arg. elim ty [ LiveType.I32 ↦ arg % 2 ^ 32 | LiveType.F32 ↦ arg % 2 ^ 32 | _ ↦ arg ]) params args
+
+no_slots : (params : List LiveType) → Slots params [] ≡ []
+unfolding zip_with
+no_slots [] = refl
+no_slots (_ ∷ _) = refl
+
+pub interp-read_params-returns-then-at-len : needs.interp-read_params-returns-then-at-len-goal
+unfolding zip_with
+interp-read_params-returns-then-at-len it =
+    let params = it.args.params.now in
+    let args = it.args.args.now in
+    let at = it.args.at in
+    let none_left : Slots (drop at params) (drop at args) ≡ [] = elim it.after-if-at-len-2.branch [
+      | inl way ↦ ap (λ l. Slots l (drop at args)) (gone params at (rw it.len.ensures.value at way.if-at-len.is))
+      | inr way ↦ ap (Slots (drop at params)) (gone args at (rw way.len-else-at-len.ensures.value at way.if-at-len-else-at-len.is)) ∙ no_slots (drop at params)
+      ] in
+    it.end-locals ∙ sym (append-nil it.args.locals.old) ∙ ap (λ l. it.args.locals.old ++ l) (sym none_left)
+
+pub interp-read_params-returns : needs.interp-read_params-returns-goal
+unfolding zip_with
+interp-read_params-returns it =
+    let params = it.args.params.now in
+    let args = it.args.args.now in
+    let at = it.args.at in
+    let ty = it.element-params.value in
+    let arg = it.element-args.value in
+    let kept : it.match-params.arg ≡ elim ty [ LiveType.I32 ↦ arg % 2 ^ 32 | LiveType.F32 ↦ arg % 2 ^ 32 | _ ↦ arg ] = elim it.match-params.branch [
+      | inl way ↦ elim way.in-I32.is [
+        | inl is ↦ rw is.is (way.arg-is ∙ way.arg.is ∙ way.low32.ensures.low)
+        | inr is ↦ rw is.is (way.arg-is ∙ way.arg.is ∙ way.low32.ensures.low)
+        ]
+      | inr way ↦ elim way.in_default.is [
+        | inl is ↦ rw is.is way.arg-is
+        | inr (inl is) ↦ rw is.is way.arg-is
+        | inr (inr is) ↦ rw is.is way.arg-is
+        ]
+      ] in
+    let others = Slots (drop (at + 1) params) (drop (at + 1) args) in
+    let next : suc at ≡ at + 1 = omega in
+    let split : Slots (ty ∷ drop (suc at) params) (arg ∷ drop (suc at) args) ≡ elim ty [ LiveType.I32 ↦ arg % 2 ^ 32 | LiveType.F32 ↦ arg % 2 ^ 32 | _ ↦ arg ] ∷ others =
+      ap (λ n. Slots (ty ∷ drop n params) (arg ∷ drop n args)) next ∙ refl in
+    let pushed : it.borrow-push.new ≡ it.args.locals.old ++ [ it.match-params.arg ] = it.push.ensures.value in
+    let first : Slots (drop at params) (drop at args) ≡ it.match-params.arg ∷ others =
+      ap (λ l. Slots l (drop at args)) (opened params at ty it.element-params.is) ∙ ap (Slots (ty ∷ drop (suc at) params)) (opened args at arg it.element-args.is)
+      ∙ split ∙ ap (λ x. x ∷ others) (sym kept) in
+    it.read_params.ensures.value ∙ ap (λ l. l ++ others) pushed ∙ append_assoc it.args.locals.old [ it.match-params.arg ] others
+    ∙ ap (λ l. it.args.locals.old ++ l) (sym first)
+
+-- A value of a 32-bit type has its bits in the low half.
+low_enough : (ty : LiveType) (value : WasmVal) (x : ℕ) → type_is ty ≡ type_of value → some x ≡ bits value → narrow ty x ≡ x
+unfolding encode_wasm_val64
+low_enough LiveType.I32 (WasmVal.v32 b) x typed held = omega only (is_32 x b held).1
+low_enough LiveType.F32 (WasmVal.vf32 b) x typed held = omega only (is_32 x b held).1
+low_enough LiveType.I64 value x typed held = refl
+low_enough LiveType.F64 value x typed held = refl
+low_enough LiveType.V128 value x typed held = refl
+low_enough LiveType.I32 (WasmVal.v64 _) x typed held = absurd (cc only typed)
+low_enough LiveType.I32 (WasmVal.vf32 _) x typed held = absurd (cc only typed)
+low_enough LiveType.I32 (WasmVal.vf64 _) x typed held = absurd (cc only typed)
+low_enough LiveType.I32 (WasmVal.vv128 _) x typed held = absurd (cc only typed)
+low_enough LiveType.F32 (WasmVal.v32 _) x typed held = absurd (cc only typed)
+low_enough LiveType.F32 (WasmVal.v64 _) x typed held = absurd (cc only typed)
+low_enough LiveType.F32 (WasmVal.vf64 _) x typed held = absurd (cc only typed)
+low_enough LiveType.F32 (WasmVal.vv128 _) x typed held = absurd (cc only typed)
+
+one_slot : (slots : List ℕ) (value : WasmVal) → HoldsSlots slots [ value ] → (x : ℕ) × (slots ≡ [ x ]) × (some x ≡ bits value)
+unfolding HoldsSlots
+one_slot [] value h = absurd (cc only h)
+one_slot (x ∷ []) value h = (x, refl, cc only h)
+one_slot (x ∷ y ∷ slots) value h = absurd (cc only h)
+
+pub interp-finished-returns : needs.interp-finished-returns-goal
+unfolding HoldsSlots
+interp-finished-returns it out values small left result_is held count ty same_type typed =
+    let live = it.args.result_type in
+    let cleaned : it.match-result_type.clean_out ≡ narrow live it.unwrap_or-raw_out.result = elim it.match-result_type.branch [
+      | inl low ↦ elim low.in-I32.is [
+        | inl is ↦ rw (is.is, low.clean_out-is, low.clean_out.is) low.low32.ensures.low
+        | inr is ↦ rw (is.is, low.clean_out-is, low.clean_out.is) low.low32.ensures.low
+        ]
+      | inr all ↦ elim all.in_default.is [
+        | inl is ↦ rw is.is all.clean_out-is
+        | inr (inl is) ↦ rw is.is all.clean_out-is
+        | inr (inr is) ↦ rw is.is all.clean_out-is
+        ]
+      ] in
+    let consumed : it.wrapping_sub.result ≡ it.args.initial_fuel - it.args.fuel = it.wrapping_sub.ensures.exact small in
+    inr (values, (ty, same_type, go values held count typed cleaned), rw (left, result_is, consumed) refl)
+  where
+    Found : List WasmVal → Type 0
+    Found values =
+        (let found : Bool × Option ℕ × ValType = (it.is_some.result, some it.if-is_some.value, ty) in found)
+        ≡ elim values [ [ value ] ↦ (true, bits value, type_of value) | _ ↦ (false, some 0, ty) ]
+    nothing : it.if-num_results-eq1.ret_val ≡ none → (it.is_some.result ≡ false) × (it.if-is_some.value ≡ 0)
+    nothing empty =
+        let no : it.is_some-2.result ≡ false = rw empty at it.is_some-2.ensures.value in
+        (rw empty at it.is_some.ensures.value, elim it.if-is_some.branch [
+          | inl way ↦ absurd (cc only (no, way.if-is_some.is))
+          | inr way ↦ way.value-is
+          ])
+    many : ¬ (it.args.num_results ≡ 1) → it.if-num_results-eq1.ret_val ≡ none
+    many other = elim it.if-num_results-eq1.branch [
+      | inl way ↦ absurd (other way.if-num_results-eq1.is)
+      | inr way ↦ way.ret_val-is
+      ]
+    go : (values : List WasmVal) → HoldsSlots it.args.vstack.old values → it.args.num_results ≡ length values
+        → (it.args.num_results ≡ 1 → types_of values ≡ [ ty ])
+        → it.match-result_type.clean_out ≡ narrow it.args.result_type it.unwrap_or-raw_out.result → Found values
+    go [] held count typed cleaned = let (absent, zeroed) = nothing (many (λ one. omega only (one, count))) in rw (absent, zeroed) refl
+    go (value ∷ []) held count typed cleaned =
+        let (x, slots, seen) = one_slot it.args.vstack.old value held in
+        let ty_is : type_of value ≡ ty = (heads (typed count)).0 in
+        let popped : it.if-num_results-eq1.ret_val ≡ some x = elim it.if-num_results-eq1.branch [
+          | inl way ↦ way.ret_val-is ∙ way.pop-ret_val.ensures.last ∙ ap (λ l. get_elem? l (length l - 1)) slots
+          | inr way ↦ absurd (way.if-num_results-eq1.is count)
+          ] in
+        let raw : it.unwrap_or-raw_out.result ≡ x = rw popped at it.unwrap_or-raw_out.ensures.chooses in
+        let kept : it.match-result_type.clean_out ≡ x =
+          cleaned ∙ ap (narrow it.args.result_type) raw ∙ low_enough it.args.result_type value x ((heads same_type).0 ∙ sym ty_is) seen in
+        let yes : it.is_some-2.result ≡ true = rw popped at it.is_some-2.ensures.value in
+        let value_is : it.if-is_some.value ≡ x = elim it.if-is_some.branch [
+          | inl way ↦ way.value-is ∙ kept
+          | inr way ↦ absurd (cc only (yes, way.if-is_some.is))
+          ] in
+        let has : it.is_some.result ≡ true = rw popped at it.is_some.ensures.value in
+        rw (has, value_is, seen, ty_is) refl
+    go (_ ∷ _ ∷ rest) held count typed cleaned = let (absent, zeroed) = nothing (many (λ one. omega only (one, count))) in rw (absent, zeroed) refl
+
+some_long : (n : ℕ) → ¬ (eqb (suc n) 0 ≡ true)
+some_long n = grind
+
+pub interp-result_type_of-returns : needs.interp-result_type_of-returns-goal
+interp-result_type_of-returns it sig ty rest sig_is results_are one =
+    elim it.after-if-num_results-eq1.branch [
+      | inl way ↦
+          let same : way.element-value-2.value ≡ sig = injected (sym way.element-value-2.is ∙ ap (λ l. get_elem? l it.args.tidx) way.deref-then-not-is_empty.ensures.value ∙ sig_is) in
+          let first : some way.element-value-3.value ≡ some ty =
+            sym way.element-value-3.is ∙ ap (λ l. get_elem? l 0) (way.deref-then-not-is_empty-2.ensures.value ∙ ap (λ g. g.results) same ∙ results_are) in
+          way.value-is ∙ injected first
+      | inr way ↦ elim way.not-then-num_results-eq1.branch [
+        | inl other ↦ absurd (other.if-num_results-eq1.is one)
+        | inr (inl out) ↦
+            absurd (cc only (sym sig_is ∙ past it.args.inst.now.module.types it.args.tidx (omega only (out.if-tidx-len.is, out.len.ensures.value))))
+        | inr (inr none_there) ↦
+            let same : none_there.element-value.value ≡ sig = injected (sym none_there.element-value.is ∙ ap (λ l. get_elem? l it.args.tidx) none_there.deref.ensures.value ∙ sig_is) in
+            let empty : eqb (length (ty ∷ rest)) 0 ≡ true =
+              sym (none_there.is_empty.ensures.value ∙ ap (λ g. eqb (length g.results) 0) same ∙ ap (λ l. eqb (length l) 0) results_are) ∙ none_there.if-not-is_empty.is in
+            absurd (some_long (length rest) empty)
+        ]
+    ]
+
+pub interp-start-returns-then-idx-len-clause-unnamed-2 : needs.interp-start-returns-then-idx-len-clause-unnamed-2-goal
+interp-start-returns-then-idx-len-clause-unnamed-2 it frames_are ctrls_are m at body ft vals s fuel valid lowers body_is type_is typed args store gl =
+    let funcs = it.args.inst.now.module.funcs in
+    let (func, func_is, _) = function_at {funcs = funcs} {at = at} {idx = it.args.idx} {pc = 0} {cfs = []} (lowers.0 it.args.idx body body_is).1 in
+    absurd (omega only (within funcs it.args.idx func func_is, it.len.ensures.value, it.if-idx-len.is))
+
+pub interp-start-returns-clause-unnamed-2 : needs.interp-start-returns-clause-unnamed-2-goal
+interp-start-returns-clause-unnamed-2 it frames_are ctrls_are m at body ft vals s fuel valid lowers body_is type_is typed args store gl =
+    let func = it.element-value.value in
+    let funcs = it.args.inst.now.module.funcs in
+    let func_is : get_elem? funcs it.args.idx ≡ some func = rw it.deref-func.ensures.value at it.element-value.is in
+    let lowered = lowers.0 it.args.idx body body_is in
+    let (params_is, results_is, total_is, slots) = counts_are {m = m} {funcs = funcs} {at = at} func ft lowered func_is type_is in
+    let (held, long) = arguments_hold it.args.locals.old vals args in
+    let count : length vals ≡ length ft.params = sym (types_of_length vals) ∙ ap length typed in
+    let zeroed : length body.locals ≡ it.saturating_sub.result =
+      omega only (it.saturating_sub.ensures.value, it.len-2.ensures.value, long, count, params_is, total_is) in
+    let locals = it.zero_locals.ensures.opens body.locals [] vals zeroed slots held in
+    let fr : ActiveFrame = record { func_idx = it.args.idx; pc = 0; locals_base = 0; stack_base = 0; num_results = func.num_results } in
+    let label : RuntimeCtrl = record { kind = LabelKind.Func; arity = func.num_results; results = func.num_results; stack_base = 0; target_pc = EndOf funcs it.args.idx } in
+    let first : CtrlFrame = record { kind = CtrlKind.func_k func.num_results []; saved_stack = []; rest_code = InstrSeq.snil } in
+    let runs : Runs funcs at [ fr ] [ label ] [ first ] [] [] = Runs.root refl refl refl in
+    let frames_new : it.args.frames.new ≡ [ fr ] = it.open_func.ensures.frames ∙ rw frames_are refl in
+    let ctrls_new : it.args.ctrls.new ≡ [ label ] = it.open_func.ensures.label ∙ rw ctrls_are refl in
+    let state : HoldsFrames funcs at it.args.frames.new it.args.ctrls.new [] it.args.locals.new lowered.0 (vals ++ map default_val body.locals) []
+        [ record { kind = CtrlKind.func_k (length ft.results) []; saved_stack = []; rest_code = InstrSeq.snil } ] body.body =
+      rw results_is at (holds it.args.frames.new it.args.ctrls.new [] it.args.locals.new lowered.0 [] (vals ++ map default_val body.locals) [] body.body
+        runs (rw frames_new refl) (rw ctrls_new refl) lowered.1 locals (no_operands []) refl) in
+    let (sigs, sigs_are, ok) = valid_module_funcs m valid in
+    let typed_start = start_ok m sigs it.args.idx body ft vals sigs_are ok body_is type_is typed in
+    (initial body ft vals, ready_out ft.results m sigs {inst = it.args.inst.now} sigs_are ((lowered.0, (lowers, state, refl, store.0, store.1)), gl, rw ctrls_new typed_start),
+      metered m it.args.idx body ft vals s fuel body_is type_is)
+
+both : {a b : Bool} → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both {a = true} h = (refl, h)
+both {a = false} h = absurd (cc only h)
+
+low_half : (arg : ℕ) → arg < 2 ^ 64 → arg % 2 ^ 32 ≡ toNat (Bits.zext 64 (Bits.zext 32 (arg # 64)))
+unfolding X86.Std.BitVec.toNat Bits.zext X86.Std.BitVec.setWidth X86.Std.BitVec.ofNat
+low_half arg small =
+    let inner : toNat (arg # 64) ≡ arg = toNat-ofNat_of_lt 64 arg small in
+    let low : toNat (Bits.zext 32 (arg # 64)) ≡ arg % 2 ^ 32 = ap (λ n. n % 2 ^ 32) inner in
+    sym (narrow_bits (Bits.zext 32 (arg # 64)) ∙ low)
+
+whole : (arg : ℕ) → arg < 2 ^ 64 → arg ≡ toNat (arg # 64)
+whole arg small = sym (toNat-ofNat_of_lt 64 arg small)
+
+-- An argument is read as a value of the parameter's type. A 32-bit type takes the low half of its 64 bits.
+read_one : (ty : LiveType) (arg : ℕ) → arg < 2 ^ 64 → (! (type_is ty == ValType.v128)) ≡ true
+    → (some (narrow ty arg) ≡ bits (decode_wasm_val64 (type_is ty) (arg # 64))) × (type_of (decode_wasm_val64 (type_is ty) (arg # 64)) ≡ type_is ty)
+unfolding decode_wasm_val64 encode_wasm_val64
+read_one LiveType.I32 arg small plain = (ap some (low_half arg small), refl)
+read_one LiveType.F32 arg small plain = (ap some (low_half arg small), refl)
+read_one LiveType.I64 arg small plain = (ap some (whole arg small), refl)
+read_one LiveType.F64 arg small plain = (ap some (whole arg small), refl)
+read_one LiveType.V128 arg small plain = absurd (cc only plain)
+
+pub args_read : (params : List LiveType) (args : List ℕ) → List.all (map type_is params) (λ t. ! (t == ValType.v128)) ≡ true
+    → ((i x : ℕ) → get_elem? args i ≡ some x → x < 2 ^ 64) → length args ≡ length params
+    → HoldsSlots (Slots params args) (zip_with (λ ty arg. decode_wasm_val64 ty (arg # 64)) (map type_is params) args)
+      × (types_of (zip_with (λ ty arg. decode_wasm_val64 ty (arg # 64)) (map type_is params) args) ≡ map type_is params)
+unfolding HoldsSlots zip_with
+args_read [] [] plain small long = (refl, refl)
+args_read [] (_ ∷ _) plain small long = absurd (omega only long)
+args_read (_ ∷ _) [] plain small long = absurd (omega only long)
+args_read (ty ∷ params) (arg ∷ args) plain small long =
+    let (first, others) = both plain in
+    let (held, typed) = read_one ty arg (small 0 arg refl) first in
+    let (slots, types) = args_read params args others (λ i x is. small (suc i) x is) (omega only long) in
+    (ap (λ x. x ∷ map some (Slots params args)) held ∙ ap (λ l. bits (decode_wasm_val64 (type_is ty) (arg # 64)) ∷ l) slots, rw (typed, types) refl)
+
+-- The frozen type that stands for the receipt's: that of the only result, if there is one.
+value_type : (results : List ValType) (live : List LiveType) → map type_is live ≡ results → (found : LiveType)
+    → ((ty : LiveType) → live ≡ [ ty ] → length live ≡ 1 → found ≡ ty)
+    → (ty : ValType) × ([ type_is found ] ≡ [ ty ]) × (length live ≡ 1 → results ≡ [ ty ])
+value_type results [] are found is = (type_is found, refl, λ one. absurd (omega only one))
+value_type results (ty ∷ []) are found is = (type_is found, refl, λ one. sym are ∙ ap (λ t. [ type_is t ]) (sym (is ty refl refl)))
+value_type results (_ ∷ _ ∷ _) are found is = (type_is found, refl, λ one. absurd (omega only one))
+
+pub interp-interpret_exported-returns-then-func_idx-len : needs.interp-interpret_exported-returns-then-func_idx-len-goal
+interp-interpret_exported-returns-then-func_idx-len it m at body ft func sig s out linked valid lowers body_is ft_is func_is sig_is params_are results_are plain long store gl out_is =
+    elim it.after-if-not-is_empty-2.branch [
+      | inl way ↦ absurd (cc only (it.is_empty.ensures.value, way.if-not-is_empty.is, ap (λ l. eqb (length l) 0) linked))
+      | inr way ↦ absurd (omega only (within it.args.inst.old.module.funcs it.args.func_idx func func_is, way.len.ensures.value, way.if-func_idx-len.is))
+    ]
+
+pub interp-interpret_exported-returns-then-root_tidx-len : needs.interp-interpret_exported-returns-then-root_tidx-len-goal
+interp-interpret_exported-returns-then-root_tidx-len it m at body ft func sig s out linked valid lowers body_is ft_is func_is sig_is params_are results_are plain long store gl out_is =
+    let funcs = it.args.inst.old.module.funcs in
+    let types = it.args.inst.old.module.types in
+    let first_func : it.element-value.value ≡ func =
+      injected (sym (rw it.deref.ensures.value at it.element-value.is) ∙ func_is) in
+    let second_func : it.element-value-2.value ≡ func =
+      injected (sym (rw it.deref-2.ensures.value at it.element-value-2.is) ∙ func_is) in
+    let type_at : get_elem? types it.root_tidx.result ≡ some sig = ap (λ i. get_elem? types i) (it.root_tidx.is ∙ ap (λ g. g.type_idx) first_func) ∙ sig_is in
+    let (params_count, _, _, _) = counts_are {m = m} {funcs = funcs} {at = at} func ft (lowers.0 it.args.func_idx body body_is) func_is ft_is in
+    elim it.after-if-len-root_num_params-2.branch [
+      | inl way ↦ absurd (way.if-len-root_num_params.is
+          (it.len-2.ensures.value ∙ long ∙ sym params_count ∙ sym (ap (λ g. g.num_params) second_func) ∙ sym it.root_num_params.is))
+      | inr way ↦ absurd (omega only
+          (within types it.root_tidx.result sig type_at, way.len-else-len-root_num_params.ensures.value, way.if-root_tidx-len.is))
+      ]
+
+pub interp-interpret_exported-returns : needs.interp-interpret_exported-returns-goal
+interp-interpret_exported-returns it m at body ft func sig s out linked valid lowers body_is ft_is func_is sig_is params_are results_are plain long store gl out_is =
+    let funcs = it.args.inst.old.module.funcs in
+    let types = it.args.inst.old.module.types in
+    let args = it.args.args.now in
+    let vals = zip_with (λ ty arg. decode_wasm_val64 ty (arg # 64)) ft.params args in
+    let first_func : it.element-value.value ≡ func =
+      injected (sym (rw it.deref.ensures.value at it.element-value.is) ∙ func_is) in
+    let third_func : it.element-value-3.value ≡ func =
+      injected (sym (rw it.deref-root_num_results.ensures.value at it.element-value-3.is) ∙ func_is) in
+    let type_at : get_elem? types it.root_tidx.result ≡ some sig = ap (λ i. get_elem? types i) (it.root_tidx.is ∙ ap (λ g. g.type_idx) first_func) ∙ sig_is in
+    let (_, count_is, _, _) = counts_are {m = m} {funcs = funcs} {at = at} func ft (lowers.0 it.args.func_idx body body_is) func_is ft_is in
+    let sig_found : it.element-value-4.value ≡ sig = injected (sym (rw it.deref-3.ensures.value at it.element-value-4.is) ∙ type_at) in
+    let passed : it.borrow-read_params.new ≡ Slots sig.params args =
+      it.read_params.ensures.value ∙ ap (λ l. l ++ Slots it.deref-4.result.now args) it.with_capacity-locals_arena.ensures.value
+      ∙ ap (λ l. Slots l args) (it.deref-4.ensures.value ∙ ap (λ g. g.params) sig_found) in
+    let short : length args ≡ length sig.params = long ∙ ap length (sym params_are) ∙ map_length type_is sig.params in
+    let (held, typed) = args_read sig.params args (rw (sym params_are) at plain) (λ i x is. it.ranges.args-items i x is) short in
+    let slots : HoldsSlots it.borrow-read_params.new vals = rw (passed, sym params_are) held in
+    let typed_vals : types_of vals ≡ ft.params = rw params_are at typed in
+    let (f, ready, same_run) =
+      it.start.ensures.unnamed-2 it.with_capacity-frames.ensures.value it.with_capacity-ctrls.ensures.value
+        m at body ft vals s it.args.fuel valid lowers body_is ft_is typed_vals slots store gl in
+    let ends = it.run.ensures.value m at ft.results s f body.body valid (rw it.with_capacity-vstack.ensures.value ready) in
+    let left = it.run.ensures.unnamed-3 in
+    let last = outcome m it.args.fuel s f body.body in
+    subst (λ o. HoldsStore it.args.inst.new o.store × ReceiptIs it.args.fuel it.match-run.value o) (sym same_run ∙ out_is) (elim it.match-run.branch [
+      | inl way ↦ elim (rw way.in-Finished.is at ends) [
+        | inl (values, kept, is, on_stack, types_are) ↦
+            let result_is : last.result ≡ Result.ok values = ap (λ p. p.1) is in
+            let count : it.element-value-3.value.num_results ≡ length values =
+              ap (λ g. g.num_results) third_func ∙ count_is ∙ ap length (sym types_are) ∙ types_of_length values in
+            let results_count : it.element-value-3.value.num_results ≡ length sig.results =
+              ap (λ g. g.num_results) third_func ∙ count_is ∙ ap length (sym results_are) ∙ map_length type_is sig.results in
+            let (ty, same_type, one) = value_type ft.results sig.results results_are it.result_type_of-root_res_ty.result
+              (λ live results_is counted. it.result_type_of-root_res_ty.ensures.value sig live [] type_at results_is
+                (results_count ∙ counted)) in
+            (kept, rw way.value-is (way.finished.ensures.value last values left (ap (λ p. p.2) is) result_is on_stack count ty same_type
+              (λ counted. types_are ∙ one (sym results_count ∙ counted))))
+        | inr (code, trap, kept, is, which) ↦ absurd (cc only (ap (λ p. p.0) is))
+        ]
+      | inr (inl way) ↦ elim (rw way.in-Trapped.is at ends) [
+        | inl (values, kept, is, on_stack, types_are) ↦ absurd (cc only (ap (λ p. p.0) is))
+        | inr (code, trap, kept, is, which) ↦
+            let code_is : way.in-Trapped.field-0 ≡ code = cc only (ap (λ p. p.0) is) in
+            (kept, rw way.value-is (way.stopped-in-Trapped.ensures.value last trap left (ap (λ p. p.2) is) (ap (λ p. p.1) is) (rw code_is which)))
+        ]
+      | inr (inr way) ↦ elim (rw way.in-Next.is at ends) [
+        | inl (values, kept, is, on_stack, types_are) ↦ absurd (cc only (ap (λ p. p.0) is))
+        | inr (code, trap, kept, is, which) ↦ absurd (cc only (ap (λ p. p.0) is))
+        ]
+      ])
+
+-- The hypotheses of the contract can be met: here they are for a module with a loop.
+pub contract_of_a_loop : (fuel arg : ℕ) (inst inst' : VerifiedInstance) (receipt : ExecReceipt) → IsInstance inst
+    → MatchesSpecRunMetered fuel inst 0 [ arg ] inst' receipt
+    → HoldsStore inst' (run_metered fuel tree 0 (argument arg) store).store × ReceiptIs fuel receipt (run_metered fuel tree 0 (argument arg) store)
+contract_of_a_loop = loop_runs

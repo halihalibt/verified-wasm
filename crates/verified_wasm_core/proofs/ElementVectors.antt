@@ -1,0 +1,158 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ElementVectors {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use view
+from Rattle.verified_wasm_core.types use element_section-WasmElemSeg as Segment
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmLemmas.ElementInitializers use sequence, sequence_split, sequence_zero, sequence_one, follow, extend, follow_extend
+from VerifiedWasmLemmas.ElementInitializers use Reader, Element, reference, entry
+from X86.Base.Bits use Byte
+from X86.Init use List, Option as SpecOption, [], none, some, ◌++◌, ◌∷◌
+from std.List use map, map-append, append-nil
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub live : Option ℕ → SpecOption ℕ
+live = elim [ None ↦ none | Some f ↦ some f ]
+
+abbrev pub project : Segment → Element
+project d = ((d.info.flag, d.info.table, d.info.offset, d.info.tag), map live d.refs)
+
+pub pair : {A : Type 0} (p : A × ℕ) → p ≡ (p.0, p.1)
+pair (x, next) = refl
+
+-- One invariant covers two nested traversals, one accumulating reference
+-- expressions and one accumulating complete segments. Failure only exposes
+-- none. A success must account for the original prefix as well as the suffix.
+abbrev pub Appends : {A B : Type 0} → (A → B) → Reader B → List ℕ → ℕ → ℕ → List A → List A → Option ℕ → Type 0
+Appends {A} {B} f read raw start count before after result =
+    let actual : SpecOption (List B × List Byte) = elim result [
+      | None ↦ none | Some next ↦ some (map f after, view raw next)
+    ] in
+    actual ≡ extend (map f before) (sequence read count (view raw start))
+
+split_before : {A B : Type 0} (f : A → B) (read : Reader B) (before : List A) (left right : ℕ) (input : List Byte)
+    → follow read right (extend (map f before) (sequence read left input))
+      ≡ extend (map f before) (sequence read (left + right) input)
+split_before f read before left right input =
+    follow_extend read (map f before) right (sequence read left input) ∙
+      ap (extend (map f before)) (sym (sequence_split read left right input))
+
+append_left_failed : {A B : Type 0} (f : A → B) (read : Reader B) (raw : List ℕ) (start left right : ℕ) (before after : List A)
+    → Appends f read raw start left before after None
+    → Appends f read raw start (left + right) before after None
+append_left_failed f read raw start left right before after failed =
+    ap (follow read right) failed ∙ split_before f read before left right (view raw start)
+
+append_split : {A B : Type 0} (f : A → B) (read : Reader B) (raw : List ℕ) (start mid left right : ℕ)
+    (before between after : List A) (result : Option ℕ)
+    → Appends f read raw start left before between (Some mid)
+    → Appends f read raw mid right between after result
+    → Appends f read raw start (left + right) before after result
+append_split f read raw start mid left right before between after result first later =
+    later ∙ ap (follow read right) first ∙ split_before f read before left right (view raw start)
+
+append_zero : {A B : Type 0} (f : A → B) (read : Reader B) (raw : List ℕ) (start : ℕ) (before : List A)
+    → Appends f read raw start 0 before before (Some start)
+append_zero f read raw start before =
+    rw (sequence_zero read (view raw start))
+      (ap (λ vs. some (vs, view raw start)) (sym (append-nil (map f before))))
+
+append_rejected : {A B : Type 0} (f : A → B) (read : Reader B) (raw : List ℕ) (start : ℕ) (before after : List A)
+    → none ≡ read (view raw start)
+    → Appends f read raw start 1 before after None
+append_rejected f read raw start before after failed =
+    rw (sequence_one read (view raw start), sym failed) refl
+
+append_one : {A B : Type 0} (f : A → B) (read : Reader B) (raw : List ℕ) (start next : ℕ) (before after : List A) (d : A)
+    → some (f d, view raw next) ≡ read (view raw start)
+    → after ≡ before ++ [ d ]
+    → Appends f read raw start 1 before after (Some next)
+append_one f read raw start next before after d first push =
+    let added = ap (map f) push ∙ map-append f before [ d ] in
+    rw (sequence_one read (view raw start), sym first, sequence_zero read (view raw next), added) refl
+
+pub element_section-append_refs-returns-then-count-eq0-clause-exact :
+    needs.element_section-append_refs-returns-then-count-eq0-clause-exact-goal
+element_section-append_refs-returns-then-count-eq0-clause-exact it =
+    rw (it.if-count-eq0.is, it.end-out)
+      (append_zero live (reference it.args.flag it.args.tag) it.args.bytes.now it.args.start it.args.out.old)
+
+pub element_section-append_refs-returns-in-None-clause-exact :
+    needs.element_section-append_refs-returns-in-None-clause-exact-goal
+element_section-append_refs-returns-in-None-clause-exact it =
+    rw it.if-count-eq1.is
+      (append_rejected live (reference it.args.flag it.args.tag) it.args.bytes.now it.args.start it.args.out.old it.args.out.new
+         (rw it.in-None.is at it.elem_ref.ensures.exact))
+
+pub element_section-append_refs-returns-then-count-eq1-clause-exact :
+    needs.element_section-append_refs-returns-then-count-eq1-clause-exact-goal
+element_section-append_refs-returns-then-count-eq1-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (pair item) in
+    rw it.if-count-eq1.is
+      (append_one live (reference it.args.flag it.args.tag) it.args.bytes.now it.args.start item.1 it.args.out.old it.args.out.new item.0
+         (rw eq at it.elem_ref.ensures.exact) it.push.ensures.value)
+
+pub element_section-append_refs-returns-in-None-2-clause-exact :
+    needs.element_section-append_refs-returns-in-None-2-clause-exact-goal
+element_section-append_refs-returns-in-None-2-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split (append_left_failed live (reference it.args.flag it.args.tag) it.args.bytes.now it.args.start left right
+      it.args.out.old it.borrow-append_refs.new (rw it.in-None-append_refs.is at it.append_refs.ensures.exact))
+
+pub element_section-append_refs-returns-clause-exact :
+    needs.element_section-append_refs-returns-clause-exact-goal
+element_section-append_refs-returns-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    let mid = it.in-Some-append_refs.field-0 in
+    rw split (append_split live (reference it.args.flag it.args.tag) it.args.bytes.now it.args.start mid left right
+      it.args.out.old it.borrow-append_refs.new it.args.out.new it.append_refs-2.result
+      (rw it.in-Some-append_refs.is at it.append_refs.ensures.exact) it.append_refs-2.ensures.exact)
+
+pub element_section-append_elements-returns-then-count-eq0-clause-exact :
+    needs.element_section-append_elements-returns-then-count-eq0-clause-exact-goal
+element_section-append_elements-returns-then-count-eq0-clause-exact it =
+    rw (it.if-count-eq0.is, it.end-out)
+      (append_zero project entry it.args.bytes.now it.args.start it.args.out.old)
+
+pub element_section-append_elements-returns-in-None-clause-exact :
+    needs.element_section-append_elements-returns-in-None-clause-exact-goal
+element_section-append_elements-returns-in-None-clause-exact it =
+    rw it.if-count-eq1.is
+      (append_rejected project entry it.args.bytes.now it.args.start it.args.out.old it.args.out.new
+         (rw it.in-None.is at it.elem_entry.ensures.exact))
+
+pub element_section-append_elements-returns-then-count-eq1-clause-exact :
+    needs.element_section-append_elements-returns-then-count-eq1-clause-exact-goal
+element_section-append_elements-returns-then-count-eq1-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (pair item) in
+    rw it.if-count-eq1.is
+      (append_one project entry it.args.bytes.now it.args.start item.1 it.args.out.old it.args.out.new item.0
+         (rw eq at it.elem_entry.ensures.exact) it.push.ensures.value)
+
+pub element_section-append_elements-returns-in-None-2-clause-exact :
+    needs.element_section-append_elements-returns-in-None-2-clause-exact-goal
+element_section-append_elements-returns-in-None-2-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split (append_left_failed project entry it.args.bytes.now it.args.start left right
+      it.args.out.old it.borrow-append_elements.new (rw it.in-None-append_elements.is at it.append_elements.ensures.exact))
+
+pub element_section-append_elements-returns-clause-exact :
+    needs.element_section-append_elements-returns-clause-exact-goal
+element_section-append_elements-returns-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    let mid = it.in-Some-append_elements.field-0 in
+    rw split (append_split project entry it.args.bytes.now it.args.start mid left right
+      it.args.out.old it.borrow-append_elements.new it.args.out.new it.append_elements-2.result
+      (rw it.in-Some-append_elements.is at it.append_elements.ensures.exact) it.append_elements-2.ensures.exact)

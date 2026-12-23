@@ -1,0 +1,20 @@
+//! Lane-wise float addition for fixed-width SIMD, from the proved scalar additions.
+use crate::float_ops::{f32_add_det, f64_add_det};
+
+ghost { from Rattle.verified_wasm_core.specs.SimdLanes use AllLanesCanonicalNanF32, AllLanesCanonicalNanF64 };
+
+pub fn eval_f32x4_add_canon(a: [u32; 4], b: [u32; 4]) -> [u32; 4]
+    ensures { AllLanesCanonicalNanF32 a b result }
+{
+    let [a0, a1, a2, a3] = a;
+    let [b0, b1, b2, b3] = b;
+    [f32_add_det(a0, b0), f32_add_det(a1, b1), f32_add_det(a2, b2), f32_add_det(a3, b3)]
+}
+
+pub fn eval_f64x2_add_canon(a: [u64; 2], b: [u64; 2]) -> [u64; 2]
+    ensures { AllLanesCanonicalNanF64 a b result }
+{
+    let [a0, a1] = a;
+    let [b0, b1] = b;
+    [f64_add_det(a0, b0), f64_add_det(a1, b1)]
+}

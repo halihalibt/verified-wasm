@@ -1,0 +1,112 @@
+-- The relation of `specs/InterpState.antt` in the form in which the proofs compute with it: by the heights at which the slots
+-- of an activation start, in place of the slots below them.
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.StateModel use From, Slots, of_equation, to_equation
+from Rattle.verified_wasm_core.specs.InterpState use HoldsOver, HoldsSlots, HoldsState, MatchesSpecLocalSet
+from Rattle.verified_wasm_core.types use interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame
+from VerifiedWasmSpec.Semantics use CtrlKind, Frame, InstrOutcome, Store, Trap, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, WasmModule
+from VerifiedWasmSpec.X86JitSpec use encode_wasm_val64
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Init use List, [], none, some, ◌#◌, ◌++◌, ◌∷◌
+from native.List use drop, length, length-take_of_le, take
+from std.Bool use Bool, cond
+from std.List use foldr, map, reverse
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- From `base` on, `arena` has the slots of `vals` and nothing else.
+unfoldable pub HoldsFrom : (base : ℕ) (arena : List ℕ) → List WasmVal → Type 0
+HoldsFrom base arena vals = (base ≤ length arena) × HoldsSlots (drop base arena) vals
+
+pub record HoldsAt (fr : ActiveFrame) (inst : VerifiedInstance) (vstack arena : List ℕ) (s : Store) (f : Frame) : Type 0 where
+  pub operands : HoldsFrom fr.stack_base vstack (reverse (f.stack ++ foldr (λ cf below.
+      elim cf.kind [ CtrlKind.func_k _ _ ↦ [] | _ ↦ cf.saved_stack ++ below ]) [] f.ctrls))
+  pub locals : HoldsFrom fr.locals_base arena f.locals
+  pub globals : HoldsSlots inst.globals s.globals
+  pub memory : s.mem ≡ map (λ b. b # 8) inst.memory
+  pub limit : s.max_pages ≡ cond (inst.max_pages ≤ᵇ 65536) inst.max_pages 65536
+
+pub record KeepsCallers (fr : ActiveFrame) (vstack vstack' arena arena' : List ℕ) : Type 0 where
+  pub operands : take fr.stack_base vstack' ≡ take fr.stack_base vstack
+  pub locals : take fr.locals_base arena' ≡ take fr.locals_base arena
+
+abbrev pub SetsLocal : ℕ → List ℕ → ℕ → ℕ → List ℕ → Bool → Type 0
+SetsLocal base old idx val new result =
+    (m : WasmModule) (rest : InstrSeq) (s : Store) (f : Frame) (w : WasmVal) (below : List WasmVal)
+    → HoldsFrom base old f.locals → HoldsSlots [ val ] [ w ] → f.stack ≡ w ∷ below
+    → (f' : Frame) × HoldsFrom base new f'.locals × (take base new ≡ take base old)
+      × (exec_instr m (Instr.local_set idx) rest s f ≡ InstrOutcome.Next s f' rest)
+      × (exec_instr m (Instr.local_get idx) rest s f'
+          ≡ cond result (InstrOutcome.Next s (record f' { stack = f.stack }) rest) (InstrOutcome.Fail s Trap.InvalidModule))
+
+-- An arena over `callers` starts with them and has the values from their height on, and the other way round.
+pub parts : (callers xs : List ℕ) (vs : List WasmVal)
+    → map some xs ≡ map some callers ++ map (λ v. elim v [ WasmVal.vv128 _ ↦ none | x ↦ some (toNat (encode_wasm_val64 x)) ]) vs
+    → (take (length callers) xs ≡ callers) × From (length callers) xs vs
+parts [] xs vs h = (refl, (omega, of_equation xs vs h))
+parts (c ∷ callers) [] vs h = absurd (cc only h)
+parts (c ∷ callers) (x ∷ xs) vs h =
+    let (same, (low, held)) = parts callers xs vs (cc only h) in
+    let head : x ≡ c = cc only h in
+    (cc only (head, same), (omega only low, held))
+
+pub joined : (callers xs : List ℕ) (vs : List WasmVal) → take (length callers) xs ≡ callers → Slots (drop (length callers) xs) vs
+    → map some xs ≡ map some callers ++ map (λ v. elim v [ WasmVal.vv128 _ ↦ none | x ↦ some (toNat (encode_wasm_val64 x)) ]) vs
+joined [] xs vs _ h = to_equation xs vs h
+joined (c ∷ callers) [] vs same _ = absurd (cc only same)
+joined (c ∷ callers) (x ∷ xs) vs same h =
+    let rest = joined callers xs vs (cc only same) h in
+    let head : x ≡ c = cc only same in
+    cc only (head, rest)
+
+pub from_over : (callers xs : List ℕ) (vs : List WasmVal) → HoldsOver callers xs vs
+    → (take (length callers) xs ≡ callers) × HoldsFrom (length callers) xs vs
+unfolding HoldsOver HoldsFrom HoldsSlots
+from_over callers xs vs h = let (same, (low, held)) = parts callers xs vs h in (same, (low, to_equation _ vs held))
+
+pub to_over : (callers xs : List ℕ) (vs : List WasmVal) → take (length callers) xs ≡ callers → HoldsFrom (length callers) xs vs
+    → HoldsOver callers xs vs
+unfolding HoldsOver HoldsFrom HoldsSlots
+to_over callers xs vs same (_, held) = joined callers xs vs same (of_equation _ vs held)
+
+pub at_heights : (fr : ActiveFrame) (callers caller_locals : List ℕ) (inst : VerifiedInstance) (vstack arena : List ℕ) (s : Store) (f : Frame)
+    → length callers ≡ fr.stack_base → length caller_locals ≡ fr.locals_base → HoldsState callers caller_locals inst vstack arena s f
+    → (take fr.stack_base vstack ≡ callers) × (take fr.locals_base arena ≡ caller_locals) × HoldsAt fr inst vstack arena s f
+at_heights fr callers caller_locals inst vstack arena s f h1 h2 held =
+    let (a, b) = from_over callers vstack _ held.operands in
+    let (c, d) = from_over caller_locals arena _ held.locals in
+    (rw (sym h1) a, rw (sym h2) c, record {
+      operands = rw h1 at b; locals = rw h2 at d; globals = held.globals;
+      memory = ap (λ s. s.mem) held.store; limit = ap (λ s. s.max_pages) held.store;
+    })
+
+pub same_store : (s : Store) (bytes : List Byte) (max : ℕ) → s.mem ≡ bytes → s.max_pages ≡ max → s ≡ record s { mem = bytes; max_pages = max }
+same_store s bytes max a b = rw (sym a, sym b) refl
+
+pub above_callers : (fr : ActiveFrame) (callers caller_locals : List ℕ) (inst : VerifiedInstance) (vstack arena : List ℕ) (s : Store) (f : Frame)
+    → length callers ≡ fr.stack_base → length caller_locals ≡ fr.locals_base
+    → take fr.stack_base vstack ≡ callers → take fr.locals_base arena ≡ caller_locals → HoldsAt fr inst vstack arena s f
+    → HoldsState callers caller_locals inst vstack arena s f
+above_callers fr callers caller_locals inst vstack arena s f h1 h2 a c held =
+    record {
+      operands = to_over callers vstack _ (rw h1 a) (rw (sym h1) at held.operands);
+      locals = to_over caller_locals arena _ (rw h2 c) (rw (sym h2) at held.locals);
+      globals = held.globals; store = same_store s _ _ held.memory held.limit;
+    }
+
+pub over_callers : (base : ℕ) (old : List ℕ) (idx val : ℕ) (new : List ℕ) (r : Bool) → SetsLocal base old idx val new r
+    → MatchesSpecLocalSet base old idx val new r
+over_callers base old idx val new r sets m rest s f w below callers high h e top =
+    let (same, held) = from_over callers old f.locals h in
+    let (f', holds', kept, goes, reads) = sets m rest s f w below (rw high at held) e top in
+    (f', to_over callers new f'.locals (rw high kept ∙ (rw high at same)) (rw (sym high) at holds'), goes, reads)
+
+pub from_height : (base : ℕ) (old : List ℕ) (idx val : ℕ) (new : List ℕ) (r : Bool) → MatchesSpecLocalSet base old idx val new r
+    → SetsLocal base old idx val new r
+unfolding HoldsFrom
+from_height base old idx val new r sets m rest s f w below h e top =
+    let high = length-take_of_le base old h.0 in
+    let (f', holds', goes, reads) = sets m rest s f w below (take base old) high (to_over (take base old) old f.locals (rw high refl) (rw (sym high) at h)) e top in
+    let (same, held) = from_over (take base old) new f'.locals holds' in
+    (f', rw high at held, rw high at same, goes, reads)

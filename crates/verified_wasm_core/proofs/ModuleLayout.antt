@@ -1,0 +1,167 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 13: the layouts of the functions are what the interpreter's contract wants.
+from RattleGenerated.Prelude use ThisTarget
+mod ModuleLayout {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.FuncPlaces {𝓁} use Layout
+from Rattle.verified_wasm_core.crate.proofs.FuncPlain {𝓁} use view
+from Rattle.verified_wasm_core.specs.ControlRun use IsPlain, LowersFunc, LowersModule, Unfolds
+from Rattle.verified_wasm_core.specs.ControlFrames use GoesOnAt, IsBlockType
+from Rattle.verified_wasm_core.specs.FuncTyping use Goes, IsBlockOf, IsInstr, LaysOut, LaysOutAt
+from Rattle.verified_wasm_core.types use
+    typecheck-WasmInstr as WasmInstr, types-ValType as LiveType, types-VerifiedFunc as VerifiedFunc, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind
+from VerifiedWasmSpec.Syntax use BlockType, FuncBody, Instr, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use resolve_block_type
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌∷◌
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use foldr, map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Table : Type 0
+Table = ℕ → ℕ → InstrSeq × List InstrSeq
+
+-- What the control frames keep, up to the frame of the function.
+abbrev kept : List CtrlFrame → List InstrSeq
+kept cfs = foldr (λ cf rests. elim cf.kind [ CtrlKind.func_k _ _ ↦ [] | _ ↦ cf.rest_code ∷ rests ]) [] cfs
+
+pub op_at : (body : List WasmInstr) (ops : List WasmOp) (pc : ℕ) → map (λ ins. ins.op) body ≡ ops
+    → elim (get_elem? body pc) [ some ins ↦ some ins.op | none ↦ none ] ≡ get_elem? ops pc
+op_at [] [] pc same = refl
+op_at [] (o ∷ ops) pc same = absurd (cc only same)
+op_at (x ∷ body) [] pc same = absurd (cc only same)
+op_at (x ∷ body) (o ∷ ops) zero same = cc only same
+op_at (x ∷ body) (o ∷ ops) (suc pc) same = op_at body ops pc (cc only same)
+
+ins_at : (found : Option WasmInstr) (op : WasmOp) → elim found [ some ins ↦ some ins.op | none ↦ none ] ≡ some op
+    → (ins : WasmInstr) × (found ≡ some ins) × (ins.op ≡ op)
+ins_at none op h = absurd (cc only h)
+ins_at (some ins) op h = (ins, refl, cc only h)
+
+arity_is : (types : WasmModule) (ins : WasmInstr) (bt : BlockType) → IsBlockOf ins bt → IsBlockType types bt (elim ins.block [ none ↦ 0 | some _ ↦ 1 ])
+unfolding resolve_block_type
+arity_is m ins bt is = rw is (go ins.block)
+  where
+    go : (block : Option LiveType) → IsBlockType m (elim block [ none ↦ BlockType.empty | some ty ↦ BlockType.val (view ty) ]) (elim block [ none ↦ 0 | some _ ↦ 1 ])
+    go none = refl
+    go (some ty) = refl
+
+branch_is : (ins : WasmInstr) (target base arity depth : ℕ) (i : Instr) → IsInstr (record ins { op = WasmOp.Br depth target base arity }) i → i ≡ Instr.br depth
+branch_is ins target base arity depth i is = grind only is
+
+branch_if_is : (ins : WasmInstr) (target base arity depth : ℕ) (i : Instr) → IsInstr (record ins { op = WasmOp.BrIf depth target base arity }) i → i ≡ Instr.br_if depth
+branch_if_is ins target base arity depth i is = grind only is
+
+return_is : (ins : WasmInstr) (arity : ℕ) (i : Instr) → IsInstr (record ins { op = WasmOp.Return arity }) i → i ≡ Instr.return_instr
+return_is ins arity i is = grind only is
+
+call_is : (ins : WasmInstr) (callee : ℕ) (i : Instr) → IsInstr (record ins { op = WasmOp.Call callee }) i → i ≡ Instr.call callee
+call_is ins callee i is = grind only is
+
+plain_is : (ins : WasmInstr) (i : Instr)
+    → elim ins.op [ WasmOp.Br _ _ _ _ ↦ true | WasmOp.BrIf _ _ _ _ ↦ true | WasmOp.Return _ ↦ true | WasmOp.Call _ ↦ true | _ ↦ false ] ≡ false
+    → IsInstr ins i → IsPlain ins.op i
+plain_is ins i plain (inr (inl h)) = inl h
+plain_is ins i plain (inr (inr (inl h))) = inr (inl h)
+plain_is ins i plain (inr (inr (inr (inl h)))) = inr (inr (inl (ins.align, ins.float, h)))
+plain_is ins i plain (inr (inr (inr (inr h)))) = inr (inr (inr h))
+plain_is ins i plain (inl h) = absurd (no ins.op plain h)
+  where
+    no : (op : WasmOp)
+        → elim op [ WasmOp.Br _ _ _ _ ↦ true | WasmOp.BrIf _ _ _ _ ↦ true | WasmOp.Return _ ↦ true | WasmOp.Call _ ↦ true | _ ↦ false ] ≡ false
+        → some i ≡ elim op [
+          | WasmOp.Br depth _ _ _ ↦ some (Instr.br depth) | WasmOp.BrIf depth _ _ _ ↦ some (Instr.br_if depth)
+          | WasmOp.Return _ ↦ some Instr.return_instr | WasmOp.Call idx ↦ some (Instr.call idx) | _ ↦ none
+        ] → ⊥
+    no (WasmOp.Br _ _ _ _) plain h = cc only plain
+    no (WasmOp.BrIf _ _ _ _) plain h = cc only plain
+    no (WasmOp.Return _) plain h = cc only plain
+    no (WasmOp.Call _) plain h = cc only plain
+    no _ plain h = cc only h
+
+plain_op : (ins : WasmInstr) (op : WasmOp) (i : Instr)
+    → elim op [ WasmOp.Br _ _ _ _ ↦ true | WasmOp.BrIf _ _ _ _ ↦ true | WasmOp.Return _ ↦ true | WasmOp.Call _ ↦ true | _ ↦ false ] ≡ false
+    → ins.op ≡ op → IsInstr ins i → IsPlain op i
+plain_op ins op i plain op_is is = subst (λ op. IsPlain op i) op_is (plain_is ins i (rw op_is plain) is)
+
+-- One place of one function, with its control frames.
+unfolds : (m : WasmModule) (funcs : List VerifiedFunc) (at : Table) (idx pc : ℕ) (func : VerifiedFunc) (body : List WasmInstr) (ins : WasmInstr)
+    (op : WasmOp) (code : InstrSeq) (cfs : List CtrlFrame) → get_elem? funcs idx ≡ some func → map (λ ins. ins.op) body ≡ func.ops
+    → get_elem? body pc ≡ some ins → ins.op ≡ op → LaysOutAt body (at idx) pc ins op → at idx pc ≡ (code, kept cfs) → Unfolds m funcs at idx pc op code cfs
+unfolds m funcs at idx pc func body ins op code cfs entry ops found op_is = go op op_is
+  where
+    on : (p : ℕ) (op : WasmOp) (code : InstrSeq) (rests : List InstrSeq) (cfs : List CtrlFrame) → Goes body (at idx) p op code rests → rests ≡ kept cfs
+        → GoesOnAt funcs at idx p op code cfs
+    on p op code rests cfs goes same = rw (entry, sym (op_at body func.ops p ops), ap (λ g. g.0) goes, ap (λ g. g.1) goes, same) refl
+
+    go : (op : WasmOp) → ins.op ≡ op → LaysOutAt body (at idx) pc ins op → at idx pc ≡ (code, kept cfs) → Unfolds m funcs at idx pc op code cfs
+    go (WasmOp.Block arity base mark) op_is (bt, inner, rest, outer, first, after, is, here, there, _, behind) left =
+        let code_is : code ≡ InstrSeq.scons (Instr.block bt inner) rest = cc only (here, left) in
+        let outer_is : outer ≡ kept cfs = cc only (here, left) in
+        let same : arity ≡ elim ins.block [ none ↦ 0 | some _ ↦ 1 ] = cc only (here, found, op_is) in
+        (bt, inner, rest, first, after, code_is, rw same (arity_is m ins bt is),
+          on _ _ _ _ (record { kind = CtrlKind.block_k arity; saved_stack = []; rest_code = rest } ∷ cfs) there (ap (λ l. rest ∷ l) outer_is),
+          on _ _ _ _ _ behind outer_is)
+    go (WasmOp.Loop arity base start mark) op_is (bt, inner, rest, outer, first, after, is, here, there, _, _) left =
+        let code_is : code ≡ InstrSeq.scons (Instr.loop bt inner) rest = cc only (here, left) in
+        let outer_is : outer ≡ kept cfs = cc only (here, left) in
+        let same : arity ≡ elim ins.block [ none ↦ 0 | some _ ↦ 1 ] = cc only (here, found, op_is) in
+        (bt, inner, rest, first, code_is, rw same (arity_is m ins bt is),
+          on _ _ _ _ (record { kind = CtrlKind.loop_k 0 arity inner; saved_stack = []; rest_code = rest } ∷ cfs) there (ap (λ l. rest ∷ l) outer_is))
+    go (WasmOp.If arity base other mark) op_is (bt, inner, second, rest, outer, first, start, after, is, here, there, elsewhere, _, behind) left =
+        let code_is : code ≡ InstrSeq.scons (Instr.if_else bt inner second) rest = cc only (here, left) in
+        let outer_is : outer ≡ kept cfs = cc only (here, left) in
+        let same : arity ≡ elim ins.block [ none ↦ 0 | some _ ↦ 1 ] = cc only (here, found, op_is) in
+        (bt, inner, second, rest, first, start, after, code_is, rw same (arity_is m ins bt is),
+          on _ _ _ _ (record { kind = CtrlKind.block_k arity; saved_stack = []; rest_code = rest } ∷ cfs) there (ap (λ l. rest ∷ l) outer_is),
+          on _ _ _ _ (record { kind = CtrlKind.block_k arity; saved_stack = []; rest_code = rest } ∷ cfs) elsewhere (ap (λ l. rest ∷ l) outer_is), on _ _ _ _ _ behind outer_is)
+    go (WasmOp.ElseJump mark) op_is (rests, here, there) left =
+        let code_is : code ≡ InstrSeq.snil = cc only (here, left) in
+        (WasmOp.End, code_is, rw code_is (on _ _ _ _ _ there (cc only (here, left))))
+    go WasmOp.End op_is (rests, here, behind) left =
+        let code_is : code ≡ InstrSeq.snil = cc only (here, left) in
+        let rests_are : rests ≡ kept cfs = cc only (here, left) in
+        (code_is, λ cf outer is. last cf outer (rests_are ∙ ap kept is) cf.kind refl)
+      where
+        last : (cf : CtrlFrame) (outer : List CtrlFrame) → rests ≡ kept (cf ∷ outer) → (kind : CtrlKind) → cf.kind ≡ kind
+            → (elim cf.kind [ CtrlKind.func_k _ _ ↦ true | _ ↦ false ] ≡ true) ⊎ ((next : WasmOp) × GoesOnAt funcs at idx (pc + 1) next cf.rest_code outer)
+        last cf outer rests_are (CtrlKind.func_k _ _) is = inl (rw is refl)
+        last cf outer rests_are (CtrlKind.block_k _) is =
+            let (next, goes) = behind cf.rest_code (kept outer) (rw is at rests_are) in inr (next, on _ _ _ _ _ goes refl)
+        last cf outer rests_are (CtrlKind.loop_k _ _ _) is =
+            let (next, goes) = behind cf.rest_code (kept outer) (rw is at rests_are) in inr (next, on _ _ _ _ _ goes refl)
+    go (WasmOp.Br depth target base arity) op_is (i, rest, outer, next, is, here, there) left =
+        let i_is : i ≡ Instr.br depth = branch_is ins target base arity depth i (rw op_is at is) in
+        (rest, next, cc only (here, left, i_is), on _ _ _ _ _ there (cc only (here, left)))
+    go (WasmOp.BrIf depth target base arity) op_is (i, rest, outer, next, is, here, there) left =
+        let i_is : i ≡ Instr.br_if depth = branch_if_is ins target base arity depth i (rw op_is at is) in
+        (rest, next, cc only (here, left, i_is), on _ _ _ _ _ there (cc only (here, left)))
+    go (WasmOp.Return arity) op_is (i, rest, outer, next, is, here, there) left =
+        let i_is : i ≡ Instr.return_instr = return_is ins arity i (rw op_is at is) in
+        (rest, next, inl (cc only (here, left, i_is)), on _ _ _ _ _ there (cc only (here, left)))
+    go (WasmOp.Call callee) op_is (i, rest, outer, next, is, here, there) left =
+        let i_is : i ≡ Instr.call callee = call_is ins callee i (rw op_is at is) in
+        (rest, next, cc only (here, left, i_is), on _ _ _ _ _ there (cc only (here, left)))
+    go _ op_is lays left =
+        let (i, rest, outer, next, is, here, there) = lays in
+        (i, rest, next, cc only (here, left), plain_op ins _ i refl op_is is, on _ _ _ _ _ there (cc only (here, left)))
+
+-- The flat code of a function, with its layout.
+abbrev pub Placed : Table → (idx : ℕ) → VerifiedFunc → Type 0
+Placed at idx func = (body : List WasmInstr) × (map (λ ins. ins.op) body ≡ func.ops) × LaysOut body (at idx)
+
+pub all_places : (m : WasmModule) (funcs : List VerifiedFunc) (at : Table) → ((idx : ℕ) (func : VerifiedFunc) → get_elem? funcs idx ≡ some func → Placed at idx func)
+    → (idx pc : ℕ) (op : WasmOp) (code : InstrSeq) (cfs : List CtrlFrame) → GoesOnAt funcs at idx pc op code cfs → Unfolds m funcs at idx pc op code cfs
+all_places m funcs at placed idx pc op code cfs goes = with_func (get_elem? funcs idx) refl
+  where
+    with_func : (found : Option VerifiedFunc) → get_elem? funcs idx ≡ found → Unfolds m funcs at idx pc op code cfs
+    with_func none is = absurd (cc only (goes, is))
+    with_func (some func) is =
+        let (body, ops, laid) = placed idx func is in
+        let here : get_elem? func.ops pc ≡ some op = cc only (goes, is) in
+        let (ins, found, op_is) = ins_at (get_elem? body pc) op (op_at body func.ops pc ops ∙ here) in
+        unfolds m funcs at idx pc func body ins op code cfs is ops found op_is (subst (LaysOutAt body (at idx) pc ins) op_is (laid pc ins found)) (cc only goes)

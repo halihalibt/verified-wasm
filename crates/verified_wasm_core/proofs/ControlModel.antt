@@ -1,0 +1,132 @@
+-- The labels of the interpreter as functions: what the frozen state is, read off the flat stacks. specs/Control.antt says
+-- the same as relations, and `ControlLinks.antt` connects the two. All lists here have the top of the stack first.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.types use callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, Frame, WasmVal
+from VerifiedWasmSpec.Syntax use InstrSeq
+from VerifiedWasmSpec.X86JitSpec use encode_wasm_val64
+from X86.Base.Bits use toNat
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use drop, get_elem?, length, replicate, take
+from std.List use foldl
+from std.Path use refl, ◌≡◌
+
+-- The 64-bit slot that holds a value, as in `HoldsSlots`.
+abbrev pub slot : WasmVal → Option ℕ
+slot v = elim v [ WasmVal.vv128 _ ↦ none | x ↦ some (toNat (encode_wasm_val64 x)) ]
+
+-- What the frozen state holds and the two stacks don't: the code at each program counter, the locals of the calling
+-- activations and the result count of a loop. A label is named by the number of labels below it.
+-- `extra` are values that the frozen `br` to a loop leaves below a label's operands: it copies the saved stack there.
+pub record View : Type 0 where
+  pub code : ℕ → ℕ → InstrSeq
+  pub after_loop : ℕ → InstrSeq
+  pub loop_results : ℕ → ℕ
+  pub caller_locals : ℕ → List WasmVal
+  pub extra : ℕ → List WasmVal
+
+abbrev pub base_of : List RuntimeCtrl → ℕ
+base_of [] = 0
+base_of (c ∷ _) = c.stack_base
+
+-- The values of the innermost label.
+abbrev pub operands : List WasmVal → List RuntimeCtrl → List WasmVal
+operands vals cs = take (length vals - base_of cs) vals
+
+-- The `height` values at the bottom of the stack.
+abbrev pub bottom : ℕ → List WasmVal → List WasmVal
+bottom height vals = drop (length vals - height) vals
+
+-- The values that stood on the stack when `c` was entered, down to the next label `cs`.
+abbrev pub saved : View → List WasmVal → RuntimeCtrl → List RuntimeCtrl → List WasmVal
+saved view vals c cs = operands (bottom c.stack_base vals) cs ++ view.extra (length cs)
+
+abbrev pub kind_of : View → ℕ → RuntimeCtrl → CtrlKind
+kind_of view i c =
+    elim c.kind [
+      | LabelKind.Block ↦ CtrlKind.block_k c.arity
+      | LabelKind.Loop ↦ CtrlKind.loop_k c.arity (view.loop_results i) (view.code i c.target_pc)
+      | LabelKind.Func ↦ CtrlKind.func_k c.arity (view.caller_locals i)
+    ]
+
+-- The code after a label's `end`.
+abbrev pub rest_of : View → ℕ → RuntimeCtrl → InstrSeq
+rest_of view i c = elim c.kind [ LabelKind.Loop ↦ view.after_loop i | _ ↦ view.code i c.target_pc ]
+
+abbrev pub labels : View → List WasmVal → List RuntimeCtrl → List CtrlFrame
+labels _ _ [] = []
+labels view vals (c ∷ cs) =
+    record { kind = kind_of view (length cs) c; saved_stack = saved view vals c cs; rest_code = rest_of view (length cs) c }
+    ∷ labels view vals cs
+
+abbrev pub frame_of : View → List WasmVal → List WasmVal → List RuntimeCtrl → List WasmVal → ℕ → Frame
+frame_of view vals under cs locals calls =
+    record { locals = locals; stack = operands vals cs ++ under; ctrls = labels view vals cs; call_depth = calls }
+
+-- The labels' heights grow from the bottom to the top.
+abbrev pub Nested : ℕ → List RuntimeCtrl → Type 0
+Nested height cs =
+    (base_of cs ≤ height)
+    × ((i : ℕ) (c : RuntimeCtrl) → get_elem? cs i ≡ some c → base_of (drop (suc i) cs) ≤ c.stack_base)
+
+abbrev pub results_of : View → List RuntimeCtrl → ℕ
+results_of _ [] = 0
+results_of view (c ∷ cs) = elim c.kind [ LabelKind.Loop ↦ view.loop_results (length cs) | _ ↦ c.arity ]
+
+abbrev pub locals_after : View → LabelKind → ℕ → List WasmVal → List WasmVal
+locals_after view kind i locals = elim kind [ LabelKind.Func ↦ view.caller_locals i | _ ↦ locals ]
+
+abbrev pub calls_left : LabelKind → ℕ
+calls_left kind = elim kind [ LabelKind.Func ↦ 1 | _ ↦ 0 ]
+
+abbrev pub kind_at : ℕ → List RuntimeCtrl → LabelKind
+kind_at depth cs = elim (get_elem? cs depth) [ none ↦ LabelKind.Block | some c ↦ c.kind ]
+
+abbrev pub arity_at : ℕ → List RuntimeCtrl → ℕ
+arity_at depth cs = elim (get_elem? cs depth) [ none ↦ 0 | some c ↦ c.arity ]
+
+-- The extra values below the operands after a branch: a loop's label stays, and the frozen `br` copies its saved stack.
+abbrev pub under_branch : View → List WasmVal → LabelKind → List RuntimeCtrl → List WasmVal
+under_branch view _ _ [] = view.extra 0
+under_branch view vals kind (c ∷ cs) =
+    elim kind [ LabelKind.Loop ↦ saved view vals c cs | _ ↦ view.extra (suc (length cs)) ]
+
+-- ## What the helpers compute
+
+-- Drop `depth` labels. A branch can't leave the activation, so it can't pass a function's label.
+abbrev pub skip : ℕ → List RuntimeCtrl → Option (List RuntimeCtrl)
+skip zero cs = some cs
+skip (suc _) [] = none
+skip (suc depth) (c ∷ cs) = elim c.kind [ LabelKind.Func ↦ none | _ ↦ skip depth cs ]
+
+-- The same one label at a time, as in the contract of `skip_labels`.
+abbrev pub past_one : Option (List RuntimeCtrl) → ℕ → Option (List RuntimeCtrl)
+past_one left _ =
+    elim left [
+      | none ↦ none
+      | some cs ↦ elim cs [ [] ↦ none | c ∷ more ↦ elim c.kind [ LabelKind.Func ↦ none | _ ↦ some more ] ]
+    ]
+
+pub walk_ends : (depth : ℕ) → foldl past_one none (replicate depth 0) ≡ none
+unfolding replicate
+walk_ends zero = refl
+walk_ends (suc depth) = walk_ends depth
+
+pub walk_past : (depth : ℕ) (cs : List RuntimeCtrl) (k : LabelKind)
+    → foldl past_one (some cs) (replicate depth 0) ≡ skip depth cs
+    → foldl past_one (elim k [ LabelKind.Func ↦ none | _ ↦ some cs ]) (replicate depth 0)
+      ≡ elim k [ LabelKind.Func ↦ none | _ ↦ skip depth cs ]
+unfolding replicate
+walk_past depth cs LabelKind.Block further = further
+walk_past depth cs LabelKind.Loop further = further
+walk_past depth cs LabelKind.Func _ = walk_ends depth
+
+pub walks : (depth : ℕ) (cs : List RuntimeCtrl) → foldl past_one (some cs) (replicate depth 0) ≡ skip depth cs
+unfolding replicate
+walks zero cs = refl
+walks (suc depth) [] = walk_ends depth
+walks (suc depth) (c ∷ cs) = walk_past depth cs c.kind (walks depth cs)
+
+-- Of a stack with its bottom first: the values below `base`, then the `arity` topmost ones.
+abbrev pub slid : ℕ → ℕ → List ℕ → List ℕ
+slid base arity stack = take base stack ++ drop (length stack - arity) stack

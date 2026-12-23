@@ -1,0 +1,131 @@
+-- The functions that a module has in its code section (W3C WebAssembly Core, sections 5.5.2 and 5.5.13), as frozen locals and
+-- frozen code.
+--
+-- `find_code` walks over the section headers to the code section. `read_functions` reads the entries there, and then the nested code
+-- of each of them with `read_body`.
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from VerifiedWasmLemmas.CodeFrame use octets, parse_entry, scan
+from VerifiedWasmLemmas.InstrNesting use read_body
+from VerifiedWasmLemmas.UlebPrefix use uleb_prefix_cut
+from VerifiedWasmSpec.Syntax use FuncType, InstrSeq, ValType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option, [], false, none, some, true, ◌#◌, ◌∷◌
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, length-append, length-drop, take
+from std.Bool use cond
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev Section : Type 0
+Section = Option (ℕ × ℕ × ℕ × ℕ)
+
+-- The section `id` in a module of `all` bytes, from the size of its contents and the bytes behind that size.
+abbrev framed : (all id : ℕ) → Option (ℕ × List Byte) → Section
+framed all id = elim [
+  | none ↦ none
+  | some (size, tail) ↦
+      let start = all - length tail in
+      cond (leb size (length tail)) (some (id, start, start + size, start + size)) none
+]
+
+-- The section with its header at `pos`: its number, the start and the end of its contents, and the place behind it.
+abbrev pub frame : List ℕ → ℕ → Option (ℕ × ℕ × ℕ × ℕ)
+frame raw pos = elim (get_elem? raw pos) [ none ↦ none | some id ↦ framed (length raw) id (decode_uleb32 (map (λ b. b # 8) (drop (pos + 1) raw))) ]
+
+-- The contents of the first section with the number 10 from `pos` on: a start and an end, or `some none` if the module ends
+-- before one comes.
+unfoldable pub find_code : (fuel : ℕ) → List ℕ → ℕ → Option (Option (ℕ × ℕ))
+find_code zero raw pos = none
+find_code (suc fuel) raw pos = cond (leb (length raw) pos) (some none) (elim (frame raw pos) [
+  | none ↦ none
+  | some (id, start, end, next) ↦ cond (eqb id 10) (some (some (start, end))) (find_code fuel raw next)
+])
+
+-- One entry: the locals, and the start and the end of the code in the section.
+abbrev pub Row : Type 0
+Row = List ValType × ℕ × ℕ
+
+-- All entries of a code section, with nothing behind them.
+abbrev pub entries : Bool → List ℕ → Option (List Row)
+entries floats section = elim (decode_uleb32 (octets section 0 (length section))) [
+  | none ↦ none
+  | some (count, rest) ↦ elim (scan (parse_entry floats section) count (length section - length rest)) [
+      | none ↦ none
+      | some (rows, next) ↦ cond (eqb next (length section)) (some rows) none
+    ]
+]
+
+-- The functions of the entries `rows`.
+unfoldable pub bodies : List FuncType → List ℕ → List Row → Option (List (List ValType × InstrSeq))
+bodies types section [] = some []
+bodies types section ((locals, start, end) ∷ rows) = elim (read_body types (drop start (take end section))) [
+  | none ↦ none
+  | some code ↦ elim (bodies types section rows) [ none ↦ none | some more ↦ some ((locals, code) ∷ more) ]
+]
+
+-- The functions of the module `raw`. The header of a module has 8 bytes, and each section has at least one.
+unfoldable pub read_functions : Bool → List FuncType → List ℕ → Option (List (List ValType × InstrSeq))
+read_functions floats types raw = elim (find_code (suc (length raw)) raw 8) [
+  | none ↦ none
+  | some none ↦ some []
+  | some (some (start, end)) ↦ elim (entries floats (drop start (take end raw))) [
+      | none ↦ none
+      | some rows ↦ bodies types (drop start (take end raw)) rows
+    ]
+]
+
+length_of_map : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+length_of_map f [] = refl
+length_of_map f (x ∷ xs) = ap suc (length_of_map f xs)
+
+inside : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → i < length xs
+inside [] i x is = absurd (cc only is)
+inside (_ ∷ xs) zero x is = omega only
+inside (_ ∷ xs) (suc i) x is = let more = inside xs i x is in omega only more
+
+-- The walk goes on behind the header that it has read, and stays in the module.
+pub frame_goes_on : (raw : List ℕ) (pos id start end next : ℕ) → frame raw pos ≡ some (id, start, end, next)
+    → (pos < start) × (start ≤ end) × (end ≤ length raw) × (next ≡ end)
+frame_goes_on raw pos id start end next is = by_id (get_elem? raw pos) refl is
+  where
+    by_size : (size : ℕ) (tail : List Byte) (i : ℕ) (fits : Bool) → leb size (length tail) ≡ fits → pos < length raw → length tail ≤ length raw - (pos + 1)
+        → cond {A = Section} fits (some (i, length raw - length tail, length raw - length tail + size, length raw - length tail + size)) none
+          ≡ some (id, start, end, next)
+        → (pos < start) × (start ≤ end) × (end ≤ length raw) × (next ≡ end)
+    by_size size tail i false _ _ _ is = absurd (cc only is)
+    by_size size tail i true fits near short is =
+      let fits' : size ≤ length tail = grind only fits in
+      let start_is : length raw - length tail ≡ start = cc only is in
+      let end_is : length raw - length tail + size ≡ end = cc only is in
+      let next_is : length raw - length tail + size ≡ next = cc only is in
+      (omega only (start_is, near, short), omega only (start_is, end_is), omega only (end_is, fits', short), sym next_is ∙ end_is)
+
+    by_word : (i : ℕ) (word : Option (ℕ × List Byte)) → decode_uleb32 (map (λ b. b # 8) (drop (pos + 1) raw)) ≡ word → pos < length raw
+        → framed (length raw) i word ≡ some (id, start, end, next) → (pos < start) × (start ≤ end) × (end ≤ length raw) × (next ≡ end)
+    by_word i none _ _ is = absurd (cc only is)
+    by_word i (some (size, tail)) reads near is =
+      let (used, cut, _, _, _) = uleb_prefix_cut 5 32 (map (λ b. b # 8) (drop (pos + 1) raw)) size tail reads in
+      let count : length used + length tail ≡ length raw - (pos + 1) =
+        sym (length-append used tail) ∙ ap length (sym cut) ∙ length_of_map (λ (b : ℕ). b # 8) (drop (pos + 1) raw) ∙ length-drop (pos + 1) raw in
+      by_size size tail i (leb size (length tail)) refl near (omega only count) is
+
+    by_id : (here : Option ℕ) → get_elem? raw pos ≡ here
+        → elim here [ none ↦ none | some i ↦ framed (length raw) i (decode_uleb32 (map (λ b. b # 8) (drop (pos + 1) raw))) ] ≡ some (id, start, end, next)
+        → (pos < start) × (start ≤ end) × (end ≤ length raw) × (next ≡ end)
+    by_id none _ is = absurd (cc only is)
+    by_id (some i) here is = by_word i (decode_uleb32 (map (λ b. b # 8) (drop (pos + 1) raw))) refl (inside raw pos i here) is
+
+-- `bodies` from what is known of each entry.
+pub each_body : (types : List FuncType) (section : List ℕ) (rows : List Row) (funcs : List (List ValType × InstrSeq)) → length rows ≡ length funcs
+    → ((k : ℕ) (row : Row) (func : List ValType × InstrSeq) → get_elem? rows k ≡ some row → get_elem? funcs k ≡ some func
+        → (row.0 ≡ func.0) × (read_body types (drop row.1 (take row.2 section)) ≡ some func.1))
+    → bodies types section rows ≡ some funcs
+unfolding bodies
+each_body types section [] [] _ _ = refl
+each_body types section [] (_ ∷ _) size _ = absurd (omega only size)
+each_body types section (_ ∷ _) [] size _ = absurd (omega only size)
+each_body types section ((locals, start, end) ∷ rows) ((locals', code) ∷ funcs) size each =
+    let (same, reads) = each 0 (locals, start, end) (locals', code) refl refl in
+    let more = each_body types section rows funcs (omega only size) (λ k. each (suc k)) in
+    rw (reads, more, same) refl

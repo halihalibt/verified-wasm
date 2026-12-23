@@ -1,0 +1,49 @@
+from RattleGenerated.Prelude use ThisTarget
+mod TableExport {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, suc, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.TableEntry {𝓁} use project
+from Rattle.verified_wasm_core.specs.TableSection use MatchesTableExport
+from Rattle.verified_wasm_core.types use types-WasmTableType as Decl
+from VerifiedWasmSpec.Syntax use TableType
+from VerifiedWasmSpec.Validation use export_valid
+from X86.Base.Prelude use compareNat, ltb_iff, ◌<ᵇ◌
+from X86.Init use Bool, List, [], false, true, ◌∷◌
+from X86.Proofs.Basics use by_cases
+use X86.Std.List
+from native.List use length
+from std.List use map
+from std.Path use ap, refl, sym, ◌≡◌
+
+abbrev pub table : Decl → TableType
+table d = (project d).1
+
+pub size : (ds : List Decl) → List.length (map table ds) ≡ length ds
+size [] = refl
+size (d ∷ ds) = ap suc (size ds)
+
+check : (ds : List Decl) (idx : ℕ) (result : Bool)
+    → result ≡ (idx <ᵇ length ds) → MatchesTableExport ds idx result
+unfolding export_valid
+check ds idx result test = rw (size ds, test) refl
+
+outside : (idx count : ℕ) → count ≤ idx → false ≡ (idx <ᵇ count)
+outside idx count past =
+    by_cases (idx <ᵇ count)
+      (λ yes. absurd (omega only (past, (ltb_iff idx count).0 yes)))
+      (λ no. sym no)
+
+pub table_section-table_export-returns-then-index-len :
+    needs.table_section-table_export-returns-then-index-len-goal
+table_section-table_export-returns-then-index-len it =
+    check it.args.tables.now it.args.idx false
+      (outside it.args.idx (length it.args.tables.now)
+        (omega only (it.index.is, it.len.ensures.value, it.if-index-len.is)))
+
+pub table_section-table_export-returns :
+    needs.table_section-table_export-returns-goal
+table_section-table_export-returns it =
+    let n = length it.args.tables.now in
+    let fit : it.args.idx < n = omega only (it.index.is, it.len.ensures.value, it.if-index-len.is) in
+    check it.args.tables.now it.args.idx true (sym ((ltb_iff it.args.idx n).1 fit))

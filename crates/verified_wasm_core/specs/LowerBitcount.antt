@@ -1,0 +1,94 @@
+-- The F3 count instructions require their individual x86-64-v3 features.
+-- A four- or five-byte chunk runs at the actual offset in the installed
+-- image, with an arbitrary continuation. Every model run has the same
+-- Wasm result and empty access trace, even with arbitrary undefined flags.
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from Rattle.verified_wasm_core.types use
+    jit_divrem-JitFuncState as State, types-IntUnKind as Kind, jit-JitCompileErr as Error
+from RattleGenerated.Prelude use Ok, Result as Actual
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, WasmVal, eval_i32_unop, eval_i64_unop, exec_instr
+from VerifiedWasmSpec.Syntax use I32UnOp, I64UnOp, Instr, InstrSeq, U64, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    ExecutesOnModel, MemoryAccess, AllAccessesContained, IsUserState64, ModelStep, ModelWp, SandboxRegions, ValidSandbox, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel, CpuModel-has
+from X86.Config.Feature use Feature, lzcnt, bmi1, popcnt
+from X86.Init use Bool, List, Nat, [], true, ◌++◌, ◌∷◌, ◌≡◌
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.List
+from std.Bool use cond
+
+-- All non-flag registers except RIP and RAX are preserved. The direction
+-- bit is also fixed, even when instruction arithmetic flags are undefined.
+abbrev pub CountFrame : X86MachineState → U64 → U64 → X86MachineState → List MemoryAccess → Type 0
+CountFrame entry stop out final trace =
+    (let observed : (X86MachineState × U64 × Bool × List MemoryAccess) =
+      (final, get final.regs.gpr Gpr.rax, final.regs.flags.df, trace) in
+    observed ≡ (record { regs = record entry.regs {
+          rip = stop; gpr = set entry.regs.gpr Gpr.rax out; flags = final.regs.flags }; mem = entry.mem },
+        out, entry.regs.flags.df, []))
+    × IsUserState64 final.regs
+
+-- The entry cannot already be at the stop address. Supply a concrete run
+-- and account for every legal run, including every flag choice.
+abbrev pub CountExecution :
+    CpuModel → SandboxRegions → List Byte → U64 → X86MachineState → U64 → Type 0
+CountExecution cpu sb image stop entry out =
+    ModelWp 1 cpu sb image stop entry (CountFrame entry stop out)
+    × ((final : X86MachineState) × (trace : List MemoryAccess)
+        × ExecutesOnModel cpu sb image stop entry final trace × CountFrame entry stop out final trace)
+    × ((final : X86MachineState) (trace : List MemoryAccess) →
+        ExecutesOnModel cpu sb image stop entry final trace →
+        ModelStep cpu sb image entry final trace × AllAccessesContained sb trace
+        × CountFrame entry stop out final trace)
+
+abbrev pub SimulatesIntBitcountChunkOnX86Model :
+    Bool → Kind → List Nat → State → State → Actual (Unit {0}) Error → Type 0
+SimulatesIntBitcountChunkOnX86Model wide op chunk old new result =
+    (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal) (x : U64) →
+    (let k32 : I32UnOp = elim op [
+      | Kind.Clz ↦ I32UnOp.clz | Kind.Ctz ↦ I32UnOp.ctz | Kind.Popcnt ↦ I32UnOp.popcnt ] in
+    let k64 : I64UnOp = elim op [
+      | Kind.Clz ↦ I64UnOp.clz | Kind.Ctz ↦ I64UnOp.ctz | Kind.Popcnt ↦ I64UnOp.popcnt ] in
+    let ins = cond wide (Instr.i64_unop k64) (Instr.i32_unop k32) in
+    let arg = cond wide (WasmVal.v64 x) (WasmVal.v32 (Bits.zext 32 x)) in
+    let answer = cond wide (WasmVal.v64 (eval_i64_unop k64 x)) (WasmVal.v32 (eval_i32_unop k32 (Bits.zext 32 x))) in
+    let body : List Nat = elim op [
+      | Kind.Clz ↦ cond wide [ 0xF3, 0x48, 0x0F, 0xBD, 0xC0 ] [ 0xF3, 0x0F, 0xBD, 0xC0 ]
+      | Kind.Ctz ↦ cond wide [ 0xF3, 0x48, 0x0F, 0xBC, 0xC0 ] [ 0xF3, 0x0F, 0xBC, 0xC0 ]
+      | Kind.Popcnt ↦ cond wide [ 0xF3, 0x48, 0x0F, 0xB8, 0xC0 ] [ 0xF3, 0x0F, 0xB8, 0xC0 ] ] in
+    let observed : (InstrOutcome × List Nat × State × Actual (Unit {0}) Error) =
+      (exec_instr m ins rest s (record fr { stack = arg ∷ tl }), chunk, new, result) in
+    observed ≡ (InstrOutcome.Next s (record fr { stack = answer ∷ tl }) rest,
+      body, record { code = old.code ++ chunk; traps = old.traps; sp = old.sp }, Ok tt))
+    × ((cpu : CpuModel) (sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState) →
+        let need : Feature = elim op [ Kind.Clz ↦ lzcnt | Kind.Ctz ↦ bmi1 | Kind.Popcnt ↦ popcnt ] in
+        let image = before ++ (as_bytes chunk ++ after) in
+        let stop = Bits.ofNat 64 (sb.code_base + (List.length before + List.length (as_bytes chunk))) in
+        CpuModel-has cpu need ≡ true → ValidSandbox sb → List.length image ≤ sb.code_len →
+        IsUserState64 entry.regs →
+        entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+        get entry.regs.gpr Gpr.rax ≡ x →
+        CountExecution cpu sb image stop entry
+          (let k32 : I32UnOp = elim op [
+            | Kind.Clz ↦ I32UnOp.clz | Kind.Ctz ↦ I32UnOp.ctz | Kind.Popcnt ↦ I32UnOp.popcnt ] in
+          let k64 : I64UnOp = elim op [
+            | Kind.Clz ↦ I64UnOp.clz | Kind.Ctz ↦ I64UnOp.ctz | Kind.Popcnt ↦ I64UnOp.popcnt ] in
+          cond wide (eval_i64_unop k64 x) (Bits.zext 64 (eval_i32_unop k32 (Bits.zext 32 x)))))
+    × ((cpu : CpuModel) (sb : SandboxRegions) (tail : List Byte) (entry : X86MachineState) →
+        let need : Feature = elim op [ Kind.Clz ↦ lzcnt | Kind.Ctz ↦ bmi1 | Kind.Popcnt ↦ popcnt ] in
+        let image = as_bytes new.code ++ tail in
+        let stop = Bits.ofNat 64 (sb.code_base + List.length (as_bytes new.code)) in
+        CpuModel-has cpu need ≡ true → ValidSandbox sb → List.length image ≤ sb.code_len →
+        IsUserState64 entry.regs →
+        entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length (as_bytes old.code)) →
+        get entry.regs.gpr Gpr.rax ≡ x →
+        CountExecution cpu sb image stop entry
+          (let k32 : I32UnOp = elim op [
+            | Kind.Clz ↦ I32UnOp.clz | Kind.Ctz ↦ I32UnOp.ctz | Kind.Popcnt ↦ I32UnOp.popcnt ] in
+          let k64 : I64UnOp = elim op [
+            | Kind.Clz ↦ I64UnOp.clz | Kind.Ctz ↦ I64UnOp.ctz | Kind.Popcnt ↦ I64UnOp.popcnt ] in
+          cond wide (eval_i64_unop k64 x) (Bits.zext 64 (eval_i32_unop k32 (Bits.zext 32 x)))))

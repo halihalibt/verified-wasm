@@ -1,0 +1,174 @@
+-- `mem_store` of `src/interp.rt` does what the frozen stores do: it writes the low bits of the operand, for floats as for
+-- integers, or it traps and leaves the memory alone.
+from RattleGenerated.Prelude use ThisTarget
+mod PlainStores {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.PlainValues {𝓁} use Fits, sig2, top_is, two_values, val
+from Rattle.verified_wasm_core.crate.proofs.StateChecks use plain
+from Rattle.verified_wasm_core.crate.proofs.StateModel use Typed
+from Rattle.verified_wasm_core.crate.proofs.StateOps {𝓁} use slots_of
+from Rattle.verified_wasm_core.specs.ControlRun use IsPlain
+from Rattle.verified_wasm_core.specs.InterpPlain use Applies, TrapIs, Writes
+from Rattle.verified_wasm_core.specs.Stores use MatchesSpecMemStore32, StoresBits
+from Rattle.verified_wasm_core.specs.Typecheck use IsMemInstr
+from Rattle.verified_wasm_core.types use types-MemStoreKind as MemStoreKind, types-TrapCode as TrapCode, types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Bool, Err, Ok, Result as Actual, false, inl, inr, true, ◌⊎◌
+from RattleX86Words.Proofs.Words use ofNat_congr, zext-ofNat
+from VerifiedWasmSpec.Semantics use
+    Frame, InstrOutcome, Result, Store, Trap, WasmVal, effective_addr, encode_store_val, exec_instr, mem_store_bytes
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, MemArg, MemWidth, ValType, WasmModule
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, push_list, step_sig
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte, toBytes, zext
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌#◌, ◌++◌, ◌∷◌
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The types and widths of the frozen stores that a kind stands for.
+abbrev pub StoreForm : MemStoreKind → ValType → MemWidth → Type 0
+StoreForm kind ty w = elim kind [
+    | MemStoreKind.I32Store ↦ (w ≡ MemWidth.w32) × ((ty ≡ ValType.i32) ⊎ (ty ≡ ValType.f32))
+    | MemStoreKind.I64Store ↦ (w ≡ MemWidth.w64) × ((ty ≡ ValType.i64) ⊎ (ty ≡ ValType.f64))
+    | MemStoreKind.I32Store8 ↦ (w ≡ MemWidth.w8_u) × (ty ≡ ValType.i32)
+    | MemStoreKind.I32Store16 ↦ (w ≡ MemWidth.w16_u) × (ty ≡ ValType.i32)
+    | MemStoreKind.I64Store8 ↦ (w ≡ MemWidth.w8_u) × (ty ≡ ValType.i64)
+    | MemStoreKind.I64Store16 ↦ (w ≡ MemWidth.w16_u) × (ty ≡ ValType.i64)
+    | MemStoreKind.I64Store32 ↦ (w ≡ MemWidth.w32_u) × (ty ≡ ValType.i64)
+  ]
+
+pub store_is : (kind : MemStoreKind) (offset : ℕ) (ins : Instr) → IsPlain (WasmOp.MemStore kind offset) ins
+    → (ty : ValType) × (w : MemWidth) × (align : ℕ) × (ins ≡ Instr.mem_store ty w (record { align = align; offset = offset })) × StoreForm kind ty w
+store_is kind offset ins (inl h) = absurd (grind only h)
+store_is kind offset ins (inr (inl h)) = absurd (grind only h)
+store_is kind offset ins (inr (inr (inr h))) = absurd (grind only h)
+store_is kind offset ins (inr (inr (inl (align, float, h)))) = go kind float h
+  where
+    go : (kind : MemStoreKind) (float : Bool) → IsMemInstr (WasmOp.MemStore kind offset) align float (some ins)
+        → (ty : ValType) × (w : MemWidth) × (align : ℕ) × (ins ≡ Instr.mem_store ty w (record { align = align; offset = offset })) × StoreForm kind ty w
+    go MemStoreKind.I32Store true h = (ValType.f32, MemWidth.w32, align, grind only h, (refl, inr refl))
+    go MemStoreKind.I64Store true h = (ValType.f64, MemWidth.w64, align, grind only h, (refl, inr refl))
+    go MemStoreKind.I32Store false h = (ValType.i32, MemWidth.w32, align, grind only h, (refl, inl refl))
+    go MemStoreKind.I64Store false h = (ValType.i64, MemWidth.w64, align, grind only h, (refl, inl refl))
+    go MemStoreKind.I32Store8 false h = (ValType.i32, MemWidth.w8_u, align, grind only h, (refl, refl))
+    go MemStoreKind.I32Store16 false h = (ValType.i32, MemWidth.w16_u, align, grind only h, (refl, refl))
+    go MemStoreKind.I64Store8 false h = (ValType.i64, MemWidth.w8_u, align, grind only h, (refl, refl))
+    go MemStoreKind.I64Store16 false h = (ValType.i64, MemWidth.w16_u, align, grind only h, (refl, refl))
+    go MemStoreKind.I64Store32 false h = (ValType.i64, MemWidth.w32_u, align, grind only h, (refl, refl))
+    go _ true h = absurd (grind only h)
+
+pub store_sig : (ty : ValType) (w : MemWidth) (arg : MemArg) (C : ValCtx) (st after : StackState)
+    → check_instr C (Instr.mem_store ty w arg) st ≡ some after → step_sig [ ValType.i32, ty ] [] st ≡ some after
+unfolding check_instr
+store_sig ty w arg C st after h = grind only h
+
+-- What the frozen store finds, and the bytes that it writes.
+abbrev written : (mem : List ℕ) (base offset : ℕ) → List Byte → Result (List Byte)
+written mem base offset payload = mem_store_bytes (map (λ b. b # 8) mem) (base # 32) (record { align = 0; offset = offset }) payload
+
+any_align : (mem : List Byte) (base : Bits 32) (align offset : ℕ) (payload : List Byte)
+    → mem_store_bytes mem base (record { align = align; offset = offset }) payload ≡ mem_store_bytes mem base (record { align = 0; offset = offset }) payload
+unfolding mem_store_bytes effective_addr
+any_align mem base align offset payload = refl
+
+abbrev Pays : MemStoreKind → ℕ → List Byte → Type 0
+Pays kind y payload = (ty : ValType) (w : MemWidth) → StoreForm kind ty w → encode_store_val w (val ty y) ≡ payload
+
+-- The operands of a store, from the state in which the frozen one runs.
+found_operands : (op : WasmOp) (mem : List ℕ) (y x : ℕ) (ins : Instr) (C : ValCtx) (types : List ValType) (after : StackState) (s : Store) (f : Frame)
+    (tops below : List WasmVal) (ty : ValType) (w : MemWidth) (arg : MemArg) → Applies op mem [ y, x ] ins C types after s f tops below
+    → ins ≡ Instr.mem_store ty w arg
+    → (ts : List ValType) × (after ≡ plain ts) × Typed below ts × (x < 2 ^ 32) × (f.stack ≡ val ty y ∷ WasmVal.v32 (x # 32) ∷ below)
+unfolding push_list
+found_operands op mem y x ins C types after s f tops below ty w arg h which =
+    let (ts, types_are, after_is) = sig2 ValType.i32 ty [] types after (store_sig ty w arg C _ after (rw which at h.accepted)) in
+    let (u, v, tops_are, d, e) = two_values y x tops (slots_of [ y, x ] tops h.slots) in
+    let stack : f.stack ≡ u ∷ v ∷ below = h.operands ∙ ap (λ l. l ++ below) tops_are in
+    let (u_is, _, rest_typed) = top_is ty (ValType.i32 ∷ ts) y u (v ∷ below) (rw (stack, types_are) at h.typed) d in
+    let (v_is, fits, typed) = top_is ValType.i32 ts x v below rest_typed e in
+    (ts, after_is, typed, fits, stack ∙ rw (u_is, v_is) refl)
+
+pub wrote : (kind : MemStoreKind) (offset : ℕ) (mem : List ℕ) (y x base : ℕ) (mem' : List ℕ) (payload : List Byte) → base ≡ x % 2 ^ 32
+    → Pays kind y payload → written mem base offset payload ≡ Result.ok (map (λ b. b # 8) mem') → Writes kind offset mem y x mem' (Ok tt)
+unfolding exec_instr
+wrote kind offset mem y x base mem' payload low pays done = λ m rest ins C types after s f tops below h.
+    let (ty, w, align, which, form) = store_is kind offset ins h.plain in
+    let (ts, after_is, typed, fits, stack) = found_operands _ mem y x ins C types after s f tops below ty w _ h which in
+    let same : base ≡ x = omega only (low, fits) in
+    (rw after_is typed, rw (which, stack, h.memory, any_align _ _ align offset (encode_store_val w (val ty y)), pays ty w form, ← same, done) refl)
+
+pub not_written : (kind : MemStoreKind) (offset : ℕ) (mem : List ℕ) (y x base : ℕ) (mem' : List ℕ) (payload : List Byte) (code : TrapCode) → base ≡ x % 2 ^ 32
+    → Pays kind y payload → code ≡ TrapCode.OutOfBoundsMemory → mem' ≡ mem → written mem base offset payload ≡ Result.trap Trap.OutOfBoundsMemory
+    → Writes kind offset mem y x mem' (Err code)
+unfolding exec_instr
+not_written kind offset mem y x base mem' payload code low pays which_code same_mem past m rest ins C types after s f tops below h =
+    let (ty, w, align, which, form) = store_is kind offset ins h.plain in
+    let (ts, after_is, typed, fits, stack) = found_operands _ mem y x ins C types after s f tops below ty w _ h which in
+    let same : base ≡ x = omega only (low, fits) in
+    (Trap.OutOfBoundsMemory, rw which_code refl,
+      rw (which, stack, h.memory, any_align _ _ align offset (encode_store_val w (val ty y)), pays ty w form, ← same, past, same_mem) refl)
+
+-- The payloads.
+low_bits : (n k y z : ℕ) → n ≤ k → z % 2 ^ n ≡ y % 2 ^ n → toBytes (zext n (y # k)) ≡ toBytes (z # n)
+low_bits n k y z less e = ap toBytes (zext-ofNat n k y less ∙ ofNat_congr n y z (sym e))
+
+pays8 : (y : ℕ) → Pays MemStoreKind.I32Store8 y (toBytes ((y % 256) # 8)) × Pays MemStoreKind.I64Store8 y (toBytes ((y % 256) # 8))
+unfolding encode_store_val
+pays8 y =
+    ((λ ty w form. rw (form.0, form.1) (low_bits 8 32 y (y % 256) omega omega)),
+     (λ ty w form. rw (form.0, form.1) (low_bits 8 64 y (y % 256) omega omega)))
+
+pays16 : (y : ℕ) → Pays MemStoreKind.I32Store16 y (toBytes ((y % 65536) # 16)) × Pays MemStoreKind.I64Store16 y (toBytes ((y % 65536) # 16))
+unfolding encode_store_val
+pays16 y =
+    ((λ ty w form. rw (form.0, form.1) (low_bits 16 32 y (y % 65536) omega omega)),
+     (λ ty w form. rw (form.0, form.1) (low_bits 16 64 y (y % 65536) omega omega)))
+
+pays32 : (y low : ℕ) → low ≡ y % 2 ^ 32 → Pays MemStoreKind.I32Store y (toBytes (low # 32)) × Pays MemStoreKind.I64Store32 y (toBytes (low # 32))
+unfolding encode_store_val
+pays32 y low e =
+    let same : (y # 32) ≡ (low # 32) = ofNat_congr 32 y low omega in
+    ((λ ty w form. elim form.1 [ inl t ↦ rw (form.0, t) (ap toBytes same) | inr t ↦ rw (form.0, t) (ap toBytes same) ]),
+     (λ ty w form. rw (form.0, form.1) (low_bits 32 64 y low omega omega)))
+
+pays64 : (y : ℕ) → Pays MemStoreKind.I64Store y (toBytes (y # 64))
+unfolding encode_store_val
+pays64 y = λ ty w form. elim form.1 [ inl t ↦ rw (form.0, t) refl | inr t ↦ rw (form.0, t) refl ]
+
+-- From the contracts of the four stores.
+by_bits : (bits : ℕ) (kind : MemStoreKind) (offset : ℕ) (mem : List ℕ) (y x base z : ℕ) (mem' : List ℕ) (out : Actual (Unit {0}) TrapCode) → base ≡ x % 2 ^ 32
+    → Pays kind y (toBytes (z # bits)) → StoresBits bits mem base offset z mem' out → Writes kind offset mem y x mem' out
+by_bits bits kind offset mem y x base z mem' (Ok _) low pays h = wrote kind offset mem y x base mem' (toBytes (z # bits)) low pays h
+by_bits bits kind offset mem y x base z mem' (Err code) low pays h =
+    not_written kind offset mem y x base mem' (toBytes (z # bits)) code low pays (ap (λ p. p.0) h) (ap (λ p. p.1) h) (ap (λ p. p.2) h)
+
+as_bits : (mem : List ℕ) (base offset z : ℕ) (mem' : List ℕ) (out : Actual (Unit {0}) TrapCode) → MatchesSpecMemStore32 mem base offset z mem' out
+    → StoresBits 32 mem base offset z mem' out
+unfolding encode_store_val
+as_bits mem base offset z mem' (Ok _) h = h
+as_bits mem base offset z mem' (Err _) h = h
+
+pub interp-mem_store-returns : needs.interp-mem_store-returns-goal
+interp-mem_store-returns it =
+    let low = it.low32-base.ensures.low in let y = it.args.val in
+    elim it.match-kind.branch [
+      | inl way ↦ rw (it.end-mem, way.mem-is, way.value-is) (elim way.in-I32Store8.is [
+          | inl k ↦ rw k.is (by_bits 8 _ _ _ y _ _ _ _ _ low (pays8 y).0 way.exec_store8.ensures.value)
+          | inr k ↦ rw k.is (by_bits 8 _ _ _ y _ _ _ _ _ low (pays8 y).1 way.exec_store8.ensures.value)
+        ])
+      | inr (inl way) ↦ rw (it.end-mem, way.mem-is, way.value-is) (elim way.in-I32Store16.is [
+          | inl k ↦ rw k.is (by_bits 16 _ _ _ y _ _ _ _ _ low (pays16 y).0 way.exec_store16.ensures.value)
+          | inr k ↦ rw k.is (by_bits 16 _ _ _ y _ _ _ _ _ low (pays16 y).1 way.exec_store16.ensures.value)
+        ])
+      | inr (inr (inl way)) ↦ rw (it.end-mem, way.mem-is, way.value-is) (
+          let both = pays32 y way.low32.result way.low32.ensures.low in
+          let done = as_bits _ _ _ _ _ _ way.exec_i32_store.ensures.value in
+          elim way.in-I32Store.is [
+            | inl k ↦ rw k.is (by_bits 32 _ _ _ y _ _ _ _ _ low both.0 done)
+            | inr k ↦ rw k.is (by_bits 32 _ _ _ y _ _ _ _ _ low both.1 done)
+          ])
+      | inr (inr (inr way)) ↦ rw (it.end-mem, way.mem-is, way.value-is, way.in-I64Store.is) (by_bits 64 _ _ _ y _ _ _ _ _ low (pays64 y) way.exec_i64_store.ensures.value)
+    ]

@@ -1,0 +1,112 @@
+-- Concrete Rattle branches. Even on the unrepresentable branch the
+-- index denotes a real source local. No code or patches are produced.
+from RattleGenerated.Prelude use ThisTarget
+mod LowerLocals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.ConstMov {𝓁} use push_bytes
+from Rattle.verified_wasm_core.crate.proofs.FuelGoals {𝓁} use exact_outputs
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use drop_prefix, le32_bytes
+from Rattle.verified_wasm_core.crate.proofs.LocalFrames {𝓁} use found
+from Rattle.verified_wasm_core.crate.proofs.LocalRun {𝓁} use chunk, execute, op, source
+from Rattle.verified_wasm_core.crate.proofs.ParametricTick {𝓁} use debit, fuel
+from Rattle.verified_wasm_core.specs.LowerLocals use SimulatesLocalOpOnX86Model
+from Rattle.verified_wasm_core.types use
+    vstack-JitFuncState as State, vstack-LocalOpKind as Op, jit_divrem-TrapReloc as Patch
+from VerifiedWasmSpec.Semantics use Frame, Store
+from VerifiedWasmSpec.Syntax use InstrSeq, WasmModule
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌
+from X86.Init use List, Nat, [], false, refl, true, ◌++◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+abbrev placed : State → Op → Nat → State
+placed old kind i = record old { code = old.code ++ chunk kind i;
+    traps = old.traps ++ [ debit (List.length old.code) ] }
+
+built : (old new : State) (kind : Op) (i : Nat) {code : List Nat} {traps : List Patch} →
+    new ≡ record { code = code; traps = traps; num_locals = old.num_locals } →
+    code ≡ old.code ++ chunk kind i →
+    traps ≡ old.traps ++ [ debit (List.length old.code) ] →
+    new ≡ placed old kind i
+built old new kind i end c t =
+    end ∙ λ k. record { code = c k; traps = t k; num_locals = old.num_locals }
+
+accepted : (old new : State) (kind : Op) (i : Nat) → i < old.num_locals → i < 2 ^ 28 →
+    ((m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) → new ≡ placed old kind i) →
+    SimulatesLocalOpOnX86Model kind i (List.drop (List.length old.code) new.code) old new true
+accepted old new kind i inside short build m s f rest v size =
+    let bound : i < List.length f.locals = omega only (inside, size) in
+    let (x, pos) = found f.locals i bound in
+    let eq = build m s f rest in
+    let suffix = ap (λ st. List.drop (List.length old.code) st.code) eq ∙ drop_prefix old.code (chunk kind i) in
+    let action = source m s f rest v x i kind pos in
+    let fits : (i <ᵇ 268435456) ≡ true = grind_qf only short in
+    rw (suffix, fits) (x, (λ j. (action j, pos j, true, chunk kind i, eq j)),
+      execute kind i (List.length old.code) m s f rest v x bound pos)
+
+refused : (old : State) (kind : Op) (i : Nat) → i < old.num_locals → 2 ^ 28 ≤ i →
+    SimulatesLocalOpOnX86Model kind i (List.drop (List.length old.code) old.code) old old false
+refused old kind i inside large m s f rest v size =
+    let (x, pos) = found f.locals i (omega only (inside, size)) in
+    let action = source m s f rest v x i kind pos in
+    let empty = ap (List.drop (List.length old.code)) (sym (append-nil old.code)) ∙ drop_prefix old.code [] in
+    let miss : (i <ᵇ 268435456) ≡ false = grind_qf only large in
+    rw (empty, miss) (x, (λ j. (action j, pos j, false, [], old)), λ bound. absurd (omega only (large, bound)))
+
+get_bytes : (old : List Nat) (i : Nat) →
+    (((old ++ fuel) ++ [ 0x48, 0x8B, 0x85 ]) ++ le32_bytes (8 * i)) ++ push_bytes ≡ old ++ chunk Op.Get i
+get_bytes old i =
+    let head : List Nat = [ 0x48, 0x8B, 0x85 ] in
+    let d = le32_bytes (8 * i) in
+    rw (append_assoc ((old ++ fuel) ++ head) d push_bytes,
+        append_assoc (old ++ fuel) head (d ++ push_bytes), append_assoc old fuel (head ++ (d ++ push_bytes))) refl
+
+flat : (old head d : List Nat) →
+    ((old ++ fuel) ++ head) ++ d ≡ old ++ (fuel ++ (head ++ d))
+flat old head d = rw (append_assoc (old ++ fuel) head d) (append_assoc old fuel (head ++ d))
+
+pub vstack-lower_local_op-returns-then-idx-ge268435456 :
+    needs.vstack-lower_local_op-returns-then-idx-ge268435456-goal
+vstack-lower_local_op-returns-then-idx-ge268435456 it =
+    rw it.end-st (refused it.args.st.old it.args.kind it.args.idx it.requires it.if-idx-ge268435456.is)
+
+pub vstack-lower_local_op-returns-in-Get : needs.vstack-lower_local_op-returns-in-Get-goal
+vstack-lower_local_op-returns-in-Get it =
+    let old = it.args.st.old in
+    let i = it.args.idx in
+    rw it.in-Get.is (accepted old it.args.st.new Op.Get i it.requires it.if-idx-ge268435456.is
+      λ m s f rest.
+        let tick = exact_outputs old.code _ _ old.traps _ it.emit_fuel_tick.ensures.value m s f (op Op.Get i) rest in
+        built old it.args.st.new Op.Get i it.end-st
+          (rw (it.append_scratch_push.ensures.value, it.extend_from_bytes-in-Get.ensures.value,
+            it.to_le_bytes.ensures.value, it.disp.is, it.extend_from_bytes.ensures.value, tick.0)
+            (get_bytes old.code i)) tick.1)
+
+pub vstack-lower_local_op-returns-in-Set : needs.vstack-lower_local_op-returns-in-Set-goal
+vstack-lower_local_op-returns-in-Set it =
+    let old = it.args.st.old in
+    let i = it.args.idx in
+    rw it.in-Set.is (accepted old it.args.st.new Op.Set i it.requires it.if-idx-ge268435456.is
+      λ m s f rest.
+        let tick = exact_outputs old.code _ _ old.traps _ it.emit_fuel_tick.ensures.value m s f (op Op.Set i) rest in
+        built old it.args.st.new Op.Set i it.end-st
+          (rw (it.extend_from_bytes-in-Set-2.ensures.value,
+            it.to_le_bytes-in-Set.ensures.value, it.disp.is, it.extend_from_bytes-in-Set.ensures.value, tick.0)
+            (flat old.code [ 0x48, 0x81, 0xEE, 8, 0, 0, 0, 0x48, 0x8B, 0x86, 0, 0, 0, 0, 0x48, 0x89, 0x85 ]
+              (le32_bytes (8 * i)))) tick.1)
+
+pub vstack-lower_local_op-returns-in-Tee : needs.vstack-lower_local_op-returns-in-Tee-goal
+vstack-lower_local_op-returns-in-Tee it =
+    let old = it.args.st.old in
+    let i = it.args.idx in
+    rw it.in-Tee.is (accepted old it.args.st.new Op.Tee i it.requires it.if-idx-ge268435456.is
+      λ m s f rest.
+        let tick = exact_outputs old.code _ _ old.traps _ it.emit_fuel_tick.ensures.value m s f (op Op.Tee i) rest in
+        built old it.args.st.new Op.Tee i it.end-st
+          (rw (it.extend_from_bytes-in-Tee-2.ensures.value,
+            it.to_le_bytes-in-Tee.ensures.value, it.disp.is, it.extend_from_bytes-in-Tee.ensures.value, tick.0)
+            (flat old.code [ 0x48, 0x8B, 0x86, 0xF8, 0xFF, 0xFF, 0xFF, 0x48, 0x89, 0x85 ]
+              (le32_bytes (8 * i)))) tick.1)

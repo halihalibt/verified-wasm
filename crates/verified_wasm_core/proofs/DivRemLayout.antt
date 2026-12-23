@@ -1,0 +1,242 @@
+-- The bytes of the division chunks once linked, and where each instruction stands in them.
+from Prim.Native.Nat use ◌+◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use decode_je
+from Rattle.verified_wasm_core.crate.proofs.DivRemChunks use Ending, cmp_imm, least, ones, result_reg
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use decode_cmp32_all_ones, decode_cmp32_min, decode_cmp64_all_ones
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, as_bytes, decode_cdq, decode_cmp64, decode_cqo, decode_jmp_rel32, decode_jne_rel32,
+    decode_mov32, decode_mov64, decode_mov_imm64, decode_sdiv32, decode_sdiv64, decode_test32,
+    decode_test64, decode_udiv32, decode_udiv64, decode_xor32, x86_alu32, x86_cdq, x86_cmp64, x86_cqo,
+    x86_div32, x86_div64, x86_jcc_rel32, x86_jmp_rel32, x86_mov_imm64, x86_test32, x86_test64
+from VerifiedWasmSpec.Syntax use U32, U64
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Nat, [], true, false, refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌
+from X86.State.Regs use Gpr
+use X86.Std.List
+use X86.Std.BitVec
+from X86.Syntax.General use AluOp, Sign
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Cond
+from std.Bool use cond
+from std.Path use ap, subst, ◌∙◌
+
+-- `test rcx, rcx; je` to the exit for a zero divisor.
+abbrev pub guard_bytes : (wide : Bool) (z : U32) → List Byte
+guard_bytes wide z = as_bytes (cond wide [ 0x48, 0x85, 0xC9, 0x0F, 0x84 ] [ 0x85, 0xC9, 0x0F, 0x84 ]) ++ Bits.toBytes z
+
+abbrev pub unsigned_bytes : (wide rem : Bool) (z : U32) → List Byte
+unsigned_bytes wide rem z =
+    guard_bytes wide z ++ as_bytes (cond wide
+      (cond rem [ 0x31, 0xD2, 0x48, 0xF7, 0xF1, 0x48, 0x89, 0xD0 ] [ 0x31, 0xD2, 0x48, 0xF7, 0xF1 ])
+      (cond rem [ 0x31, 0xD2, 0xF7, 0xF1, 0x89, 0xD0 ] [ 0x31, 0xD2, 0xF7, 0xF1 ]))
+
+-- `cmp rcx, -1; jne` over the two compares of the numerator with INT_MIN.
+abbrev pub quotient_rest : (wide : Bool) (v : U32) → List Byte
+quotient_rest true v =
+    as_bytes [ 0x48, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 19, 0, 0, 0,
+      0x48, 0xBA, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x48, 0x39, 0xD0, 0x0F, 0x84 ]
+    ++ (Bits.toBytes v ++ as_bytes [ 0x48, 0x99, 0x48, 0xF7, 0xF9 ])
+quotient_rest false v =
+    as_bytes [ 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 12, 0, 0, 0,
+      0x81, 0xF8, 0, 0, 0, 0x80, 0x0F, 0x84 ]
+    ++ (Bits.toBytes v ++ as_bytes [ 0x99, 0xF7, 0xF9, 0x89, 0xC0 ])
+
+abbrev pub quotient_bytes : (wide : Bool) (z v : U32) → List Byte
+quotient_bytes wide z v = guard_bytes wide z ++ quotient_rest wide v
+
+-- `cmp rcx, -1; jne` over `xor eax, eax; jmp` past the divide.
+abbrev pub remainder_bytes : (wide : Bool) (z : U32) → List Byte
+remainder_bytes wide z =
+    guard_bytes wide z ++ as_bytes (cond wide
+      [ 0x48, 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 7, 0, 0, 0, 0x31, 0xC0, 0xE9, 8, 0, 0, 0,
+        0x48, 0x99, 0x48, 0xF7, 0xF9, 0x48, 0x89, 0xD0 ]
+      [ 0x81, 0xF9, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x85, 7, 0, 0, 0, 0x31, 0xC0, 0xE9, 5, 0, 0, 0,
+        0x99, 0xF7, 0xF9, 0x89, 0xD0 ])
+
+abbrev pub test_len : Bool → Nat
+test_len wide = cond wide 3 2
+
+abbrev pub div_len : Bool → Nat
+div_len wide = cond wide 3 2
+
+abbrev pub cmp_len : Bool → Nat
+cmp_len wide = cond wide 7 6
+
+abbrev pub fill_len : Bool → Nat
+fill_len wide = cond wide 2 1
+
+-- A constant forward displacement, as the decoder widens it.
+abbrev pub ahead : Nat → U64
+ahead n = Bits.sext 64 (Bits.ofBytes 32 [ Bits.ofNat 8 n, 0 # 8, 0 # 8, 0 # 8 ])
+
+abbrev pub zero_test : Bool → Instr
+zero_test wide = cond wide (x86_test64 Gpr.rcx Gpr.rcx) (x86_test32 Gpr.rcx Gpr.rcx)
+
+abbrev pub divider : Bool → Sign → Instr
+divider wide sg = cond wide (x86_div64 sg Gpr.rcx) (x86_div32 sg Gpr.rcx)
+
+module _ (C : Frame) (body : List Byte) (is : C.body ≡ body) where
+  at : (o : Nat) (chunk rest : List Byte) (ins : Instr) → DecodesBoth chunk ins →
+      0 < List.length chunk → o + List.length chunk ≤ C.size →
+      List.drop o (body ++ C.after) ≡ chunk ++ rest → Here C o (List.length chunk) ins
+  at o chunk rest ins both filled fits found = record {
+    bytes = chunk; rest = rest; sized = refl; filled = filled; fits = fits;
+    found = ap (λ b. List.drop o (b ++ C.after)) is ∙ found; both = both;
+  }
+
+pub guard_layout : (C : Frame) (wide : Bool) (z : U32) (more : List Byte) →
+    C.body ≡ guard_bytes wide z ++ more → test_len wide + 6 ≤ C.size →
+    Here C 0 (test_len wide) (zero_test wide)
+    × Here C (0 + test_len wide) 6 (x86_jcc_rel32 Cond.equal (Bits.sext 64 z))
+unfolding Bits.toBytes
+guard_layout C true z more is fits =
+    (at C _ is 0 _ _ _ (decode_test64 LowGpr.rcx LowGpr.rcx) omega (omega fits) refl,
+      at C _ is 3 _ _ _ (decode_je z) omega (omega fits) refl)
+guard_layout C false z more is fits =
+    (at C _ is 0 _ _ _ (decode_test32 LowGpr.rcx LowGpr.rcx) omega (omega fits) refl,
+      at C _ is 2 _ _ _ (decode_je z) omega (omega fits) refl)
+
+-- `xor edx, edx; div`, and the move that a remainder needs.
+pub unsigned_layout : (C : Frame) (wide rem : Bool) (z : U32) →
+    C.body ≡ unsigned_bytes wide rem z → C.size ≡ List.length (unsigned_bytes wide rem z) → C.start + C.size ≡ C.stop →
+    let o = 0 + test_len wide + 6 in
+    Here C o 2 (x86_alu32 AluOp.xor Gpr.rdx Gpr.rdx) × Here C (o + 2) (div_len wide) (divider wide Sign.unsigned)
+    × Ending C wide (o + 2 + div_len wide) (result_reg rem)
+unfolding Bits.toBytes
+unsigned_layout C true true z is sized stops =
+    (at C _ is 9 _ _ _ (decode_xor32 LowGpr.rdx LowGpr.rdx) omega (omega sized) refl,
+      at C _ is 11 _ _ _ (decode_udiv64 LowGpr.rcx) omega (omega sized) refl,
+      Ending.moved 3 (at C _ is 14 _ _ _ (decode_mov64 LowGpr.rax LowGpr.rdx) omega (omega sized) refl) (omega (sized, stops)))
+unsigned_layout C true false z is sized stops =
+    (at C _ is 9 _ _ _ (decode_xor32 LowGpr.rdx LowGpr.rdx) omega (omega sized) refl,
+      at C _ is 11 _ _ _ (decode_udiv64 LowGpr.rcx) omega (omega sized) refl,
+      Ending.already refl (omega (sized, stops)))
+unsigned_layout C false true z is sized stops =
+    (at C _ is 8 _ _ _ (decode_xor32 LowGpr.rdx LowGpr.rdx) omega (omega sized) refl,
+      at C _ is 10 _ _ _ (decode_udiv32 LowGpr.rcx) omega (omega sized) refl,
+      Ending.moved 2 (at C _ is 12 _ _ _ (decode_mov32 LowGpr.rax LowGpr.rdx) omega (omega sized) refl) (omega (sized, stops)))
+unsigned_layout C false false z is sized stops =
+    (at C _ is 8 _ _ _ (decode_xor32 LowGpr.rdx LowGpr.rdx) omega (omega sized) refl,
+      at C _ is 10 _ _ _ (decode_udiv32 LowGpr.rcx) omega (omega sized) refl,
+      Ending.already refl (omega (sized, stops)))
+
+-- `cmp rcx, -1; jne` over `skip` bytes.
+abbrev Ones : (C : Frame) (wide : Bool) (skip : Nat) → Type 0
+Ones C wide skip =
+    let o = 0 + test_len wide + 6 in
+    Here C o (cmp_len wide) (cmp_imm wide Gpr.rcx (ones wide))
+    × Here C (o + cmp_len wide) 6 (x86_jcc_rel32 Cond.notEqual (ahead skip))
+
+pub remainder_layout : (C : Frame) (wide : Bool) (z : U32) →
+    C.body ≡ remainder_bytes wide z → C.size ≡ List.length (remainder_bytes wide z) → C.start + C.size ≡ C.stop →
+    let o = 0 + test_len wide + 6 + cmp_len wide + 6 in
+    let d = o + 7 in
+    Ones C wide 7
+    × (Here C o 2 (x86_alu32 AluOp.xor Gpr.rax Gpr.rax) × Here C (o + 2) 5 (x86_jmp_rel32 (ahead (cond wide 8 5))))
+    × Here C d (fill_len wide) (cond wide x86_cqo x86_cdq)
+    × Here C (d + fill_len wide) (div_len wide) (divider wide Sign.signed)
+    × Ending C wide (d + fill_len wide + div_len wide) Gpr.rdx
+unfolding Bits.toBytes
+remainder_layout C true z is sized stops =
+    ((at C _ is 9 _ _ _ decode_cmp64_all_ones omega (omega sized) refl,
+        at C _ is 16 _ _ _ (decode_jne_rel32 _ _ _ _) omega (omega sized) refl),
+      (at C _ is 22 _ _ _ (decode_xor32 LowGpr.rax LowGpr.rax) omega (omega sized) refl,
+        at C _ is 24 _ _ _ (decode_jmp_rel32 _ _ _ _) omega (omega sized) refl),
+      at C _ is 29 _ _ _ decode_cqo omega (omega sized) refl,
+      at C _ is 31 _ _ _ (decode_sdiv64 LowGpr.rcx) omega (omega sized) refl,
+      Ending.moved 3 (at C _ is 34 _ _ _ (decode_mov64 LowGpr.rax LowGpr.rdx) omega (omega sized) refl) (omega (sized, stops)))
+remainder_layout C false z is sized stops =
+    ((at C _ is 8 _ _ _ decode_cmp32_all_ones omega (omega sized) refl,
+        at C _ is 14 _ _ _ (decode_jne_rel32 _ _ _ _) omega (omega sized) refl),
+      (at C _ is 20 _ _ _ (decode_xor32 LowGpr.rax LowGpr.rax) omega (omega sized) refl,
+        at C _ is 22 _ _ _ (decode_jmp_rel32 _ _ _ _) omega (omega sized) refl),
+      at C _ is 27 _ _ _ decode_cdq omega (omega sized) refl,
+      at C _ is 28 _ _ _ (decode_sdiv32 LowGpr.rcx) omega (omega sized) refl,
+      Ending.moved 2 (at C _ is 30 _ _ _ (decode_mov32 LowGpr.rax LowGpr.rdx) omega (omega sized) refl) (omega (sized, stops)))
+
+-- How long the compare of the numerator with INT_MIN is, without its jump.
+abbrev pub least_len : Bool → Nat
+least_len wide = cond wide 13 6
+
+abbrev pub least_end : Bool → Nat → Nat
+least_end true o = o + 10 + 3
+least_end false o = o + 6
+
+abbrev pub Least : (C : Frame) (wide : Bool) (o : Nat) → Type 0
+Least C wide o =
+    elim wide [
+      | true ↦ Here C o 10 (x86_mov_imm64 Gpr.rdx (least true)) × Here C (o + 10) 3 (x86_cmp64 Gpr.rax Gpr.rdx)
+      | false ↦ Here C o 6 (cmp_imm false Gpr.rax (least false))
+    ]
+
+load_least : {C : Frame} {o len : Nat} →
+    Here C o len (x86_mov_imm64 Gpr.rdx (Bits.zext 64 (Bits.ofBytes 64 [ 0 # 8, 0 # 8, 0 # 8, 0 # 8, 0 # 8, 0 # 8, 0 # 8, 0x80 # 8 ]))) →
+    Here C o len (x86_mov_imm64 Gpr.rdx (least true))
+unfolding Bits.ofBytes Bits.ofList Bits.zext BitVec.ofNat BitVec.toNat BitVec.setWidth
+load_least {C} {o} {len} h = subst (λ v. Here C o len (x86_mov_imm64 Gpr.rdx v)) refl h
+
+pub quotient_tests : (C : Frame) (wide : Bool) (z v : U32) →
+    C.body ≡ quotient_bytes wide z v → C.size ≡ List.length (quotient_bytes wide z v) →
+    let o = 0 + test_len wide + 6 + cmp_len wide + 6 in
+    Ones C wide (least_len wide + 6)
+    × Least C wide o × Here C (least_end wide o) 6 (x86_jcc_rel32 Cond.equal (Bits.sext 64 v))
+unfolding Bits.toBytes
+quotient_tests C true z v is sized =
+    ((at C _ is 9 _ _ _ decode_cmp64_all_ones omega (omega sized) refl,
+        at C _ is 16 _ _ _ (decode_jne_rel32 _ _ _ _) omega (omega sized) refl),
+      (load_least (at C _ is 22 _ _ _ (decode_mov_imm64 LowGpr.rdx _ _ _ _ _ _ _ _) omega (omega sized) refl),
+        at C _ is 32 _ _ _ (decode_cmp64 LowGpr.rax LowGpr.rdx) omega (omega sized) refl),
+      at C _ is 35 _ _ _ (decode_je v) omega (omega sized) refl)
+quotient_tests C false z v is sized =
+    ((at C _ is 8 _ _ _ decode_cmp32_all_ones omega (omega sized) refl,
+        at C _ is 14 _ _ _ (decode_jne_rel32 _ _ _ _) omega (omega sized) refl),
+      at C _ is 20 _ _ _ decode_cmp32_min omega (omega sized) refl,
+      at C _ is 26 _ _ _ (decode_je v) omega (omega sized) refl)
+
+pub quotient_divide : (C : Frame) (wide : Bool) (z v : U32) →
+    C.body ≡ quotient_bytes wide z v → C.size ≡ List.length (quotient_bytes wide z v) → C.start + C.size ≡ C.stop →
+    let d = least_end wide (0 + test_len wide + 6 + cmp_len wide + 6) + 6 in
+    Here C d (fill_len wide) (cond wide x86_cqo x86_cdq)
+    × Here C (d + fill_len wide) (div_len wide) (divider wide Sign.signed)
+    × Ending C wide (d + fill_len wide + div_len wide) Gpr.rax
+unfolding Bits.toBytes
+quotient_divide C true z v is sized stops =
+    (at C _ is 41 _ _ _ decode_cqo omega (omega sized) refl,
+      at C _ is 43 _ _ _ (decode_sdiv64 LowGpr.rcx) omega (omega sized) refl,
+      Ending.already refl (omega (sized, stops)))
+quotient_divide C false z v is sized stops =
+    (at C _ is 32 _ _ _ decode_cdq omega (omega sized) refl,
+      at C _ is 33 _ _ _ (decode_sdiv32 LowGpr.rcx) omega (omega sized) refl,
+      Ending.moved 2 (at C _ is 35 _ _ _ (decode_mov32 LowGpr.rax LowGpr.rax) omega (omega sized) refl) (omega (sized, stops)))
+
+-- Each chunk is longer than its guard, and its last fields end inside it.
+pub unsigned_room : (wide rem : Bool) (z : U32) → test_len wide + 6 ≤ List.length (unsigned_bytes wide rem z)
+unfolding Bits.toBytes
+unsigned_room true true z = omega
+unsigned_room true false z = omega
+unsigned_room false true z = omega
+unsigned_room false false z = omega
+
+pub remainder_room : (wide : Bool) (z : U32) →
+    0 + test_len wide + 6 + cmp_len wide + 6 + 7 + cond wide 8 5 ≡ List.length (remainder_bytes wide z)
+unfolding Bits.toBytes
+remainder_room true z = refl
+remainder_room false z = refl
+
+pub quotient_room : (wide : Bool) (z v : U32) →
+    (0 + test_len wide + 6 + cmp_len wide + 6 + least_len wide + 6 ≤ List.length (quotient_bytes wide z v))
+    × (least_end wide (0 + test_len wide + 6 + cmp_len wide + 6)
+      ≡ 0 + test_len wide + 6 + cmp_len wide + 6 + least_len wide)
+unfolding Bits.toBytes
+quotient_room true z v = (omega, refl)
+quotient_room false z v = (omega, refl)
+
+-- The quotient's chunk starts with the same guard.
+pub quotient_guard : (C : Frame) (wide : Bool) (z v : U32) →
+    C.body ≡ quotient_bytes wide z v → test_len wide + 6 ≤ C.size →
+    Here C 0 (test_len wide) (zero_test wide)
+    × Here C (0 + test_len wide) 6 (x86_jcc_rel32 Cond.equal (Bits.sext 64 z))
+quotient_guard C true z v is fits = guard_layout C true z _ is fits
+quotient_guard C false z v is fits = guard_layout C false z _ is fits

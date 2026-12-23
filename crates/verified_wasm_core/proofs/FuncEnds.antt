@@ -1,0 +1,146 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 7: the end of a first branch, the marker of a block and the last marker.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncEnds {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.FuncBlocks {𝓁} use from_end, label_of
+from Rattle.verified_wasm_core.crate.proofs.FuncHeaders {𝓁} use bare
+from Rattle.verified_wasm_core.crate.proofs.FuncPlaces {𝓁} use
+    Each, Laid, Layout, counted, goes_at, innermost, laid_here, placed, retyped, same_labels, the_first, within_block
+from Rattle.verified_wasm_core.crate.proofs.FuncStep {𝓁} use nests_op
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use represents, spec_state, state_is
+from Rattle.verified_wasm_core.specs.FuncTyping use Fits, Goes, LabelsAre, Nests, Sound, TypesRest
+from Rattle.verified_wasm_core.specs.Typecheck use Represents, SameTypes
+from Rattle.verified_wasm_core.types use
+    func_check-BlockKind as BlockKind, func_check-OpenBlock as OpenBlock, typecheck-PolyStack as PolyStack,
+    typecheck-ValContext as ValContext, typecheck-WasmInstr as WasmInstr, types-ValType as LiveType, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, check_seq, finish_frame, pop_list
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use drop, get_elem?, length, length-append
+from std.Bool use Bool, false, true
+from std.List use map, reverse
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The operands `st` are what a block with this result may leave.
+abbrev Ends : PolyStack → Option LiveType → Type 0
+Ends st result = (before : StackState) (types : List ValType) → Represents st before
+    → SameTypes (elim result [ none ↦ [] | some ty ↦ [ ty ] ]) types → finish_frame types before ≡ true
+
+done : (ctx : ValContext) (opens : List OpenBlock) (i : ℕ) (st : PolyStack) (result : Option LiveType) → Ends st result
+    → TypesRest ctx opens i st result InstrSeq.snil
+unfolding check_seq
+done ctx opens i st result ends C labels before types c ls r b t = (before, refl, ends before types b t)
+
+nothing_left : Ends bare none
+unfolding finish_frame pop_list SameTypes
+nothing_left before types b t = rw (state_is _ _ b, t) refl
+
+is_then : (kind : BlockKind) → elim kind [ BlockKind.Then ↦ true | _ ↦ false ] ≡ true → kind ≡ BlockKind.Then
+is_then BlockKind.Then _ = refl
+is_then BlockKind.Func is = absurd (cc only is)
+is_then BlockKind.Block is = absurd (cc only is)
+is_then BlockKind.Loop is = absurd (cc only is)
+is_then BlockKind.Else is = absurd (cc only is)
+
+-- ---- The end of a first branch
+
+pub turn_step : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (below : List OpenBlock) (top : OpenBlock) (mark : ℕ)
+    → Nests body at → get_elem? body pc ≡ some ins → ins.op ≡ WasmOp.ElseJump mark
+    → top.kind ≡ BlockKind.Then → top.end_pc ≡ mark → top.false_pc ≡ pc + 1 → Ends top.st top.result
+    → Sound ctx body at (pc + 1) (below ++ [ record top { st = bare; kind = BlockKind.Else } ]) → Sound ctx body at pc (below ++ [ top ])
+turn_step ctx body at pc ins below top mark nests found is then_is end_is false_is ends (next, code, rests, goes, counts, each, later) =
+    let top' : OpenBlock = record top { st = bare; kind = BlockKind.Else } in
+    let label : label_of top ≡ label_of top' = rw then_is refl in
+    let labels = same_labels below top top' label in
+    let here : at pc ≡ (InstrSeq.snil, rests) = nests_op body at pc ins _ nests found is code rests (placed body at (pc + 1) next code rests goes) in
+    let (typed, end, _) = the_first ctx body at below top' code rests each in
+    let marker = end refl in
+    let first : Fits ctx body at (below ++ [ top ]) 0 top InstrSeq.snil rests =
+      (done ctx (below ++ [ top ]) 0 top.st top.result ends, λ _. marker,
+        λ _. (code, next, rw false_is goes,
+          retyped ctx (below ++ [ top ]) (below ++ [ top' ]) 0 0 bare top.result code (ap reverse labels) (ap (λ l. get_elem? l 0) labels) typed)) in
+    let there = goes_at body at pc ins _ _ _ found is here in
+    (WasmOp.ElseJump mark, InstrSeq.snil, rests, there,
+      counted (below ++ [ top ]) rests (length-append below [ top ] ∙ sym (length-append below [ top' ]) ∙ ap (λ p. p.0) counts),
+      innermost ctx body at below top top' InstrSeq.snil code rests label first each,
+      laid_here body at pc ins found (rw is (rests, there, rw end_is at marker.4)) later)
+
+-- ---- Markers
+
+next_there : (x : Option WasmInstr) (op : WasmOp) (none_left some_left : InstrSeq × List InstrSeq) → elim x [ some ins ↦ some ins.op | none ↦ none ] ≡ some op
+    → elim x [ none ↦ none_left | some _ ↦ some_left ] ≡ some_left
+next_there none op _ _ is = absurd (cc only is)
+next_there (some ins) op _ _ is = refl
+
+heads : {code rest : InstrSeq} {rests outer : List InstrSeq} → code ∷ rests ≡ rest ∷ outer → (code ≡ rest) × (rests ≡ outer)
+heads is = (cc only is, cc only is)
+
+pub close_step : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (opens : List OpenBlock) (top : OpenBlock)
+    → Nests body at → get_elem? body pc ≡ some ins → ins.op ≡ WasmOp.End → (opens ≡ [] → ⊥) → top.end_pc ≡ pc
+    → (top.kind ≡ BlockKind.Then → (top.false_pc ≡ pc) × (top.result ≡ none)) → Ends top.st top.result
+    → Sound ctx body at (pc + 1) opens → Sound ctx body at pc (opens ++ [ top ])
+close_step ctx body at pc ins opens top nests found is around end_is no_second ends (next, code, rests, goes, counts, each, later) =
+    let behind = placed body at (pc + 1) next code rests goes in
+    let here : at pc ≡ (InstrSeq.snil, code ∷ rests) =
+      nests_op body at pc ins _ nests found is ∙ next_there (get_elem? body (pc + 1)) next _ _ (ap (λ p. p.0) goes)
+        ∙ ap (λ (p : InstrSeq × List InstrSeq). (InstrSeq.snil, p.0 ∷ p.1)) behind in
+    let there = goes_at body at pc ins _ _ _ found is here in
+    let first : Fits ctx body at (opens ++ [ top ]) 0 top InstrSeq.snil (code ∷ rests) =
+      (done ctx (opens ++ [ top ]) 0 top.st top.result ends,
+        λ _. (code, rests, next, refl, rw end_is there, rw end_is goes),
+        λ kind. let (false_is, result_is) = no_second (is_then top.kind kind) in
+          (InstrSeq.snil, WasmOp.End, rw false_is there,
+            done ctx (opens ++ [ top ]) 0 bare top.result (rw result_is nothing_left))) in
+    (WasmOp.End, InstrSeq.snil, code ∷ rests, there, counted (opens ++ [ top ]) (code ∷ rests) (omega only (ap (λ p. p.0) counts, length-append opens [ top ])),
+      within_block ctx body at opens top InstrSeq.snil code rests around first each,
+      laid_here body at pc ins found (rw is (code ∷ rests, there, λ rest outer same. let (code_is, rests_are) = heads same in (next, rw (code_is, rests_are) at goes))) later)
+
+-- The marker of the function is the last place of the body.
+pub close_last : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (top : OpenBlock)
+    → Nests body at → get_elem? body pc ≡ some ins → ins.op ≡ WasmOp.End → pc + 1 ≡ length body → top.kind ≡ BlockKind.Func → Ends top.st top.result
+    → Sound ctx body at pc [ top ]
+close_last ctx body at pc ins top nests found is last func ends =
+    let here : at pc ≡ (InstrSeq.snil, []) =
+      nests_op body at pc ins _ nests found is ∙ ap (λ x. elim x [ none ↦ (InstrSeq.snil, []) | some _ ↦ (InstrSeq.snil, (at (pc + 1)).0 ∷ (at (pc + 1)).1) ]) (beyond body (pc + 1) (omega only last)) in
+    let there = goes_at body at pc ins _ _ _ found is here in
+    let first : Fits ctx body at [ top ] 0 top InstrSeq.snil [] =
+      (done ctx [ top ] 0 top.st top.result ends, λ kind. absurd (cc only (rw func at kind)), λ kind. absurd (cc only (rw func at kind))) in
+    (WasmOp.End, InstrSeq.snil, [], there, refl, only_one first,
+      laid_here body at pc ins found (rw is ([], there, λ rest outer same. absurd (cc only same)))
+        (λ p other low found'. absurd (cc only (found', beyond body p (omega only (low, last))))))
+  where
+    beyond : {A : Type 0} (xs : List A) (i : ℕ) → length xs ≤ i → get_elem? xs i ≡ none
+    beyond [] i _ = refl
+    beyond (_ ∷ _) zero h = absurd (omega only h)
+    beyond (_ ∷ xs) (suc i) h = beyond xs i (omega only h)
+    nothing : (i : ℕ) {block : OpenBlock} {outer : List OpenBlock} → drop i [] ≡ block ∷ outer → ⊥
+    nothing zero is = cc only is
+    nothing (suc i) is = cc only is
+    only_one : Fits ctx body at [ top ] 0 top InstrSeq.snil [] → Each ctx body at [ top ] InstrSeq.snil []
+    only_one first zero block outer own after opens_are codes_are =
+        let block_is : top ≡ block = cc only opens_are in
+        let code_is : InstrSeq.snil ≡ own = cc only codes_are in
+        let rests_are : [] ≡ after = cc only codes_are in
+        rw (sym block_is, sym code_is, sym rests_are) first
+    only_one first (suc i) block outer own after opens_are codes_are = absurd (nothing i opens_are)
+
+-- ---- A branch to the function
+
+-- `return` leaves what the outermost block, which is the function, has for a label.
+pub returns : (C : ValCtx) (labels : List (List ValType)) (before after : StackState) (n : ℕ) → C.return_ty ≡ get_elem? labels 0
+    → C.labels ≡ reverse labels → List.get? (reverse labels) n ≡ get_elem? labels 0 → check_instr C (Instr.br n) before ≡ some after
+    → check_instr C Instr.return_instr before ≡ some after
+unfolding check_instr
+returns C labels before after n ret all last goes = rw (all, last, sym ret) at goes
+
+pub outermost : (opens : List OpenBlock) (n : ℕ) → n ≡ length opens → (n ≡ 0 → ⊥)
+    → List.get? (reverse (map label_of opens)) (n - 1) ≡ get_elem? (map label_of opens) 0
+outermost [] n is some_open = absurd (some_open is)
+outermost (block ∷ opens) n is some_open =
+    from_end label_of (block ∷ opens) (n - 1) n block is (omega only (is, ap (λ (m : ℕ). m) is)) (ap (get_elem? (block ∷ opens)) (none_left (n - 1)))
+  where
+    none_left : (m : ℕ) → m - m ≡ 0
+    none_left m = omega only

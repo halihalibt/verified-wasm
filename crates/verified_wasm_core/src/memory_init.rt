@@ -1,0 +1,85 @@
+//! The initial image belongs to the interpreter. It is returned only after
+//! all active segments have been applied in declaration order.
+use crate::interp::WASM_PAGE_BYTES;
+use crate::types::{DataSegmentDef, TrapCode, VerifiedModule};
+
+ghost { from Rattle.verified_wasm_core.specs.InitialMemory use CopiesInto, InstallsData, ValidInitialMemory };
+
+pub type WasmTrap = TrapCode;
+
+// The surrounding segment check permits the entire range before mutation.
+// Equal halves keep recursion bounded by the address width.
+fn copy_window(mem: &mut [u8], start: usize, payload: &[u8])
+    requires { start + length payload.now ≤ length mem.old }
+    ensures exact { CopiesInto mem.old start payload.now mem.new }
+    ensures size { length mem.new ≡ length mem.old }
+{
+    let n = payload.len();
+    if n == 0 {
+        return;
+    }
+    if n == 1 {
+        mem[start] = payload[0];
+        return;
+    }
+    let cut = n / 2;
+    copy_window(mem, start, &payload[0..cut]);
+    copy_window(mem, start + cut, &payload[cut..]);
+}
+
+// Returning false leaves the temporary memory private to the allocator.
+// In particular an earlier segment can never mask an invalid later one.
+fn put_segment(mem: &mut [u8], seg: &DataSegmentDef) -> bool
+    ensures exact { InstallsData mem.old [ seg.now ] mem.new result }
+    ensures size { length mem.new ≡ length mem.old }
+{
+    let start = seg.offset as usize;
+    if start > mem.len() {
+        return false;
+    }
+    if seg.bytes.len() > mem.len() - start {
+        return false;
+    }
+    copy_window(mem, start, &seg.bytes);
+    true
+}
+
+fn install_data(mem: &mut [u8], segments: &[DataSegmentDef]) -> bool
+    ensures exact { InstallsData mem.old segments.now mem.new result }
+    ensures size { length mem.new ≡ length mem.old }
+{
+    let count = segments.len();
+    if count == 0 {
+        return true;
+    }
+    if count == 1 {
+        return put_segment(mem, &segments[0]);
+    }
+    let cut = count / 2;
+    if !install_data(mem, &segments[0..cut]) {
+        return false;
+    }
+    install_data(mem, &segments[cut..])
+}
+
+/// max_pages is the effective cap, including any smaller declared maximum.
+/// The largest admitted initial byte count is 2^32 on the x86-64 target.
+pub fn init_linear_memory(mod_ref: &VerifiedModule, max_pages: u32) -> Result<Vec<u8>, WasmTrap>
+    requires { max_pages ≤ 65536 }
+    ensures { ValidInitialMemory mod_ref.now max_pages result }
+{
+    let pages = match mod_ref.memory {
+        Some(lim) => lim.min_pages,
+        None => 0u32,
+    };
+    if pages > max_pages {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let size = (pages as usize) * WASM_PAGE_BYTES;
+    let mut mem: Vec<u8> = Vec::new();
+    mem.resize_with_copies(size, 0u8);
+    if !install_data(&mut mem, &mod_ref.datas) {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    Ok(mem)
+}

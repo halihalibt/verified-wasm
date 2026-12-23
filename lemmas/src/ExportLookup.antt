@@ -1,0 +1,107 @@
+-- The frozen Export syntax retains the wire name and one descriptor.
+-- This lookup reads exact bytes and returns the first matching function
+-- index, even on a table whose names have not been checked for uniqueness.
+from Prim.Native.Nat use ℕ
+from VerifiedWasmSpec.Syntax use Export, ExportDesc
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option, [], eqBits, false, none, some, true, ◌++◌, ◌==◌, ◌∷◌
+from X86.Proofs.Basics use beq_self, by_cases, eq_of_beq
+from std.Bool use cond
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+unfoldable pub names : List Byte → List Byte → Bool
+names [] [] = true
+names [] (_ ∷ _) = false
+names (_ ∷ _) [] = false
+names (x ∷ xs) (y ∷ ys) = cond (x == y) (names xs ys) false
+
+pub names_reflexive : (a : List Byte) → names a a ≡ true
+unfolding names
+names_reflexive [] = refl
+names_reflexive (x ∷ xs) = rw (beq_self x) (names_reflexive xs)
+
+pub names_equal : (a b : List Byte) → names a b ≡ true → a ≡ b
+unfolding names
+names_equal [] [] _ = refl
+names_equal [] (_ ∷ _) ok = absurd (cc only ok)
+names_equal (_ ∷ _) [] ok = absurd (cc only ok)
+names_equal (x ∷ xs) (y ∷ ys) ok =
+    by_cases (x == y)
+      (λ same. ap (λ h. h ∷ xs) (eq_of_beq x y same)
+        ∙ ap (λ t. y ∷ t) (names_equal xs ys (rw same at ok)))
+      (λ diff. let impossible : false ≡ true = rw diff at ok in absurd (cc only impossible))
+
+abbrev pub select : List Byte → List Byte → ExportDesc → Option ℕ
+select name actual = elim [
+  | ExportDesc.func idx ↦ cond (names actual name) (some idx) none
+  | ExportDesc.table idx ↦ none
+  | ExportDesc.mem idx ↦ none
+  | ExportDesc.global idx ↦ none
+]
+
+abbrev pub prefer : Option ℕ → Option ℕ → Option ℕ
+prefer a b = elim a [ none ↦ b | some i ↦ some i ]
+
+unfoldable pub lookup : List Byte → List Export → Option ℕ
+lookup name [] = none
+lookup name (e ∷ tail) = prefer (select name e.name e.desc) (lookup name tail)
+
+prefer_assoc : (a b c : Option ℕ) → prefer a (prefer b c) ≡ prefer (prefer a b) c
+prefer_assoc none b c = refl
+prefer_assoc (some i) b c = refl
+
+-- An earlier match always wins, including over a later function of the
+-- same name. An empty half is allowed on either side of the split.
+pub lookup_append : (name : List Byte) (xs ys : List Export)
+    → lookup name (xs ++ ys) ≡ prefer (lookup name xs) (lookup name ys)
+unfolding lookup
+lookup_append name [] ys = refl
+lookup_append name (x ∷ xs) ys =
+    ap (prefer (select name x.name x.desc)) (lookup_append name xs ys)
+      ∙ prefer_assoc (select name x.name x.desc) (lookup name xs) (lookup name ys)
+
+pub lookup_first : (name : List Byte) (prefix : List Export) (e : Export) (suffix : List Export) (idx : ℕ)
+    → lookup name prefix ≡ none → e.name ≡ name → e.desc ≡ ExportDesc.func idx
+    → lookup name (prefix ++ (e ∷ suffix)) ≡ some idx
+unfolding lookup
+lookup_first name prefix e suffix idx absent equal func =
+    rw (lookup_append name prefix (e ∷ suffix), absent, equal, func, names_reflexive name) refl
+
+selected : (name actual : List Byte) (d : ExportDesc) (i : ℕ)
+    → select name actual d ≡ some i → (actual ≡ name) × (d ≡ ExportDesc.func i)
+selected name actual (ExportDesc.table idx) i hit = absurd (cc only hit)
+selected name actual (ExportDesc.mem idx) i hit = absurd (cc only hit)
+selected name actual (ExportDesc.global idx) i hit = absurd (cc only hit)
+selected name actual (ExportDesc.func idx) i hit =
+    by_cases (names actual name)
+      (λ same. let exact : idx ≡ i = cc only (rw same at hit) in (names_equal actual name same, ap ExportDesc.func exact))
+      (λ diff. let bad : none ≡ some i = rw diff at hit in absurd (cc only bad))
+
+abbrev Found : List Byte → List Export → ℕ → Type 0
+Found name rows i =
+    (before : List Export) × (row : Export) × (after : List Export)
+      × (rows ≡ before ++ (row ∷ after)) × (lookup name before ≡ none)
+      × (row.name ≡ name) × (row.desc ≡ ExportDesc.func i)
+
+find_step : (name : List Byte) (e : Export) (tail : List Export) (i : ℕ) (head : Option ℕ)
+    → select name e.name e.desc ≡ head → prefer head (lookup name tail) ≡ some i
+    → (lookup name tail ≡ some i → Found name tail i) → Found name (e ∷ tail) i
+unfolding lookup
+find_step name e tail i none skipped hit next =
+    let (before, row, after, cut, misses, equal, descriptor) = next hit in
+    (e ∷ before, row, after, ap (λ xs. e ∷ xs) cut, rw skipped misses, equal, descriptor)
+find_step name e tail i (some j) found hit next =
+    let (equal, descriptor) = selected name e.name e.desc i (found ∙ hit) in
+    ([], e, tail, refl, refl, equal, descriptor)
+
+-- Inverting a hit exposes the exact function descriptor and a prefix
+-- which had no matching function. Other export kinds are never selected.
+pub lookup_witness : (name : List Byte) (rows : List Export) (i : ℕ) → lookup name rows ≡ some i
+    → (before : List Export) × (row : Export) × (after : List Export)
+      × (rows ≡ before ++ (row ∷ after)) × (lookup name before ≡ none)
+      × (row.name ≡ name) × (row.desc ≡ ExportDesc.func i)
+unfolding lookup
+lookup_witness name [] i hit = absurd (cc only hit)
+lookup_witness name (e ∷ tail) i hit =
+    find_step name e tail i (select name e.name e.desc) refl hit (lookup_witness name tail i)

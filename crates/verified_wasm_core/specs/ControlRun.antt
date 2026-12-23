@@ -1,0 +1,211 @@
+-- How a whole run of the interpreter stands for the frozen `Store`, `Frame` and code, and the contracts of the steps of
+-- that run at the control instructions. `HoldsRun` is the relation of a whole state, and `SimulatesControl` says that a
+-- step of the interpreter is one of the frozen `step` and keeps the relation.
+--
+-- The validator turns the nested instructions of a function into one list of operations. Each block becomes a header, the
+-- code of its body and a marker `End`, and the header has the place of the marker. The frozen semantics keeps the body
+-- as a tree and hands on what is left of it. So every place in the flat code has some frozen code left: that of the
+-- innermost block there, and that of each block around it, which the frozen control frames hold. `GoesOnAt` says which,
+-- and `Unfolds` says for each operation what is left at the places that it leads to.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+from Rattle.verified_wasm_core.specs.ControlFrames use GoesOnAt, HoldsFrames, IsBlockType
+from Rattle.verified_wasm_core.specs.InterpState use HoldsSlots, IsStateInstr
+from Rattle.verified_wasm_core.specs.Typecheck use IsAluLocalInstr, IsMemInstr
+from Rattle.verified_wasm_core.types use
+    control-Flow as Flow, callframe-RuntimeCtrl as RuntimeCtrl, interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame,
+    types-FloatBinKind as FloatBinKind, types-TrapCode as TrapCode, types-VerifiedFunc as VerifiedFunc, types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Bool, cond, false, true, ◌≡◌, ◌⊎◌
+from VerifiedWasmSpec.Semantics use
+    CtrlFrame, CtrlKind, Frame, StepResult, Store, Trap, WasmVal, run_metered, run_steps, step, unwind_branch
+from VerifiedWasmSpec.Syntax use BlockType, FloatBinOp, FuncBody, FuncType, Instr, InstrSeq, ValType, WasmModule, eqValType
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, !◌, ◌==◌, ◌#◌, ◌∷◌
+from native.Bool use leb
+from native.List use get_elem?, length, take
+from std.List use foldr, map, reverse
+
+-- The binary float operators that both sides have.
+abbrev pub IsFloatInstr : WasmOp → Option Instr → Type 0
+IsFloatInstr op instr =
+    instr ≡ elim op [
+      | WasmOp.FloatBin kind ↦ elim kind [
+        | FloatBinKind.F32Add ↦ some (Instr.f32_binop FloatBinOp.add) | FloatBinKind.F32Sub ↦ some (Instr.f32_binop FloatBinOp.sub)
+        | FloatBinKind.F32Mul ↦ some (Instr.f32_binop FloatBinOp.mul) | FloatBinKind.F32Div ↦ some (Instr.f32_binop FloatBinOp.div)
+        | FloatBinKind.F32Min ↦ some (Instr.f32_binop FloatBinOp.min) | FloatBinKind.F32Max ↦ some (Instr.f32_binop FloatBinOp.max)
+        | FloatBinKind.F64Add ↦ some (Instr.f64_binop FloatBinOp.add) | FloatBinKind.F64Sub ↦ some (Instr.f64_binop FloatBinOp.sub)
+        | FloatBinKind.F64Mul ↦ some (Instr.f64_binop FloatBinOp.mul) | FloatBinKind.F64Div ↦ some (Instr.f64_binop FloatBinOp.div)
+        | FloatBinKind.F64Min ↦ some (Instr.f64_binop FloatBinOp.min) | FloatBinKind.F64Max ↦ some (Instr.f64_binop FloatBinOp.max)
+        | _ ↦ none
+        ]
+      | WasmOp.F32Copysign ↦ some (Instr.f32_binop FloatBinOp.copysign)
+      | WasmOp.F64Copysign ↦ some (Instr.f64_binop FloatBinOp.copysign)
+      | _ ↦ none
+    ]
+
+-- `op` is the instruction `ins`, which leaves the control flow alone.
+abbrev pub IsPlain : WasmOp → Instr → Type 0
+IsPlain op ins =
+    IsStateInstr op (some ins) ⊎ (IsAluLocalInstr op (some ins)
+      ⊎ (((align : ℕ) × (float : Bool) × IsMemInstr op align float (some ins)) ⊎ IsFloatInstr op (some ins)))
+
+-- What the operation at a place says about the frozen code left there: its first instruction, or none at a marker. The
+-- rest is left at the places where the run goes on. A block that the instruction opens has a control frame of its own.
+abbrev pub Unfolds : WasmModule → (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (idx pc : ℕ) → WasmOp → InstrSeq → List CtrlFrame → Type 0
+Unfolds m funcs at idx pc (WasmOp.Block arity base mark) code cfs =
+    (bt : BlockType) × (body : InstrSeq) × (rest : InstrSeq) × (first : WasmOp) × (after : WasmOp)
+    × (code ≡ InstrSeq.scons (Instr.block bt body) rest) × IsBlockType m bt arity
+    × GoesOnAt funcs at idx (pc + 1) first body (record { kind = CtrlKind.block_k arity; saved_stack = []; rest_code = rest } ∷ cfs)
+    × GoesOnAt funcs at idx (mark + 1) after rest cfs
+Unfolds m funcs at idx pc (WasmOp.Loop arity base start mark) code cfs =
+    (bt : BlockType) × (body : InstrSeq) × (rest : InstrSeq) × (first : WasmOp)
+    × (code ≡ InstrSeq.scons (Instr.loop bt body) rest) × IsBlockType m bt arity
+    × GoesOnAt funcs at idx (pc + 1) first body (record { kind = CtrlKind.loop_k 0 arity body; saved_stack = []; rest_code = rest } ∷ cfs)
+Unfolds m funcs at idx pc (WasmOp.If arity base other_pc mark) code cfs =
+    (bt : BlockType) × (body : InstrSeq) × (other : InstrSeq) × (rest : InstrSeq) × (first : WasmOp) × (second : WasmOp) × (after : WasmOp)
+    × (code ≡ InstrSeq.scons (Instr.if_else bt body other) rest) × IsBlockType m bt arity
+    × GoesOnAt funcs at idx (pc + 1) first body (record { kind = CtrlKind.block_k arity; saved_stack = []; rest_code = rest } ∷ cfs)
+    × GoesOnAt funcs at idx other_pc second other (record { kind = CtrlKind.block_k arity; saved_stack = []; rest_code = rest } ∷ cfs)
+    × GoesOnAt funcs at idx (mark + 1) after rest cfs
+-- The jump at the end of a first branch leads to the marker of its block, where the same is left.
+Unfolds m funcs at idx pc (WasmOp.ElseJump mark) code cfs =
+    (next : WasmOp) × (code ≡ InstrSeq.snil) × GoesOnAt funcs at idx mark next code cfs
+-- After the marker of a block, the run goes on in the block around it. A function has no such place.
+Unfolds m funcs at idx pc WasmOp.End code cfs =
+    (code ≡ InstrSeq.snil)
+    × ((cf : CtrlFrame) (outer : List CtrlFrame) → cfs ≡ cf ∷ outer
+        → (elim cf.kind [ CtrlKind.func_k _ _ ↦ true | _ ↦ false ] ≡ true) ⊎ ((next : WasmOp) × GoesOnAt funcs at idx (pc + 1) next cf.rest_code outer))
+Unfolds m funcs at idx pc (WasmOp.Br depth target base arity) code cfs =
+    (rest : InstrSeq) × (next : WasmOp) × (code ≡ InstrSeq.scons (Instr.br depth) rest) × GoesOnAt funcs at idx (pc + 1) next rest cfs
+Unfolds m funcs at idx pc (WasmOp.BrIf depth target base arity) code cfs =
+    (rest : InstrSeq) × (next : WasmOp) × (code ≡ InstrSeq.scons (Instr.br_if depth) rest) × GoesOnAt funcs at idx (pc + 1) next rest cfs
+-- A branch to the label of the function itself, around all of its open blocks, is a return.
+Unfolds m funcs at idx pc (WasmOp.Return arity) code cfs =
+    (rest : InstrSeq) × (next : WasmOp)
+    × ((code ≡ InstrSeq.scons Instr.return_instr rest)
+        ⊎ (code ≡ InstrSeq.scons (Instr.br (foldr (λ cf n. elim cf.kind [ CtrlKind.func_k _ _ ↦ 0 | _ ↦ suc n ]) 0 cfs)) rest))
+    × GoesOnAt funcs at idx (pc + 1) next rest cfs
+Unfolds m funcs at idx pc (WasmOp.Call callee) code cfs =
+    (rest : InstrSeq) × (next : WasmOp) × (code ≡ InstrSeq.scons (Instr.call callee) rest) × GoesOnAt funcs at idx (pc + 1) next rest cfs
+Unfolds m funcs at idx pc op code cfs =
+    (ins : Instr) × (rest : InstrSeq) × (next : WasmOp)
+    × (code ≡ InstrSeq.scons ins rest) × IsPlain op ins × GoesOnAt funcs at idx (pc + 1) next rest cfs
+
+-- The function `idx` is `body`: its counts are those of the frozen type and locals, none of the locals is a v128, and the
+-- frozen code of the whole body is left at its first place.
+abbrev pub LowersFunc : WasmModule → (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (idx : ℕ) → FuncBody → Type 0
+LowersFunc m funcs at idx body =
+    (first : WasmOp) × GoesOnAt funcs at idx 0 first body.body []
+    × ((func : VerifiedFunc) → get_elem? funcs idx ≡ some func
+        → (let counts : Option (ℕ × ℕ) × ℕ × Bool =
+              (some (func.num_params, func.num_results), func.total_locals, List.all body.locals (λ t. ! (t == ValType.v128))) in
+            counts)
+          ≡ (elim (List.get? m.types body.type_idx) [ some ty ↦ some (length ty.params, length ty.results) | none ↦ none ],
+              func.num_params + length body.locals, true))
+
+-- `funcs` is the module `m`, laid out by `at`: what holds at a place that the frozen run can be at holds at the next ones.
+abbrev pub LowersModule : WasmModule → (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) → Type 0
+LowersModule m funcs at =
+    ((idx : ℕ) (body : FuncBody) → List.get? m.funcs idx ≡ some body → LowersFunc m funcs at idx body)
+    × ((idx pc : ℕ) (op : WasmOp) (code : InstrSeq) (cfs : List CtrlFrame) → GoesOnAt funcs at idx pc op code cfs → Unfolds m funcs at idx pc op code cfs)
+
+-- The interpreter's state is the frozen `s`, `f` and `code`, with the operation `op` next. As in the state relation of
+-- `specs/InterpState.antt`, the interpreter grows memory up to 65536 pages at most.
+abbrev pub HoldsRun : WasmModule → VerifiedInstance → (at : ℕ → ℕ → InstrSeq × List InstrSeq) → WasmOp → List ActiveFrame → List RuntimeCtrl → (vstack arena : List ℕ)
+    → Store → Frame → InstrSeq → Type 0
+HoldsRun m inst at op frames ctrls vstack arena s f code =
+    LowersModule m inst.module.funcs at × HoldsFrames inst.module.funcs at frames ctrls vstack arena op f.locals f.stack f.ctrls code
+    × (suc f.call_depth ≡ foldr (λ cf n. elim cf.kind [ CtrlKind.func_k _ _ ↦ suc n | _ ↦ n ]) 0 f.ctrls)
+    × HoldsSlots inst.globals s.globals
+    × (let live : Store = record {
+          mem = map (λ b. b # 8) inst.memory; max_pages = cond (inst.max_pages ≤ᵇ 65536) inst.max_pages 65536; globals = s.globals } in
+        s ≡ live)
+
+-- What the frozen validation has checked at the head of `code`, for the operands `live` of the innermost block: they have the
+-- results of the block at its end, an i32 on top for a condition, the operands that the label of a branch takes, with
+-- the label there, and the arguments of a call.
+abbrev pub Accepts : WasmModule → InstrSeq → List CtrlFrame → (live : List WasmVal) → Type 0
+Accepts m code cfs live =
+    elim code [
+      | InstrSeq.snil ↦ elim cfs [
+        | [] ↦ false
+        | cf ∷ _ ↦ leb (elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k _ arity _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]) (length live)
+        ]
+      | InstrSeq.scons ins _ ↦ elim ins [
+        | Instr.if_else _ _ _ ↦ elim live [ [] ↦ false | v ∷ _ ↦ elim v [ WasmVal.v32 _ ↦ true | _ ↦ false ] ]
+        | Instr.br depth ↦ elim (unwind_branch depth live cfs []) [
+          | none ↦ false
+          | some _ ↦ elim (get_elem? cfs depth) [
+            | none ↦ false
+            | some cf ↦ leb (elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k arity _ _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]) (length live)
+            ]
+          ]
+        | Instr.br_if depth ↦ elim live [
+          | [] ↦ false
+          | v ∷ below ↦ elim v [
+            | WasmVal.v32 _ ↦ elim (unwind_branch depth below cfs []) [
+              | none ↦ false
+              | some _ ↦ elim (get_elem? cfs depth) [
+                | none ↦ false
+                | some cf ↦ leb (elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k arity _ _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]) (length below)
+                ]
+              ]
+            | _ ↦ false
+            ]
+          ]
+        | Instr.return_instr ↦ leb (foldr (λ cf arity. elim cf.kind [ CtrlKind.func_k own _ ↦ own | _ ↦ arity ]) 0 cfs) (length live)
+        | Instr.call idx ↦ elim (List.get? m.funcs idx) [
+          | none ↦ false
+          | some body ↦ elim (List.get? m.types body.type_idx) [ none ↦ false | some ty ↦ leb (length ty.params) (length live) ]
+          ]
+        | _ ↦ true
+        ]
+    ] ≡ true
+
+-- One step of the interpreter at the control operation `op`, for every state in the relation that the frozen validation
+-- accepts. The frozen `step` goes on too, with one unit of fuel for an instruction and none for the end of a block, and
+-- the new states are in the relation, with an operation that is next. Or the run is over, and the frozen step after it
+-- returns values with the bits that are left. The only trap is that of a call that is too deep, and the frozen step has
+-- the same one. So the checks that answer `InvalidModule` never fire on such a state.
+abbrev pub SimulatesControl : WasmOp → VerifiedInstance → (frames : List ActiveFrame) (ctrls : List RuntimeCtrl) (vstack arena : List ℕ)
+    → (frames' : List ActiveFrame) (ctrls' : List RuntimeCtrl) (vstack' arena' : List ℕ) → Flow → Type 0
+SimulatesControl op inst frames ctrls vstack arena frames' ctrls' vstack' arena' Flow.Next =
+    (m : WasmModule) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (s : Store) (f : Frame) (code : InstrSeq) (label : RuntimeCtrl) (labels : List RuntimeCtrl)
+    → HoldsRun m inst at op frames ctrls vstack arena s f code → reverse ctrls ≡ label ∷ labels
+    → Accepts m code f.ctrls (take (length vstack - label.stack_base) f.stack)
+    → (f' : Frame) × (code' : InstrSeq) × (op' : WasmOp)
+      × ((fuel : ℕ) → step m (elim op [ WasmOp.End ↦ fuel | _ ↦ suc fuel ]) s f code ≡ StepResult.Running fuel s f' code')
+      × HoldsRun m inst at op' frames' ctrls' vstack' arena' s f' code'
+SimulatesControl op inst frames ctrls vstack arena frames' ctrls' vstack' arena' Flow.Finished =
+    (m : WasmModule) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (s : Store) (f : Frame) (code : InstrSeq) (label : RuntimeCtrl) (labels : List RuntimeCtrl)
+    → HoldsRun m inst at op frames ctrls vstack arena s f code → reverse ctrls ≡ label ∷ labels
+    → Accepts m code f.ctrls (take (length vstack - label.stack_base) f.stack)
+    → (f' : Frame) × (values : List WasmVal) × HoldsSlots vstack' values
+      × ((fuel : ℕ) → step m (elim op [ WasmOp.End ↦ fuel | _ ↦ suc fuel ]) s f code ≡ StepResult.Running fuel s f' InstrSeq.snil)
+      × ((fuel : ℕ) → step m fuel s f' InstrSeq.snil ≡ StepResult.Returned fuel s values)
+SimulatesControl op inst frames ctrls vstack arena frames' ctrls' vstack' arena' (Flow.Trapped trap) =
+    (m : WasmModule) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (s : Store) (f : Frame) (code : InstrSeq) (label : RuntimeCtrl) (labels : List RuntimeCtrl) (fuel : ℕ)
+    → HoldsRun m inst at op frames ctrls vstack arena s f code → reverse ctrls ≡ label ∷ labels
+    → Accepts m code f.ctrls (take (length vstack - label.stack_base) f.stack)
+    → (let failed : TrapCode × StepResult = (trap, step m (suc fuel) s f code) in failed)
+      ≡ (TrapCode.CallStackExhausted, StepResult.Trapped fuel s Trap.CallStackExhausted)
+
+-- The jump at the end of a first branch. The frozen semantics has no step for it: the state stays the same.
+abbrev pub SkipsElse : (mark : ℕ) → VerifiedInstance → (frames : List ActiveFrame) (ctrls : List RuntimeCtrl) (vstack arena : List ℕ)
+    → (frames' : List ActiveFrame) (ctrls' : List RuntimeCtrl) (vstack' arena' : List ℕ) → Flow → Type 0
+SkipsElse mark inst frames ctrls vstack arena frames' ctrls' vstack' arena' flow =
+    (m : WasmModule) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (s : Store) (f : Frame) (code : InstrSeq)
+    → HoldsRun m inst at (WasmOp.ElseJump mark) frames ctrls vstack arena s f code
+    → (op' : WasmOp) × HoldsRun m inst at op' frames' ctrls' vstack' arena' s f code
+      × ((let ended : Flow × InstrSeq = (flow, code) in ended) ≡ (Flow.Next, InstrSeq.snil))
+
+-- A run of the function `idx` starts in the state in which the frozen `run_metered` starts: the arguments `vals` with the
+-- slots `args`, zeroed locals after them, no operands and the control frame of the function alone.
+abbrev pub StartsRun : (idx : ℕ) → VerifiedInstance → (args : List ℕ) → List ActiveFrame → List RuntimeCtrl → (arena : List ℕ) → Type 0
+StartsRun idx inst args frames ctrls arena =
+    (m : WasmModule) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (body : FuncBody) (ft : FuncType) (vals : List WasmVal) (s : Store) (fuel : ℕ)
+    → LowersModule m inst.module.funcs at → List.get? m.funcs idx ≡ some body → List.get? m.types body.type_idx ≡ some ft
+    → length vals ≡ length ft.params → HoldsSlots args vals → HoldsSlots inst.globals s.globals
+    → s ≡ record s { mem = map (λ b. b # 8) inst.memory; max_pages = cond (inst.max_pages ≤ᵇ 65536) inst.max_pages 65536 }
+    → (f : Frame) × (op : WasmOp) × (run_metered fuel m idx vals s ≡ run_steps (2 * fuel + 256) m fuel s f body.body)
+      × HoldsRun m inst at op frames ctrls [] arena s f body.body

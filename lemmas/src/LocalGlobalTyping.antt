@@ -1,0 +1,72 @@
+-- LocalGlobalTyping: exact typing fibers for local.get/set/tee and
+-- global.get/set in the frozen check_instr. Nothing upstream
+-- characterizes these arms: each is exactly the context lookup
+-- (List.get? on locals/globals) composed with push/pop/step_sig, and
+-- global.set additionally gates on mutability. Downstream consumers:
+-- the locals/globals validator sockets and any function-body proof
+-- that must discharge a local or global access without unfolding the
+-- whole mutual check_instr/check_seq definition.
+from VerifiedWasmSpec.Syntax use GlobalType, Instr, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, pop_one, push_list, step_sig
+from X86.Init use Nat, [], false, none, refl, some, true, ◌∷◌, ◌≡◌
+use X86.Std.List
+
+-- local.get succeeds exactly when the local index resolves, pushing
+-- the declared type; the rest of the context is irrelevant.
+pub check_local_get_some : (ctx : ValCtx) (idx : Nat) (t : ValType) (st : StackState)
+    → List.get? ctx.locals idx ≡ some t
+    → check_instr ctx (Instr.local_get idx) st ≡ some (push_list [ t ] st)
+unfolding check_instr
+check_local_get_some ctx idx t st h = rw h refl
+
+pub check_local_get_none : (ctx : ValCtx) (idx : Nat) (st : StackState)
+    → List.get? ctx.locals idx ≡ none
+    → check_instr ctx (Instr.local_get idx) st ≡ none
+unfolding check_instr
+check_local_get_none ctx idx st h = rw h refl
+
+-- local.set is exactly pop_one of the declared type once the index
+-- resolves, including above a polymorphic base.
+pub check_local_set_some : (ctx : ValCtx) (idx : Nat) (t : ValType) (st : StackState)
+    → List.get? ctx.locals idx ≡ some t
+    → check_instr ctx (Instr.local_set idx) st ≡ pop_one t st
+unfolding check_instr
+check_local_set_some ctx idx t st h = rw h refl
+
+-- local.tee is exactly the [t] -> [t] signature step once the index
+-- resolves: it consumes and reproduces the declared type.
+pub check_local_tee_some : (ctx : ValCtx) (idx : Nat) (t : ValType) (st : StackState)
+    → List.get? ctx.locals idx ≡ some t
+    → check_instr ctx (Instr.local_tee idx) st ≡ step_sig [ t ] [ t ] st
+unfolding check_instr
+check_local_tee_some ctx idx t st h = rw h refl
+
+-- global.get pushes the declared value type once the index resolves.
+pub check_global_get_some : (ctx : ValCtx) (idx : Nat) (gt : GlobalType) (st : StackState)
+    → List.get? ctx.globals idx ≡ some gt
+    → check_instr ctx (Instr.global_get idx) st ≡ some (push_list [ gt.val_type ] st)
+unfolding check_instr
+check_global_get_some ctx idx gt st h = rw h refl
+
+pub check_global_get_none : (ctx : ValCtx) (idx : Nat) (st : StackState)
+    → List.get? ctx.globals idx ≡ none
+    → check_instr ctx (Instr.global_get idx) st ≡ none
+unfolding check_instr
+check_global_get_none ctx idx st h = rw h refl
+
+-- global.set on a mutable global is exactly pop_one of its value type.
+pub check_global_set_mutable : (ctx : ValCtx) (idx : Nat) (gt : GlobalType) (st : StackState)
+    → List.get? ctx.globals idx ≡ some gt
+    → gt.mutable ≡ true
+    → check_instr ctx (Instr.global_set idx) st ≡ pop_one gt.val_type st
+unfolding check_instr
+check_global_set_mutable ctx idx gt st h hmut = rw (h, hmut) refl
+
+-- global.set on an immutable global always fails, whatever the stack:
+-- the mutability gate fires before any stack check.
+pub check_global_set_immutable : (ctx : ValCtx) (idx : Nat) (gt : GlobalType) (st : StackState)
+    → List.get? ctx.globals idx ≡ some gt
+    → gt.mutable ≡ false
+    → check_instr ctx (Instr.global_set idx) st ≡ none
+unfolding check_instr
+check_global_set_immutable ctx idx gt st h hmut = rw (h, hmut) refl

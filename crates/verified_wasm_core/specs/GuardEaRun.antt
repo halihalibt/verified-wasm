@@ -1,0 +1,109 @@
+-- Stage 3. The public contract is a simulation on the frozen machine, for an
+-- arbitrary placement in the code image. The prefix computes only the index.
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes, x86_alu64, x86_mov_imm32
+from VerifiedWasmSpec.Semantics use Result, Trap, WasmVal, encode_store_val, mem_load_bytes, mem_store_bytes, write_bytes_at
+from VerifiedWasmSpec.Syntax use MemArg, MemWidth, U32
+from VerifiedWasmSpec.X86JitSpec use
+    AccessContained, IsUserState64, ExecutesOnModel, MemPerm, ModelStep, ModelWp, SandboxRegions, SimulatesChunkOnModel,
+    ValidSandbox, X86MachineState, flat_translate, sandbox_permission, sfi_ea64
+from X86.Base.Address use pageBytes
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Size use Size32Up
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, Nat, [], ◌∷◌, addBits, ◌#◌, ◌++◌, ◌+◌ as add_bits, ◌≡◌, ◌⊎◌
+from X86.State.Regs use Gpr, eqGpr
+from X86.State.Translation use Access, AccessKind, PageFaultCause, Privilege, Translation
+use X86.Std.List
+from X86.Syntax.General use AluOp
+from std.Logic use ◌≢◌
+
+-- No alignment or reservation is needed to compute the exact sum. For the
+-- memory theorem, the current mapping ends at mem_len and the whole 8 GiB
+-- reservation is low canonical and disjoint from code and scratch.
+abbrev pub GuardEaChunk : (offset : U32) (body : List Byte) → Type 0
+GuardEaChunk offset body =
+    (sb : SandboxRegions) (before after : List Byte) (base : U32) (entry : X86MachineState) →
+    SimulatesChunkOnModel sb (before ++ (body ++ after))
+      (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before))
+        × (get st.regs.gpr Gpr.rax ≡ Bits.zext 64 base))
+      (Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)))
+      (λ final.
+        let addr = get final.regs.gpr Gpr.rax in
+        let ea = toNat addr in
+        let access : AccessKind → Access =
+            λ kind. record { kind = kind; privilege = Privilege.user; width = Size32Up.b64 } in
+        let mapped : Nat → MemPerm → Translation → Type 0 = λ a perm answer.
+            (sandbox_permission sb a ≡ perm) × (a < 2 ^ 47)
+            × ((n : Nat) → (flat_translate sb n (a # 64) (access AccessKind.read) ≡ answer)
+              × (flat_translate sb n (a # 64) (access AccessKind.write) ≡ answer)) in
+        let live : Nat → Type 0 = λ i. (i < sb.mem_len)
+            × mapped (sb.mem_base + i) MemPerm.read_write (Translation.ok (sb.mem_base + i)) in
+        let denied : Nat → Type 0 = λ a. mapped a MemPerm.unmapped (Translation.pageFault PageFaultCause.permissions) in
+        let apart : Nat → Nat → Type 0 = λ start len.
+            (start + len ≤ sb.mem_base) ⊎ (sb.mem_base + 2 ^ 33 ≤ start) in
+        let argument : Nat → MemArg = λ align. record { align = align; offset = toNat offset } in
+        (final.regs.rip ≡ Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)))
+        × (addr ≡ sfi_ea64 base offset) × (ea ≡ toNat base + toNat offset) × (ea < 2 ^ 33)
+        × (get final.regs.gpr Gpr.rdx ≡ Bits.zext 64 offset)
+        × ((x : Gpr) → x ≢ Gpr.rax → x ≢ Gpr.rdx → get final.regs.gpr x ≡ get entry.regs.gpr x)
+        × (final.regs ≡ record entry.regs {
+             rip = Bits.ofNat 64 (sb.code_base + (List.length before + List.length body));
+             gpr = final.regs.gpr; flags = final.regs.flags })
+        × (final.mem ≡ entry.mem) × IsUserState64 final.regs
+        × (sb.mem_len ≤ 2 ^ 32 → sb.mem_cap ≡ sb.mem_len → sb.mem_base + 2 ^ 33 < 2 ^ 47 →
+            apart sb.code_base sb.code_len → apart sb.scratch_base sb.scratch_cap →
+            (toNat (add_bits (sb.mem_base # 64) addr) ≡ sb.mem_base + ea)
+            × ((width : Nat) → 0 < width →
+              -- k counts accessible bytes before the first inaccessible
+              -- one if the access fails. No claim about hardware fault order.
+              let k = sb.mem_len - ea in
+              let first = ea + k in
+              let in_bounds = (ea + width ≤ sb.mem_len)
+                    × ((j : Nat) → j < width → live (ea + j))
+                    × ((w : Bool) → AccessContained sb (record { addr = sb.mem_base + ea; width = width; is_write = w })) in
+              let out_of_bounds = (sb.mem_len < ea + width) × ((k < width)
+                    × ((sb.mem_len ≤ first) × (first < 2 ^ 33) × denied (sb.mem_base + first))
+                    × ((j : Nat) → j < k → live (ea + j))) in
+              (in_bounds ⊎ out_of_bounds)
+              × ((guest : List Byte) → List.length guest ≡ sb.mem_len → (align : Nat) →
+                 (in_bounds × (mem_load_bytes guest base (argument align) width ≡ Result.ok (List.take width (List.drop ea guest)))
+                  × ((payload : List Byte) → List.length payload ≡ width →
+                     mem_store_bytes guest base (argument align) payload ≡ Result.ok (write_bytes_at guest ea payload)))
+                 ⊎ (out_of_bounds × (mem_load_bytes guest base (argument align) width ≡ Result.trap Trap.OutOfBoundsMemory)
+                  × ((payload : List Byte) → List.length payload ≡ width →
+                     mem_store_bytes guest base (argument align) payload ≡ Result.trap Trap.OutOfBoundsMemory)))
+              × (sb.mem_base % pageBytes ≡ 0 → sb.mem_len % pageBytes ≡ 0 →
+                 (out_of_bounds → (a : Nat) → a / pageBytes ≡ (sb.mem_base + first) / pageBytes →
+                    (sb.mem_base + sb.mem_len ≤ a) × (a < sb.mem_base + 2 ^ 33) × denied a)
+                 × ((i : Nat) → live i → (a : Nat) → a / pageBytes ≡ (sb.mem_base + i) / pageBytes →
+                    (sb.mem_base ≤ a) × (a < sb.mem_base + sb.mem_len) × mapped a MemPerm.read_write (Translation.ok a))))))
+    × ((cpu : CpuModel) → ValidSandbox sb → List.length (before ++ (body ++ after)) ≤ sb.code_len →
+        IsUserState64 entry.regs → entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+        get entry.regs.gpr Gpr.rax ≡ Bits.zext 64 base →
+        ModelWp 2 cpu sb (before ++ (body ++ after))
+          (Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)))
+          entry (λ final acc. (acc ≡ []) × (get final.regs.gpr Gpr.rax ≡ sfi_ea64 base offset)
+            × (mid : X86MachineState) × (reached : X86MachineState)
+            × (mid ≡ record { regs = record entry.regs {
+                 rip = Bits.ofNat 64 (sb.code_base + (List.length before + 5));
+                 gpr = set entry.regs.gpr Gpr.rdx (Bits.zext 64 offset) }; mem = entry.mem })
+            × (mov : ModelStep cpu sb (before ++ (body ++ after)) entry mid [])
+            × (mov.ins ≡ x86_mov_imm32 Gpr.rdx offset) × (mov.step_len ≡ 5)
+            × (add : ModelStep cpu sb (before ++ (body ++ after)) mid reached [])
+            × (add.ins ≡ x86_alu64 AluOp.add Gpr.rax Gpr.rdx) × (add.step_len ≡ 3)
+            × ExecutesOnModel cpu sb (before ++ (body ++ after))
+                (Bits.ofNat 64 (sb.code_base + (List.length before + List.length body))) entry reached []
+            × (get reached.regs.gpr Gpr.rax ≡ sfi_ea64 base offset)))
+
+abbrev pub Simulates4GiBGuardEaOnX86Model : (offset : Nat) (added : List Nat) → Type 0
+Simulates4GiBGuardEaOnX86Model offset added = GuardEaChunk (offset # 32) (as_bytes added)
+
+-- The exact prefix-preserving append, using the frozen Wasm little-endian
+-- representation of the i32 immediate in the middle of the instruction.
+abbrev pub AppendsGuardEa : List Nat → Nat → List Nat → Type 0
+AppendsGuardEa old offset new =
+    new ≡ old ++ ([ 0xBA ] ++ (List.map toNat (encode_store_val MemWidth.w32 (WasmVal.v32 (offset # 32)))
+      ++ [ 0x48, 0x01, 0xD0 ]))

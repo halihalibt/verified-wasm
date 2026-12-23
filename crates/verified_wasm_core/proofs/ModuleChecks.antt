@@ -1,0 +1,130 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 11: the instructions of a function that are kept, and the exports.
+from RattleGenerated.Prelude use ThisTarget
+mod ModuleChecks {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.FuncStack {𝓁} use no_no
+from Rattle.verified_wasm_core.crate.proofs.TableExport {𝓁} use size
+from Rattle.verified_wasm_core.specs.TableSection use MatchesTableExport
+from Rattle.verified_wasm_core.types use
+    typecheck-WasmInstr as Checked, types-ExportDef as ExportDef, types-ExportKind as ExportKind, types-WasmOp as Op, types-WasmTableType as WasmTableType
+from VerifiedWasmSpec.Syntax use WasmModule
+from VerifiedWasmSpec.Validation use export_valid
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ltb_iff, ◌<ᵇ◌
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.Bool use ltb
+from native.List use get_elem?, length, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- `join`
+
+all_of : {A : Type 0} (xs : List A) (n : ℕ) → length xs ≤ n → take n xs ≡ xs
+all_of [] zero _ = refl
+all_of [] (suc n) _ = refl
+all_of (x ∷ xs) zero h = absurd (omega only h)
+all_of (x ∷ xs) (suc n) h = ap (λ l. x ∷ l) (all_of xs n (omega only h))
+
+length_map : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+length_map f [] = refl
+length_map f (x ∷ xs) = ap suc (length_map f xs)
+
+-- The new item at the end of the operations and in its place in the body.
+both : {A B : Type 0} (f : A → B) (ops : List B) (body : List A) (at : ℕ) (x : A) → at < length body → take at (map f body) ≡ ops
+    → (suc at ≤ length (set body at x)) × (take (suc at) (map f (set body at x)) ≡ ops ++ [ f x ])
+both f ops [] at x inside same = absurd (omega only inside)
+both f [] (y ∷ body) zero x inside same = (omega only, refl)
+both f (o ∷ ops) (y ∷ body) zero x inside same = absurd (cc only same)
+both f [] (y ∷ body) (suc at) x inside same = absurd (cc only same)
+both f (o ∷ ops) (y ∷ body) (suc at) x inside same =
+    let first : f y ≡ o = cc only same in
+    let rest : take at (map f body) ≡ ops = cc only same in
+    let (long, more) = both f ops body at x (omega only inside) rest in
+    (omega only long, rw first (ap (λ l. o ∷ l) more))
+
+-- An item that stays where it is.
+stays_there : {A : Type 0} (body : List A) (at : ℕ) (x : A) → get_elem? body at ≡ some x → (at < length body) × (set body at x ≡ body)
+stays_there [] at x is = absurd (cc only is)
+stays_there (y ∷ body) zero x is = (omega only, ap (λ z. z ∷ body) (cc only is))
+stays_there (y ∷ body) (suc at) x is =
+    let (inside, same) = stays_there body at x is in
+    (omega only inside, ap (λ l. y ∷ l) same)
+
+one_more : (n : ℕ) → suc n ≡ n + 1
+one_more n = omega only
+
+pub module_check-join-returns-then-at-len : needs.module_check-join-returns-then-at-len-goal
+module_check-join-returns-then-at-len it _ _ same =
+    let body = it.args.body.old in
+    rw (it.end-body, it.end-ops)
+      (sym (all_of (map (λ ins. ins.op) body) it.args.at
+        (omega only (length_map (λ (ins : Checked). ins.op) body, it.len.ensures.value, it.if-at-len.is))) ∙ same)
+
+pub module_check-join-returns-then-stays : needs.module_check-join-returns-then-stays-goal
+module_check-join-returns-then-stays it good _ same =
+    let at = it.args.at in
+    let body = it.args.body.old in
+    let ins = it.element-value.value in
+    let f : (Checked → Op) = λ ins. ins.op in
+    let there : get_elem? body at ≡ some ins = sym (ap (λ l. get_elem? l at) it.deref-ins.ensures.value) ∙ it.element-value.is in
+    let (inside, kept) = stays_there body at ins there in
+    let (reaches, joined) = both f it.args.ops.old body at ins inside same in
+    it.join.ensures.value good (omega only inside) (rw (it.push.ensures.value, sym (one_more at)) (rw kept at joined))
+
+pub module_check-join-returns : needs.module_check-join-returns-goal
+module_check-join-returns it good _ same =
+    let at = it.args.at in
+    let f : (Checked → Op) = λ ins. ins.op in
+    let (reaches, joined) = both f it.args.ops.old it.args.body.old at it.in-Some.field-0 (rw it.len.ensures.value at it.if-at-len.is) same in
+    let body_is : it.borrow-deref_mut.new ≡ set it.args.body.old at it.in-Some.field-0 =
+      sym it.deref_mut.ensures.after ∙ it.end-value ∙ rw it.deref_mut.ensures.before refl in
+    it.join-2.ensures.value good (rw body_is (omega only reaches)) (rw (it.push-2.ensures.value, body_is, sym (one_more at)) joined)
+
+-- ---- `exports_fit`
+
+beyond : {A : Type 0} (xs : List A) (i : ℕ) → length xs ≤ i → get_elem? xs i ≡ none
+beyond [] i _ = refl
+beyond (_ ∷ _) zero h = absurd (omega only h)
+beyond (_ ∷ xs) (suc i) h = beyond xs i (omega only h)
+
+pub module_check-exports_fit-returns-then-at-len : needs.module_check-exports_fit-returns-then-at-len-goal
+module_check-exports_fit-returns-then-at-len it _ k export far found =
+    absurd (cc only (found, beyond it.args.exports.now k (omega only (far, it.len.ensures.value, it.if-at-len.is))))
+
+one_table : (ds : List WasmTableType) (idx : ℕ) (result : Bool) → MatchesTableExport ds idx result → result ≡ (idx <ᵇ length ds)
+unfolding export_valid
+one_table ds idx result is =
+    ap (λ (g : WasmModule → List Byte → Bool).
+      g (record { types = []; funcs = []; tables = []; mems = []; globals = []; exports = []; datas = [] }) []) is ∙ ap (λ n. idx <ᵇ n) (size ds)
+
+pub module_check-exports_fit-returns : needs.module_check-exports_fit-returns-goal
+module_check-exports_fit-returns it good k export far found = elim it.after-if-fits.branch [
+    | inr two ↦ absurd (no_no (sym good ∙ two.value-is))
+    | inl two ↦ elim (split it.args.at k far) [
+      | inr further ↦ two.exports_fit.ensures.value two.if-exports_fit.is k export further found
+      | inl here ↦
+        let is : it.element-exports.value ≡ export = cc only (here, it.element-exports.is, found) in
+        let index_is : it.idx.result ≡ export.index = it.idx.is ∙ ap (λ e. e.index) is in
+        let kind_is : it.element-exports.value.kind ≡ export.kind = ap (λ e. e.kind) is in
+        elim it.match-kind.branch [
+          | inl one ↦ rw (sym kind_is, one.in-Func.is, sym index_is) (below _ _ (sym one.fits.is ∙ sym one.fits-is ∙ two.if-fits.is))
+          | inr (inl one) ↦ rw (sym kind_is, one.in-Table.is, sym (ap (λ e. e.index) is))
+            ((ltb_iff _ _).0 (sym (one_table _ _ _ one.table_export-fits.ensures.value) ∙ sym one.fits-is ∙ two.if-fits.is))
+          | inr (inr (inl one)) ↦ elim one.after-if-has_mem.branch [
+            | inl w ↦ rw (sym kind_is, one.in-Mem.is, sym index_is, w.if-has_mem.is, w.if-idx-eq0.is) (omega only)
+            | inr w ↦ absurd (no_no (sym two.if-fits.is ∙ one.fits-is ∙ w.fits-is))
+            ]
+          | inr (inr (inr one)) ↦ rw (sym kind_is, one.in-Global.is, sym index_is) (below _ _ (sym one.fits.is ∙ sym one.fits-is ∙ two.if-fits.is))
+        ]
+    ]
+  ]
+  where
+    below : (a b : ℕ) → ltb a b ≡ true → a < b
+    below a b is = grind only is
+    split : (a k : ℕ) → a ≤ k → (a ≡ k) ⊎ (a + 1 ≤ k)
+    split a k h = omega only h

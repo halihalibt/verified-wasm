@@ -1,0 +1,318 @@
+-- `mem_load` and `mem_store` of `src/interp.rt` do what the frozen loads and stores do, for every width, and for floats as
+-- for integers: the interpreter keeps a float as its bits, so one function serves both.
+from RattleGenerated.Prelude use ThisTarget
+mod PlainMemory {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.PlainValues {𝓁} use Acts1, Answers, Fits, HasSig, computes1, val
+from Rattle.verified_wasm_core.specs.ControlRun use IsPlain
+from Rattle.verified_wasm_core.specs.InterpPlain use Computes, TrapIs
+from Rattle.verified_wasm_core.specs.Loads use MatchesSpecMemLoad8U, MatchesSpecMemLoad16S, MatchesSpecMemLoad16U, MatchesSpecMemLoad32, MatchesSpecMemLoad64
+from Rattle.verified_wasm_core.specs.Typecheck use IsMemInstr
+from Rattle.verified_wasm_core.types use types-MemLoadKind as MemLoadKind, types-TrapCode as TrapCode, types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Bool, Err, Ok, Result as Actual, false, inl, inr, true, ◌⊎◌
+from RattleX86Words.Proofs.Words use ofNat-toNat, toNat-ofNat_of_lt, toNat-zext_wider, zext-eq-ofNat, zext-ofNat
+from VerifiedWasmSpec.Semantics use
+    Frame, InstrOutcome, Result, Store, Trap, WasmVal, decode_load_val, effective_addr, exec_instr, mem_byte_width, mem_load_bytes
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, MemArg, MemWidth, ValType, WasmModule
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, step_sig
+from X86.Base.Bits use Bits, Byte, ofBytes, sext, toNat, zext
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌#◌, ◌++◌, ◌∷◌
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The types and widths of the frozen loads that a kind stands for: the float with the same width shares a kind.
+abbrev pub LoadForm : MemLoadKind → ValType → MemWidth → Type 0
+LoadForm kind ty w = elim kind [
+    | MemLoadKind.I32Load ↦ (w ≡ MemWidth.w32) × ((ty ≡ ValType.i32) ⊎ (ty ≡ ValType.f32))
+    | MemLoadKind.I64Load ↦ (w ≡ MemWidth.w64) × ((ty ≡ ValType.i64) ⊎ (ty ≡ ValType.f64))
+    | MemLoadKind.I32Load8S ↦ (w ≡ MemWidth.w8_s) × (ty ≡ ValType.i32) | MemLoadKind.I32Load8U ↦ (w ≡ MemWidth.w8_u) × (ty ≡ ValType.i32)
+    | MemLoadKind.I32Load16S ↦ (w ≡ MemWidth.w16_s) × (ty ≡ ValType.i32) | MemLoadKind.I32Load16U ↦ (w ≡ MemWidth.w16_u) × (ty ≡ ValType.i32)
+    | MemLoadKind.I64Load8S ↦ (w ≡ MemWidth.w8_s) × (ty ≡ ValType.i64) | MemLoadKind.I64Load8U ↦ (w ≡ MemWidth.w8_u) × (ty ≡ ValType.i64)
+    | MemLoadKind.I64Load16S ↦ (w ≡ MemWidth.w16_s) × (ty ≡ ValType.i64) | MemLoadKind.I64Load16U ↦ (w ≡ MemWidth.w16_u) × (ty ≡ ValType.i64)
+    | MemLoadKind.I64Load32S ↦ (w ≡ MemWidth.w32_s) × (ty ≡ ValType.i64) | MemLoadKind.I64Load32U ↦ (w ≡ MemWidth.w32_u) × (ty ≡ ValType.i64)
+  ]
+
+pub load_is : (kind : MemLoadKind) (offset : ℕ) (ins : Instr) → IsPlain (WasmOp.MemLoad kind offset) ins
+    → (ty : ValType) × (w : MemWidth) × (align : ℕ) × (ins ≡ Instr.mem_load ty w (record { align = align; offset = offset })) × LoadForm kind ty w
+load_is kind offset ins (inl h) = absurd (grind only h)
+load_is kind offset ins (inr (inl h)) = absurd (grind only h)
+load_is kind offset ins (inr (inr (inr h))) = absurd (grind only h)
+load_is kind offset ins (inr (inr (inl (align, float, h)))) = go kind float h
+  where
+    go : (kind : MemLoadKind) (float : Bool) → IsMemInstr (WasmOp.MemLoad kind offset) align float (some ins)
+        → (ty : ValType) × (w : MemWidth) × (align : ℕ) × (ins ≡ Instr.mem_load ty w (record { align = align; offset = offset })) × LoadForm kind ty w
+    go MemLoadKind.I32Load true h = (ValType.f32, MemWidth.w32, align, grind only h, (refl, inr refl))
+    go MemLoadKind.I64Load true h = (ValType.f64, MemWidth.w64, align, grind only h, (refl, inr refl))
+    go MemLoadKind.I32Load false h = (ValType.i32, MemWidth.w32, align, grind only h, (refl, inl refl))
+    go MemLoadKind.I64Load false h = (ValType.i64, MemWidth.w64, align, grind only h, (refl, inl refl))
+    go MemLoadKind.I32Load8S false h = (ValType.i32, MemWidth.w8_s, align, grind only h, (refl, refl))
+    go MemLoadKind.I32Load8U false h = (ValType.i32, MemWidth.w8_u, align, grind only h, (refl, refl))
+    go MemLoadKind.I32Load16S false h = (ValType.i32, MemWidth.w16_s, align, grind only h, (refl, refl))
+    go MemLoadKind.I32Load16U false h = (ValType.i32, MemWidth.w16_u, align, grind only h, (refl, refl))
+    go MemLoadKind.I64Load8S false h = (ValType.i64, MemWidth.w8_s, align, grind only h, (refl, refl))
+    go MemLoadKind.I64Load8U false h = (ValType.i64, MemWidth.w8_u, align, grind only h, (refl, refl))
+    go MemLoadKind.I64Load16S false h = (ValType.i64, MemWidth.w16_s, align, grind only h, (refl, refl))
+    go MemLoadKind.I64Load16U false h = (ValType.i64, MemWidth.w16_u, align, grind only h, (refl, refl))
+    go MemLoadKind.I64Load32S false h = (ValType.i64, MemWidth.w32_s, align, grind only h, (refl, refl))
+    go MemLoadKind.I64Load32U false h = (ValType.i64, MemWidth.w32_u, align, grind only h, (refl, refl))
+    go _ true h = absurd (grind only h)
+
+abbrev load_width : MemLoadKind → ℕ
+load_width kind = elim kind [
+    | MemLoadKind.I32Load ↦ 4 | MemLoadKind.I64Load ↦ 8 | MemLoadKind.I32Load8S ↦ 1 | MemLoadKind.I32Load8U ↦ 1
+    | MemLoadKind.I32Load16S ↦ 2 | MemLoadKind.I32Load16U ↦ 2 | MemLoadKind.I64Load8S ↦ 1 | MemLoadKind.I64Load8U ↦ 1
+    | MemLoadKind.I64Load16S ↦ 2 | MemLoadKind.I64Load16U ↦ 2 | MemLoadKind.I64Load32S ↦ 4 | MemLoadKind.I64Load32U ↦ 4
+  ]
+
+width_is : (kind : MemLoadKind) (ty : ValType) (w : MemWidth) → LoadForm kind ty w → mem_byte_width w ≡ load_width kind
+unfolding mem_byte_width
+width_is MemLoadKind.I32Load ty w (e, _) = rw e refl
+width_is MemLoadKind.I64Load ty w (e, _) = rw e refl
+width_is MemLoadKind.I32Load8S ty w (e, _) = rw e refl
+width_is MemLoadKind.I32Load8U ty w (e, _) = rw e refl
+width_is MemLoadKind.I32Load16S ty w (e, _) = rw e refl
+width_is MemLoadKind.I32Load16U ty w (e, _) = rw e refl
+width_is MemLoadKind.I64Load8S ty w (e, _) = rw e refl
+width_is MemLoadKind.I64Load8U ty w (e, _) = rw e refl
+width_is MemLoadKind.I64Load16S ty w (e, _) = rw e refl
+width_is MemLoadKind.I64Load16U ty w (e, _) = rw e refl
+width_is MemLoadKind.I64Load32S ty w (e, _) = rw e refl
+width_is MemLoadKind.I64Load32U ty w (e, _) = rw e refl
+
+-- What the frozen load finds before it decodes the bytes. The alignment is only a hint.
+abbrev read : (mem : List ℕ) (base offset width : ℕ) → Result (List Byte)
+read mem base offset width = mem_load_bytes (map (λ b. b # 8) mem) (base # 32) (record { align = 0; offset = offset }) width
+
+any_align : (mem : List Byte) (base : Bits 32) (align offset width : ℕ)
+    → mem_load_bytes mem base (record { align = align; offset = offset }) width ≡ mem_load_bytes mem base (record { align = 0; offset = offset }) width
+unfolding mem_load_bytes effective_addr
+any_align mem base align offset width = refl
+
+pub load_sig : (ty : ValType) (w : MemWidth) (arg : MemArg) → HasSig (Instr.mem_load ty w arg) [ ValType.i32 ] [ ty ]
+unfolding check_instr
+load_sig ty w arg = λ C st after h. grind only h
+
+loaded : (kind : MemLoadKind) (offset : ℕ) (mem : List ℕ) (x base z : ℕ) (bs : List Byte) → base ≡ x % 2 ^ 32
+    → read mem base offset (load_width kind) ≡ Result.ok bs
+    → ((ty : ValType) (w : MemWidth) → LoadForm kind ty w → (decode_load_val ty w bs ≡ val ty z) × Fits ty z)
+    → Acts1 (WasmOp.MemLoad kind offset) mem x (Ok z)
+unfolding exec_instr
+loaded kind offset mem x base z bs low found decodes = λ ins plain.
+    let (ty, w, align, which, form) = load_is kind offset ins plain in
+    let (is, small) = decodes ty w form in
+    rw which (ValType.i32, ty, load_sig ty w _, λ fx.
+      let same : base ≡ x = omega only (low, fx) in
+      (small, λ m rest s f below memory stack.
+        rw (stack, memory, any_align _ _ align offset (mem_byte_width w), width_is kind ty w form, ← same, found, is) refl))
+
+not_loaded : (kind : MemLoadKind) (offset : ℕ) (mem : List ℕ) (x base : ℕ) (code : TrapCode) → base ≡ x % 2 ^ 32
+    → code ≡ TrapCode.OutOfBoundsMemory → read mem base offset (load_width kind) ≡ Result.trap Trap.OutOfBoundsMemory
+    → Acts1 (WasmOp.MemLoad kind offset) mem x (Err code)
+unfolding exec_instr
+not_loaded kind offset mem x base code low which_code found = λ ins plain.
+    let (ty, w, align, which, form) = load_is kind offset ins plain in
+    rw which (ValType.i32, ty, load_sig ty w _, λ fx.
+      let same : base ≡ x = omega only (low, fx) in
+      (Trap.OutOfBoundsMemory, rw which_code refl, λ m rest s f below memory stack.
+        rw (stack, memory, any_align _ _ align offset (mem_byte_width w), width_is kind ty w form, ← same, found) refl))
+
+-- The contracts of the loads apply a function to the bytes, if there are any.
+opened : {A : Type 0} (r : Result (List Byte)) (g : List Byte → A) (a : A)
+    → (let v : Result A = elim r [ Result.ok bs ↦ Result.ok (g bs) | Result.trap t ↦ Result.trap t ] in v) ≡ Result.ok a
+    → (bs : List Byte) × (r ≡ Result.ok bs) × (g bs ≡ a)
+opened (Result.ok bs) g a h = (bs, refl, grind only h)
+opened (Result.trap t) g a h = absurd (cc only h)
+
+-- The bits of a number in a wider word, and back.
+wider : {n : ℕ} (k : ℕ) (b : Bits n) (v : ℕ) → toNat b ≡ v → zext k b ≡ (v # k)
+wider k b v e = zext-eq-ofNat k b ∙ ap (λ x. x # k) e
+
+back : {n : ℕ} (k : ℕ) (b : Bits n) (v : ℕ) → toNat b ≡ v → n ≤ k → zext n (v # k) ≡ b
+back {n} k b v e less = zext-ofNat n k v less ∙ ap (λ x. x # n) (sym e) ∙ ofNat-toNat b
+
+-- The value of each kind from its bytes.
+abbrev Decodes : MemLoadKind → List Byte → ℕ → Type 0
+Decodes kind bs z = (ty : ValType) (w : MemWidth) → LoadForm kind ty w → (decode_load_val ty w bs ≡ val ty z) × Fits ty z
+
+plain8 : (bs : List Byte) (v : ℕ) → toNat (ofBytes 8 bs) ≡ v → v < 2 ^ 32 → Decodes MemLoadKind.I32Load8U bs v × Decodes MemLoadKind.I64Load8U bs v
+unfolding decode_load_val
+plain8 bs v e small =
+    ((λ ty w form. rw (form.0, form.1) (ap WasmVal.v32 (wider 32 (ofBytes 8 bs) v e), small)),
+     (λ ty w form. rw (form.0, form.1) (ap WasmVal.v64 (wider 64 (ofBytes 8 bs) v e), omega only small)))
+
+plain16 : (bs : List Byte) (v : ℕ) → toNat (ofBytes 16 bs) ≡ v → v < 2 ^ 32 → Decodes MemLoadKind.I32Load16U bs v × Decodes MemLoadKind.I64Load16U bs v
+unfolding decode_load_val
+plain16 bs v e small =
+    ((λ ty w form. rw (form.0, form.1) (ap WasmVal.v32 (wider 32 (ofBytes 16 bs) v e), small)),
+     (λ ty w form. rw (form.0, form.1) (ap WasmVal.v64 (wider 64 (ofBytes 16 bs) v e), omega only small)))
+
+is_word : {n : ℕ} (b : Bits n) (v : ℕ) → toNat b ≡ v → b ≡ (v # n)
+is_word {n} b v e = sym (ofNat-toNat b) ∙ ap (λ x. x # n) e
+
+plain32 : (bs : List Byte) (v : ℕ) → toNat (ofBytes 32 bs) ≡ v → v < 2 ^ 32 → Decodes MemLoadKind.I32Load bs v × Decodes MemLoadKind.I64Load32U bs v
+unfolding decode_load_val
+plain32 bs v e small =
+    ((λ ty w form. elim form.1 [
+        | inl t ↦ rw (form.0, t) (ap WasmVal.v32 (is_word (ofBytes 32 bs) v e), small)
+        | inr t ↦ rw (form.0, t) (ap WasmVal.vf32 (is_word (ofBytes 32 bs) v e), small)
+      ]),
+     (λ ty w form. rw (form.0, form.1) (ap WasmVal.v64 (wider 64 (ofBytes 32 bs) v e), omega only small)))
+
+plain64 : (bs : List Byte) (v : ℕ) → decode_load_val ValType.i64 MemWidth.w64 bs ≡ WasmVal.v64 (v # 64) → v < 2 ^ 64 → Decodes MemLoadKind.I64Load bs v
+unfolding decode_load_val
+plain64 bs v e small = λ ty w form. elim form.1 [
+    | inl t ↦ rw (form.0, t) (e, small)
+    | inr t ↦ rw (form.0, t) (ap WasmVal.vf64 (grind only e), small)
+  ]
+
+extend8_32 : (bs : List Byte) (v z : ℕ) → toNat (ofBytes 8 bs) ≡ v → (z # 32) ≡ sext 32 (zext 8 (v # 32)) → z < 2 ^ 32 → Decodes MemLoadKind.I32Load8S bs z
+unfolding decode_load_val
+extend8_32 bs v z e s small = λ ty w form. rw (form.0, form.1) (ap WasmVal.v32 (ap (sext 32) (sym (back 32 (ofBytes 8 bs) v e omega)) ∙ sym s), small)
+
+extend8_64 : (bs : List Byte) (v z : ℕ) → toNat (ofBytes 8 bs) ≡ v → (z # 64) ≡ sext 64 (zext 8 (v # 64)) → z < 2 ^ 64 → Decodes MemLoadKind.I64Load8S bs z
+unfolding decode_load_val
+extend8_64 bs v z e s small = λ ty w form. rw (form.0, form.1) (ap WasmVal.v64 (ap (sext 64) (sym (back 64 (ofBytes 8 bs) v e omega)) ∙ sym s), small)
+
+extend16_64 : (bs : List Byte) (v z : ℕ) → toNat (ofBytes 16 bs) ≡ v → (z # 64) ≡ sext 64 (zext 16 (v # 64)) → z < 2 ^ 64 → Decodes MemLoadKind.I64Load16S bs z
+unfolding decode_load_val
+extend16_64 bs v z e s small = λ ty w form. rw (form.0, form.1) (ap WasmVal.v64 (ap (sext 64) (sym (back 64 (ofBytes 16 bs) v e omega)) ∙ sym s), small)
+
+extend32_64 : (bs : List Byte) (v z : ℕ) → toNat (ofBytes 32 bs) ≡ v → (z # 64) ≡ sext 64 (zext 32 (v # 64)) → z < 2 ^ 64 → Decodes MemLoadKind.I64Load32S bs z
+unfolding decode_load_val
+extend32_64 bs v z e s small = λ ty w form. rw (form.0, form.1) (ap WasmVal.v64 (ap (sext 64) (sym (back 64 (ofBytes 32 bs) v e omega)) ∙ sym s), small)
+
+direct16 : (bs : List Byte) (z : ℕ) → decode_load_val ValType.i32 MemWidth.w16_s bs ≡ WasmVal.v32 (z # 32) → z < 2 ^ 32 → Decodes MemLoadKind.I32Load16S bs z
+direct16 bs z e small = λ ty w form. rw (form.0, form.1) (e, small)
+
+-- The bytes that `exec_i32_load8_u` read.
+bytes8 : (mem : List ℕ) (base offset v : ℕ) → MatchesSpecMemLoad8U mem base offset (Ok v) → v < 2 ^ 32
+    → (bs : List Byte) × (read mem base offset 1 ≡ Result.ok bs) × (toNat (ofBytes 8 bs) ≡ v)
+unfolding decode_load_val
+bytes8 mem base offset v h small =
+    let (bs, found, e) = opened (read mem base offset 1) (decode_load_val ValType.i32 MemWidth.w8_u) (WasmVal.v32 (v # 32)) h in
+    let word : zext 32 (ofBytes 8 bs) ≡ (v # 32) = grind only e in
+    (bs, found, sym (toNat-zext_wider 32 (ofBytes 8 bs) omega) ∙ ap toNat word ∙ toNat-ofNat_of_lt 32 v small)
+
+bytes16 : (mem : List ℕ) (base offset v : ℕ) → MatchesSpecMemLoad16U mem base offset (Ok v)
+    → (bs : List Byte) × (read mem base offset 2 ≡ Result.ok bs) × (toNat (ofBytes 16 bs) ≡ v)
+bytes16 mem base offset v h = opened (read mem base offset 2) (λ bs. toNat (ofBytes 16 bs)) v h
+
+bytes32 : (mem : List ℕ) (base offset v : ℕ) → MatchesSpecMemLoad32 mem base offset (Ok v)
+    → (bs : List Byte) × (read mem base offset 4 ≡ Result.ok bs) × (toNat (ofBytes 32 bs) ≡ v)
+bytes32 mem base offset v h = opened (read mem base offset 4) (λ bs. toNat (ofBytes 32 bs)) v h.0
+
+-- From a read, or its trap, to the contract of `mem_load`.
+answer : (kind : MemLoadKind) (offset : ℕ) (mem : List ℕ) (x base z : ℕ) → base ≡ x % 2 ^ 32
+    → (bs : List Byte) → read mem base offset (load_width kind) ≡ Result.ok bs → Decodes kind bs z → Computes (WasmOp.MemLoad kind offset) mem [ x ] (Ok z)
+answer kind offset mem x base z low bs found decodes = computes1 _ mem x (Ok z) (loaded kind offset mem x base z bs low found decodes)
+
+failed : (kind : MemLoadKind) (offset : ℕ) (mem : List ℕ) (x base width : ℕ) (code : TrapCode) → base ≡ x % 2 ^ 32 → width ≡ load_width kind
+    → (let actual : TrapCode × Result (List Byte) = (code, read mem base offset width) in actual) ≡ (TrapCode.OutOfBoundsMemory, Result.trap Trap.OutOfBoundsMemory)
+    → Computes (WasmOp.MemLoad kind offset) mem [ x ] (Err code)
+failed kind offset mem x base width code low same h =
+    computes1 _ mem x (Err code) (not_loaded kind offset mem x base code low (ap (λ p. p.0) h) (rw same at (ap (λ p. p.1) h)))
+
+pub interp-mem_load-returns-in_err-exec_i32_load8_u : needs.interp-mem_load-returns-in_err-exec_i32_load8_u-goal
+interp-mem_load-returns-in_err-exec_i32_load8_u it =
+    let h = rw it.in_err-exec_i32_load8_u.is at it.exec_i32_load8_u.ensures.value in
+    elim it.in-I32Load8U.is [
+      | inl k ↦ rw k.is (failed _ _ _ _ it.low32-base.result 1 _ it.low32-base.ensures.low refl h)
+      | inr k ↦ rw k.is (failed _ _ _ _ it.low32-base.result 1 _ it.low32-base.ensures.low refl h)
+    ]
+
+pub interp-mem_load-returns-in_err-exec_i32_load8_u-2 : needs.interp-mem_load-returns-in_err-exec_i32_load8_u-2-goal
+interp-mem_load-returns-in_err-exec_i32_load8_u-2 it =
+    let h = rw it.in_err-exec_i32_load8_u-2.is at it.exec_i32_load8_u-in-I32Load8S.ensures.value in
+    rw it.in-I32Load8S.is (failed _ _ _ _ it.low32-base.result 1 _ it.low32-base.ensures.low refl h)
+
+pub interp-mem_load-returns-in_err-exec_i32_load8_u-3 : needs.interp-mem_load-returns-in_err-exec_i32_load8_u-3-goal
+interp-mem_load-returns-in_err-exec_i32_load8_u-3 it =
+    let h = rw it.in_err-exec_i32_load8_u-3.is at it.exec_i32_load8_u-in-I64Load8S.ensures.value in
+    rw it.in-I64Load8S.is (failed _ _ _ _ it.low32-base.result 1 _ it.low32-base.ensures.low refl h)
+
+pub interp-mem_load-returns-in_err-exec_i32_load16_u : needs.interp-mem_load-returns-in_err-exec_i32_load16_u-goal
+interp-mem_load-returns-in_err-exec_i32_load16_u it =
+    let h = rw it.in_err-exec_i32_load16_u.is at it.exec_i32_load16_u.ensures.value in
+    elim it.in-I32Load16U.is [
+      | inl k ↦ rw k.is (failed _ _ _ _ it.low32-base.result 2 _ it.low32-base.ensures.low refl h)
+      | inr k ↦ rw k.is (failed _ _ _ _ it.low32-base.result 2 _ it.low32-base.ensures.low refl h)
+    ]
+
+pub interp-mem_load-returns-in_err-exec_i32_load16_s : needs.interp-mem_load-returns-in_err-exec_i32_load16_s-goal
+interp-mem_load-returns-in_err-exec_i32_load16_s it =
+    let h = rw it.in_err-exec_i32_load16_s.is at it.exec_i32_load16_s.ensures.value in
+    rw it.in-I32Load16S.is (failed _ _ _ _ it.low32-base.result 2 _ it.low32-base.ensures.low refl h)
+
+pub interp-mem_load-returns-in_err-exec_i32_load16_u-2 : needs.interp-mem_load-returns-in_err-exec_i32_load16_u-2-goal
+interp-mem_load-returns-in_err-exec_i32_load16_u-2 it =
+    let h = rw it.in_err-exec_i32_load16_u-2.is at it.exec_i32_load16_u-in-I64Load16S.ensures.value in
+    rw it.in-I64Load16S.is (failed _ _ _ _ it.low32-base.result 2 _ it.low32-base.ensures.low refl h)
+
+pub interp-mem_load-returns-in_err-exec_i32_load : needs.interp-mem_load-returns-in_err-exec_i32_load-goal
+interp-mem_load-returns-in_err-exec_i32_load it =
+    let h = (rw it.in_err-exec_i32_load.is at it.exec_i32_load.ensures.value).0 in
+    elim it.in-I32Load.is [
+      | inl k ↦ rw k.is (failed _ _ _ _ it.low32-base.result 4 _ it.low32-base.ensures.low refl h)
+      | inr k ↦ rw k.is (failed _ _ _ _ it.low32-base.result 4 _ it.low32-base.ensures.low refl h)
+    ]
+
+pub interp-mem_load-returns-in_err-exec_i32_load-2 : needs.interp-mem_load-returns-in_err-exec_i32_load-2-goal
+interp-mem_load-returns-in_err-exec_i32_load-2 it =
+    let h = (rw it.in_err-exec_i32_load-2.is at it.exec_i32_load-in-I64Load32S.ensures.value).0 in
+    rw it.in-I64Load32S.is (failed _ _ _ _ it.low32-base.result 4 _ it.low32-base.ensures.low refl h)
+
+load64 : (offset : ℕ) (mem : List ℕ) (x base : ℕ) (out : Actual ℕ TrapCode) → base ≡ x % 2 ^ 32 → MatchesSpecMemLoad64 mem base offset out
+    → ((v : ℕ) → out ≡ Ok v → v < 2 ^ 64) → Computes (WasmOp.MemLoad MemLoadKind.I64Load offset) mem [ x ] out
+load64 offset mem x base (Ok v) low h small =
+    let (bs, found, e) = opened (read mem base offset 8) (decode_load_val ValType.i64 MemWidth.w64) (WasmVal.v64 (v # 64)) h in
+    answer MemLoadKind.I64Load offset mem x base v low bs found (plain64 bs v e (small v refl))
+load64 offset mem x base (Err code) low h small = failed MemLoadKind.I64Load offset mem x base 8 code low refl h
+
+pub interp-mem_load-returns : needs.interp-mem_load-returns-goal
+interp-mem_load-returns it =
+    let mem = it.args.mem.now in let offset = it.args.offset in let base = it.low32-base.result in let low = it.low32-base.ensures.low in
+    elim it.match-kind.branch [
+      | inl way ↦
+          let (bs, found, e) = bytes8 mem base offset _ (rw way.in_ok-exec_i32_load8_u.is at way.exec_i32_load8_u.ensures.value) way.ranges-value-field-0.value in
+          let (d32, d64) = plain8 bs _ e way.ranges-value-field-0.value in
+          elim way.in-I32Load8U.is [
+            | inl k ↦ rw (k.is, way.value-is) (answer _ offset mem _ base _ low bs found d32)
+            | inr k ↦ rw (k.is, way.value-is) (answer _ offset mem _ base _ low bs found d64)
+          ]
+      | inr (inl way) ↦
+          let (bs, found, e) = bytes8 mem base offset _ (rw way.in_ok-exec_i32_load8_u-2.is at way.exec_i32_load8_u-in-I32Load8S.ensures.value) way.ranges-value-field-0.value in
+          rw (way.in-I32Load8S.is, way.value-is) (answer _ offset mem _ base _ low bs found (extend8_32 bs _ _ e way.i32_extend8_s.ensures.value way.i32_extend8_s.range))
+      | inr (inr (inl way)) ↦
+          let (bs, found, e) = bytes8 mem base offset _ (rw way.in_ok-exec_i32_load8_u-3.is at way.exec_i32_load8_u-in-I64Load8S.ensures.value) way.ranges-value-field-0.value in
+          rw (way.in-I64Load8S.is, way.value-is) (answer _ offset mem _ base _ low bs found (extend8_64 bs _ _ e way.i64_extend8_s.ensures.value way.i64_extend8_s.range))
+      | inr (inr (inr (inl way))) ↦
+          let (bs, found, e) = bytes16 mem base offset _ (rw way.in_ok-exec_i32_load16_u.is at way.exec_i32_load16_u.ensures.value) in
+          let (d32, d64) = plain16 bs _ e way.ranges-value-field-0.value in
+          elim way.in-I32Load16U.is [
+            | inl k ↦ rw (k.is, way.value-is) (answer _ offset mem _ base _ low bs found d32)
+            | inr k ↦ rw (k.is, way.value-is) (answer _ offset mem _ base _ low bs found d64)
+          ]
+      | inr (inr (inr (inr (inl way)))) ↦
+          let (bs, found, e) = opened (read mem base offset 2) (decode_load_val ValType.i32 MemWidth.w16_s) (WasmVal.v32 (way.in_ok-exec_i32_load16_s.field-0 # 32))
+            (rw way.in_ok-exec_i32_load16_s.is at way.exec_i32_load16_s.ensures.value) in
+          rw (way.in-I32Load16S.is, way.value-is) (answer _ offset mem _ base _ low bs found (direct16 bs _ e way.ranges-value-field-0.value))
+      | inr (inr (inr (inr (inr (inl way))))) ↦
+          let (bs, found, e) = bytes16 mem base offset _ (rw way.in_ok-exec_i32_load16_u-2.is at way.exec_i32_load16_u-in-I64Load16S.ensures.value) in
+          rw (way.in-I64Load16S.is, way.value-is) (answer _ offset mem _ base _ low bs found (extend16_64 bs _ _ e way.i64_extend16_s.ensures.value way.i64_extend16_s.range))
+      | inr (inr (inr (inr (inr (inr (inl way)))))) ↦
+          let (bs, found, e) = bytes32 mem base offset _ (rw way.in_ok-exec_i32_load.is at way.exec_i32_load.ensures.value) in
+          let (d32, d64) = plain32 bs _ e way.ranges-value-field-0.value in
+          elim way.in-I32Load.is [
+            | inl k ↦ rw (k.is, way.value-is) (answer _ offset mem _ base _ low bs found d32)
+            | inr k ↦ rw (k.is, way.value-is) (answer _ offset mem _ base _ low bs found d64)
+          ]
+      | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦
+          let (bs, found, e) = bytes32 mem base offset _ (rw way.in_ok-exec_i32_load-2.is at way.exec_i32_load-in-I64Load32S.ensures.value) in
+          rw (way.in-I64Load32S.is, way.value-is) (answer _ offset mem _ base _ low bs found (extend32_64 bs _ _ e way.i64_extend32_s.ensures.value way.i64_extend32_s.range))
+      | inr (inr (inr (inr (inr (inr (inr (inr way))))))) ↦
+          rw (way.in-I64Load.is, way.value-is) (load64 offset mem _ base _ low way.exec_i64_load.ensures.value way.exec_i64_load.range-variants.Ok)
+    ]

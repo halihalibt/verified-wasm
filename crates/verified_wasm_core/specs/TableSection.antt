@@ -1,0 +1,167 @@
+-- TableType in the frozen syntax contains only limits. Pair it with the
+-- exact wire tag so a funcref and an externref declaration remain distinct.
+-- The cursor of the limits parser is recovered from its unconsumed suffix.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.verified_wasm_core.types use types-WasmTableType as Decl
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Syntax use ExportDesc, Limits, TableType, WasmModule
+from VerifiedWasmSpec.Validation use decode_uleb32, export_valid, limits_valid
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, [], none, some, true, ◌#◌, ◌++◌, ◌∷◌
+from native.Bool use eqb, leb
+from native.List use drop, get_elem?, length, replicate, take
+from std.Bool use cond
+from std.List use foldr, map
+from std.Path use ◌≡◌
+
+abbrev pub TableEntry : List ℕ → ℕ → Option (Decl × ℕ) → Type 0
+TableEntry raw start result =
+    let suffix = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let limits : (ℕ → SpecOption (Limits × List Byte)) = λ pos. elim (get_elem? raw pos) [
+      | none ↦ none
+      | some flag ↦ cond (leb flag 1)
+        (elim (decode_uleb32 (suffix (pos + 1))) [
+          | none ↦ none
+          | some (lo, tail) ↦
+              let keep : SpecOption ℕ → List Byte → SpecOption (Limits × List Byte) = λ (high : SpecOption ℕ) (rest : List Byte).
+                let lim : Limits = record { min = lo; max = high } in
+                cond (limits_valid 4294967295 lim) (some (lim, rest)) none in
+              cond (eqb flag 0) (keep none tail)
+                (elim (decode_uleb32 tail) [
+                  | none ↦ none
+                  | some (hi, rest) ↦ keep (some hi) rest
+                ])
+        ]) none
+    ] in
+    let entry : (ℕ → SpecOption ((ℕ × TableType) × ℕ)) = λ index. elim (get_elem? raw index) [
+      | none ↦ none
+      | some tag ↦ cond (cond (eqb tag 112) true (eqb tag 111))
+          (elim (limits (index + 1)) [
+            | none ↦ none
+            | some (lim, rest) ↦ some ((tag, record { limits = lim }), length raw - length rest)
+          ]) none
+    ] in
+    let project : (Decl → (ℕ × TableType)) = λ d.
+        let high : SpecOption ℕ = elim d.limits.max_pages [ None ↦ none | Some n ↦ some n ] in
+        (d.tag, record { limits = record { min = d.limits.min_pages; max = high } }) in
+    let actual : SpecOption ((ℕ × TableType) × ℕ) = elim result [
+      | None ↦ none
+      | Some (d, next) ↦ some (project d, next)
+    ] in
+    actual ≡ entry start
+
+-- A linear fold models the wire order independently of the balanced traversal.
+abbrev pub AppendsTables : List ℕ → ℕ → ℕ → List Decl → List Decl → Option ℕ → Type 0
+AppendsTables raw start count before after result =
+    let suffix = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let limits : (ℕ → SpecOption (Limits × List Byte)) = λ pos. elim (get_elem? raw pos) [
+      | none ↦ none
+      | some flag ↦ cond (leb flag 1)
+        (elim (decode_uleb32 (suffix (pos + 1))) [
+          | none ↦ none
+          | some (lo, tail) ↦
+              let keep : SpecOption ℕ → List Byte → SpecOption (Limits × List Byte) = λ (high : SpecOption ℕ) (rest : List Byte).
+                let lim : Limits = record { min = lo; max = high } in
+                cond (limits_valid 4294967295 lim) (some (lim, rest)) none in
+              cond (eqb flag 0) (keep none tail)
+                (elim (decode_uleb32 tail) [
+                  | none ↦ none
+                  | some (hi, rest) ↦ keep (some hi) rest
+                ])
+        ]) none
+    ] in
+    let entry : (ℕ → SpecOption ((ℕ × TableType) × ℕ)) = λ index. elim (get_elem? raw index) [
+      | none ↦ none
+      | some tag ↦ cond (cond (eqb tag 112) true (eqb tag 111))
+          (elim (limits (index + 1)) [
+            | none ↦ none
+            | some (lim, rest) ↦ some ((tag, record { limits = lim }), length raw - length rest)
+          ]) none
+    ] in
+    let project : (Decl → (ℕ × TableType)) = λ d.
+        let high : SpecOption ℕ = elim d.limits.max_pages [ None ↦ none | Some n ↦ some n ] in
+        (d.tag, record { limits = record { min = d.limits.min_pages; max = high } }) in
+    let step : (ℕ → (ℕ → SpecOption (List (ℕ × TableType) × ℕ)) → ℕ → SpecOption (List (ℕ × TableType) × ℕ)) =
+          λ ignored next input. elim (entry input) [
+            | none ↦ none
+            | some (d, mid) ↦ elim (next mid) [
+                | none ↦ none
+                | some (ds, rest) ↦ some (d ∷ ds, rest)
+              ]
+          ] in
+    let vector = λ (n : ℕ). foldr step (λ tail. some ([], tail)) (replicate n 0) in
+    let actual : SpecOption (List (ℕ × TableType) × ℕ) = elim result [
+      | None ↦ none
+      | Some next ↦ some (map project after, next)
+    ] in
+    actual ≡ elim (vector count start) [
+      | none ↦ none
+      | some (ds, next) ↦ some (map project before ++ ds, next)
+    ]
+
+-- Bound all reads to the selected section. Reject both a partial declaration
+-- and any unconsumed byte after the declared number of tables.
+abbrev pub ExactTableSection : List ℕ → ℕ → ℕ → Option (List Decl) → Type 0
+ExactTableSection bytes start end result =
+    let raw = take (end - start) (drop start bytes) in
+    let suffix = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let limits : (ℕ → SpecOption (Limits × List Byte)) = λ pos. elim (get_elem? raw pos) [
+      | none ↦ none
+      | some flag ↦ cond (leb flag 1)
+        (elim (decode_uleb32 (suffix (pos + 1))) [
+          | none ↦ none
+          | some (lo, tail) ↦
+              let keep : SpecOption ℕ → List Byte → SpecOption (Limits × List Byte) = λ (high : SpecOption ℕ) (rest : List Byte).
+                let lim : Limits = record { min = lo; max = high } in
+                cond (limits_valid 4294967295 lim) (some (lim, rest)) none in
+              cond (eqb flag 0) (keep none tail)
+                (elim (decode_uleb32 tail) [
+                  | none ↦ none
+                  | some (hi, rest) ↦ keep (some hi) rest
+                ])
+        ]) none
+    ] in
+    let entry : (ℕ → SpecOption ((ℕ × TableType) × ℕ)) = λ index. elim (get_elem? raw index) [
+      | none ↦ none
+      | some tag ↦ cond (cond (eqb tag 112) true (eqb tag 111))
+          (elim (limits (index + 1)) [
+            | none ↦ none
+            | some (lim, rest) ↦ some ((tag, record { limits = lim }), length raw - length rest)
+          ]) none
+    ] in
+    let project : (Decl → (ℕ × TableType)) = λ d.
+        let high : SpecOption ℕ = elim d.limits.max_pages [ None ↦ none | Some n ↦ some n ] in
+        (d.tag, record { limits = record { min = d.limits.min_pages; max = high } }) in
+    let step : (ℕ → (ℕ → SpecOption (List (ℕ × TableType) × ℕ)) → ℕ → SpecOption (List (ℕ × TableType) × ℕ)) =
+          λ ignored next input. elim (entry input) [
+            | none ↦ none
+            | some (d, mid) ↦ elim (next mid) [
+                | none ↦ none
+                | some (ds, rest) ↦ some (d ∷ ds, rest)
+              ]
+          ] in
+    let vector = λ (n : ℕ). foldr step (λ tail. some ([], tail)) (replicate n 0) in
+    let actual : SpecOption (List (ℕ × TableType)) = elim result [
+      | None ↦ none
+      | Some tables ↦ some (map project tables)
+    ] in
+    actual ≡ elim (decode_uleb32 (suffix 0)) [
+      | none ↦ none
+      | some (count, body) ↦ elim (vector count (length raw - length body)) [
+          | none ↦ none
+          | some (tables, next) ↦ elim (suffix next) [
+              | [] ↦ some tables
+              | b ∷ bs ↦ none
+            ]
+        ]
+    ]
+
+-- The frozen export condition observes the declared index space, including
+-- zero-sized tables. Their capacities are unrelated to the index bound.
+abbrev pub MatchesTableExport : List Decl → ℕ → Bool → Type 0
+MatchesTableExport ds idx result =
+    let table : (Decl → TableType) = λ d.
+        let high : SpecOption ℕ = elim d.limits.max_pages [ None ↦ none | Some n ↦ some n ] in
+        record { limits = record { min = d.limits.min_pages; max = high } } in
+    let observed : (WasmModule → List Byte → Bool) = λ m name. result in
+    observed ≡ (λ m name. export_valid (record m { tables = map table ds }) (record { name = name; desc = ExportDesc.table idx }))

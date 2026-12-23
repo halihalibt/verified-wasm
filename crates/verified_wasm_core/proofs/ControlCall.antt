@@ -1,0 +1,184 @@
+-- Calls: the frozen step into a function, the state right after it, and the start of a run.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use
+    EndOf, Runs, bits, counted, holds, inside, map_length, map_take, moved, no_operands, stacked
+from Rattle.verified_wasm_core.crate.proofs.StateModel use at_most, length_is, more_than, take_is
+from Rattle.verified_wasm_core.specs.CallFrame use MatchesCallDepth
+from Rattle.verified_wasm_core.specs.ControlRun use HoldsRun, LowersFunc
+from Rattle.verified_wasm_core.specs.ControlFrames use GoesOnAt, HoldsFrames
+from Rattle.verified_wasm_core.specs.InterpState use HoldsOver, HoldsSlots
+from Rattle.verified_wasm_core.types use
+    callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl, interp-VerifiedInstance as VerifiedInstance,
+    state-ActiveFrame as ActiveFrame, types-TrapCode as TrapCode, types-VerifiedFunc as VerifiedFunc, types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Err, Ok
+from VerifiedWasmSpec.Semantics use
+    CtrlFrame, CtrlKind, Frame, InstrOutcome, MAX_CALL_DEPTH, Result, StepResult, Store, Trap, WasmVal, apply_fuel, default_val, exec_instr,
+    run_metered, run_steps, step
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, Instr, InstrSeq, ValType, WasmModule, eqValType
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+use X86.Std.List
+from X86.Init use List, [], some, !◌, ◌++◌, ◌==◌, ◌∷◌
+from native.List use drop, get_elem?, length, length-append, length-reverse, length-take_of_le, take, take-append-drop, take_left
+from std.List use append-nil, append_assoc, map, map-append, reverse, reverse-append
+from native.Bool use leb
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The frame of a function called with the topmost `params` of its caller's operands.
+abbrev pub Called : Frame → (params arity : ℕ) → FuncBody → InstrSeq → Frame
+Called f params arity body rest = record {
+  locals = reverse (take params f.stack) ++ map default_val body.locals;
+  stack = [];
+  ctrls = record { kind = CtrlKind.func_k arity f.locals; saved_stack = drop params f.stack; rest_code = rest } ∷ f.ctrls;
+  call_depth = suc f.call_depth
+}
+
+pub drop_is : {A : Type 0} (n : ℕ) (xs : List A) → List.drop n xs ≡ drop n xs
+drop_is zero _ = refl
+drop_is (suc n) [] = refl
+drop_is (suc n) (x ∷ xs) = drop_is n xs
+
+pub call_step : (m : WasmModule) (idx : ℕ) (rest : InstrSeq) (s : Store) (f : Frame) (body : FuncBody) (ft : FuncType) (params arity : ℕ)
+    → List.get? m.funcs idx ≡ some body → List.get? m.types body.type_idx ≡ some ft → params ≡ length ft.params → arity ≡ length ft.results
+    → (MAX_CALL_DEPTH ≤ᵇ f.call_depth) ≡ false
+    → exec_instr m (Instr.call idx) rest s f ≡ InstrOutcome.Next s (Called f params arity body rest) body.body
+unfolding exec_instr
+call_step m idx rest s f body ft params arity body_is type_is params_are arity_is shallow =
+    let count : List.length ft.params ≡ params = length_is ft.params ∙ sym params_are in
+    let results : List.length ft.results ≡ arity = length_is ft.results ∙ sym arity_is in
+    let taken = take_is params f.stack in
+    let dropped = drop_is params f.stack in
+    rw (shallow, body_is, type_is, count, results, taken, dropped) refl
+
+pub call_traps : (m : WasmModule) (idx fuel : ℕ) (rest : InstrSeq) (s : Store) (f : Frame) → (MAX_CALL_DEPTH ≤ᵇ f.call_depth) ≡ true
+    → step m (suc fuel) s f (InstrSeq.scons (Instr.call idx) rest) ≡ StepResult.Trapped fuel s Trap.CallStackExhausted
+unfolding step apply_fuel exec_instr
+call_traps m idx fuel rest s f deep = rw deep refl
+
+-- The slots of the caller, once the arguments are gone.
+pub without_arguments : (callers stack : List ℕ) (live under : List WasmVal) (n : ℕ) → n ≤ length live → HoldsOver callers stack (reverse (live ++ under))
+    → HoldsOver callers (take (length stack - n) stack) (reverse (drop n live ++ under))
+unfolding HoldsOver
+without_arguments callers stack live under n enough h =
+    let low = map some callers ++ map bits (reverse (drop n live ++ under)) in
+    let top = map bits (reverse (take n live)) in
+    let vals_are : reverse (live ++ under) ≡ reverse (drop n live ++ under) ++ reverse (take n live) =
+      ap (λ l. reverse (l ++ under)) (sym (take-append-drop n live)) ∙ ap reverse (append_assoc (take n live) (drop n live) under)
+        ∙ reverse-append (take n live) (drop n live ++ under) in
+    let whole : map some stack ≡ low ++ top =
+      h ∙ ap (λ l. map some callers ++ map bits l) vals_are ∙ ap (λ l. map some callers ++ l) (map-append bits (reverse (drop n live ++ under)) (reverse (take n live)))
+        ∙ sym (append_assoc (map some callers) _ _) in
+    let top_long : length top ≡ n = map_length bits (reverse (take n live)) ∙ length-reverse (take n live) ∙ length-take_of_le n live enough in
+    let long : length stack ≡ length low + length top = sym (map_length some stack) ∙ ap length whole ∙ length-append low top in
+    let place : length stack - n ≡ length low = omega only (long, top_long) in
+    map_take some (length stack - n) stack ∙ rw (place, whole) (take_left low top)
+
+-- The interpreter's guard on the depth of calls is the frozen one.
+abbrev Guard : Bool → ℕ → Result ℕ
+Guard full depth = cond full (Result.trap Trap.CallStackExhausted) (Result.ok (depth + 1))
+
+same_guard : (depth : ℕ) (full : Bool) → leb MAX_CALL_DEPTH depth ≡ full → (MAX_CALL_DEPTH ≤ᵇ depth) ≡ full
+same_guard depth true h = at_most 64 depth (grind_qf only h)
+same_guard depth false h = more_than 64 depth (grind_qf only h)
+
+pub calls_on : (depth next : ℕ) → MatchesCallDepth depth (Ok next) → (MAX_CALL_DEPTH ≤ᵇ depth) ≡ false
+calls_on depth next h = go (leb MAX_CALL_DEPTH depth) refl h
+  where
+    go : (full : Bool) → leb MAX_CALL_DEPTH depth ≡ full → Guard full depth ≡ Result.ok next → (MAX_CALL_DEPTH ≤ᵇ depth) ≡ false
+    go true _ h = absurd (cc only h)
+    go false is _ = same_guard depth false is
+
+pub calls_not : (depth : ℕ) (trap : TrapCode) → MatchesCallDepth depth (Err trap) → (trap ≡ TrapCode.CallStackExhausted) × ((MAX_CALL_DEPTH ≤ᵇ depth) ≡ true)
+calls_not depth trap h = (cc only h, go (leb MAX_CALL_DEPTH depth) refl (cc only h))
+  where
+    go : (full : Bool) → leb MAX_CALL_DEPTH depth ≡ full → Guard full depth ≡ Result.trap Trap.CallStackExhausted → (MAX_CALL_DEPTH ≤ᵇ depth) ≡ true
+    go true is _ = same_guard depth true is
+    go false _ h = absurd (cc only h)
+
+pub next_frame : {s : Store} {f f' : Frame} {code : InstrSeq} → InstrOutcome.Next s f code ≡ InstrOutcome.Next s f' code → f ≡ f'
+next_frame h = cc only h
+
+take_none : {A : Type 0} (i : ℕ) → take {A = A} i [] ≡ []
+take_none zero = refl
+take_none (suc _) = refl
+
+taken_away : {A : Type 0} (k n : ℕ) (xs : List A) → drop k (take n xs) ≡ take (n - k) (drop k xs)
+taken_away zero n xs = let same : n - 0 ≡ n = omega in rw same refl
+taken_away (suc k) zero xs = let none_left : 0 - suc k ≡ 0 = omega in rw none_left refl
+taken_away (suc k) (suc n) [] = sym (take_none (suc n - suc k))
+taken_away (suc k) (suc n) (x ∷ xs) = let same : suc n - suc k ≡ n - k = omega in rw same (taken_away k n xs)
+
+-- All operands of the running function that the slots hold, above the base of its activation.
+pub all_operands : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {fr : ActiveFrame} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at (fr ∷ acts) labels cfs low lo
+    → (base : List ℕ) × (more : List WasmVal) × (length base ≡ fr.stack_base) × HoldsOver base low (reverse more)
+all_operands (Runs.root is a b) = ([], [], sym a, no_operands [])
+all_operands (Runs.called {low'} is a b keeps l p runs) = (low', [], sym a, no_operands low')
+all_operands (Runs.block {saved} {low} {low'} is keeps p runs) =
+    let (base, more, high, held) = all_operands runs in
+    (base, take (length low' - length low) saved ++ more, high, stacked base low low' (take (length low' - length low) saved) more keeps held)
+all_operands (Runs.loop {saved} {low} {low'} is keeps p runs) =
+    let (base, more, high, held) = all_operands runs in
+    (base, take (length low' - length low) saved ++ more, high, stacked base low low' (take (length low' - length low) saved) more keeps held)
+
+-- The state right after a call: the callee is about to start, and the caller goes on at `next` once it has returned.
+pub called_state : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {frames : List ActiveFrame} {ctrls : List RuntimeCtrl}
+    {vstack arena : List ℕ} {op : WasmOp} {f : Frame} {code : InstrSeq} (state : HoldsFrames funcs at frames ctrls vstack arena op f.locals f.stack f.ctrls code)
+    (idx params arity next : ℕ) (num_results : _) (after first : WasmOp) (rest : InstrSeq) (body : FuncBody)
+    (frames' : List ActiveFrame) (ctrls' : List RuntimeCtrl) (vstack' arena' : List ℕ)
+    → params ≤ length (inside state).live
+    → GoesOnAt funcs at (inside state).fr.func_idx next after rest f.ctrls → GoesOnAt funcs at idx 0 first body.body []
+    → reverse frames' ≡ record { func_idx = idx; pc = 0; locals_base = length arena; stack_base = length vstack'; num_results = num_results }
+        ∷ record (inside state).fr { pc = next } ∷ (inside state).waiting
+    → reverse ctrls' ≡ record { kind = LabelKind.Func; arity = arity; results = arity; stack_base = length vstack'; target_pc = EndOf funcs idx } ∷ reverse ctrls
+    → vstack' ≡ take (length vstack - params) vstack
+    → HoldsOver arena arena' (reverse (take params f.stack) ++ map default_val body.locals)
+    → HoldsFrames funcs at frames' ctrls' vstack' arena' first (Called f params arity body rest).locals [] (Called f params arity body rest).ctrls body.body
+called_state {funcs} {vstack} {arena} {f} state idx params arity next num_results after first rest body frames' ctrls' vstack' arena'
+    enough place start frames_are ctrls_are left locals =
+    let here = inside state in
+    let tall = counted here.low vstack here.live here.held in
+    let long : length vstack' ≡ length vstack - params = ap length left ∙ length-take_of_le (length vstack - params) vstack omega in
+    let all_held : HoldsOver here.low vstack (reverse (here.live ++ [])) = rw (append-nil here.live) here.held in
+    let few : HoldsOver here.low vstack' (reverse (drop params here.live)) =
+      rw (left, sym (append-nil (drop params here.live))) (without_arguments here.low vstack here.live [] params enough all_held) in
+    let same : drop params here.live ≡ take (length vstack' - length here.low) (drop params f.stack) =
+      ap (drop params) (sym here.live_is) ∙ taken_away params (length here.live) f.stack ∙ ap (λ n. take n (drop params f.stack)) (omega only (long, tall, enough)) in
+    let label : RuntimeCtrl = record { kind = LabelKind.Func; arity = arity; results = arity; stack_base = length vstack'; target_pc = EndOf funcs idx } in
+    holds frames' ctrls' vstack' arena' first [] _ [] body.body
+      (Runs.called refl refl refl (rw (sym same) few) here.locals_held (after, place) (moved next here.runs))
+      frames_are (ctrls_are ∙ ap (λ l. label ∷ l) here.ctrls_are) start locals (no_operands vstack') refl
+
+-- The number of activations below the running one is the frozen depth of calls.
+pub depth_is : (m : WasmModule) (inst : VerifiedInstance) {at : ℕ → ℕ → InstrSeq × List InstrSeq} {op : WasmOp} {frames : List ActiveFrame} {ctrls : List RuntimeCtrl}
+    {vstack arena : List ℕ} {s : Store} {f : Frame} {code : InstrSeq} (fr : ActiveFrame) (waiting others : List ActiveFrame)
+    → HoldsRun m inst at op frames ctrls vstack arena s f code → reverse frames ≡ fr ∷ waiting → reverse others ≡ waiting → length others ≡ f.call_depth
+depth_is m inst {frames} fr waiting others (_, state, depth, _, _) frames_are others_are =
+    omega only (depth, (inside state).deep, sym (length-reverse frames) ∙ ap length frames_are, sym (length-reverse others) ∙ ap length others_are)
+
+-- What the module relation says about a function, once its type is known.
+pub counts_are : {m : WasmModule} {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {idx : ℕ} {body : FuncBody} (func : VerifiedFunc) (ty : FuncType)
+    → LowersFunc m funcs at idx body → get_elem? funcs idx ≡ some func → List.get? m.types body.type_idx ≡ some ty
+    → (func.num_params ≡ length ty.params) × (func.num_results ≡ length ty.results) × (func.total_locals ≡ func.num_params + length body.locals)
+      × (List.all body.locals (λ t. ! (t == ValType.v128)) ≡ true)
+counts_are func ty (_, _, counts) func_is type_is =
+    let h = rw type_is at (counts func func_is) in
+    (cc only h, cc only h, cc only h, cc only h)
+
+-- The arguments of a run are the first locals of its function.
+pub arguments_hold : (args : List ℕ) (vals : List WasmVal) → HoldsSlots args vals → HoldsOver [] args vals × (length args ≡ length vals)
+unfolding HoldsSlots HoldsOver
+arguments_hold args vals h = (h, sym (map_length some args) ∙ ap length h ∙ map_length bits vals)
+
+pub run_starts : (fuel : ℕ) (m : WasmModule) (idx : ℕ) (vals : List WasmVal) (s : Store) (body : FuncBody) (ft : FuncType) (arity : ℕ)
+    → List.get? m.funcs idx ≡ some body → List.get? m.types body.type_idx ≡ some ft → arity ≡ length ft.results
+    → run_metered fuel m idx vals s
+      ≡ run_steps (2 * fuel + 256) m fuel s
+          (record {
+            locals = vals ++ map default_val body.locals; stack = [];
+            ctrls = [ record { kind = CtrlKind.func_k arity []; saved_stack = []; rest_code = InstrSeq.snil } ]; call_depth = 0
+          }) body.body
+unfolding run_metered
+run_starts fuel m idx vals s body ft arity body_is type_is arity_is =
+    let results : List.length ft.results ≡ arity = length_is ft.results ∙ sym arity_is in
+    rw (body_is, type_is, results) refl

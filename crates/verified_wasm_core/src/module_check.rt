@@ -1,0 +1,259 @@
+//! Brick `s1-typecheck-control-calls`: the second look at a decoded module, against the frozen `validate_module`.
+//!
+//! The first pass decodes the code and types it on the way. This one types the flat code that the engine gets, with the
+//! checker of `func_check`, which is proved. It also has the checks of the module that the frozen validation makes: the
+//! limits of the memory and the indices of the exports.
+
+use crate::func_check::is_core;
+use crate::table_section::table_export;
+use crate::typecheck::WasmInstr;
+use crate::types::{ExportDef, ExportKind, FuncTypeDef, MemLimits, ValType, WasmOp, WasmTableType};
+
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌ };
+ghost { from RattleGenerated.Prelude use cond, false, true, ◌≡◌ };
+ghost { from native.List use get_elem?, length, take };
+ghost { from std.List use map };
+ghost { from Rattle.verified_wasm_core.types use types-ExportDef as ExportDef, types-ExportKind as ExportKind, types-FloatBinKind as FloatBinKind, types-MemLimits as MemLimits, types-ValType as LiveType, types-WasmOp as Op };
+ghost { from Rattle.verified_wasm_core.specs.FuncTyping use IsSettled };
+ghost { from Rattle.verified_wasm_core.specs.InstrDecode use IsToken };
+ghost { from Rattle.verified_wasm_core.types use typecheck-WasmInstr as Checked };
+ghost { from VerifiedWasmLemmas.InstrNesting use settle, settle_token };
+ghost { from VerifiedWasmSpec.Syntax use BlockType, FuncType, Instr, ValType };
+ghost { from X86.Init use List, Option, [], none, some, ◌⊎◌ };
+
+/// The result of a block type that is an index: the type has no parameters and at most one result.
+fn named_type(types: &[FuncTypeDef], idx: usize) -> Option<Option<ValType>>
+    ensures {
+        (found : _) → result ≡ some found → (short : BlockType) → short ≡ elim found [
+            | none ↦ BlockType.empty
+            | some ty ↦ BlockType.val (elim ty [
+                | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                | LiveType.V128 ↦ ValType.v128
+              ])
+          ]
+          → settle (map (λ sig. record {
+                params = map (λ ty. elim ty [
+                  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                  | LiveType.V128 ↦ ValType.v128
+                ]) sig.params;
+                results = map (λ ty. elim ty [
+                  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                  | LiveType.V128 ↦ ValType.v128
+                ]) sig.results
+              }) types.now) (BlockType.type_idx idx) ≡ short
+    }
+{
+    if idx >= types.len() {
+        return None;
+    }
+    let sig = &types[idx];
+    if sig.params.len() != 0 || sig.results.len() > 1 {
+        return None;
+    }
+    Some(if sig.results.len() == 0 { None } else { Some(sig.results[0]) })
+}
+
+/// The instruction that the engine and the second pass get for the decoded one `ins`, where the first pass has found `op`. A
+/// header or a branch takes over the places and heights of `op`, and a block type that is an index is looked up. Any other
+/// instruction stays as it is.
+#[inline(always)]
+fn settled(types: &[FuncTypeDef], op: WasmOp, ins: WasmInstr) -> Option<WasmInstr>
+    ensures {
+        (new : _) → result ≡ some new → (token : Instr ⊎ ℕ) → IsToken ins token
+          → IsSettled new (settle_token (map (λ sig. record {
+                params = map (λ ty. elim ty [
+                  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                  | LiveType.V128 ↦ ValType.v128
+                ]) sig.params;
+                results = map (λ ty. elim ty [
+                  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                  | LiveType.V128 ↦ ValType.v128
+                ]) sig.results
+              }) types.now) token)
+    }
+{
+    match ins.op {
+        WasmOp::Block { arity, base_sp, .. } => {
+            let WasmOp::Block { .. } = op else { return None };
+            if arity == 0 {
+                return Some(WasmInstr { op, align: 0, float: false, block: ins.block });
+            }
+            let Some(block) = named_type(types, base_sp as usize) else { return None };
+            return Some(WasmInstr { op, align: 0, float: false, block });
+        }
+        WasmOp::Loop { arity, base_sp, .. } => {
+            let WasmOp::Loop { .. } = op else { return None };
+            if arity == 0 {
+                return Some(WasmInstr { op, align: 0, float: false, block: ins.block });
+            }
+            let Some(block) = named_type(types, base_sp as usize) else { return None };
+            return Some(WasmInstr { op, align: 0, float: false, block });
+        }
+        WasmOp::If { arity, base_sp, .. } => {
+            let WasmOp::If { .. } = op else { return None };
+            if arity == 0 {
+                return Some(WasmInstr { op, align: 0, float: false, block: ins.block });
+            }
+            let Some(block) = named_type(types, base_sp as usize) else { return None };
+            return Some(WasmInstr { op, align: 0, float: false, block });
+        }
+        WasmOp::ElseJump { .. } => {
+            let WasmOp::ElseJump { .. } = op else { return None };
+            return Some(WasmInstr { op, align: 0, float: false, block: None });
+        }
+        WasmOp::Br { depth, .. } => {
+            let WasmOp::Br { depth: found, .. } = op else { return None };
+            if found != depth {
+                return None;
+            }
+            return Some(WasmInstr { op, align: 0, float: false, block: None });
+        }
+        WasmOp::BrIf { depth, .. } => {
+            let WasmOp::BrIf { depth: found, .. } = op else { return None };
+            if found != depth {
+                return None;
+            }
+            return Some(WasmInstr { op, align: 0, float: false, block: None });
+        }
+        WasmOp::Return { .. } => {
+            let WasmOp::Return { .. } = op else { return None };
+            return Some(WasmInstr { op, align: 0, float: false, block: None });
+        }
+        _ => return Some(ins),
+    }
+}
+
+/// Whether the first pass has nothing to add to the instruction `ins`.
+#[inline(always)]
+fn stays(ins: WasmInstr) -> bool
+    ensures { result ≡ true → (types : List FuncType) (token : Instr ⊎ ℕ) → IsToken ins token → IsSettled ins (settle_token types token) }
+{
+    match ins.op {
+        WasmOp::Block { .. } | WasmOp::Loop { .. } | WasmOp::If { .. } | WasmOp::ElseJump { .. } | WasmOp::Br { .. } | WasmOp::BrIf { .. }
+        | WasmOp::Return { .. } => false,
+        _ => true,
+    }
+}
+
+/// Joins the decoded instructions from the number `at` on with the operations of the first pass from the number `next` on, one
+/// for each header, branch, `else` and `return`. The engine gets the operations `ops` of the settled instructions, so that it
+/// runs the code that the second pass types.
+pub fn join(types: &[FuncTypeDef], found: &[WasmOp], next: usize, at: usize, body: &mut Vec<WasmInstr>, ops: &mut Vec<WasmOp>) -> bool
+    ensures {
+        result ≡ true → at ≤ length body.old → take at (map (λ ins. ins.op) body.old) ≡ ops.old
+          → map (λ ins. ins.op) body.new ≡ ops.new
+    }
+    ensures {
+        result ≡ true → (length body.new ≡ length body.old) × ((k : ℕ) → k < at → get_elem? body.new k ≡ get_elem? body.old k)
+    }
+    ensures {
+        result ≡ true → (tokens : List (Instr ⊎ ℕ))
+          → ((k : ℕ) (ins : Checked) (token : Instr ⊎ ℕ) → at ≤ k → get_elem? body.old k ≡ some ins → get_elem? tokens k ≡ some token → IsToken ins token)
+          → (k : ℕ) (ins : Checked) (token : Instr ⊎ ℕ) → at ≤ k → get_elem? body.new k ≡ some ins → get_elem? tokens k ≡ some token
+          → IsSettled ins (settle_token (map (λ sig. record {
+                params = map (λ ty. elim ty [
+                  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                  | LiveType.V128 ↦ ValType.v128
+                ]) sig.params;
+                results = map (λ ty. elim ty [
+                  | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+                  | LiveType.V128 ↦ ValType.v128
+                ]) sig.results
+              }) types.now) token)
+    }
+{
+    if at >= body.len() {
+        return true;
+    }
+    let ins = body[at];
+    if stays(ins) {
+        ops.push(ins.op);
+        return join(types, found, next, at + 1, body, ops);
+    }
+    if next >= found.len() {
+        return false;
+    }
+    let Some(new) = settled(types, found[next], ins) else { return false };
+    body[at] = new;
+    ops.push(new.op);
+    join(types, found, next + 1, at + 1, body, ops)
+}
+
+/// Whether one of the operations from the number `at` on is not in the frozen instruction set.
+pub fn has_extra(ops: &[WasmOp], at: usize) -> bool
+    ensures {
+        result ≡ true → (pc : ℕ) × (op : Op) × (get_elem? ops.now pc ≡ some op)
+          × (elim op [
+            | Op.SignExtend _ ↦ false | Op.F32Abs ↦ false | Op.F32Neg ↦ false | Op.F64Abs ↦ false | Op.F64Neg ↦ false
+            | Op.FloatUn _ ↦ false | Op.FloatConvert _ ↦ false | Op.MemoryCopy ↦ false | Op.MemoryFill ↦ false | Op.Simd _ ↦ false | Op.BrTable _ _ ↦ false
+            | Op.FloatBin kind ↦ elim kind [ FloatBinKind.F32Rel _ ↦ false | FloatBinKind.F64Rel _ ↦ false | _ ↦ true ]
+            | _ ↦ true
+          ] ≡ false)
+    }
+{
+    if at >= ops.len() {
+        return false;
+    }
+    if !is_core(ops[at]) {
+        return true;
+    }
+    has_extra(ops, at + 1)
+}
+
+/// Whether none of the locals is a vector.
+pub fn all_scalar(locals: &[ValType], at: usize) -> bool
+    ensures { result ≡ false → (i : ℕ) × (get_elem? locals.now i ≡ some LiveType.V128) }
+    ensures {
+        result ≡ true → (i : ℕ) (ty : LiveType) → at ≤ i → get_elem? locals.now i ≡ some ty → elim ty [ LiveType.V128 ↦ false | _ ↦ true ] ≡ true
+    }
+{
+    if at >= locals.len() {
+        return true;
+    }
+    if let ValType::V128 = locals[at] {
+        return false;
+    }
+    all_scalar(locals, at + 1)
+}
+
+/// Whether each export from the number `at` on has something to name.
+pub fn exports_fit(exports: &[ExportDef], at: usize, funcs: usize, tables: &[WasmTableType], has_mem: bool, globals: usize) -> bool
+    ensures {
+        result ≡ true → (k : ℕ) (export : ExportDef) → at ≤ k → get_elem? exports.now k ≡ some export
+          → elim export.kind [
+            | ExportKind.Func ↦ export.index < funcs | ExportKind.Table ↦ export.index < length tables.now
+            | ExportKind.Mem ↦ export.index < cond has_mem 1 0 | ExportKind.Global ↦ export.index < globals
+          ]
+    }
+{
+    if at >= exports.len() {
+        return true;
+    }
+    let export = &exports[at];
+    let idx = export.index as usize;
+    let fits = match export.kind {
+        ExportKind::Func => idx < funcs,
+        ExportKind::Table => table_export(tables, export.index),
+        ExportKind::Mem => has_mem && idx == 0,
+        ExportKind::Global => idx < globals,
+    };
+    fits && exports_fit(exports, at + 1, funcs, tables, has_mem, globals)
+}
+
+/// Whether a memory has limits up to 65536 pages, the lower one first.
+pub fn limits_fit(memory: Option<MemLimits>) -> bool
+    ensures {
+        result ≡ true → (lim : MemLimits) → memory ≡ some lim
+          → (lim.min_pages ≤ 65536) × ((max : ℕ) → lim.max_pages ≡ some max → (lim.min_pages ≤ max) × (max ≤ 65536))
+    }
+{
+    match memory {
+        None => true,
+        Some(lim) => {
+            lim.min_pages <= 65536 && match lim.max_pages {
+                None => true,
+                Some(max) => lim.min_pages <= max && max <= 65536,
+            }
+        }
+    }
+}

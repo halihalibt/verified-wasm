@@ -1,0 +1,106 @@
+-- The active data vector and DataCount are separated by an optional code
+-- section. Reconstruct the data count from a successful section parse,
+-- retaining its real byte suffix. Thus the comparison is with the original
+-- wire count, including zero-length segments and duplicate descriptors.
+from RattleGenerated.Prelude use ThisTarget
+mod DataCountPrefix {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌-◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use signed
+from Rattle.verified_wasm_core.crate.proofs.DataVector {𝓁} use
+    Parsed, entries, extend, first_then, parse_entry, segment
+from Rattle.verified_wasm_core.specs.DataSection use ExactDataSection
+from Rattle.verified_wasm_core.types use types-DataSegmentDef as Segment
+from RattleGenerated.Prelude use Some
+from VerifiedWasmSpec.Syntax use DataSegment
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, [], false, none, some, true, ◌#◌, ◌∷◌
+from native.Bool use eqb
+from native.List use drop, length, replicate, take
+from std.List use map
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Count entries and preserve the exact suffix, as in the signature-table
+-- argument. A failed parse has no accepted vector to count.
+cons_length : (d : DataSegment) (k : ℕ) (tail : Parsed) (ds : List DataSegment) (rest : List Byte)
+    → extend [ d ] tail ≡ some (ds, rest)
+    → ((later : List DataSegment) (suffix : List Byte) → tail ≡ some (later, suffix) → length later ≡ k)
+    → length ds ≡ suc k
+cons_length d k none ds rest parsed smaller = absurd (cc only parsed)
+cons_length d k (some (later, suffix)) ds rest parsed smaller =
+    let same : ds ≡ d ∷ later = cc only parsed in
+    ap length same ∙ ap suc (smaller later suffix refl)
+
+head_length : (k : ℕ) (head : SpecOption (DataSegment × List Byte)) (ds : List DataSegment) (rest : List Byte)
+    → first_then k head ≡ some (ds, rest)
+    → ((mid : List Byte) (later : List DataSegment) (suffix : List Byte)
+        → entries k mid ≡ some (later, suffix) → length later ≡ k)
+    → length ds ≡ suc k
+head_length k none ds rest parsed smaller = absurd (cc only parsed)
+head_length k (some (d, mid)) ds rest parsed smaller =
+    cons_length d k (entries k mid) ds rest parsed (smaller mid)
+
+entries_length : (k : ℕ) (input : List Byte) (ds : List DataSegment) (rest : List Byte)
+    → entries k input ≡ some (ds, rest) → length ds ≡ k
+unfolding replicate
+entries_length zero input ds rest parsed =
+    let empty : ds ≡ [] = cc only parsed in rw empty refl
+entries_length (suc k) input ds rest parsed =
+    head_length k (parse_entry input) ds rest parsed (entries_length k)
+
+live_length : (ds : List Segment) → length (map segment ds) ≡ length ds
+live_length [] = refl
+live_length (d ∷ ds) = ap suc (live_length ds)
+
+abbrev finish : Parsed → SpecOption (List DataSegment)
+finish = elim [
+  | none ↦ none
+  | some (ds, rest) ↦ elim rest [ [] ↦ some ds | b ∷ bs ↦ none ]
+]
+
+abbrev decode_body : SpecOption (ℕ × List Byte) → SpecOption (List DataSegment)
+decode_body = elim [ none ↦ none | some (n, body) ↦ finish (entries n body) ]
+
+complete : (out : Parsed) (ds : List DataSegment)
+    → some ds ≡ finish out → out ≡ some (ds, [])
+complete none ds ok = absurd (cc only ok)
+complete (some (items, [])) ds ok =
+    let equal : items ≡ ds = cc only ok in rw equal refl
+complete (some (items, b ∷ bs)) ds ok = absurd (cc only ok)
+
+recover : (header : SpecOption (ℕ × List Byte)) (ds : List Segment)
+    → some (map segment ds) ≡ decode_body header
+    → (body : List Byte) × (header ≡ some (length ds, body))
+recover none ds exact = absurd (cc only exact)
+recover (some (n, body)) ds exact =
+    let parsed = complete (entries n body) (map segment ds) exact in
+    let size : n ≡ length ds = sym (entries_length n body (map segment ds) [] parsed) ∙ live_length ds in
+    (body, ap (λ k. some (k, body)) size)
+
+-- This conclusion directly concerns the live comparator result. The
+-- declaration itself is tied to Section 12 by its consistency clause.
+pub checked_prefix : (declared : ℕ) (ds : List Segment) (result : Bool)
+    → result ≡ eqb declared (length ds)
+    → (raw : List ℕ) (start end : ℕ)
+    → ExactDataSection signed raw start end (Some ds)
+    → (n : ℕ) × (body : List Byte)
+      × ((decode_uleb32 (map (λ b. b # 8) (take (end - start) (drop start raw))) ≡ some (n, body))
+        × (result ≡ eqb declared n))
+checked_prefix declared ds result same raw start end exact =
+    let input = map (λ b. b # 8) (take (end - start) (drop start raw)) in
+    let (body, head) = recover (decode_uleb32 input) ds exact in
+    (length ds, body, (head, same))
+
+pub decoder-matches_data_count-returns-then-count-len-clause-prefix :
+    needs.decoder-matches_data_count-returns-then-count-len-clause-prefix-goal
+decoder-matches_data_count-returns-then-count-len-clause-prefix it =
+    checked_prefix it.args.declared it.args.chunks.now false
+      (grind_qf only (it.count.is, it.len.ensures.value, it.if-count-len.is))
+
+pub decoder-matches_data_count-returns-clause-prefix :
+    needs.decoder-matches_data_count-returns-clause-prefix-goal
+decoder-matches_data_count-returns-clause-prefix it =
+    checked_prefix it.args.declared it.args.chunks.now true
+      (grind_qf only (it.count.is, it.len.ensures.value, it.if-count-len.is))

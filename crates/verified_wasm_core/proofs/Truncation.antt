@@ -1,0 +1,140 @@
+-- Division by a positive power of two floors the unsigned significand.
+-- Applying the sign after that division implements truncation toward zero.
+from RattleGenerated.Prelude use ThisTarget
+mod Truncation {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.CanonNan {𝓁} use field64_exp, field64_mant
+from Rattle.verified_wasm_core.specs.Truncation use MatchesW3CTruncF64S
+from Rattle.verified_wasm_core.types use types-TrapCode as Fault
+from RattleGenerated.Prelude use Err, Ok, Result as Actual
+from VerifiedWasmSpec.Semantics use is_nan_f64
+from X86.Init use Bool, eqNat, false, true, ◌#◌, ◌!=◌, ◌&&◌, ◌==◌
+from native.Bool use eqb, leb
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌≡◌
+
+abbrev exponent : ℕ → ℕ
+exponent bits = (bits / 4503599627370496) % 2048
+
+abbrev magnitude : ℕ → ℕ
+magnitude bits = (4503599627370496 + bits % 4503599627370496) / 2 ^ (1075 - exponent bits)
+
+abbrev overflow : Actual ℕ Fault
+overflow = Err Fault.IntegerOverflow
+
+abbrev signed : ℕ → ℕ → Actual ℕ Fault
+signed bits q =
+    cond (leb (2 ^ 63) bits)
+      (cond (leb q (2 ^ 31)) (Ok (((2 ^ 32) - q) % (2 ^ 32))) overflow)
+      (cond (leb (2 ^ 31) q) overflow (Ok q))
+
+leb_true : (a b : ℕ) → a ≤ b → leb a b ≡ true
+leb_true a b h = grind_qf only h
+
+leb_false : (a b : ℕ) → b < a → leb a b ≡ false
+leb_false a b h = grind_qf only h
+
+finite : (bits : ℕ) → bits < 2 ^ 64 → exponent bits < 1055 → is_nan_f64 (bits # 64) ≡ false
+unfolding is_nan_f64
+finite bits bound small =
+    let clear : (exponent bits == 2047) ≡ false = grind_qf only small in
+    rw (field64_exp bits bound, clear) refl
+
+either_trap : (b : Bool) → overflow ≡ cond b overflow overflow
+either_trap true = refl
+either_trap false = refl
+
+small_value : (bits : ℕ) → bits < 2 ^ 64 → exponent bits < 1023 → MatchesW3CTruncF64S bits (Ok 0)
+small_value bits bound small =
+    let below : exponent bits < 1055 = omega only small in
+    rw (finite bits bound below, field64_exp bits bound, leb_false 1055 (exponent bits) below,
+      leb_false 1023 (exponent bits) small) refl
+
+large_value : (bits : ℕ) → bits < 2 ^ 64 → 1055 ≤ exponent bits → MatchesW3CTruncF64S bits overflow
+large_value bits bound large =
+    rw (field64_exp bits bound, leb_true 1055 (exponent bits) large) (either_trap (is_nan_f64 (bits # 64)))
+
+normal_value : (bits : ℕ) (out : Actual ℕ Fault) → bits < 2 ^ 64 →
+    1023 ≤ exponent bits → exponent bits < 1055 →
+    out ≡ signed bits (magnitude bits) → MatchesW3CTruncF64S bits out
+normal_value bits out bound lower upper result =
+    rw (finite bits bound upper, field64_exp bits bound, field64_mant bits bound,
+      leb_false 1055 (exponent bits) upper, leb_true 1023 (exponent bits) lower) result
+
+-- At e=1054 the positive side is entirely out of range. The negative
+-- side admits precisely the lower 2^21 fraction patterns. In particular
+-- the last such pattern, -2147483648.999999523..., still produces MIN.
+pub positive_boundary : (bits : ℕ) → bits < 2 ^ 63 → exponent bits ≡ 1054 →
+    MatchesW3CTruncF64S bits overflow
+positive_boundary bits positive e =
+    let q : magnitude bits ≡ (4503599627370496 + bits % 4503599627370496) / 2097152 =
+      ap (λ k. (4503599627370496 + bits % 4503599627370496) / 2 ^ (1075 - k)) e in
+    let large : 2 ^ 31 ≤ magnitude bits = omega only q in
+    normal_value bits overflow (omega only positive) (omega only e) (omega only e)
+      (rw (leb_false (2 ^ 63) bits positive, leb_true (2 ^ 31) (magnitude bits) large) refl)
+
+pub negative_boundary : (bits : ℕ) → bits < 2 ^ 64 → 2 ^ 63 ≤ bits → exponent bits ≡ 1054 →
+    MatchesW3CTruncF64S bits
+      (cond (leb (2 ^ 21) (bits % 2 ^ 52)) overflow (Ok (2 ^ 31)))
+negative_boundary bits bound negative e =
+    let q : magnitude bits ≡ (4503599627370496 + bits % 4503599627370496) / 2097152 =
+      ap (λ k. (4503599627370496 + bits % 4503599627370496) / 2 ^ (1075 - k)) e in
+    let frac = bits % 2 ^ 52 in
+    let boundary : (frac < 2 ^ 21) ⊎ (2 ^ 21 ≤ frac) = omega only in
+    let choice : cond (leb (2 ^ 21) (bits % 2 ^ 52)) overflow (Ok (2 ^ 31))
+        ≡ signed bits (magnitude bits) =
+      elim boundary [
+        | inl inside ↦
+            let minimum : magnitude bits ≡ 2 ^ 31 = omega only (q, inside) in
+            rw (leb_true (2 ^ 63) bits negative, leb_false (2 ^ 21) frac inside, minimum) refl
+        | inr outside ↦
+            let large : 2 ^ 31 < magnitude bits = omega only (q, outside) in
+            rw (leb_true (2 ^ 63) bits negative, leb_true (2 ^ 21) frac outside,
+                leb_false (magnitude bits) (2 ^ 31) large) refl
+      ] in
+    normal_value bits _ bound (omega only e) (omega only e) choice
+
+pub word_convert-signed_word-returns-then-magnitude-gt2147483648 :
+    needs.word_convert-signed_word-returns-then-magnitude-gt2147483648-goal
+word_convert-signed_word-returns-then-magnitude-gt2147483648 it =
+    rw (leb_true (2 ^ 63) it.args.bits it.if-bits-ge9223372036854775808.is,
+        leb_false it.args.magnitude (2 ^ 31) it.if-magnitude-gt2147483648.is) refl
+
+pub word_convert-signed_word-returns-then-bits-ge9223372036854775808 :
+    needs.word_convert-signed_word-returns-then-bits-ge9223372036854775808-goal
+word_convert-signed_word-returns-then-bits-ge9223372036854775808 it =
+    rw (leb_true (2 ^ 63) it.args.bits it.if-bits-ge9223372036854775808.is,
+        leb_true it.args.magnitude (2 ^ 31) it.if-magnitude-gt2147483648.is) grind_qf
+
+pub word_convert-signed_word-returns-then-magnitude-ge2147483648 :
+    needs.word_convert-signed_word-returns-then-magnitude-ge2147483648-goal
+word_convert-signed_word-returns-then-magnitude-ge2147483648 it =
+    rw (leb_false (2 ^ 63) it.args.bits it.if-bits-ge9223372036854775808.is,
+        leb_true (2 ^ 31) it.args.magnitude it.if-magnitude-ge2147483648.is) refl
+
+pub word_convert-signed_word-returns : needs.word_convert-signed_word-returns-goal
+word_convert-signed_word-returns it =
+    rw (leb_false (2 ^ 63) it.args.bits it.if-bits-ge9223372036854775808.is,
+        leb_false (2 ^ 31) it.args.magnitude it.if-magnitude-ge2147483648.is) grind_qf
+
+pub word_convert-i32_trunc_f64_s-returns-then-exponent-lt1023 :
+    needs.word_convert-i32_trunc_f64_s-returns-then-exponent-lt1023-goal
+word_convert-i32_trunc_f64_s-returns-then-exponent-lt1023 it =
+    small_value it.args.bits it.ranges.bits
+      (omega only (it.exponent.is, it.if-exponent-lt1023.is))
+
+pub word_convert-i32_trunc_f64_s-returns-then-exponent-gt1054 :
+    needs.word_convert-i32_trunc_f64_s-returns-then-exponent-gt1054-goal
+word_convert-i32_trunc_f64_s-returns-then-exponent-gt1054 it =
+    large_value it.args.bits it.ranges.bits
+      (omega only (it.exponent.is, it.if-exponent-gt1054.is))
+
+pub word_convert-i32_trunc_f64_s-returns : needs.word_convert-i32_trunc_f64_s-returns-goal
+word_convert-i32_trunc_f64_s-returns it =
+    normal_value it.args.bits it.signed_word.result it.ranges.bits
+      (omega only (it.exponent.is, it.if-exponent-lt1023.is))
+      (omega only (it.exponent.is, it.if-exponent-gt1054.is))
+      (rw (it.magnitude.is, it.exponent.is) at it.signed_word.ensures.value)

@@ -1,0 +1,90 @@
+-- SeqFloatsAppend: composition law for the frozen float gate
+-- seq_floats_ok over concatenated instruction sequences. FloatGate
+-- lemmas characterize single instructions and enabled/disabled modes;
+-- nothing upstream composes the gate over sequence concatenation, which
+-- is what block/loop/if/function body assembly needs: a concatenated
+-- body passes the gate exactly when both pieces do. Builds on
+-- InstrSeqAppend.append_seq from the sequence-composition library.
+from VerifiedWasmLemmas.InstrSeqAppend use append_seq
+from VerifiedWasmSpec.Syntax use BlockType, Instr, InstrSeq, U32
+from VerifiedWasmSpec.Validation use bt_allowed, instr_floats_ok, seq_floats_ok
+from X86.Init use Bool, false, refl, true, ◌&&◌, ◌≡◌
+from std.Path use sym, ◌∙◌
+
+-- Bool conjunction is associative (case split; used to regroup the
+-- gate over a head instruction and two sequence pieces).
+and_assoc : (a b c : Bool) → ((a && b) && c) ≡ (a && (b && c))
+and_assoc false b c = refl
+and_assoc true false c = refl
+and_assoc true true c = refl
+
+-- Main composition law: the float gate over a concatenation is the
+-- conjunction of the gates over the pieces, for either mode.
+pub seq_floats_ok_append : (fl : Bool) (xs ys : InstrSeq)
+    → seq_floats_ok fl (append_seq xs ys) ≡ (seq_floats_ok fl xs && seq_floats_ok fl ys)
+unfolding append_seq seq_floats_ok
+seq_floats_ok_append fl InstrSeq.snil ys =
+    let step : seq_floats_ok fl ys ≡ (true && seq_floats_ok fl ys) = refl in step
+seq_floats_ok_append fl (InstrSeq.scons ins rest) ys =
+    rw (seq_floats_ok_append fl rest ys)
+      let regroup : (instr_floats_ok fl ins && (seq_floats_ok fl rest && seq_floats_ok fl ys))
+            ≡ ((instr_floats_ok fl ins && seq_floats_ok fl rest) && seq_floats_ok fl ys) =
+          let assoc : ((instr_floats_ok fl ins && seq_floats_ok fl rest) && seq_floats_ok fl ys)
+              ≡ (instr_floats_ok fl ins && (seq_floats_ok fl rest && seq_floats_ok fl ys)) =
+            and_assoc (instr_floats_ok fl ins) (seq_floats_ok fl rest) (seq_floats_ok fl ys) in
+          rw assoc refl in
+        regroup
+
+-- If a concatenated body passes the gate, the left piece passes:
+-- assembly cannot hide a float instruction in the prefix.
+pub seq_floats_ok_append_left : (fl : Bool) (xs ys : InstrSeq)
+    → seq_floats_ok fl (append_seq xs ys) ≡ true
+    → seq_floats_ok fl xs ≡ true
+seq_floats_ok_append_left fl xs ys h =
+    let both : (seq_floats_ok fl xs && seq_floats_ok fl ys) ≡ true =
+      sym (seq_floats_ok_append fl xs ys) ∙ h in
+    split (seq_floats_ok fl xs) both
+  where
+    split : (b : Bool) → (b && seq_floats_ok fl ys) ≡ true → b ≡ true
+    split false bad = absurd (cc only bad)
+    split true _ = refl
+
+-- Likewise the right piece passes: no float instruction hides in the
+-- suffix either.
+pub seq_floats_ok_append_right : (fl : Bool) (xs ys : InstrSeq)
+    → seq_floats_ok fl (append_seq xs ys) ≡ true
+    → seq_floats_ok fl ys ≡ true
+seq_floats_ok_append_right fl xs ys h =
+    let both : (seq_floats_ok fl xs && seq_floats_ok fl ys) ≡ true =
+      sym (seq_floats_ok_append fl xs ys) ∙ h in
+    split (seq_floats_ok fl xs) both
+  where
+    split : (b : Bool) → (b && seq_floats_ok fl ys) ≡ true → seq_floats_ok fl ys ≡ true
+    split false bad = absurd (cc only bad)
+    split true good = good
+
+-- Block gate decomposition: a block passes exactly when its block type
+-- is allowed and its body passes, so nested bodies compose with the
+-- append law above.
+pub instr_floats_ok_block : (fl : Bool) (bt : BlockType) (body : InstrSeq)
+    → instr_floats_ok fl (Instr.block bt body) ≡ (bt_allowed fl bt && seq_floats_ok fl body)
+unfolding instr_floats_ok
+instr_floats_ok_block fl bt body =
+    let step : instr_floats_ok fl (Instr.block bt body)
+        ≡ (bt_allowed fl bt && seq_floats_ok fl body) =
+      refl in
+    step
+
+-- A float constant is gated exactly by the mode flag, whatever its
+-- bits; an integer constant is never gated.
+pub instr_floats_ok_f32_const :
+    (fl : Bool) (bits : U32) → instr_floats_ok fl (Instr.f32_const bits) ≡ fl
+unfolding instr_floats_ok
+instr_floats_ok_f32_const fl bits =
+    let step : instr_floats_ok fl (Instr.f32_const bits) ≡ fl = refl in step
+
+pub instr_floats_ok_i32_const :
+    (fl : Bool) (bits : U32) → instr_floats_ok fl (Instr.i32_const bits) ≡ true
+unfolding instr_floats_ok
+instr_floats_ok_i32_const fl bits =
+    let step : instr_floats_ok fl (Instr.i32_const bits) ≡ true = refl in step

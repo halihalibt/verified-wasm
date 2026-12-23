@@ -1,0 +1,470 @@
+-- Labels, activations and control frames as an inductive relation `Runs`, and that it is the relation `HoldsFrames` of
+-- `specs/ControlFrames.antt`. The specification speaks of the control frame number `i`, and the proofs go by induction.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.StateModel use take_is
+from Rattle.verified_wasm_core.specs.ControlFrames use BelongsTo, GoesOnAt, HoldsFrames, StandsFor
+from Rattle.verified_wasm_core.specs.InterpState use HoldsOver, HoldsSlots
+from Rattle.verified_wasm_core.types use
+    callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl, state-ActiveFrame as ActiveFrame, types-VerifiedFunc as VerifiedFunc,
+    types-WasmOp as WasmOp
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, WasmVal
+from VerifiedWasmSpec.Syntax use InstrSeq
+from VerifiedWasmSpec.X86JitSpec use encode_wasm_val64
+from X86.Base.Bits use toNat
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop_left, get_elem?, length, length-append, length-reverse, length-take_of_le, take,
+    take-append-drop, take-append_of_le, take_left
+from std.List use append-nil, append_assoc, foldr, map, map-append, reverse, reverse-append
+from native.Bool use leb
+from std.Bool use Bool, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Lists.
+pub map_take : {A B : Type 0} (f : A → B) (n : ℕ) (xs : List A) → map f (take n xs) ≡ take n (map f xs)
+map_take f zero xs = refl
+map_take f (suc n) [] = refl
+map_take f (suc n) (x ∷ xs) = ap (λ l. f x ∷ l) (map_take f n xs)
+
+pub map_drop : {A B : Type 0} (f : A → B) (n : ℕ) (xs : List A) → map f (drop n xs) ≡ drop n (map f xs)
+map_drop f zero xs = refl
+map_drop f (suc n) [] = refl
+map_drop f (suc n) (x ∷ xs) = map_drop f n xs
+
+pub map_length : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+map_length f [] = refl
+map_length f (_ ∷ xs) = ap suc (map_length f xs)
+
+pub cut : {A : Type 0} (whole low middle top : List A) → whole ≡ low ++ (middle ++ top)
+    → take (length low) whole ++ drop (length whole - length top) whole ≡ low ++ top
+cut whole low middle top is =
+    let long : length whole ≡ length low + (length middle + length top) =
+      ap length is ∙ length-append low (middle ++ top) ∙ ap (λ n. length low + n) (length-append middle top) in
+    let place : length whole - length top ≡ length (low ++ middle) = omega only (long, length-append low middle) in
+    let above : drop (length whole - length top) whole ≡ top =
+      rw (place, is, sym (append_assoc low middle top)) (drop_left (low ++ middle) top) in
+    rw (above, is) (ap (λ l. l ++ top) (take_left low (middle ++ top)))
+
+-- One slot, as `HoldsOver` writes it.
+abbrev pub bits : WasmVal → Option ℕ
+bits v = elim v [ WasmVal.vv128 _ ↦ none | x ↦ some (toNat (encode_wasm_val64 x)) ]
+
+pub counted : (callers stack : List ℕ) (vals : List WasmVal) → HoldsOver callers stack (reverse vals) → length stack ≡ length callers + length vals
+unfolding HoldsOver
+counted callers stack vals h =
+    let whole : length (map some stack) ≡ length (map some callers) + length (map bits (reverse vals)) = ap length h ∙ length-append (map some callers) _ in
+    sym (map_length some stack) ∙ whole ∙ cc only (map_length some callers, map_length bits (reverse vals), length-reverse vals)
+
+-- The operands `live` of the innermost block, those of the blocks that a branch skips and those below, on the stack. The
+-- branch leaves the top `n` over those below.
+pub kept : (callers stack : List ℕ) (live skipped under : List WasmVal) (n : ℕ) → n ≤ length live
+    → HoldsOver callers stack (reverse (live ++ (skipped ++ under)))
+    → HoldsOver callers (take (length callers + length under) stack ++ drop (length stack - n) stack) (reverse (take n live ++ under))
+unfolding HoldsOver
+kept callers stack live skipped under n enough h =
+    let a = map some callers in
+    let u = map bits (reverse under) in
+    let s = map bits (reverse skipped) in
+    let d = map bits (reverse (drop n live)) in
+    let top = map bits (reverse (take n live)) in
+    let live_is : reverse live ≡ reverse (drop n live) ++ reverse (take n live) =
+      ap reverse (sym (take-append-drop n live)) ∙ reverse-append (take n live) (drop n live) in
+    let vals_are : reverse (live ++ (skipped ++ under)) ≡ reverse under ++ (reverse skipped ++ (reverse (drop n live) ++ reverse (take n live))) =
+      reverse-append live (skipped ++ under) ∙ cc only (reverse-append skipped under, live_is)
+        ∙ append_assoc (reverse under) (reverse skipped) _ in
+    let bits_are : map bits (reverse (live ++ (skipped ++ under))) ≡ u ++ (s ++ (d ++ top)) =
+      ap (map bits) vals_are ∙ map-append bits (reverse under) _
+        ∙ ap (λ l. u ++ l) (map-append bits (reverse skipped) _ ∙ ap (λ l. s ++ l) (map-append bits (reverse (drop n live)) (reverse (take n live)))) in
+    let whole : map some stack ≡ (a ++ u) ++ ((s ++ d) ++ top) =
+      h ∙ ap (λ l. a ++ l) bits_are ∙ sym (append_assoc a u _) ∙ ap (λ l. (a ++ u) ++ l) (sym (append_assoc s d top)) in
+    let low_long : length (a ++ u) ≡ length callers + length under =
+      length-append a u ∙ cc only (map_length some callers, map_length bits (reverse under), length-reverse under) in
+    let top_long : length top ≡ n = map_length bits (reverse (take n live)) ∙ length-reverse (take n live) ∙ length-take_of_le n live enough in
+    let low0 = take (length callers + length under) stack in
+    let top0 = drop (length stack - n) stack in
+    let taken : map some low0 ≡ take (length (a ++ u)) (map some stack) = map_take some _ stack ∙ ap (λ k. take k (map some stack)) (sym low_long) in
+    let dropped : map some top0 ≡ drop (length (map some stack) - length top) (map some stack) =
+      map_drop some _ stack ∙ cc only (map_length some stack, top_long) in
+    let there : map some (low0 ++ top0) ≡ (a ++ u) ++ top =
+      map-append some low0 top0 ∙ rw (taken, dropped) (cut (map some stack) (a ++ u) (s ++ d) top whole) in
+    there ∙ append_assoc a u top
+      ∙ ap (λ l. a ++ l) (sym (ap (map bits) (reverse-append (take n live) under) ∙ map-append bits (reverse under) (reverse (take n live))))
+
+-- The slots of an activation that returns `vals` to its caller, whose operands in reach are `low`.
+pub stacked : (below callers stack : List ℕ) (vals low : List WasmVal) → HoldsOver callers stack (reverse vals) → HoldsOver below callers (reverse low)
+    → HoldsOver below stack (reverse (vals ++ low))
+unfolding HoldsOver
+stacked below callers stack vals low h g =
+    rw (h, g, reverse-append vals low, map-append bits (reverse low) (reverse vals)) (append_assoc (map some below) _ _)
+
+-- The same without operands below.
+pub kept_top : (low stack : List ℕ) (live skipped : List WasmVal) (n : ℕ) → n ≤ length live → HoldsOver low stack (reverse (live ++ skipped))
+    → HoldsOver low (take (length low) stack ++ drop (length stack - n) stack) (reverse (take n live))
+kept_top low stack live skipped n enough h =
+    let same : length low + 0 ≡ length low = omega in
+    rw (append-nil (take n live), same) at (kept low stack live skipped [] n enough (rw (append-nil skipped) h))
+
+pub injected : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+injected h = cc only h
+
+pub heads : {A : Type 0} {x y : A} {xs ys : List A} → x ∷ xs ≡ y ∷ ys → (x ≡ y) × (xs ≡ ys)
+heads h = (cc only h, cc only h)
+
+-- `whole` starts with `low`.
+abbrev pub Under : (low whole : List ℕ) → Type 0
+Under low whole = (top : List ℕ) × (whole ≡ low ++ top)
+
+somes_apart : (xs ys : List ℕ) → map some xs ≡ map some ys → xs ≡ ys
+somes_apart [] [] _ = refl
+somes_apart [] (_ ∷ _) h = absurd (cc only h)
+somes_apart (_ ∷ _) [] h = absurd (cc only h)
+somes_apart (x ∷ xs) (y ∷ ys) h = let (a, b) = heads h in cc only (injected a, somes_apart xs ys b)
+
+pub under : (low whole : List ℕ) (vals : List WasmVal) → HoldsOver low whole vals → Under low whole
+unfolding HoldsOver
+under low whole vals h =
+    let same : map some (take (length low) whole) ≡ map some low =
+      map_take some (length low) whole ∙ ap (take (length low)) h
+        ∙ ap (λ n. take n (map some low ++ map bits vals)) (sym (map_length some low)) ∙ take_left (map some low) (map bits vals) in
+    (drop (length low) whole, sym (take-append-drop (length low) whole) ∙ ap (λ l. l ++ drop (length low) whole) (somes_apart _ low same))
+
+pub under_under : (low middle whole : List ℕ) → Under low middle → Under middle whole → Under low whole
+under_under low middle whole (a, middle_is) (b, whole_is) = (a ++ b, whole_is ∙ ap (λ l. l ++ b) middle_is ∙ append_assoc low a b)
+
+pub under_all : (whole : List ℕ) → Under whole whole
+under_all whole = ([], sym (append-nil whole))
+
+pub cut_at : (low whole : List ℕ) → Under low whole → (take (length low) whole ≡ low) × (length low ≤ length whole)
+cut_at low whole (top, is) = (ap (take (length low)) is ∙ take_left low top, omega only (ap length is ∙ length-append low top))
+
+-- Without operands, the slots are those below.
+pub no_operands : (low : List ℕ) → HoldsOver low low []
+unfolding HoldsOver
+no_operands low = sym (append-nil (map some low))
+
+-- Where the code of the function `idx` ends.
+abbrev pub EndOf : List VerifiedFunc → ℕ → ℕ
+EndOf funcs idx = elim (get_elem? funcs idx) [ some func ↦ length func.ops | none ↦ 0 ]
+
+abbrev pub Place : (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (idx pc : ℕ) → InstrSeq → List CtrlFrame → Type 0
+Place funcs at idx pc code cfs = (op : WasmOp) × GoesOnAt funcs at idx pc op code cfs
+
+-- The slots between two heights hold operands that a control frame has saved, from the top down.
+abbrev pub Keeps : (low high : List ℕ) (saved : List WasmVal) → Type 0
+Keeps low high saved = HoldsOver low high (reverse (take (length high - length low) saved))
+
+-- How many control frames are those of functions, and how many blocks are open in the innermost one.
+abbrev pub Calls : List CtrlFrame → ℕ
+Calls cfs = foldr (λ cf n. elim cf.kind [ CtrlKind.func_k _ _ ↦ suc n | _ ↦ n ]) 0 cfs
+
+abbrev pub Open : List CtrlFrame → ℕ
+Open cfs = foldr (λ cf n. elim cf.kind [ CtrlKind.func_k _ _ ↦ 0 | _ ↦ suc n ]) 0 cfs
+
+-- The activations and the labels, innermost first, stand for the control frames. `low` are the slots below the innermost
+-- label and `lo` the locals below the innermost activation.
+pub data Runs (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq)
+    : List ActiveFrame → List RuntimeCtrl → List CtrlFrame → (low lo : List ℕ) → Type 0 where
+  root : {fr : ActiveFrame} {label : RuntimeCtrl} {arity : ℕ}
+    → label ≡ record { kind = LabelKind.Func; arity = arity; results = arity; stack_base = 0; target_pc = EndOf funcs fr.func_idx }
+    → fr.stack_base ≡ 0 → fr.locals_base ≡ 0
+    → Runs funcs at [ fr ] [ label ] [ record { kind = CtrlKind.func_k arity []; saved_stack = []; rest_code = InstrSeq.snil } ] [] []
+  called : {fr caller : ActiveFrame} {acts : List ActiveFrame} {label : RuntimeCtrl} {labels : List RuntimeCtrl} {cfs : List CtrlFrame}
+      {arity : ℕ} {saved_locals saved : List WasmVal} {rest : InstrSeq} {low low' lo lo' : List ℕ}
+    → label ≡ record { kind = LabelKind.Func; arity = arity; results = arity; stack_base = length low'; target_pc = EndOf funcs fr.func_idx }
+    → fr.stack_base ≡ length low' → fr.locals_base ≡ length lo' → Keeps low low' saved → HoldsOver lo lo' saved_locals
+    → Place funcs at caller.func_idx caller.pc rest cfs → Runs funcs at (caller ∷ acts) labels cfs low lo
+    → Runs funcs at (fr ∷ caller ∷ acts) (label ∷ labels)
+        (record { kind = CtrlKind.func_k arity saved_locals; saved_stack = saved; rest_code = rest } ∷ cfs) low' lo'
+  block : {fr : ActiveFrame} {acts : List ActiveFrame} {label : RuntimeCtrl} {labels : List RuntimeCtrl} {cfs : List CtrlFrame}
+      {arity target : ℕ} {saved : List WasmVal} {rest : InstrSeq} {low low' lo : List ℕ}
+    → label ≡ record { kind = LabelKind.Block; arity = arity; results = arity; stack_base = length low'; target_pc = target }
+    → Keeps low low' saved → Place funcs at fr.func_idx target rest cfs → Runs funcs at (fr ∷ acts) labels cfs low lo
+    → Runs funcs at (fr ∷ acts) (label ∷ labels) (record { kind = CtrlKind.block_k arity; saved_stack = saved; rest_code = rest } ∷ cfs) low' lo
+  loop : {fr : ActiveFrame} {acts : List ActiveFrame} {label : RuntimeCtrl} {labels : List RuntimeCtrl} {cfs : List CtrlFrame}
+      {arity target : ℕ} {saved : List WasmVal} {body rest : InstrSeq} {low low' lo : List ℕ}
+    → label ≡ record { kind = LabelKind.Loop; arity = 0; results = arity; stack_base = length low'; target_pc = target }
+    → Keeps low low' saved
+    → Place funcs at fr.func_idx target body (record { kind = CtrlKind.loop_k 0 arity body; saved_stack = saved; rest_code = rest } ∷ cfs)
+    → Runs funcs at (fr ∷ acts) labels cfs low lo
+    → Runs funcs at (fr ∷ acts) (label ∷ labels)
+        (record { kind = CtrlKind.loop_k 0 arity body; saved_stack = saved; rest_code = rest } ∷ cfs) low' lo
+
+-- The operands of the innermost block start at its label's height, and the locals of the running function at its base.
+pub base_is : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {label : RuntimeCtrl} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at acts (label ∷ labels) cfs low lo → label.stack_base ≡ length low
+base_is (Runs.root is a b) = ap (λ l. l.stack_base) is
+base_is (Runs.called is a b k l p runs) = ap (λ l. l.stack_base) is
+base_is (Runs.block is k p runs) = ap (λ l. l.stack_base) is
+base_is (Runs.loop is k p runs) = ap (λ l. l.stack_base) is
+
+pub locals_at : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {fr : ActiveFrame} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at (fr ∷ acts) labels cfs low lo → fr.locals_base ≡ length lo
+locals_at (Runs.root is a b) = b
+locals_at (Runs.called is a b k l p runs) = b
+locals_at (Runs.block is k p runs) = locals_at runs
+locals_at (Runs.loop is k p runs) = locals_at runs
+
+pub labelled : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at acts labels cfs low lo → (label : RuntimeCtrl) × (labels' : List RuntimeCtrl) × (labels ≡ label ∷ labels')
+labelled (Runs.root is a b) = (_, _, refl)
+labelled (Runs.called is a b k l p runs) = (_, _, refl)
+labelled (Runs.block is k p runs) = (_, _, refl)
+labelled (Runs.loop is k p runs) = (_, _, refl)
+
+pub framed : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at acts labels cfs low lo → (cf : CtrlFrame) × (cfs' : List CtrlFrame) × (cfs ≡ cf ∷ cfs')
+framed (Runs.root is a b) = (_, _, refl)
+framed (Runs.called is a b k l p runs) = (_, _, refl)
+framed (Runs.block is k p runs) = (_, _, refl)
+framed (Runs.loop is k p runs) = (_, _, refl)
+
+-- The relation doesn't depend on where the running function is.
+pub moved : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {fr : ActiveFrame} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} (pc : ℕ)
+    → Runs funcs at (fr ∷ acts) labels cfs low lo → Runs funcs at (record fr { pc = pc } ∷ acts) labels cfs low lo
+moved pc (Runs.root is a b) = Runs.root is a b
+moved pc (Runs.called is a b k l p runs) = Runs.called is a b k l p runs
+moved pc (Runs.block is k p runs) = Runs.block is k p (moved pc runs)
+moved pc (Runs.loop is k p runs) = Runs.loop is k p (moved pc runs)
+
+-- What `HoldsFrames` says of each control frame.
+abbrev pub Base : List RuntimeCtrl → ℕ
+Base labels = elim labels [ [] ↦ 0 | around ∷ _ ↦ around.stack_base ]
+
+abbrev pub Stands : (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) → List ActiveFrame → List RuntimeCtrl → List CtrlFrame
+    → (vstack arena : List ℕ) → Type 0
+Stands funcs at acts labels cfs vstack arena =
+    (i : ℕ) (cf : CtrlFrame) (outer : List CtrlFrame) (label : RuntimeCtrl) (labels' : List RuntimeCtrl)
+    → drop i cfs ≡ cf ∷ outer → drop i labels ≡ label ∷ labels'
+    → (owner : ActiveFrame) × (below : List ActiveFrame) × BelongsTo acts cfs i owner below
+      × StandsFor funcs at vstack arena owner below (Base labels') label.kind label cf outer
+
+yes : (a b : ℕ) → leb a b ≡ true → a ≤ b
+yes a b h = grind_qf only h
+
+is_yes : (a b : ℕ) → a ≤ b → leb a b ≡ true
+is_yes a b h = grind_qf only h
+
+-- From the specification to the inductive relation.
+pub enter : (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (vstack arena : List ℕ) (fr : ActiveFrame) (acts : List ActiveFrame)
+    (labels : List RuntimeCtrl) (cfs : List CtrlFrame)
+    → suc (length acts) ≡ Calls cfs → length labels ≡ length cfs → Stands funcs at (fr ∷ acts) labels cfs vstack arena
+    → (label : RuntimeCtrl) × (labels' : List RuntimeCtrl) × (labels ≡ label ∷ labels') × (label.stack_base ≤ length vstack)
+      × (fr.locals_base ≤ length arena)
+      × Runs funcs at (fr ∷ acts) labels cfs (take label.stack_base vstack) (take fr.locals_base arena)
+enter funcs at vstack arena fr acts labels [] deep count stands = absurd (omega only deep)
+enter funcs at vstack arena fr acts [] (cf ∷ cfs) deep count stands = absurd (omega only count)
+enter funcs at vstack arena fr acts (record { kind = LabelKind.Block; arity = taken; results = arity; stack_base = height; target_pc = target } ∷ labels)
+    (record { kind = kind; saved_stack = saved; rest_code = rest } ∷ cfs) deep count stands =
+    let (owner, below, mine, stand) = stands 0 _ cfs _ labels refl refl in
+    let (op, found, keeps, place) = stand in
+    let (fr_is, _) = heads mine in
+    let kind_is : kind ≡ CtrlKind.block_k arity = cc only found in
+    let taken_is : taken ≡ arity = cc only found in
+    let fits = yes height (length vstack) (cc only found) in
+    let (around, others, labels_are, fits', arena_fits, runs) =
+      enter funcs at vstack arena fr acts labels cfs (rw kind_is at deep) (omega only count) (λ i. rw kind_is at (stands (suc i))) in
+    let high = length-take_of_le height vstack fits in
+    let high' = length-take_of_le around.stack_base vstack fits' in
+    let label : RuntimeCtrl = record { kind = LabelKind.Block; arity = taken; results = arity; stack_base = height; target_pc = target } in
+    (label, labels, refl, fits, arena_fits, rw kind_is
+      (Runs.block (rw (taken_is, high) refl) (rw (high, high') (rw labels_are at keeps)) (op, rw (sym fr_is) at place) runs))
+enter funcs at vstack arena fr acts (record { kind = LabelKind.Loop; arity = taken; results = arity; stack_base = height; target_pc = target } ∷ labels)
+    (record { kind = kind; saved_stack = saved; rest_code = rest } ∷ cfs) deep count stands =
+    let (owner, below, mine, stand) = stands 0 _ cfs _ labels refl refl in
+    let (body, op, found, keeps, place) = stand in
+    let (fr_is, _) = heads mine in
+    let kind_is : kind ≡ CtrlKind.loop_k 0 arity body = cc only found in
+    let taken_is : taken ≡ 0 = cc only found in
+    let fits = yes height (length vstack) (cc only found) in
+    let (around, others, labels_are, fits', arena_fits, runs) =
+      enter funcs at vstack arena fr acts labels cfs (rw kind_is at deep) (omega only count) (λ i. rw kind_is at (stands (suc i))) in
+    let high = length-take_of_le height vstack fits in
+    let high' = length-take_of_le around.stack_base vstack fits' in
+    let label : RuntimeCtrl = record { kind = LabelKind.Loop; arity = taken; results = arity; stack_base = height; target_pc = target } in
+    (label, labels, refl, fits, arena_fits, rw kind_is
+      (Runs.loop (rw (taken_is, high) refl) (rw (high, high') (rw labels_are at keeps)) (op, rw (sym fr_is, kind_is) at place) runs))
+enter funcs at vstack arena fr [] (record { kind = LabelKind.Func; arity = taken; results = arity; stack_base = height; target_pc = target } ∷ labels)
+    (record { kind = kind; saved_stack = saved; rest_code = rest } ∷ cfs) deep count stands =
+    let (owner, below, mine, stand) = stands 0 _ cfs _ labels refl refl in
+    let (locals, found, keeps, first, others) = stand in
+    let (fr_is, below_is) = heads mine in
+    let one = first (sym below_is) in
+    let none_left : cfs ≡ [] = cc only one in
+    let cf : CtrlFrame = record { kind = kind; saved_stack = saved; rest_code = rest } in
+    let cf_is : cf ≡ record { kind = CtrlKind.func_k arity []; saved_stack = []; rest_code = InstrSeq.snil } = cc only one in
+    let low_is : owner.stack_base ≡ 0 = cc only one in
+    let lo_is : owner.locals_base ≡ 0 = cc only one in
+    let height_is : height ≡ 0 = cc only (found, low_is) in
+    let target_is : target ≡ EndOf funcs owner.func_idx = cc only found in
+    let taken_is : taken ≡ arity = cc only found in
+    let no_labels : labels ≡ [] = nothing labels (rw none_left at count) in
+    let lo_is' : fr.locals_base ≡ 0 = rw (sym fr_is) at lo_is in
+    let low_is' : fr.stack_base ≡ 0 = rw (sym fr_is) at low_is in
+    let target_is' : target ≡ EndOf funcs fr.func_idx = rw (sym fr_is) at target_is in
+    let label : RuntimeCtrl = record { kind = LabelKind.Func; arity = taken; results = arity; stack_base = height; target_pc = target } in
+    let label_is : label ≡ record { kind = LabelKind.Func; arity = arity; results = arity; stack_base = 0; target_pc = EndOf funcs fr.func_idx } = cc only (height_is, target_is', taken_is) in
+    let runs : Runs funcs at [ fr ] [ label ] [ record { kind = CtrlKind.func_k arity []; saved_stack = []; rest_code = InstrSeq.snil } ] [] [] =
+      Runs.root label_is low_is' lo_is' in
+    let bottom : take height vstack ≡ [] = ap (λ n. take n vstack) height_is in
+    let lo_bottom : take fr.locals_base arena ≡ [] = ap (λ n. take n arena) lo_is' in
+    (label, labels, refl, omega only height_is, omega only lo_is', rw (cf_is, none_left, no_labels, bottom, lo_bottom) runs)
+  where
+    nothing : (labels : List RuntimeCtrl) → suc (length labels) ≡ 1 → labels ≡ []
+    nothing [] _ = refl
+    nothing (_ ∷ _) h = absurd (omega only h)
+enter funcs at vstack arena fr (caller ∷ acts) (record { kind = LabelKind.Func; arity = taken; results = arity; stack_base = height; target_pc = target } ∷ labels)
+    (record { kind = kind; saved_stack = saved; rest_code = rest } ∷ cfs) deep count stands =
+    let (owner, below, mine, stand) = stands 0 _ cfs _ labels refl refl in
+    let (locals, found, keeps, first, others) = stand in
+    let (fr_is, below_is) = heads mine in
+    let (op, place, below_locals) = others caller acts (sym below_is) in
+    let kind_is : kind ≡ CtrlKind.func_k arity locals = cc only found in
+    let taken_is : taken ≡ arity = cc only found in
+    let fits = yes height (length vstack) (cc only found) in
+    let lo_fits : fr.locals_base ≤ length arena = yes fr.locals_base (length arena) (cc only (found, fr_is)) in
+    let (around, others', labels_are, fits', arena_fits, runs) =
+      enter funcs at vstack arena caller acts labels cfs (omega only (rw kind_is at deep)) (omega only count) (λ i. rw kind_is at (stands (suc i))) in
+    let high = length-take_of_le height vstack fits in
+    let high' = length-take_of_le around.stack_base vstack fits' in
+    let lo_high = length-take_of_le fr.locals_base arena lo_fits in
+    let base : height ≡ fr.stack_base = cc only (found, fr_is) in
+    let target_is : target ≡ EndOf funcs fr.func_idx = rw (sym fr_is) at (let t : target ≡ EndOf funcs owner.func_idx = cc only found in t) in
+    let label : RuntimeCtrl = record { kind = LabelKind.Func; arity = taken; results = arity; stack_base = height; target_pc = target } in
+    (label, labels, refl, fits, lo_fits, rw kind_is
+      (Runs.called (rw (taken_is, high, target_is) refl) (sym base ∙ sym high) (sym lo_high) (rw (high, high') (rw labels_are at keeps))
+        (rw (sym fr_is) at below_locals) (op, place) runs))
+
+-- One more label and control frame on top.
+stack_up : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {vstack arena : List ℕ}
+    (label : RuntimeCtrl) (labels : List RuntimeCtrl) (cf : CtrlFrame) (cfs : List CtrlFrame) (owner : ActiveFrame) (below : List ActiveFrame)
+    → acts ≡ owner ∷ below → StandsFor funcs at vstack arena owner below (Base labels) label.kind label cf cfs
+    → ((i : ℕ) (cf' : CtrlFrame) (outer : List CtrlFrame) (label' : RuntimeCtrl) (labels' : List RuntimeCtrl)
+        → drop i cfs ≡ cf' ∷ outer → drop i labels ≡ label' ∷ labels'
+        → (owner : ActiveFrame) × (below : List ActiveFrame) × BelongsTo acts (cf ∷ cfs) (suc i) owner below
+          × StandsFor funcs at vstack arena owner below (Base labels') label'.kind label' cf' outer)
+    → Stands funcs at acts (label ∷ labels) (cf ∷ cfs) vstack arena
+stack_up label labels cf cfs owner below is first others zero cf' outer label' labels' a b =
+    let (a1, a2) = heads a in
+    let (b1, b2) = heads b in
+    (owner, below, is, rw (a1, a2, b1, b2) at first)
+stack_up label labels cf cfs owner below is first others (suc i) cf' outer label' labels' a b = others i cf' outer label' labels' a b
+
+-- From the inductive relation to the specification.
+pub leave : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} (vstack arena : List ℕ) → Runs funcs at acts labels cfs low lo → Under low vstack → Under lo arena
+    → (length acts ≡ Calls cfs) × (length labels ≡ length cfs) × Stands funcs at acts labels cfs vstack arena
+leave vstack arena (Runs.root {fr} {label} is a b) low_in lo_in =
+    (refl, refl, stack_up label [] _ [] fr [] refl
+      (rw is ([], cc only (a, is_yes 0 (length vstack) omega, is_yes fr.locals_base (length arena) (omega only b)), no_operands [], λ _. cc only (a, b),
+        λ caller others h. absurd (cc only h)))
+      (λ i cf' outer label' labels' h. absurd (none_there i h)))
+  where
+    none_there : (i : ℕ) {cf' : CtrlFrame} {outer : List CtrlFrame} → drop i [] ≡ cf' ∷ outer → ⊥
+    none_there zero h = absurd (cc only h)
+    none_there (suc _) h = absurd (cc only h)
+leave vstack arena (Runs.called {fr} {caller} {acts} {label} {labels} {cfs} {saved_locals} {low} {low'} {lo} {lo'} is a b keeps below_locals (op, place) runs) low_in lo_in =
+    let low_under = under_under low low' vstack (under low low' _ keeps) low_in in
+    let lo_under = under_under lo lo' arena (under lo lo' _ below_locals) lo_in in
+    let (deep, count, stands) = leave vstack arena runs low_under lo_under in
+    let (whole, fits) = cut_at low' vstack low_in in
+    let (whole', _) = cut_at low vstack low_under in
+    let (lo_whole, lo_fits) = cut_at lo' arena lo_in in
+    let (lo_whole', _) = cut_at lo arena lo_under in
+    let (around, others, labels_are) = labelled runs in
+    let base : Base labels ≡ length low = ap Base labels_are ∙ base_is (rw labels_are at runs) in
+    (ap suc deep, ap suc count, stack_up label labels _ cfs fr (caller ∷ acts) refl
+      (rw is (saved_locals, cc only (a, is_yes (length low') (length vstack) fits, is_yes fr.locals_base (length arena) (omega only (b, lo_fits))),
+        rw (base, whole, whole') keeps, λ h. absurd (cc only h),
+        λ caller' others' h. let (c, _) = heads h in
+          rw (sym c) (op, place, rw (locals_at runs, b, lo_whole, lo_whole') below_locals)))
+      stands)
+leave vstack arena (Runs.block {fr} {acts} {label} {labels} {cfs} {low} {low'} is keeps (op, place) runs) low_in lo_in =
+    let low_under = under_under low low' vstack (under low low' _ keeps) low_in in
+    let (deep, count, stands) = leave vstack arena runs low_under lo_in in
+    let (whole, fits) = cut_at low' vstack low_in in
+    let (whole', _) = cut_at low vstack low_under in
+    let (around, others, labels_are) = labelled runs in
+    let base : Base labels ≡ length low = ap Base labels_are ∙ base_is (rw labels_are at runs) in
+    (deep, ap suc count, stack_up label labels _ cfs fr acts refl
+      (rw is (op, cc only (is_yes (length low') (length vstack) fits), rw (base, whole, whole') keeps, place))
+      stands)
+leave vstack arena (Runs.loop {fr} {acts} {label} {labels} {cfs} {body} {low} {low'} is keeps (op, place) runs) low_in lo_in =
+    let low_under = under_under low low' vstack (under low low' _ keeps) low_in in
+    let (deep, count, stands) = leave vstack arena runs low_under lo_in in
+    let (whole, fits) = cut_at low' vstack low_in in
+    let (whole', _) = cut_at low vstack low_under in
+    let (around, others, labels_are) = labelled runs in
+    let base : Base labels ≡ length low = ap Base labels_are ∙ base_is (rw labels_are at runs) in
+    (deep, ap suc count, stack_up label labels _ cfs fr acts refl
+      (rw is (body, op, cc only (is_yes (length low') (length vstack) fits), rw (base, whole, whole') keeps, place))
+      stands)
+
+-- The whole relation, from the inductive one: `live` are the operands of the innermost block that the slots hold.
+pub holds : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {fr : ActiveFrame} {waiting : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} (frames : List ActiveFrame) (ctrls : List RuntimeCtrl) (vstack arena : List ℕ) (op : WasmOp)
+    (live locals operands : List WasmVal) (code : InstrSeq)
+    → Runs funcs at (fr ∷ waiting) labels cfs low lo → reverse frames ≡ fr ∷ waiting → reverse ctrls ≡ labels
+    → GoesOnAt funcs at fr.func_idx fr.pc op code cfs → HoldsOver lo arena locals → HoldsOver low vstack (reverse live)
+    → take (length live) operands ≡ live
+    → HoldsFrames funcs at frames ctrls vstack arena op locals operands cfs code
+holds {funcs} {at} {fr} {waiting} {labels} {cfs} {low} {lo} frames ctrls vstack arena op live locals operands code runs frames_are ctrls_are place locals_held held live_is =
+    let low_in = under low vstack _ held in
+    let lo_in = under lo arena _ locals_held in
+    let (deep, count, stands) = leave vstack arena runs low_in lo_in in
+    let (whole, _) = cut_at low vstack low_in in
+    let (lo_whole, _) = cut_at lo arena lo_in in
+    let many = counted low vstack live held in
+    let top : length vstack - length low ≡ length live = omega only many in
+    let frames_long : length frames ≡ Calls cfs = sym (length-reverse frames) ∙ ap length frames_are ∙ deep in
+    let ctrls_long : length ctrls ≡ length cfs = sym (length-reverse ctrls) ∙ ap length ctrls_are ∙ count in
+    (fr, waiting, frames_are, cc only (frames_long, ctrls_long), place, rw (locals_at runs, lo_whole) locals_held,
+      (λ label labels' h.
+        let base = base_is (rw (sym ctrls_are ∙ h) at runs) in
+        rw (base, whole, top, live_is) held),
+      rw (frames_are, ctrls_are) stands)
+
+-- What the specification says of the innermost label and activation.
+pub record Inside (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (frames : List ActiveFrame) (ctrls : List RuntimeCtrl)
+    (vstack arena : List ℕ) (op : WasmOp) (locals operands : List WasmVal) (cfs : List CtrlFrame) (code : InstrSeq) : Type 0 where
+  pub fr : ActiveFrame
+  pub waiting : List ActiveFrame
+  pub frames_are : reverse frames ≡ fr ∷ waiting
+  pub label : RuntimeCtrl
+  pub labels : List RuntimeCtrl
+  pub ctrls_are : reverse ctrls ≡ label ∷ labels
+  pub low : List ℕ
+  pub lo : List ℕ
+  pub live : List WasmVal
+  pub live_is : take (length live) operands ≡ live
+  pub live_top : live ≡ take (length vstack - label.stack_base) operands
+  pub runs : Runs funcs at (fr ∷ waiting) (label ∷ labels) cfs low lo
+  pub lo_is : lo ≡ take fr.locals_base arena
+  pub place : GoesOnAt funcs at fr.func_idx fr.pc op code cfs
+  pub locals_held : HoldsOver lo arena locals
+  pub held : HoldsOver low vstack (reverse live)
+  pub deep : length frames ≡ Calls cfs
+
+pub take_length : {A : Type 0} (n : ℕ) (xs : List A) → take (length (take n xs)) xs ≡ take n xs
+take_length zero xs = refl
+take_length (suc n) [] = refl
+take_length (suc n) (x ∷ xs) = ap (λ l. x ∷ l) (take_length n xs)
+
+pub inside : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {frames : List ActiveFrame} {ctrls : List RuntimeCtrl}
+    {vstack arena : List ℕ} {op : WasmOp} {locals operands : List WasmVal} {cfs : List CtrlFrame} {code : InstrSeq}
+    → HoldsFrames funcs at frames ctrls vstack arena op locals operands cfs code
+    → Inside funcs at frames ctrls vstack arena op locals operands cfs code
+inside {funcs} {at} {frames} {ctrls} {vstack} {arena} {operands} {cfs} (fr, waiting, frames_are, counts, place, locals_held, reach, stands) =
+    let deep : length frames ≡ Calls cfs = cc only counts in
+    let count : length ctrls ≡ length cfs = cc only counts in
+    let deep' : suc (length waiting) ≡ Calls cfs = sym (ap length frames_are) ∙ length-reverse frames ∙ deep in
+    let count' : length (reverse ctrls) ≡ length cfs = length-reverse ctrls ∙ count in
+    let (label, labels, ctrls_are, fits, _, runs) =
+      enter funcs at vstack arena fr waiting (reverse ctrls) cfs deep' count' (rw frames_are at stands) in
+    record {
+      fr = fr; waiting = waiting; frames_are = frames_are; label = label; labels = labels; ctrls_are = ctrls_are;
+      low = take label.stack_base vstack; lo = take fr.locals_base arena; live = take (length vstack - label.stack_base) operands;
+      live_is = take_length _ operands; live_top = refl; runs = rw ctrls_are at runs; lo_is = refl; place = place; locals_held = locals_held;
+      held = reach label labels ctrls_are; deep = deep
+    }

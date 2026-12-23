@@ -1,0 +1,121 @@
+-- Proof of brick `s3-lower-br-table`. The contract is in specs/BrTableLowering.antt.
+from RattleGenerated.Prelude use ThisTarget
+mod BrTableGoals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.BrTableBytes {𝓁} use header_bytes, header_is, slot_opcode, slots, slots_join, slots_length
+from Rattle.verified_wasm_core.crate.proofs.BrTableLink use table_runs
+from Rattle.verified_wasm_core.crate.proofs.BrTableRun use header
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use le32_bytes
+from Rattle.verified_wasm_core.specs.BrTableLowering use SimulatesBrTableChunkOnX86Model
+from Rattle.verified_wasm_core.types use jit_divrem-JitFuncState as JitFuncState
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use InstrOutcome, WasmVal, exec_instr
+from VerifiedWasmSpec.X86JitSpec use encode_wasm_val64
+use X86.Base.Bits
+from X86.Base.Bits use toNat
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Init use List, [], Nat, min, none, refl, some, true, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌
+from native.List use drop, get_elem?, length, replicate, take
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+
+assoc : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+assoc [] ys zs = refl
+assoc (x ∷ xs) ys zs = ap (λ l. x ∷ l) (assoc xs ys zs)
+
+pub branch_enc-emit_slots-returns-then-count-eq0 : needs.branch_enc-emit_slots-returns-then-count-eq0-goal
+unfolding replicate
+branch_enc-emit_slots-returns-then-count-eq0 it =
+    rw (it.end-code, it.if-count-eq0.is) (sym (append-nil it.args.code.old))
+
+pub branch_enc-emit_slots-returns-then-count-eq1 : needs.branch_enc-emit_slots-returns-then-count-eq1-goal
+unfolding replicate
+branch_enc-emit_slots-returns-then-count-eq1 it = rw (it.extend_from_bytes.ensures.value, it.if-count-eq1.is) refl
+
+pub branch_enc-emit_slots-returns : needs.branch_enc-emit_slots-returns-goal
+branch_enc-emit_slots-returns it =
+    let half = it.half.result in
+    let sum : half + (it.args.count - half) ≡ it.args.count = omega only it.half.is in
+    it.emit_slots-2.ensures.value ∙ ap (λ l. l ++ slots (it.args.count - half)) it.emit_slots.ensures.value
+      ∙ assoc it.args.code.old (slots half) (slots (it.args.count - half))
+      ∙ ap (λ l. it.args.code.old ++ l) (slots_join half (it.args.count - half) ∙ ap slots sum)
+
+joined : (xs ys : List Nat) → length (xs ++ ys) ≡ length xs + length ys
+joined [] ys = omega
+joined (x ∷ xs) ys = omega (joined xs ys)
+
+drop_prefix : (old more : List Nat) → drop (length old) (old ++ more) ≡ more
+drop_prefix [] more = refl
+drop_prefix (a ∷ old) more = drop_prefix old more
+
+value_of : {a b : Nat} → some a ≡ some b → a ≡ b
+value_of e = ap (λ o. elim o as (λ _. Nat) [ none ↦ 0 | some v ↦ v ]) e
+
+small : (n : Nat) → n < 2 ^ 24 → toNat (n # 32) ≡ n
+unfolding BitVec.ofNat BitVec.toNat
+small n few = omega
+
+abbrev stack_of : InstrOutcome → List WasmVal
+stack_of o = elim o [ InstrOutcome.Next _ fr _ ↦ fr.stack | _ ↦ [] ]
+
+module _ (targets : List Nat) (last n : Nat) (old new : JitFuncState) where
+  abbrev chunk : List Nat
+  chunk = header_bytes n ++ slots (n + 1)
+
+  promise : length targets ≡ n → n < 2 ^ 24 → 1 ≤ old.sp
+      → new ≡ record { code = old.code ++ chunk; traps = old.traps; sp = old.sp - 1 }
+      → SimulatesBrTableChunkOnX86Model targets last chunk old new true
+  unfolding exec_instr encode_wasm_val64
+  promise count few deep new_is =
+      ((λ m s s' f f' rest rest' idx below next.
+          let left : List.length f'.stack ≡ List.length below = ap (λ o. List.length (stack_of o)) (sym next) in
+          let height : old.sp - 1 ≡ old.sp + List.length f'.stack - suc (List.length below) = omega only (left, deep) in
+          new_is ∙ ap (λ k. record { code = old.code ++ chunk; traps = old.traps; sp = k }) height),
+        λ sb image start head slot goal place idx entry _ sizes slot_is goal_is held linked room inside low.
+          let long : List.length chunk ≡ 34 + 5 * (n + 1) = length_chunk in
+          let head_is : head ≡ 34 = omega only (sizes, long, count) in
+          let word : toNat (n # 32) ≡ n = small n few in
+          let picked : slot ≡ min (toNat idx) (toNat (n # 32)) = slot_is ∙ ap (min (toNat idx)) (count ∙ sym word) in
+          let bounded : slot < n + 1 = omega only (slot_is, count) in
+          let header_held : List.take 34 (List.drop start image) ≡ header (n # 32) =
+            subst (λ k. List.take k (List.drop start image) ≡ as_bytes (List.take k chunk)) head_is held ∙ header_is n in
+          let opcode : List.take 1 (List.drop (34 + 5 * slot) chunk) ≡ [ 0xE9 ] =
+            ap (List.take 1) (drop_in (header_bytes n) (slots (n + 1)) (5 * slot)) ∙ slot_opcode (n + 1) slot bounded in
+          let slot_held : List.take 5 (List.drop (start + 34 + 5 * slot) image)
+              ≡ 0xE9 # 8 ∷ Bits.toBytes (Bits.ofNat 32 (goal + 2 ^ 32 - (start + 34 + 5 * slot + 5))) =
+            subst (λ k. List.take 5 (List.drop (start + k + 5 * slot) image)
+                ≡ as_bytes (List.take 1 (List.drop (k + 5 * slot) chunk))
+                  ++ Bits.toBytes (Bits.ofNat 32 (goal + 2 ^ 32 - (start + k + 5 * slot + 5)))) head_is linked
+              ∙ ap (λ l. as_bytes l ++ Bits.toBytes (Bits.ofNat 32 (goal + 2 ^ 32 - (start + 34 + 5 * slot + 5)))) opcode in
+          table_runs sb image start goal (n # 32) idx entry (rw word few) header_held
+            (subst (λ k. List.take 5 (List.drop (start + 34 + 5 * k) image)
+              ≡ 0xE9 # 8 ∷ Bits.toBytes (Bits.ofNat 32 (goal + 2 ^ 32 - (start + 34 + 5 * k + 5)))) picked slot_held)
+            (rw word (omega only (room, long))) inside low)
+    where
+      length_chunk : List.length chunk ≡ 34 + 5 * (n + 1)
+      length_chunk = joined (header_bytes n) (slots (n + 1)) ∙ ap (λ k. 34 + k) (slots_length (n + 1))
+
+pub branch_enc-lower_br_table-returns : needs.branch_enc-lower_br_table-returns-goal
+branch_enc-lower_br_table-returns it =
+    let old = it.args.st.old in
+    let n = it.count.result in
+    let le : it.to_le_bytes-a.result ≡ le32_bytes n = it.to_le_bytes-a.ensures.value in
+    let a : it.element-value.value ≡ n % 256 = value_of (sym it.element-value.is ∙ ap (λ l. get_elem? l 0) le) in
+    let b : it.element-value-2.value ≡ n / 256 % 256 = value_of (sym it.element-value-2.is ∙ ap (λ l. get_elem? l 1) le) in
+    let c : it.element-value-3.value ≡ n / 256 / 256 % 256 = value_of (sym it.element-value-3.is ∙ ap (λ l. get_elem? l 2) le) in
+    let d : it.element-value-4.value ≡ n / 256 / 256 / 256 % 256 = value_of (sym it.element-value-4.is ∙ ap (λ l. get_elem? l 3) le) in
+    let first : it.borrow-extend_from_bytes.new ≡ old.code ++ header_bytes n =
+      it.extend_from_bytes.ensures.value ∙ rw (a, b, c, d) refl in
+    let whole : it.borrow-emit_slots.new ≡ old.code ++ chunk it.args.targets.now it.args.def_lbl n old it.args.st.new =
+      it.emit_slots.ensures.value ∙ ap (λ l. l ++ slots (n + 1)) first ∙ assoc old.code (header_bytes n) (slots (n + 1)) in
+    let added : drop (length old.code) it.args.st.new.code ≡ header_bytes n ++ slots (n + 1) =
+      ap (λ st. drop (length old.code) st.code) it.end-st ∙ ap (drop (length old.code)) whole ∙ drop_prefix old.code _ in
+    subst (λ l. SimulatesBrTableChunkOnX86Model it.args.targets.now it.args.def_lbl l old it.args.st.new true) (sym added)
+      (promise it.args.targets.now it.args.def_lbl n old it.args.st.new
+        (sym it.len-2.ensures.value ∙ sym it.count.is) (omega only (it.if-len-ge16777216.is, it.len.ensures.value, it.len-2.ensures.value, it.count.is))
+        it.requires
+        (it.end-st ∙ ap (λ l. record { code = l; traps = old.traps; sp = old.sp - 1 }) whole))

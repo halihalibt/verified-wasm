@@ -1,0 +1,135 @@
+//! Typed loads over Wasm linear memory. Sum the two u32 operands in u64
+//! before checking the entire byte range and narrowing the index to usize.
+use crate::types::TrapCode;
+pub type WasmTrap = TrapCode;
+
+ghost { from Rattle.verified_wasm_core.specs.Stores use MatchesSpecMemStore32 };
+ghost { from Rattle.verified_wasm_core.types use types-TrapCode as StoreTrap };
+ghost { from RattleGenerated.Prelude use Result as WriteResult };
+ghost { from Rattle.verified_wasm_core.specs.InitialMemory use ValidInitialMemory };
+ghost { from Rattle.verified_wasm_core.types use types-VerifiedModule as LiveModule, types-DataSegmentDef as Segment };
+ghost { from VerifiedWasmLemmas.ActiveData use Untouched };
+ghost { from VerifiedWasmSpec.Syntax use DataSegment };
+ghost { from X86.Base.Bits use ofBytes, toNat };
+ghost { from X86.Init use ◌#◌ };
+ghost { from std.List use map };
+
+ghost { from Rattle.verified_wasm_core.specs.Loads use MatchesSpecMemLoad8U, MatchesSpecMemLoad16S, MatchesSpecMemLoad16U, MatchesSpecMemLoad32, MatchesSpecMemLoad64 };
+
+#[total]
+pub fn exec_i32_load8_u(mem: &[u8], base: u32, offset: u32) -> Result<u32, WasmTrap>
+    ensures { MatchesSpecMemLoad8U mem.now base offset result }
+{
+    let addr = (base as u64) + (offset as u64);
+    if addr + 1 > mem.len() as u64 {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let i = addr as usize;
+    let b0 = mem[i] as u32;
+    Ok(b0)
+}
+
+#[total]
+pub fn exec_i32_load16_s(mem: &[u8], base: u32, offset: u32) -> Result<u32, WasmTrap>
+    ensures { MatchesSpecMemLoad16S mem.now base offset result }
+{
+    let addr = (base as u64) + (offset as u64);
+    if addr + 2 > mem.len() as u64 {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let i = addr as usize;
+    let b0 = mem[i] as u32;
+    let b1 = mem[i + 1] as u32;
+    let lo = b0 + b1 * 256;
+    if lo < 32768 {
+        return Ok(lo);
+    }
+    Ok(lo + 4294901760)
+}
+
+/// The two bytes that all 16-bit loads extend.
+#[total]
+pub fn exec_i32_load16_u(mem: &[u8], base: u32, offset: u32) -> Result<u32, WasmTrap>
+    ensures { MatchesSpecMemLoad16U mem.now base offset result }
+{
+    let addr = (base as u64) + (offset as u64);
+    if addr + 2 > mem.len() as u64 {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let i = addr as usize;
+    let b0 = mem[i] as u32;
+    let b1 = mem[i + 1] as u32;
+    Ok(b0 + b1 * 256)
+}
+
+#[total]
+fn read_i32_word(mem: &[u8], base: u32, offset: u32) -> Result<u32, WasmTrap>
+    ensures { MatchesSpecMemLoad32 mem.now base offset result }
+{
+    let addr = (base as u64) + (offset as u64);
+    if addr + 4 > mem.len() as u64 {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let i = addr as usize;
+    let b0 = mem[i] as u32;
+    let b1 = mem[i + 1] as u32;
+    let b2 = mem[i + 2] as u32;
+    let b3 = mem[i + 3] as u32;
+    let value = b0 + 256 * b1 + 65536 * b2 + 16777216 * b3;
+    Ok(value)
+}
+
+// A previous store can name the same span with a different base and
+// offset. Equal widened sums determine both the value and the trap case.
+#[total]
+pub fn exec_i32_load(mem: &[u8], base: u32, offset: u32) -> Result<u32, WasmTrap>
+    ensures { MatchesSpecMemLoad32 mem.now base offset result }
+    ensures readback {
+        (before : List ℕ) (origin delta value : ℕ) (write : WriteResult (Unit {0}) StoreTrap)
+        → origin < 2 ^ 32 → value < 2 ^ 32 → origin + delta ≡ base + offset
+        → MatchesSpecMemStore32 before origin delta value mem.now write
+        → result ≡ elim write [ | Ok _ ↦ Ok value | Err e ↦ Err e ]
+    }
+    // A four-byte slice of a segment survives any number of earlier writes
+    // and later writes whose payloads do not touch the loaded bytes.
+    ensures initial {
+        (m : LiveModule) (cap : ℕ) (before later : List Segment) (d : Segment) (i : ℕ)
+        → ValidInitialMemory m cap (Ok mem.now)
+        → m.datas ≡ before ++ (d ∷ later)
+        → base + offset ≡ d.offset + i → i + 4 ≤ length d.bytes
+        → (let project : (Segment → DataSegment) = λ x. record { offset = x.offset; init = map (λ b. b # 8) x.bytes } in
+           Untouched (base + offset) 4 (map project later))
+        → result ≡ Ok (toNat (ofBytes 32 (map (λ b. b # 8) (take 4 (drop i d.bytes)))))
+    }
+    ensures initial_oob {
+        (m : LiveModule) (cap : ℕ)
+        → ValidInitialMemory m cap (Ok mem.now)
+        → (elim m.memory [ None ↦ 0 | Some lim ↦ lim.min_pages ]) * 65536 < base + offset + 4
+        → result ≡ Err StoreTrap.OutOfBoundsMemory
+    }
+{
+    read_i32_word(mem, base, offset)
+}
+
+#[total]
+pub fn exec_i64_load(mem: &[u8], base: u32, offset: u32) -> Result<u64, WasmTrap>
+    ensures { MatchesSpecMemLoad64 mem.now base offset result }
+{
+    let addr = (base as u64) + (offset as u64);
+    if addr + 8 > mem.len() as u64 {
+        return Err(TrapCode::OutOfBoundsMemory);
+    }
+    let i = addr as usize;
+    let b0 = mem[i] as u64;
+    let b1 = mem[i + 1] as u64;
+    let b2 = mem[i + 2] as u64;
+    let b3 = mem[i + 3] as u64;
+    let b4 = mem[i + 4] as u64;
+    let b5 = mem[i + 5] as u64;
+    let b6 = mem[i + 6] as u64;
+    let b7 = mem[i + 7] as u64;
+    let value = b0 + 256 * b1 + 65536 * b2 + 16777216 * b3
+        + 4294967296 * b4 + 1099511627776 * b5
+        + 281474976710656 * b6 + 72057594037927936 * b7;
+    Ok(value)
+}

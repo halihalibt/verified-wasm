@@ -1,0 +1,109 @@
+-- A successful reference is either an index or a genuine null, never a
+-- distinguished numeric sentinel. Only expression lists require end tags.
+from RattleGenerated.Prelude use ThisTarget
+mod ElementRefs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} use not_ble
+from RattleGenerated.Prelude use Option, Some
+use X86.Std.Nat
+from X86.Init use false, true
+from native.Bool use eqb, leb
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+item_pair : (p : Option ℕ × ℕ) → p ≡ (p.0, p.1)
+item_pair (item, next) = refl
+
+pub element_fields-func_index-returns-in-None-clause-exact :
+    needs.element_fields-func_index-returns-in-None-clause-exact-goal
+element_fields-func_index-returns-in-None-clause-exact it =
+    let idx_read = rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact in
+    rw (sym idx_read) refl
+
+pub element_fields-func_index-returns-clause-exact :
+    needs.element_fields-func_index-returns-clause-exact-goal
+element_fields-func_index-returns-clause-exact it =
+    let idx = it.in-Some.field-0 in
+    let got_idx = it.in-Some.is ∙ ap Some (Prefix.tuple_view idx) in
+    let idx_read = rw (got_idx, it.len.ensures.value) at it.uleb_prefix.ensures.exact in
+    rw (sym idx_read) refl
+
+pub element_fields-null_value-returns-in-None-clause-exact :
+    needs.element_fields-null_value-returns-in-None-clause-exact-goal
+element_fields-null_value-returns-in-None-clause-exact it =
+    let typed = rw it.in-None.is at it.marker.ensures.exact in
+    rw (sym typed) refl
+
+pub element_fields-null_value-returns-clause-exact :
+    needs.element_fields-null_value-returns-clause-exact-goal
+element_fields-null_value-returns-clause-exact it =
+    let typed = rw it.in-Some.is at it.marker.ensures.exact in
+    rw (sym typed) refl
+
+pub element_fields-reference_value-returns-then-flag-lt4-clause-exact :
+    needs.element_fields-reference_value-returns-then-flag-lt4-clause-exact-goal
+element_fields-reference_value-returns-then-flag-lt4-clause-exact it =
+    rw (Nat.ble_of_le it.args.flag 3 (omega only it.if-flag-lt4.is)) it.func_index.ensures.exact
+
+pub element_fields-reference_value-returns-in-Some-clause-exact :
+    needs.element_fields-reference_value-returns-in-Some-clause-exact-goal
+element_fields-reference_value-returns-in-Some-clause-exact it =
+    let opener = rw it.in-Some.is at it.marker.ensures.exact in
+    rw (not_ble it.args.flag 3 (omega only it.if-flag-lt4.is), sym opener) it.null_value.ensures.exact
+
+pub element_fields-reference_value-returns-then-tag-ne112-clause-exact :
+    needs.element_fields-reference_value-returns-then-tag-ne112-clause-exact-goal
+element_fields-reference_value-returns-then-tag-ne112-clause-exact it =
+    let opener = rw it.in-None.is at it.marker.ensures.exact in
+    let wrong : eqb it.args.tag 112 ≡ false = grind_qf only it.if-tag-ne112.is in
+    rw (not_ble it.args.flag 3 (omega only it.if-flag-lt4.is), sym opener, wrong) refl
+
+pub element_fields-reference_value-returns-in-None-clause-exact :
+    needs.element_fields-reference_value-returns-in-None-clause-exact-goal
+element_fields-reference_value-returns-in-None-clause-exact it =
+    let opener = rw it.in-None.is at it.marker.ensures.exact in
+    let good : eqb it.args.tag 112 ≡ true = grind_qf only it.if-tag-ne112.is in
+    let func = rw it.in-None-marker.is at it.marker-2.ensures.exact in
+    rw (not_ble it.args.flag 3 (omega only it.if-flag-lt4.is), sym opener, good, sym func) refl
+
+pub element_fields-reference_value-returns-clause-exact :
+    needs.element_fields-reference_value-returns-clause-exact-goal
+element_fields-reference_value-returns-clause-exact it =
+    let opener = rw it.in-None.is at it.marker.ensures.exact in
+    let good : eqb it.args.tag 112 ≡ true = grind_qf only it.if-tag-ne112.is in
+    let func = rw it.in-Some-marker.is at it.marker-2.ensures.exact in
+    rw (not_ble it.args.flag 3 (omega only it.if-flag-lt4.is), sym opener, good, sym func) it.func_index-2.ensures.exact
+
+pub element_fields-elem_ref-returns-in-None-clause-exact :
+    needs.element_fields-elem_ref-returns-in-None-clause-exact-goal
+element_fields-elem_ref-returns-in-None-clause-exact it =
+    let item_read = rw it.in-None.is at it.reference_value.ensures.exact in
+    rw (sym item_read) refl
+
+pub element_fields-elem_ref-returns-then-flag-lt4-clause-exact :
+    needs.element_fields-elem_ref-returns-then-flag-lt4-clause-exact-goal
+element_fields-elem_ref-returns-then-flag-lt4-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let got_item = it.in-Some.is ∙ ap Some (item_pair item) in
+    let item_read = rw got_item at it.reference_value.ensures.exact in
+    rw (sym item_read, Nat.ble_of_le it.args.flag 3 (omega only it.if-flag-lt4.is)) refl
+
+pub element_fields-elem_ref-returns-in-None-2-clause-exact :
+    needs.element_fields-elem_ref-returns-in-None-2-clause-exact-goal
+element_fields-elem_ref-returns-in-None-2-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let got_item = it.in-Some.is ∙ ap Some (item_pair item) in
+    let item_read = rw got_item at it.reference_value.ensures.exact in
+    let end_tag = rw it.in-None-marker.is at it.marker.ensures.exact in
+    rw (sym item_read, not_ble it.args.flag 3 (omega only it.if-flag-lt4.is), sym end_tag) refl
+
+pub element_fields-elem_ref-returns-clause-exact :
+    needs.element_fields-elem_ref-returns-clause-exact-goal
+element_fields-elem_ref-returns-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let got_item = it.in-Some.is ∙ ap Some (item_pair item) in
+    let item_read = rw got_item at it.reference_value.ensures.exact in
+    let end_tag = rw it.in-Some-marker.is at it.marker.ensures.exact in
+    rw (sym item_read, not_ble it.args.flag 3 (omega only it.if-flag-lt4.is), sym end_tag) refl

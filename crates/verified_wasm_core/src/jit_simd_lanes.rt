@@ -1,0 +1,319 @@
+//! Lowering of the SIMD lane operations to SSE4.2, by the opcode after the prefix `0xFD`.
+//! No theorem covers these bytes: `s4-simd-x86-avx2-jit-lowering` is open. The differential oracle covers them.
+//! The operands arrive in `xmm0` and `xmm1`, and a shift count in `eax`. The result leaves in `xmm0`, or in `eax` for
+//! a test. `rax` and the other registers up to `xmm7` are scratch.
+
+use crate::x86_enc::{Reg, emit_mov_imm64};
+
+fn modrm(dst: u8, src: u8) -> u8 {
+    0xC0 | (dst & 7).wrapping_shl(3) | (src & 7)
+}
+
+/// `66 0F op`: the SSE2 form on two registers.
+pub fn sse(code: &mut Vec<u8>, op: u8, dst: u8, src: u8) {
+    code.extend_from_slice(&[0x66, 0x0F, op, modrm(dst, src)]);
+}
+
+/// `66 0F 38 op`: the SSSE3 and SSE4 form on two registers.
+pub fn sse38(code: &mut Vec<u8>, op: u8, dst: u8, src: u8) {
+    code.extend_from_slice(&[0x66, 0x0F, 0x38, op, modrm(dst, src)]);
+}
+
+pub fn copy(code: &mut Vec<u8>, dst: u8, src: u8) {
+    sse(code, 0x6F, dst, src); // movdqa
+}
+
+/// A packed float operation on lanes of 32 bits, or of 64 if `wide`.
+pub fn packed(code: &mut Vec<u8>, wide: bool, op: u8, dst: u8, src: u8) {
+    if wide {
+        code.push(0x66);
+    }
+    code.extend_from_slice(&[0x0F, op, modrm(dst, src)]);
+}
+
+/// `cmpps` or `cmppd` with a predicate: 0 equal, 1 less, 2 less or equal, 3 unordered, 4 not equal.
+fn packed_compare(code: &mut Vec<u8>, wide: bool, dst: u8, src: u8, predicate: u8) {
+    packed(code, wide, 0xC2, dst, src);
+    code.push(predicate);
+}
+
+/// Loads a constant through `rax`.
+pub fn constant(code: &mut Vec<u8>, dst: u8, lo: u64, hi: u64) {
+    emit_mov_imm64(code, Reg::Rax, lo);
+    code.extend_from_slice(&[0x66, 0x48, 0x0F, 0x6E, modrm(dst, 0)]); // movq dst, rax
+    if hi == lo {
+        sse(code, 0x6C, dst, dst); // punpcklqdq
+    } else {
+        emit_mov_imm64(code, Reg::Rax, hi);
+        code.extend_from_slice(&[0x66, 0x48, 0x0F, 0x3A, 0x22, modrm(dst, 0), 1]); // pinsrq dst, rax, 1
+    }
+}
+
+pub fn constant_splat(code: &mut Vec<u8>, dst: u8, half: u64) {
+    constant(code, dst, half, half);
+}
+
+pub fn invert(code: &mut Vec<u8>, dst: u8) {
+    sse(code, 0x76, 7, 7); // pcmpeqd xmm7, xmm7
+    sse(code, 0xEF, dst, 7); // pxor
+}
+
+/// `pshufd dst, src, 0xEE`: the high half, in both halves.
+pub fn high_half(code: &mut Vec<u8>, dst: u8, src: u8) {
+    sse(code, 0x70, dst, src);
+    code.push(0xEE);
+}
+
+/// `pmovsx` or `pmovzx` of the low half, from lanes of 8, 16 or 32 bits for `size` 0, 1 or 2.
+pub fn extend(code: &mut Vec<u8>, size: u16, with_sign: bool, reg: u8) {
+    let op: u8 = match size {
+        0 => 0x20,
+        1 => 0x23,
+        _ => 0x25,
+    };
+    sse38(code, if with_sign { op } else { op + 0x10 }, reg, reg);
+}
+
+/// The four `extend` forms by their place in the opcode block: low signed, high signed, low unsigned, high unsigned.
+pub fn extend_form(code: &mut Vec<u8>, size: u16, form: u16, reg: u8) {
+    if form % 2 == 1 {
+        high_half(code, reg, reg);
+    }
+    extend(code, size, form < 2, reg);
+}
+
+/// Copies `rax` to every lane of `xmm0`.
+pub fn splat_rax(code: &mut Vec<u8>, bits: u32) {
+    code.extend_from_slice(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+    match bits {
+        8 => {
+            sse(code, 0xEF, 1, 1);
+            sse38(code, 0x00, 0, 1); // pshufb xmm0, 0
+        }
+        16 => {
+            code.extend_from_slice(&[0xF2, 0x0F, 0x70, 0xC0, 0]); // pshuflw xmm0, xmm0, 0
+            sse(code, 0x6C, 0, 0);
+        }
+        32 => {
+            sse(code, 0x70, 0, 0);
+            code.push(0);
+        }
+        _ => sse(code, 0x6C, 0, 0),
+    }
+}
+
+/// Replaces each NaN lane of `xmm0` by the canonical one.
+pub fn canonicalize(code: &mut Vec<u8>, wide: bool) {
+    copy(code, 2, 0);
+    packed_compare(code, wide, 2, 2, 3);
+    constant_splat(code, 3, if wide { 0x7FF8_0000_0000_0000 } else { 0x7FC0_0000_7FC0_0000 });
+    sse(code, 0xDB, 3, 2); // pand
+    sse(code, 0xDF, 2, 0); // pandn
+    sse(code, 0xEB, 2, 3); // por
+    copy(code, 0, 2);
+}
+
+/// `min` or `max`. As in `jit_float`, both orders are taken so that zeros of each sign combine. A lane with a NaN
+/// operand is set to all ones, which is a NaN.
+fn extremum(code: &mut Vec<u8>, wide: bool, op: u8, merge: u8) {
+    copy(code, 4, 0);
+    packed_compare(code, wide, 4, 1, 3);
+    copy(code, 5, 0);
+    packed(code, wide, op, 0, 1);
+    packed(code, wide, op, 1, 5);
+    sse(code, merge, 0, 1);
+    sse(code, 0xEB, 0, 4);
+    canonicalize(code, wide);
+}
+
+fn float_binary(code: &mut Vec<u8>, wide: bool, place: u16) {
+    let op: u8 = match place {
+        4 => 0x58,
+        5 => 0x5C,
+        6 => 0x59,
+        7 => 0x5E,
+        8 => return extremum(code, wide, 0x5D, 0xEB),
+        9 => return extremum(code, wide, 0x5F, 0xDB),
+        // pmin and pmax: the second operand of `minps` is the answer for equal lanes and for a NaN.
+        _ => {
+            packed(code, wide, if place == 10 { 0x5D } else { 0x5F }, 1, 0);
+            return copy(code, 0, 1);
+        }
+    };
+    packed(code, wide, op, 0, 1);
+    canonicalize(code, wide);
+}
+
+/// eq, ne, lt, gt, le and ge, in the order of the opcodes.
+fn float_compare(code: &mut Vec<u8>, wide: bool, place: u16) {
+    match place {
+        0 => packed_compare(code, wide, 0, 1, 0),
+        1 => packed_compare(code, wide, 0, 1, 4),
+        2 => packed_compare(code, wide, 0, 1, 1),
+        4 => packed_compare(code, wide, 0, 1, 2),
+        _ => {
+            packed_compare(code, wide, 1, 0, if place == 3 { 1 } else { 2 });
+            copy(code, 0, 1);
+        }
+    }
+}
+
+pub fn equal(code: &mut Vec<u8>, size: u16, dst: u8, src: u8) {
+    match size {
+        0 => sse(code, 0x74, dst, src),
+        1 => sse(code, 0x75, dst, src),
+        2 => sse(code, 0x76, dst, src),
+        _ => sse38(code, 0x29, dst, src),
+    }
+}
+
+fn greater(code: &mut Vec<u8>, size: u16, dst: u8, src: u8) {
+    match size {
+        0 => sse(code, 0x64, dst, src),
+        1 => sse(code, 0x65, dst, src),
+        2 => sse(code, 0x66, dst, src),
+        _ => sse38(code, 0x37, dst, src),
+    }
+}
+
+/// eq, ne, then lt, gt, le and ge, each signed and then unsigned. SSE has no unsigned comparison, so `x >= y` is
+/// `max(x, y) == x`, and `x <= y` is `min(x, y) == x`.
+fn int_compare(code: &mut Vec<u8>, size: u16, place: u16) {
+    match place {
+        0 | 1 => equal(code, size, 0, 1),
+        2 | 8 => {
+            greater(code, size, 1, 0);
+            copy(code, 0, 1);
+        }
+        4 | 6 => greater(code, size, 0, 1),
+        _ => {
+            let at_most = place == 5 || place == 7;
+            match size {
+                0 => sse(code, if at_most { 0xDA } else { 0xDE }, 1, 0),
+                1 => sse38(code, if at_most { 0x3A } else { 0x3E }, 1, 0),
+                _ => sse38(code, if at_most { 0x3B } else { 0x3F }, 1, 0),
+            }
+            equal(code, size, 0, 1);
+        }
+    }
+    match place {
+        1 | 3 | 5 | 6 | 8 => invert(code, 0),
+        _ => {}
+    }
+}
+
+/// The operations that one instruction does: whether it is in the `0F 38` map, and its opcode.
+fn single(op: u16) -> (bool, u8) {
+    match op {
+        78 => (false, 0xDB),
+        80 => (false, 0xEB),
+        81 => (false, 0xEF),
+        101 => (false, 0x63),
+        102 => (false, 0x67),
+        110 => (false, 0xFC),
+        111 => (false, 0xEC),
+        112 => (false, 0xDC),
+        113 => (false, 0xF8),
+        114 => (false, 0xE8),
+        115 => (false, 0xD8),
+        118 => (true, 0x38),
+        119 => (false, 0xDA),
+        120 => (true, 0x3C),
+        121 => (false, 0xDE),
+        123 => (false, 0xE0),
+        133 => (false, 0x6B),
+        134 => (true, 0x2B),
+        142 => (false, 0xFD),
+        143 => (false, 0xED),
+        144 => (false, 0xDD),
+        145 => (false, 0xF9),
+        146 => (false, 0xE9),
+        147 => (false, 0xD9),
+        149 => (false, 0xD5),
+        150 => (false, 0xEA),
+        151 => (true, 0x3A),
+        152 => (false, 0xEE),
+        153 => (true, 0x3E),
+        155 => (false, 0xE3),
+        174 => (false, 0xFE),
+        177 => (false, 0xFA),
+        181 => (true, 0x40),
+        182 => (true, 0x39),
+        183 => (true, 0x3B),
+        184 => (true, 0x3D),
+        185 => (true, 0x3F),
+        186 => (false, 0xF5),
+        206 => (false, 0xD4),
+        209 => (false, 0xFB),
+        214 => (true, 0x29),
+        _ => (true, 0x37),
+    }
+}
+
+/// `extmul`, from lanes of 8, 16 or 32 bits for `size` 0, 1 or 2.
+fn wide_product(code: &mut Vec<u8>, size: u16, form: u16) {
+    extend_form(code, size, form, 0);
+    extend_form(code, size, form, 1);
+    match size {
+        0 => sse(code, 0xD5, 0, 1),
+        1 => sse38(code, 0x40, 0, 1),
+        _ => if form < 2 { sse38(code, 0x28, 0, 1) } else { sse(code, 0xF4, 0, 1) },
+    }
+}
+
+/// `psrlq`, `psllq` and the like by a constant: `group` and `form` choose the instruction.
+pub fn shift_by(code: &mut Vec<u8>, group: u8, form: u8, reg: u8, count: u8) {
+    sse(code, group, form, reg);
+    code.push(count);
+}
+
+/// The low 64 bits of each product, from three products of 32-bit parts.
+fn multiply_i64(code: &mut Vec<u8>) {
+    copy(code, 2, 0);
+    copy(code, 3, 1);
+    shift_by(code, 0x73, 2, 2, 32); // psrlq
+    shift_by(code, 0x73, 2, 3, 32);
+    sse(code, 0xF4, 2, 1); // pmuludq
+    sse(code, 0xF4, 3, 0);
+    sse(code, 0xD4, 2, 3); // paddq
+    shift_by(code, 0x73, 6, 2, 32); // psllq
+    sse(code, 0xF4, 0, 1);
+    sse(code, 0xD4, 0, 2);
+}
+
+pub fn emit_binary(code: &mut Vec<u8>, op: u16) {
+    match op {
+        14 => {
+            constant_splat(code, 2, 0x7070_7070_7070_7070);
+            sse(code, 0xDC, 1, 2); // paddusb: an index of 16 or more gets its top bit
+            sse38(code, 0x00, 0, 1); // pshufb
+        }
+        35..=64 => int_compare(code, (op - 35) / 10, (op - 35) % 10),
+        65..=70 => float_compare(code, false, op - 65),
+        71..=76 => float_compare(code, true, op - 71),
+        79 => {
+            sse(code, 0xDF, 1, 0); // pandn
+            copy(code, 0, 1);
+        }
+        130 => {
+            sse38(code, 0x0B, 0, 1); // pmulhrsw, which gives -2^15 for the one product that saturates
+            constant_splat(code, 2, 0x8000_8000_8000_8000);
+            sse(code, 0x75, 2, 0);
+            sse(code, 0xEF, 0, 2);
+        }
+        156..=159 => wide_product(code, 0, op - 156),
+        188..=191 => wide_product(code, 1, op - 188),
+        220..=223 => wide_product(code, 2, op - 220),
+        213 => multiply_i64(code),
+        215 => int_compare(code, 3, 1),
+        216 => int_compare(code, 3, 2),
+        218 => int_compare(code, 3, 6),
+        219 => int_compare(code, 3, 8),
+        228..=235 => float_binary(code, false, op - 224),
+        240..=247 => float_binary(code, true, op - 236),
+        _ => {
+            let (in_38, opcode) = single(op);
+            if in_38 { sse38(code, opcode, 0, 1) } else { sse(code, opcode, 0, 1) }
+        }
+    }
+}

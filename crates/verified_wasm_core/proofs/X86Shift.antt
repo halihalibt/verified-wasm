@@ -1,0 +1,78 @@
+-- Connect the exact ModR/M expression used by the typed emitter to
+-- universal decode, continuation preservation and fetch in the code image.
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod X86Shift {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.DivEnc {𝓁} use low_reg
+from Rattle.verified_wasm_core.crate.proofs.X86EncStream {𝓁} use emitted
+from Rattle.verified_wasm_core.crate.proofs.X86EncTables use reg_num
+from Rattle.verified_wasm_core.crate.proofs.X86ShiftDecode use rol32, rol64, ror32, ror64
+from Rattle.verified_wasm_core.types use x86_shift-X86ShiftKind as Kind
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    as_bytes, decode_sar32_cl, decode_sar64_cl, decode_shl32_cl, decode_shl64_cl,
+    decode_shr32_cl, decode_shr64_cl, universal_decode, x86_shift32_cl, x86_shift64_cl
+from VerifiedWasmSpec.X86JitSpec use DecodesX86
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, Nat, [], addNat, mulNat, false, true, ◌++◌, ◌*◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌
+from X86.State.Regs use Gpr-ofNumber
+use X86.Std.List
+from X86.Syntax.General use ShiftOp
+from X86.Syntax.Instr use Instr
+from std.Bool use cond
+
+abbrev extension : Kind → Nat
+extension k = elim k [
+  | Kind.Rol ↦ 0 | Kind.Ror ↦ 1 | Kind.Shl ↦ 4 | Kind.Shr ↦ 5 | Kind.Sar ↦ 7
+]
+
+abbrev operation : Kind → ShiftOp
+operation k = elim k [
+  | Kind.Rol ↦ ShiftOp.rol | Kind.Ror ↦ ShiftOp.ror | Kind.Shl ↦ ShiftOp.shl
+  | Kind.Shr ↦ ShiftOp.shr | Kind.Sar ↦ ShiftOp.sar
+]
+
+abbrev encoding : Bool → Kind → Nat → List Nat
+encoding wide k d =
+    let m = 0xC0 + 8 * extension k + d in
+    cond wide [ 0x48, 0xD3, m ] [ 0xD3, m ]
+
+abbrev target : Bool → Kind → Nat → Instr
+target wide k d =
+    let dst = Gpr-ofNumber d in
+    cond wide (x86_shift64_cl (operation k) dst) (x86_shift32_cl (operation k) dst)
+
+decode_cl : (wide : Bool) (k : Kind) (d : Nat) → d < 8 → (cpu : CpuModel)
+    → DecodesX86 cpu (as_bytes (encoding wide k d)) (target wide k d)
+decode_cl false Kind.Rol d h = universal_decode _ (rol32 (low_reg d h))
+decode_cl false Kind.Ror d h = universal_decode _ (ror32 (low_reg d h))
+decode_cl false Kind.Shl d h = universal_decode _ (decode_shl32_cl (low_reg d h))
+decode_cl false Kind.Shr d h = universal_decode _ (decode_shr32_cl (low_reg d h))
+decode_cl false Kind.Sar d h = universal_decode _ (decode_sar32_cl (low_reg d h))
+decode_cl true Kind.Rol d h = universal_decode _ (rol64 (low_reg d h))
+decode_cl true Kind.Ror d h = universal_decode _ (ror64 (low_reg d h))
+decode_cl true Kind.Shl d h = universal_decode _ (decode_shl64_cl (low_reg d h))
+decode_cl true Kind.Shr d h = universal_decode _ (decode_shr64_cl (low_reg d h))
+decode_cl true Kind.Sar d h = universal_decode _ (decode_sar64_cl (low_reg d h))
+
+nonempty : (wide : Bool) (k : Kind) (d : Nat) → 0 < List.length (as_bytes (encoding wide k d))
+nonempty false k d = omega
+nonempty true k d = omega
+
+pub x86_shift-emit_shift_cl-returns : needs.x86_shift-emit_shift_cl-returns-goal
+x86_shift-emit_shift_cl-returns it =
+    let wide = it.args.is_64 in
+    let k = it.args.kind in
+    let d = reg_num it.args.dst in
+    let dst = it.code-d.ensures.value in
+    let sub = it.extension-sub.ensures.value in
+    let small : d < 8 = omega (dst.0, dst.1) in
+    let byte : it.modrm_checked-m.result ≡ 0xC0 + 8 * extension k + d =
+        omega (it.modrm_checked-m.ensures.value.0, sub.0, dst.0) in
+    let exact : it.args.buf.new ≡ it.args.buf.old ++ encoding wide k d =
+        elim it.if-is_64.branch [
+          | inl way ↦ rw (way.extend_from_bytes.ensures.value, byte, way.if-is_64.is)
+          | inr way ↦ rw (way.extend_from_bytes-else-is_64.ensures.value, byte, way.if-is_64.is)
+        ] in
+    emitted it.args.buf.old it.args.buf.new (encoding wide k d) (target wide k d)
+      exact (nonempty wide k d) (decode_cl wide k d small)

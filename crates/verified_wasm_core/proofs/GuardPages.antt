@@ -1,0 +1,37 @@
+-- Page-level consequence for aligned layouts. The frozen translator is byte-addressed.
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.GuardRange use DataAt, GuardRegionReserved, GuardSpan, LiveByte
+from Rattle.verified_wasm_core.crate.proofs.GuardRangeProof use guard_byte, live_byte
+from VerifiedWasmSpec.X86JitSpec use MemPerm, SandboxRegions
+from X86.Base.Address use pageBytes
+from X86.Init use Nat, ◌≡◌
+from X86.State.Translation use PageFaultCause, Translation
+
+-- Every address in the page of the first inaccessible byte is in the reserved guard.
+pub fault_page : (sb : SandboxRegions) → GuardRegionReserved sb →
+    sb.mem_base % pageBytes ≡ 0 → sb.mem_len % pageBytes ≡ 0 →
+    (ea width : Nat) → GuardSpan sb ea width →
+    (addr : Nat) → addr / pageBytes ≡ (sb.mem_base + (ea + (sb.mem_len - ea))) / pageBytes →
+    (sb.mem_base + sb.mem_len ≤ addr) × (addr < sb.mem_base + 2 ^ 33)
+    × DataAt sb addr MemPerm.unmapped (Translation.pageFault PageFaultCause.permissions)
+fault_page sb reserved aligned sized ea width bad addr same =
+    let first = bad.1.1 in
+    let lo : sb.mem_base + sb.mem_len ≤ addr = omega only (first.0, aligned, sized, same) in
+    let hi : addr < sb.mem_base + 2 ^ 33 = omega only (first.1, aligned, same) in
+    let rest = guard_byte sb reserved (addr - sb.mem_base) (omega only lo) (omega only hi) in
+    let eq : sb.mem_base + (addr - sb.mem_base) ≡ addr = omega only lo in
+    (lo, hi, rw eq at rest.2)
+
+-- No page containing a live byte contains an inaccessible byte.
+pub live_page : (sb : SandboxRegions) → GuardRegionReserved sb →
+    sb.mem_base % pageBytes ≡ 0 → sb.mem_len % pageBytes ≡ 0 →
+    (i : Nat) → LiveByte sb i →
+    (addr : Nat) → addr / pageBytes ≡ (sb.mem_base + i) / pageBytes →
+    (sb.mem_base ≤ addr) × (addr < sb.mem_base + sb.mem_len)
+    × DataAt sb addr MemPerm.read_write (Translation.ok addr)
+live_page sb reserved aligned sized i live addr same =
+    let lo : sb.mem_base ≤ addr = omega only (aligned, same) in
+    let hi : addr < sb.mem_base + sb.mem_len = omega only (live.0, aligned, sized, same) in
+    let inside = live_byte sb reserved (addr - sb.mem_base) (omega only (lo, hi)) in
+    let eq : sb.mem_base + (addr - sb.mem_base) ≡ addr = omega only lo in
+    (lo, hi, rw eq at inside.1)

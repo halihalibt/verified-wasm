@@ -1,0 +1,151 @@
+-- Stage 3 x86-64 encoder sockets. Each predicate fixes the exact bytes appended to the buffer and
+-- the instruction that the frozen dialect reads from them, both as a parse of the added bytes with
+-- any continuation left untouched and as a fetch at the matching RIP in a larger code image.
+from Rattle.verified_wasm_core.types use x86_enc-CondCode as CondSel
+from Rattle.verified_wasm_core.types use x86_enc-Reg as GprCode
+from Rattle.verified_wasm_core.types use x86_ops-AluOp as OpSel
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    as_bytes, disp32_addr, x86_alu32, x86_alu64, x86_mov64, x86_setcc_al
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions, fetch_decode_at_rip, x86_64_user_dialect
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Size use Size, Size16Up
+from X86.Config.Config use CpuModel, CpuModel-has
+from X86.Config.Feature use Feature, lzcnt
+from X86.Decode.Decoder use decode
+from X86.Init use
+    Bool, List, Nat, Option, [], addNat,
+    mulNat, some, true, ◌++◌, ◌≡◌, ◌+◌,
+    ◌*◌, ◌∷◌
+from X86.Proofs.Encode.Feed use Parser-feed
+from X86.State.Regs use Gpr, Gpr-ofNumber, Regs, Seg
+use X86.Std.List
+from X86.Syntax.General use AluOp, BitOps, FlagEffect, Move
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Cond, Half, Reg, RegMem, RegMemImm, TwoOperands
+from std.Bool use cond
+from RattleIntegers.Integer use ℤ
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Numbers.Int use unsigned
+
+-- `after` is `before` followed by exactly `bytes`, and `bytes` is the one instruction `ins`.
+abbrev pub EmitStream : (before after bytes : List Nat) (ins : Instr) → Type 0
+EmitStream before after bytes ins =
+    (let added = List.drop (List.length before) after in
+     let observed : (List Nat × (CpuModel → Bool → List Byte → Option (Instr × List Byte))) =
+        (after, λ cpu apx tail. Parser-feed (decode (x86_64_user_dialect cpu apx)) (as_bytes added ++ tail)) in
+     observed ≡ (before ++ bytes, λ _ _ tail. some (ins, tail)))
+    × ((cpu : CpuModel) (sb : SandboxRegions) (r : Regs) (tail : List Byte)
+        → Bits.toNat r.rip ≡ sb.code_base + List.length (as_bytes before)
+        → fetch_decode_at_rip cpu sb (as_bytes after ++ tail) r ≡ some (ins, List.length (as_bytes bytes)))
+
+-- The same, on the processors that have the feature the instruction belongs to.
+abbrev pub EmitStreamWith : (need : Feature) (before after bytes : List Nat) (ins : Instr) → Type 0
+EmitStreamWith need before after bytes ins =
+    (let added = List.drop (List.length before) after in
+     let observed : (List Nat × ((cpu : CpuModel) → CpuModel-has cpu need ≡ true → Bool → List Byte → Option (Instr × List Byte))) =
+        (after, λ cpu has apx tail. Parser-feed (decode (x86_64_user_dialect cpu apx)) (as_bytes added ++ tail)) in
+     observed ≡ (before ++ bytes, λ _ _ _ tail. some (ins, tail)))
+    × ((cpu : CpuModel) (has : CpuModel-has cpu need ≡ true) (sb : SandboxRegions) (r : Regs) (tail : List Byte)
+        → Bits.toNat r.rip ≡ sb.code_base + List.length (as_bytes before)
+        → fetch_decode_at_rip cpu sb (as_bytes after ++ tail) r ≡ some (ins, List.length (as_bytes bytes)))
+
+-- ## Register to register
+
+abbrev pub DecodesOnX86ModelMov64 : List Nat → List Nat → GprCode → GprCode → Type 0
+DecodesOnX86ModelMov64 before after dst src =
+    EmitStream before after [ 0x48, 0x89, 0xC0 + 8 *
+      (elim src [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+        | GprCode.Rdi ↦ 7 ]) +
+      (elim dst [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+        | GprCode.Rdi ↦ 7 ]) ]
+      (x86_mov64 (Gpr-ofNumber
+        (elim dst [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+          | GprCode.Rdi ↦ 7 ])) (Gpr-ofNumber
+        (elim src [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+          | GprCode.Rdi ↦ 7 ])))
+
+abbrev pub DecodesOnX86ModelAlu32 : List Nat → List Nat → OpSel → GprCode → GprCode → Type 0
+DecodesOnX86ModelAlu32 before after op dst src =
+    EmitStream before after [
+      (elim op [ OpSel.Add ↦ 0x01 | OpSel.Sub ↦ 0x29 | OpSel.And ↦ 0x21 | OpSel.Or ↦ 0x09 | OpSel.Xor ↦ 0x31 ]), 0xC0 + 8 *
+      (elim src [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+        | GprCode.Rdi ↦ 7 ]) +
+      (elim dst [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+        | GprCode.Rdi ↦ 7 ]) ]
+      (x86_alu32
+        (elim op [ OpSel.Add ↦ AluOp.add | OpSel.Sub ↦ AluOp.sub | OpSel.And ↦ AluOp.and | OpSel.Or ↦ AluOp.or | OpSel.Xor ↦ AluOp.xor ]) (Gpr-ofNumber
+        (elim dst [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+          | GprCode.Rdi ↦ 7 ])) (Gpr-ofNumber
+        (elim src [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+          | GprCode.Rdi ↦ 7 ])))
+
+abbrev pub DecodesOnX86ModelAlu64 : List Nat → List Nat → OpSel → GprCode → GprCode → Type 0
+DecodesOnX86ModelAlu64 before after op dst src =
+    EmitStream before after [ 0x48,
+      (elim op [ OpSel.Add ↦ 0x01 | OpSel.Sub ↦ 0x29 | OpSel.And ↦ 0x21 | OpSel.Or ↦ 0x09 | OpSel.Xor ↦ 0x31 ]), 0xC0 + 8 *
+      (elim src [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+        | GprCode.Rdi ↦ 7 ]) +
+      (elim dst [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+        | GprCode.Rdi ↦ 7 ]) ]
+      (x86_alu64
+        (elim op [ OpSel.Add ↦ AluOp.add | OpSel.Sub ↦ AluOp.sub | OpSel.And ↦ AluOp.and | OpSel.Or ↦ AluOp.or | OpSel.Xor ↦ AluOp.xor ]) (Gpr-ofNumber
+        (elim dst [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+          | GprCode.Rdi ↦ 7 ])) (Gpr-ofNumber
+        (elim src [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+          | GprCode.Rdi ↦ 7 ])))
+
+-- ## Condition codes
+
+abbrev pub DecodesOnX86ModelSetccAl : List Nat → List Nat → CondSel → Type 0
+DecodesOnX86ModelSetccAl before after c =
+    EmitStream before after [ 0x0F, 0x90 +
+      (elim c [ CondSel.Eq ↦ 4 | CondSel.Ne ↦ 5 | CondSel.Below ↦ 2 | CondSel.BelowEq ↦ 6 | CondSel.Above ↦ 7 | CondSel.AboveEq ↦ 3 | CondSel.Less ↦ 12
+        | CondSel.LessEq ↦ 14 | CondSel.Greater ↦ 15 | CondSel.GreaterEq ↦ 13 ]), 0xC0 ]
+      (x86_setcc_al
+        (elim c [ CondSel.Eq ↦ Cond.equal | CondSel.Ne ↦ Cond.notEqual | CondSel.Below ↦ Cond.below | CondSel.BelowEq ↦ Cond.belowOrEqual | CondSel.Above ↦ Cond.above
+          | CondSel.AboveEq ↦ Cond.aboveOrEqual | CondSel.Less ↦ Cond.less | CondSel.LessEq ↦ Cond.lessOrEqual | CondSel.Greater ↦ Cond.greater
+          | CondSel.GreaterEq ↦ Cond.greaterOrEqual ]))
+
+-- ## `[base + disp32]` load. The frame pointer addresses the stack segment.
+
+abbrev pub DecodesOnX86ModelLoadDisp32 : List Nat → List Nat → GprCode → GprCode → ℤ → Type 0
+DecodesOnX86ModelLoadDisp32 before after dst base disp =
+    EmitStream before after ([ 0x48, 0x8B, 0x80 + 8 *
+      (elim dst [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+        | GprCode.Rdi ↦ 7 ]) +
+      (elim base [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+        | GprCode.Rdi ↦ 7 ]) ] ++ little_endian 4 (unsigned 32 disp))
+      (Instr.move (Move.mov Size.b64 (TwoOperands.reg (Reg.low (Gpr-ofNumber
+        (elim dst [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+          | GprCode.Rdi ↦ 7 ])))
+        (RegMemImm.mem (disp32_addr (Gpr-ofNumber
+          (elim base [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+            | GprCode.Rdi ↦ 7 ]))
+          (elim base [ GprCode.Rax ↦ Seg.ds | GprCode.Rcx ↦ Seg.ds | GprCode.Rdx ↦ Seg.ds | GprCode.Rbx ↦ Seg.ds | GprCode.Rsp ↦ Seg.ss | GprCode.Rbp ↦ Seg.ss
+            | GprCode.Rsi ↦ Seg.ds | GprCode.Rdi ↦ Seg.ds ]) (Bits.sext 64 (Bits.ofNat 32 (unsigned 32 disp))))))))
+
+-- ## LZCNT. Without the feature these bytes are BSR, so the statement is for processors that have it.
+
+abbrev pub DecodesOnX86ModelLzcnt : List Nat → List Nat → Bool → GprCode → GprCode → Type 0
+DecodesOnX86ModelLzcnt before after wide dst src =
+    EmitStreamWith lzcnt before after (cond wide [ 0xF3, 0x48, 0x0F, 0xBD, 0xC0 + 8 *
+      (elim dst [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+        | GprCode.Rdi ↦ 7 ]) +
+      (elim src [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+        | GprCode.Rdi ↦ 7 ]) ] [ 0xF3, 0x0F, 0xBD, 0xC0 + 8 *
+      (elim dst [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+        | GprCode.Rdi ↦ 7 ]) +
+      (elim src [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+        | GprCode.Rdi ↦ 7 ]) ])
+      (cond wide
+        (Instr.bitOps (BitOps.countZeros Half.high Size16Up.b64 (Gpr-ofNumber
+          (elim dst [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+            | GprCode.Rdi ↦ 7 ])) (RegMem.reg (Reg.low (Gpr-ofNumber
+          (elim src [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+            | GprCode.Rdi ↦ 7 ])))) FlagEffect.set))
+        (Instr.bitOps (BitOps.countZeros Half.high Size16Up.b32 (Gpr-ofNumber
+          (elim dst [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+            | GprCode.Rdi ↦ 7 ])) (RegMem.reg (Reg.low (Gpr-ofNumber
+          (elim src [ GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3 | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6
+            | GprCode.Rdi ↦ 7 ])))) FlagEffect.set)))

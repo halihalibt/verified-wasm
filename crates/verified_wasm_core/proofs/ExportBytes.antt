@@ -1,0 +1,111 @@
+-- The original duplicate detector compares live byte names. Its additional
+-- postcondition now certifies the exact frozen name as a list of Bytes too.
+from RattleGenerated.Prelude use ThisTarget
+mod ExportBytes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌<◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.ExportDistinct {𝓁} use Checks, yes, no, zero_bytes, one_byte
+from Rattle.verified_wasm_core.crate.proofs.FramingSpec use length_map_byte
+from Rattle.verified_wasm_core.crate.proofs.InitModel {𝓁} use singleton
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, [], false, some, true, ◌#◌, ◌++◌, ◌∷◌
+use X86.Std.BitVec
+from native.List use drop, get_elem?, length, take, take-append-drop
+from std.List use map
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub octets : List ℕ → List Byte
+octets xs = map (λ n. n # 8) xs
+
+first : (n : ℕ) (xs : List ℕ) → octets (take n xs) ≡ take n (octets xs)
+first zero xs = refl
+first (suc n) [] = refl
+first (suc n) (x ∷ xs) = ap (λ rest. x # 8 ∷ rest) (first n xs)
+
+later : (n : ℕ) (xs : List ℕ) → octets (drop n xs) ≡ drop n (octets xs)
+later zero xs = refl
+later (suc n) [] = refl
+later (suc n) (_ ∷ xs) = later n xs
+
+sizes : (a b : List ℕ) → length a ≢ length b → Checks false (octets a ≡ octets b)
+sizes a b different =
+    no (λ eq. different (sym (length_map_byte a) ∙ ap length eq ∙ length_map_byte b))
+
+-- Use the 8-bit bounds supplied by the actual two indexed reads. This
+-- direction would fail for arbitrary unbounded naturals reduced modulo 256.
+single_miss : (a b : List ℕ) (x y : ℕ)
+    → length a ≡ 1 → length b ≡ 1 → get_elem? a 0 ≡ some x → get_elem? b 0 ≡ some y
+    → x < 256 → y < 256 → x ≢ y → Checks false (octets a ≡ octets b)
+single_miss a b x y left right read_a read_b small_x small_y apart =
+    no (λ eq.
+        let single : [ x # 8 ] ≡ [ y # 8 ] = rw (singleton a x left read_a, singleton b y right read_b) at eq in
+        let same : x # 8 ≡ y # 8 = cc only single in
+        apart (sym (toNat-ofNat_of_lt 8 x small_x) ∙ ap BitVec.toNat same ∙ toNat-ofNat_of_lt 8 y small_y))
+
+prefix_miss : (a b : List ℕ) (n : ℕ)
+    → Checks false (octets (take n a) ≡ octets (take n b))
+    → Checks false (octets a ≡ octets b)
+prefix_miss a b n miss =
+    (λ impossible. absurd (cc only impossible),
+     λ eq. miss.1 (first n a ∙ ap (take n) eq ∙ sym (first n b)))
+
+halves : (a b : List ℕ) (n : ℕ) (ok : Bool)
+    → Checks true (octets (take n a) ≡ octets (take n b))
+    → Checks ok (octets (drop n a) ≡ octets (drop n b))
+    → Checks ok (octets a ≡ octets b)
+halves a b n ok prefix suffix =
+    let front = sym (first n a) ∙ prefix.0 refl ∙ first n b in
+    (λ pass.
+        let back = sym (later n a) ∙ suffix.0 pass ∙ later n b in
+        sym (take-append-drop n (octets a))
+          ∙ ap (λ xs. xs ++ drop n (octets a)) front
+          ∙ ap (λ xs. take n (octets b) ++ xs) back
+          ∙ take-append-drop n (octets b),
+     λ eq. suffix.1 (later n a ∙ ap (drop n) eq ∙ sym (later n b)))
+
+pub export_section-same_name-returns-then-n-len-clause-bytes :
+    needs.export_section-same_name-returns-then-n-len-clause-bytes-goal
+export_section-same_name-returns-then-n-len-clause-bytes it =
+    sizes it.args.a.now it.args.b.now
+      (omega only (it.len-n.ensures.value, it.if-n-len.is, it.len.ensures.value))
+
+pub export_section-same_name-returns-then-n-eq0-clause-bytes :
+    needs.export_section-same_name-returns-then-n-eq0-clause-bytes-goal
+export_section-same_name-returns-then-n-eq0-clause-bytes it =
+    let eq = zero_bytes it.args.a.now it.args.b.now
+      (sym it.len-n.ensures.value ∙ it.if-n-eq0.is)
+      (omega only (it.if-n-len.is, it.len.ensures.value, it.if-n-eq0.is)) in
+    yes (ap octets (eq.0 refl))
+
+pub export_section-same_name-returns-then-x-y-clause-bytes :
+    needs.export_section-same_name-returns-then-x-y-clause-bytes-goal
+export_section-same_name-returns-then-x-y-clause-bytes it =
+    let eq = one_byte it.args.a.now it.args.b.now it.element-a.value it.element-b.value
+      (sym it.len-n.ensures.value ∙ it.if-n-eq1.is)
+      (omega only (it.if-n-len.is, it.len.ensures.value, it.if-n-eq1.is))
+      it.element-a.is it.element-b.is it.if-x-y.is in
+    yes (ap octets (eq.0 refl))
+
+pub export_section-same_name-returns-then-n-eq1-clause-bytes :
+    needs.export_section-same_name-returns-then-n-eq1-clause-bytes-goal
+export_section-same_name-returns-then-n-eq1-clause-bytes it =
+    single_miss it.args.a.now it.args.b.now it.element-a.value it.element-b.value
+      (sym it.len-n.ensures.value ∙ it.if-n-eq1.is)
+      (omega only (it.if-n-len.is, it.len.ensures.value, it.if-n-eq1.is))
+      it.element-a.is it.element-b.is it.ranges-x.x it.ranges-y.y it.if-x-y.is
+
+pub export_section-same_name-returns-then-not-same_name-clause-bytes :
+    needs.export_section-same_name-returns-then-not-same_name-clause-bytes-goal
+export_section-same_name-returns-then-not-same_name-clause-bytes it =
+    prefix_miss it.args.a.now it.args.b.now it.cut.result
+      (rw (it.index.ensures.value, it.index-2.ensures.value, it.if-not-same_name.is) at it.same_name.ensures.bytes)
+
+pub export_section-same_name-returns-clause-bytes :
+    needs.export_section-same_name-returns-clause-bytes-goal
+export_section-same_name-returns-clause-bytes it =
+    halves it.args.a.now it.args.b.now it.cut.result it.same_name-2.result
+      (rw (it.index.ensures.value, it.index-2.ensures.value, it.if-not-same_name.is) at it.same_name.ensures.bytes)
+      (rw (it.index-3.ensures.value, it.index-4.ensures.value) at it.same_name-2.ensures.bytes)

@@ -1,0 +1,165 @@
+-- A JMP rel32 can start in the middle of the code buffer. Decode through
+-- the trailing code, then account for the five bytes consumed by the jump.
+from VerifiedWasmJitProofs.LoweringProofs use prove_chunk_sim_via_wp
+from VerifiedWasmJitProofs.X86EncoderProofs use x86_jmp_rel32
+from VerifiedWasmSockets.Sockets use Stage3BranchLoweringSocket
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    MemoryAccess, ModelWp, ProgWp, SandboxRegions, ValidSandbox, fetch_decode_at_rip,
+    x86_64_user_dialect
+from X86.Base.Address use Contents, Size32Up-wrap
+from X86.Insn.Instr use dispatch, exec
+use X86.Insn.ExecUnit
+use X86.Insn.General.Branch as BranchSem
+use X86.Machine.Prog
+use X86.Sem.Sem
+use X86.Sem.Access
+use X86.Sem.Stack
+from X86.State.Mode use Mode, Regs-mode, Regs-in64BitMode, is64Bit, Regs-addressWidth
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Config.Config use CpuModel, Vendor
+from X86.Decode.Decoder use decode
+from X86.Init use
+    Bool, List, Nat, [], addBits, addNat, eqBits, eqNat, false, modNat, refl, some,
+    subNat, true, ◌#◌, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌==◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from X86.Proofs.Encode.Address use ofBytes_toBytes, zext_self
+from X86.Proofs.Encode.Feed use Parser-feed, bits
+use X86.Proofs.Unfold
+use X86.Sem.Segmentation
+from X86.State.Regs use Regs
+from X86.State.Control use Cr4-linearBits
+use X86.Std.BitVec
+use X86.Std.List
+from std.List use append_assoc
+from std.Path use ap, ◌∙◌
+
+abbrev jump : U32 → List Byte
+jump d = (0xE9 # 8) ∷ Bits.toBytes d
+
+abbrev Decoded : CpuModel → Bool → U32 → List Byte → Type 0
+Decoded cpu apx d tail =
+    Parser-feed (decode (x86_64_user_dialect cpu apx)) (jump d ++ tail)
+    ≡ some (x86_jmp_rel32 (Bits.sext 64 d), tail)
+
+decode_jump : (cpu : CpuModel) (apx : Bool) (d : U32) (tail : List Byte) → Decoded cpu apx d tail
+unfolding Unfold.all Parser-feed Bits.toBytes
+decode_jump cpu apx d tail =
+    let same = ofBytes_toBytes 32 refl 32 d ∙ zext_self 32 d in
+    let decoded = ap (λ x. some (x86_jmp_rel32 (Bits.sext 64 x), tail)) same in
+    elim cpu.vendor as (λ v. Decoded (record cpu { vendor = v }) apx d tail) [
+      | Vendor.intel ↦ decoded
+      | Vendor.amd ↦ decoded
+    ]
+
+skip : (p rest : List Byte) → List.drop (List.length p) (p ++ rest) ≡ rest
+skip [] _ = refl
+skip (_ ∷ p) rest = skip p rest
+
+size : (p rest : List Byte) → List.length (p ++ rest) ≡ List.length p + List.length rest
+size [] rest = omega
+size (_ ∷ p) rest = omega only (size p rest)
+
+fetch_jump : (cpu : CpuModel) (sb : SandboxRegions) (r : Regs) (p tail : List Byte) (d : U32) →
+    ValidSandbox sb → List.length (p ++ (jump d ++ tail)) ≤ sb.code_len →
+    r.rip ≡ Bits.ofNat 64 (sb.code_base + List.length p) →
+    fetch_decode_at_rip cpu sb (p ++ (jump d ++ tail)) r ≡ some (x86_jmp_rel32 (Bits.sext 64 d), 5)
+unfolding fetch_decode_at_rip Unfold.all Bits.toBytes
+fetch_jump cpu sb r p tail d valid fits start =
+    let len = size p (jump d ++ tail) in
+    let addr : Bits.toNat r.rip ≡ sb.code_base + List.length p =
+        ap Bits.toNat start ∙ omega only (valid.code_canonical, fits, len) in
+    let in_range : ((sb.code_base ≤ᵇ Bits.toNat r.rip) &&
+        (Bits.toNat r.rip <ᵇ sb.code_base + List.length (p ++ (jump d ++ tail)))) ≡ true =
+        rw (addr, len) grind_qf in
+    let off : Bits.toNat r.rip - sb.code_base ≡ List.length p = omega only addr in
+    let used : List.length (jump d ++ tail) - List.length tail ≡ 5 = omega in
+    rw (in_range, off, skip p (jump d ++ tail), decode_jump cpu (r.cr4.osxsave && r.xcr0.apx) d tail, used) refl
+
+-- The production patcher bounds both endpoints by i32::MAX. Encode a
+-- negative difference using the residue at width 32, then sign extend it.
+abbrev displacement : Nat → Nat → U32
+displacement src dst = Bits.ofNat 32 (dst + 2 ^ 32 - (src + 5))
+
+relative : (base src dst : Nat) → src + 5 < 2 ^ 31 → dst < 2 ^ 31 →
+    base + dst < 2 ^ 47 →
+    Bits.ofNat 64 (base + (src + 5)) + Bits.sext 64 (displacement src dst) ≡ Bits.ofNat 64 (base + dst)
+unfolding bits Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt BitVec.add
+relative base src dst hsrc hdst bound =
+    BitVec.ext _ _ (grind_qf only (hsrc, hdst, bound))
+
+left_zero : (x : U64) → (0 # 64) + x ≡ x
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+left_zero x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+right_zero : (x : U64) → x + (0 # 64) ≡ x
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+right_zero x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+
+-- With 48- or 57-bit linear addresses the sandbox is in the lower half.
+low_canonical : (addr : U64) → Bits.toNat addr < 2 ^ 47 → (r : Regs) →
+    Segmentation.canonical r addr ≡ true
+unfolding Segmentation.canonical Cr4-linearBits bits
+low_canonical addr low r = grind_qf only low
+
+-- Model dispatch starts with RIP advanced past the immediate. Changing
+-- the instruction pointer is the only visible effect of this near jump.
+take_jump : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel)
+    (start r : Regs) (mem : Contents) (off target : U64)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) →
+    Regs-mode r ≡ Mode.long64 → r.rip + off ≡ target → Bits.toNat target < 2 ^ 47 →
+    Post (record r { rip = target }) mem [] →
+    ProgWp sb code (dispatch (x86_jmp_rel32 off) (record { cpu = cpu; start = start }) r) mem Post
+unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter BranchSem.run
+    BranchSem.jumpTo BranchSem.relativeTarget Segmentation.linear Segmentation.flat
+    Segmentation.checked Segmentation.canonicalRange Segmentation.start Segmentation.longModeBase
+    Segmentation.fault Segmentation.canonicalBase Segmentation.wrapsUp Stack.jump Stack.checkTarget
+    Sem.pure Sem.◌>>=◌ Sem.regs Sem.cpu Sem.modifyRegs Sem.lift Sem.detach Sem.when Sem.void
+    Sem.attempt Sem.raiseIf Sem.raise Sem.ask Sem.usuallyIf Sem.whenShown
+    Prog.bind Prog.request Prog.attempt Prog.mapM Prog.forM Prog.shows
+    Regs-in64BitMode is64Bit Regs-addressWidth Size32Up-wrap Access.linearAddress Access.fence
+take_jump sb code cpu start r mem off target Post mode reached low post =
+    let z = zext_self 64 target in
+    let zz = ap (Bits.zext 64) z ∙ z in
+    let last : Segmentation.lastByte target 1 ≡ target = right_zero target in
+    let can = low_canonical target low r in
+    rw (reached, z, z, mode, left_zero target, zz, last, can) post
+
+-- These are the endpoint bounds in patch_rel32. The socket supplies
+-- target containment and distinct source and destination offsets. The
+-- target may be the code end, so no target instruction is decoded here.
+pub jump_rel32 : (src dst : Nat) → src + 5 < 2 ^ 31 → dst < 2 ^ 31 →
+    Stage3BranchLoweringSocket src dst
+unfolding ModelWp Unfold.all Bits.toBytes
+jump_rel32 src dst hsrc hdst = record {
+    emitted_bytes = jump (displacement src dst);
+    exact_rel32_len = refl;
+    simulates_branch_on_x86_model = λ sb p tail plen end distinct.
+      prove_chunk_sim_via_wp λ cpu st valid fits usr start.
+        let d = displacement src dst in
+        let assoc = append_assoc p (jump d) tail in
+        let room : List.length (p ++ (jump d ++ tail)) ≤ sb.code_len = rw (← assoc) fits in
+        let len = size p (jump d ++ tail) in
+        let low : sb.code_base + dst < 2 ^ 47 = omega only (valid.code_canonical, end, fits) in
+        let bound : sb.code_base + (src + 5) < 2 ^ 47 = omega only (valid.code_canonical, room, plen, len) in
+        let tgt = Bits.ofNat 64 (sb.code_base + dst) in
+        let neq : (st.regs.rip == tgt) ≡ false = rw start (grind_qf only (low, bound, distinct)) in
+        let at_p : st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length p) = rw plen start in
+        let next : st.regs.rip + Bits.ofNat 64 5 ≡ Bits.ofNat 64 (sb.code_base + (src + 5)) =
+          rw start (BitVec.ext _ _ (omega only bound)) in
+        let reached = ap (λ ip. ip + Bits.sext 64 d) next ∙ relative sb.code_base src dst hsrc hdst low in
+        let valid_ip : Bits.toNat tgt < 2 ^ 47 = omega only low in
+        let r = record st.regs { rip = st.regs.rip + Bits.ofNat 64 5 } in
+        (1, rw (neq, assoc, fetch_jump cpu sb st.regs p tail d valid room at_p)
+          (take_jump sb _ cpu st.regs r st.mem (Bits.sext 64 d) tgt _ usr.long_mode reached valid_ip
+            (refl, (tt, refl))));
+}
+
+-- Public byte equality for the linker. The execution proof remains opaque.
+pub jump_image_bytes : (src dst : Nat) (lo : src + 5 < 2 ^ 31) (hi : dst < 2 ^ 31) →
+    (jump_rel32 src dst lo hi).emitted_bytes
+    ≡ (0xE9 # 8) ∷ Bits.toBytes (Bits.ofNat 32 (dst + 2 ^ 32 - (src + 5)))
+unfolding jump_rel32
+jump_image_bytes src dst lo hi = refl

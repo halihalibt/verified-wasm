@@ -1,0 +1,214 @@
+-- Exact read and overwrite laws for the frozen linear-memory functions.
+-- Addresses and lengths here are naturals. The two instructions need not
+-- share a base, offset, or alignment hint, only the stated address relation.
+from VerifiedWasmLemmas.MemByteCompose use mem_store_length_preserved, write_bytes_at_length
+from VerifiedWasmSpec.Semantics use
+    Result, Trap, effective_addr, mem_load_bytes, mem_store_bytes, write_bytes_at
+from VerifiedWasmSpec.Syntax use MemArg, U32
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Init use
+    Bool, List, Nat, addNat, false, if◌then◌else◌, refl, suc, true, zero, [], ◌++◌, ◌+◌, ◌≤◌, ◌≡◌, ◌∷◌
+use X86.Std.List
+use X86.Std.Nat
+from std.Path use ap, ◌∙◌
+
+-- Lift an arbitrary sequence of sets past a preserved head byte.
+shift_write : (mem payload : List Byte) (x : Byte) (start : Nat)
+    → write_bytes_at (x ∷ mem) (suc start) payload ≡ x ∷ write_bytes_at mem start payload
+unfolding write_bytes_at
+shift_write mem [] x start = refl
+shift_write mem (b ∷ bs) x start = shift_write (List.set mem start b) bs x (suc start)
+
+write_start : (mem payload : List Byte) → List.length payload ≤ List.length mem
+    → write_bytes_at mem zero payload ≡ payload ++ List.drop (List.length payload) mem
+unfolding write_bytes_at
+write_start mem [] fits = refl
+write_start [] (_ ∷ _) fits = absurd (omega only fits)
+write_start (_ ∷ xs) (b ∷ bs) fits =
+    shift_write xs bs b zero ∙ ap (λ rest. b ∷ rest) (write_start xs bs (omega only fits))
+
+-- The original prefix and suffix surround the exact replacement bytes.
+pub write_window : (mem payload : List Byte) (start : Nat)
+    → start + List.length payload ≤ List.length mem
+    → write_bytes_at mem start payload
+      ≡ List.take start mem ++ (payload ++ List.drop (start + List.length payload) mem)
+write_window mem payload zero fits =
+    let eq : zero + List.length payload ≡ List.length payload = omega only in
+    rw eq (write_start mem payload (omega only fits))
+write_window [] payload (suc start) fits = absurd (omega only fits)
+write_window (x ∷ xs) payload (suc start) fits =
+    let eq : suc start + List.length payload ≡ suc (start + List.length payload) = omega only in
+    rw eq (shift_write xs payload x start ∙
+        ap (λ rest. x ∷ rest) (write_window xs payload start (omega only fits)))
+
+-- Recover both the non-wrapping bound and the byte update from success.
+store_info : (mem payload out : List Byte) (base : U32) (arg : MemArg)
+    → mem_store_bytes mem base arg payload ≡ Result.ok out
+    → (effective_addr base arg + List.length payload ≤ List.length mem)
+      × (out ≡ write_bytes_at mem (effective_addr base arg) payload)
+unfolding mem_store_bytes
+store_info mem payload out base arg saved =
+    split ((effective_addr base arg + List.length payload) ≤ᵇ List.length mem) refl saved
+  where
+    split : (c : Bool)
+        → ((effective_addr base arg + List.length payload) ≤ᵇ List.length mem) ≡ c
+        → (if c
+           then Result.ok (write_bytes_at mem (effective_addr base arg) payload)
+           else Result.trap Trap.OutOfBoundsMemory) ≡ Result.ok out
+        → (effective_addr base arg + List.length payload ≤ List.length mem)
+          × (out ≡ write_bytes_at mem (effective_addr base arg) payload)
+    split true ok hit =
+        (Nat.le_of_ble (effective_addr base arg + List.length payload) (List.length mem) ok, cc only hit)
+    split false _ hit = absurd (cc only hit)
+
+skip_prefix : (mem rest : List Byte) (start offset : Nat) → start ≤ List.length mem
+    → List.drop (start + offset) (List.take start mem ++ rest) ≡ List.drop offset rest
+skip_prefix mem rest zero offset fits =
+    let eq : zero + offset ≡ offset = omega only in
+    rw eq refl
+skip_prefix [] rest (suc start) offset fits = absurd (omega only fits)
+skip_prefix (_ ∷ xs) rest (suc start) offset fits =
+    let eq : suc start + offset ≡ suc (start + offset) = omega only in
+    rw eq (skip_prefix xs rest start offset (omega only fits))
+
+read_inside : (xs more : List Byte) (offset width : Nat) → offset + width ≤ List.length xs
+    → List.take width (List.drop offset (xs ++ more)) ≡ List.take width (List.drop offset xs)
+read_inside xs more zero zero fits = refl
+read_inside [] more zero (suc width) fits = absurd (omega only fits)
+read_inside (x ∷ xs) more zero (suc width) fits =
+    ap (λ rest. x ∷ rest) (read_inside xs more zero width (omega only fits))
+read_inside [] more (suc offset) width fits = absurd (omega only fits)
+read_inside (_ ∷ xs) more (suc offset) width fits =
+    read_inside xs more offset width (omega only fits)
+
+-- A contained subread always succeeds. In particular its guard need not be
+-- assumed separately, including for a zero-width read at the end of memory.
+pub load_inside_store : (mem payload out : List Byte) (base probe : U32) (arg read_arg : MemArg)
+    (offset width : Nat)
+    → mem_store_bytes mem base arg payload ≡ Result.ok out
+    → effective_addr probe read_arg ≡ effective_addr base arg + offset
+    → offset + width ≤ List.length payload
+    → mem_load_bytes out probe read_arg width ≡ Result.ok (List.take width (List.drop offset payload))
+unfolding mem_load_bytes
+load_inside_store mem payload out base probe arg read_arg offset width saved addr sub =
+    let (fits, actual) = store_info mem payload out base arg saved in
+    let size = mem_store_length_preserved mem payload out base arg saved in
+    let allowed = Nat.ble_of_le (effective_addr probe read_arg + width) (List.length out)
+          (omega only (fits, size, addr, sub)) in
+    let start = effective_addr base arg in
+    let tail = List.drop (start + List.length payload) mem in
+    let skip = skip_prefix mem (payload ++ tail) start offset (omega only fits) in
+    rw (allowed, actual, write_window mem payload start fits, addr, skip)
+        (ap Result.ok (read_inside payload tail offset width sub))
+
+take_all : (xs : List Byte) → List.take (List.length xs) xs ≡ xs
+take_all [] = refl
+take_all (x ∷ xs) = ap (λ rest. x ∷ rest) (take_all xs)
+
+pub load_after_store : (mem payload out : List Byte) (base : U32) (arg : MemArg)
+    → mem_store_bytes mem base arg payload ≡ Result.ok out
+    → mem_load_bytes out base arg (List.length payload) ≡ Result.ok payload
+load_after_store mem payload out base arg saved =
+    load_inside_store mem payload out base base arg arg zero (List.length payload)
+        saved (omega only) (omega only) ∙ ap Result.ok (take_all payload)
+
+read_before : (mem payload : List Byte) (start pos width : Nat)
+    → start + List.length payload ≤ List.length mem → pos + width ≤ start
+    → List.take width (List.drop pos (write_bytes_at mem start payload))
+      ≡ List.take width (List.drop pos mem)
+read_before mem payload zero pos width fits left =
+    let empty : width ≡ zero = omega only left in
+    rw empty refl
+read_before [] payload (suc start) pos width fits left = absurd (omega only fits)
+read_before (_ ∷ _) payload (suc start) zero zero fits left = refl
+read_before (x ∷ xs) payload (suc start) zero (suc width) fits left =
+    rw (shift_write xs payload x start)
+        (ap (λ rest. x ∷ rest) (read_before xs payload start zero width (omega only fits) (omega only left)))
+read_before (x ∷ xs) payload (suc start) (suc pos) width fits left =
+    rw (shift_write xs payload x start) (read_before xs payload start pos width (omega only fits) (omega only left))
+
+drop_replaced : (mem payload : List Byte) (pos : Nat)
+    → List.length payload ≤ List.length mem → List.length payload ≤ pos
+    → List.drop pos (payload ++ List.drop (List.length payload) mem) ≡ List.drop pos mem
+drop_replaced mem [] pos fits past = refl
+drop_replaced [] (_ ∷ _) pos fits past = absurd (omega only fits)
+drop_replaced (_ ∷ _) (_ ∷ _) zero fits past = absurd (omega only past)
+drop_replaced (_ ∷ xs) (_ ∷ bs) (suc pos) fits past =
+    drop_replaced xs bs pos (omega only fits) (omega only past)
+
+drop_past : (mem payload : List Byte) (start pos : Nat)
+    → start + List.length payload ≤ List.length mem → start + List.length payload ≤ pos
+    → List.drop pos (write_bytes_at mem start payload) ≡ List.drop pos mem
+drop_past mem payload zero pos fits past =
+    rw (write_start mem payload (omega only fits))
+        (drop_replaced mem payload pos (omega only fits) (omega only past))
+drop_past [] payload (suc start) pos fits past = absurd (omega only fits)
+drop_past (_ ∷ _) payload (suc start) zero fits past = absurd (omega only past)
+drop_past (x ∷ xs) payload (suc start) (suc pos) fits past =
+    rw (shift_write xs payload x start) (drop_past xs payload start pos (omega only fits) (omega only past))
+
+-- Both disjoint laws compare the full Result, even for an out-of-bounds
+-- load. Adjacency is allowed at either end of the stored interval.
+pub load_before_store : (mem payload out : List Byte) (base probe : U32) (arg read_arg : MemArg)
+    (width : Nat)
+    → mem_store_bytes mem base arg payload ≡ Result.ok out
+    → effective_addr probe read_arg + width ≤ effective_addr base arg
+    → mem_load_bytes out probe read_arg width ≡ mem_load_bytes mem probe read_arg width
+unfolding mem_load_bytes
+load_before_store mem payload out base probe arg read_arg width saved left =
+    let (fits, actual) = store_info mem payload out base arg saved in
+    let size = mem_store_length_preserved mem payload out base arg saved in
+    let same = read_before mem payload (effective_addr base arg) (effective_addr probe read_arg) width fits left in
+    rw (size, actual, same) refl
+
+pub load_past_store : (mem payload out : List Byte) (base probe : U32) (arg read_arg : MemArg)
+    (width : Nat)
+    → mem_store_bytes mem base arg payload ≡ Result.ok out
+    → effective_addr base arg + List.length payload ≤ effective_addr probe read_arg
+    → mem_load_bytes out probe read_arg width ≡ mem_load_bytes mem probe read_arg width
+unfolding mem_load_bytes
+load_past_store mem payload out base probe arg read_arg width saved past =
+    let (fits, actual) = store_info mem payload out base arg saved in
+    let size = mem_store_length_preserved mem payload out base arg saved in
+    let same = drop_past mem payload (effective_addr base arg) (effective_addr probe read_arg) fits past in
+    rw (size, actual, same) refl
+
+-- A later store may cover a larger interval. Only its prefix and suffix
+-- survive from the previous memory, and both are outside the first store.
+pub write_overwrite : (mem first second : List Byte) (start pos : Nat)
+    → start + List.length first ≤ List.length mem
+    → pos + List.length second ≤ List.length mem
+    → pos ≤ start → start + List.length first ≤ pos + List.length second
+    → write_bytes_at (write_bytes_at mem start first) pos second ≡ write_bytes_at mem pos second
+write_overwrite mem first second start pos fits room left past =
+    let size = write_bytes_at_length mem first start in
+    let prefix = read_before mem first start zero pos fits (omega only left) in
+    let suffix = drop_past mem first start (pos + List.length second) fits past in
+    rw (write_window (write_bytes_at mem start first) second pos (omega only (room, size)),
+        write_window mem second pos room, prefix, suffix) refl
+
+-- A covering store gives the same result with or without the earlier
+-- store. If the second store would trap, its guard is still unchanged.
+pub store_overwrite : (mem first out second : List Byte) (base probe : U32) (arg next : MemArg)
+    → mem_store_bytes mem base arg first ≡ Result.ok out
+    → effective_addr probe next ≤ effective_addr base arg
+    → effective_addr base arg + List.length first ≤ effective_addr probe next + List.length second
+    → mem_store_bytes out probe next second ≡ mem_store_bytes mem probe next second
+unfolding mem_store_bytes
+store_overwrite mem first out second base probe arg next saved left past =
+    let size = mem_store_length_preserved mem first out base arg saved in
+    rw size (split ((effective_addr probe next + List.length second) ≤ᵇ List.length mem) refl)
+  where
+    split : (c : Bool)
+        → ((effective_addr probe next + List.length second) ≤ᵇ List.length mem) ≡ c
+        → (if c then Result.ok (write_bytes_at out (effective_addr probe next) second)
+           else Result.trap Trap.OutOfBoundsMemory)
+          ≡ (if c then Result.ok (write_bytes_at mem (effective_addr probe next) second)
+             else Result.trap Trap.OutOfBoundsMemory)
+    split false _ = refl
+    split true ok =
+        let (fits, actual) = store_info mem first out base arg saved in
+        let room = Nat.le_of_ble (effective_addr probe next + List.length second) (List.length mem) ok in
+        rw actual (ap Result.ok (write_overwrite mem first second (effective_addr base arg)
+            (effective_addr probe next) fits room left past))

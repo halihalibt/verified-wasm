@@ -1,0 +1,75 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 10: an accepted body is a typed tree.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncBody {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.BodyTree {𝓁} use build
+from Rattle.verified_wasm_core.crate.proofs.FuncHeaders {𝓁} use bare
+from Rattle.verified_wasm_core.crate.proofs.FuncPlain {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.FuncTable {𝓁} use the_table
+from Rattle.verified_wasm_core.crate.proofs.FuncTrail {𝓁} use Closed
+from Rattle.verified_wasm_core.crate.proofs.FuncTree {𝓁} use Follows, whole_tree
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use represents
+from Rattle.verified_wasm_core.specs.FuncTyping use ContextIs, LaysOut, Sound, TypesBody, TypesRest
+from Rattle.verified_wasm_core.specs.Typecheck use Represents, SameTypes
+from Rattle.verified_wasm_core.types use
+    func_check-BlockKind as BlockKind, func_check-OpenBlock as OpenBlock, typecheck-ValContext as ValContext,
+    typecheck-WasmInstr as WasmInstr, types-ValType as LiveType
+from VerifiedWasmSpec.Syntax use InstrSeq, ValType
+from VerifiedWasmSpec.Validation use StackState, TypedInstrs, ValCtx, check_seq, empty_stack, finish_frame, push_list
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌∷◌
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev func_block : Option LiveType → OpenBlock
+func_block leaves = record { st = bare; kind = BlockKind.Func; result = leaves; end_pc = 0; false_pc = 0 }
+
+typed_body : (ctx : ValContext) (leaves : Option LiveType) (ret : List LiveType) (code : InstrSeq) → ret ≡ elim leaves [ none ↦ [] | some ty ↦ [ ty ] ]
+    → TypesRest ctx [ func_block leaves ] 0 bare leaves code → (C : ValCtx) (types : List ValType) → ContextIs ctx C → SameTypes ret types
+    → TypedInstrs (record C { labels = [ types ]; return_ty = some types }) code [] types
+unfolding SameTypes push_list
+typed_body ctx none ret code is typed C types c same =
+    let t = rw is at same in
+    let (out, ran, ends) = typed (record C { labels = [ types ]; return_ty = some types }) [ types ] empty_stack types c (rw t refl) refl (represents bare) t in
+    rw ran ends
+typed_body ctx (some ty) ret code is typed C types c same =
+    let t = rw is at same in
+    let (out, ran, ends) = typed (record C { labels = [ types ]; return_ty = some types }) [ types ] empty_stack types c (rw t refl) refl (represents bare) t in
+    rw ran ends
+
+whole : (ctx : ValContext) (body : List WasmInstr) (leaves : Option LiveType) (ret : List LiveType) → ret ≡ elim leaves [ none ↦ [] | some ty ↦ [ ty ] ]
+    → Sound ctx body (the_table body).0 0 [ func_block leaves ]
+    → ((trail : ℕ → List (Option ℕ)) → Follows body trail → trail 0 ≡ [ none ] → (p : ℕ) → Closed body trail p) → TypesBody build ctx body ret true
+whole ctx body leaves ret is (op, code, [], goes, counts, each, laid) closed _ =
+    let at = (the_table body).0 in
+    let laid' : LaysOut body at = λ pc ins found. laid pc ins (omega only) found in
+    (at, op, code, laid', goes, typed_body ctx leaves ret code is (each 0 (func_block leaves) [] code [] refl refl).0,
+      λ tokens fuel same few stands. whole_tree body at op code laid' goes closed tokens fuel same few stands)
+whole ctx body leaves ret is (op, code, _ ∷ _, goes, counts, each, laid) closed _ = absurd (omega only (ap (λ p. p.0) counts))
+
+pub func_check-check_func_body-returns : needs.func_check-check_func_body-returns-goal
+func_check-check_func_body-returns it good =
+    let ret = it.args.ret.now in
+    let leaves = it.if-is_empty.leaves in
+    let ret_is : ret ≡ elim leaves [ none ↦ [] | some ty ↦ [ ty ] ] = elim it.if-is_empty.branch [
+        | inl one ↦ rw one.leaves-is (empty ret (rw one.if-is_empty.is at it.is_empty.ensures.value))
+        | inr one ↦ rw one.leaves-is (single ret _ one.element-ret.is (rw it.len.ensures.value at it.if-len-gt1.is))
+      ] in
+    let opens : it.borrow-push.new ≡ [ func_block leaves ] = it.push.ensures.value ∙ rw (it.with_capacity-opens.ensures.value, it.opened.ensures.value) refl in
+    whole it.args.ctx.now it.args.body.now leaves ret ret_is
+      (rw opens at it.check_from.ensures.value good (the_table it.args.body.now).0 (the_table it.args.body.now).1)
+      (λ trail follows starts p ins found.
+        it.check_from.ensures.unnamed-2 good trail follows (starts ∙ rw opens refl) p ins (omega only) found) refl
+  where
+    empty : (l : List LiveType) → true ≡ eqb (length l) 0 → l ≡ []
+    empty [] _ = refl
+    empty (_ ∷ _) is = absurd (grind only is)
+    single : (l : List LiveType) (ty : LiveType) → get_elem? l 0 ≡ some ty → length l ≤ 1 → l ≡ [ ty ]
+    single [] ty is h = absurd (cc only is)
+    single (x ∷ []) ty is h = ap (λ y. [ y ]) (cc only is)
+    single (_ ∷ _ ∷ _) ty is h = absurd (omega only h)

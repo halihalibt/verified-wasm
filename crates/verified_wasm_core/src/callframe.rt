@@ -1,0 +1,167 @@
+//! s2-call-frame-stack. The root frame has depth zero.
+//!
+//! s2-ctrl-block-if + s2-ctrl-loop-br: the interpreter's stack of labels (W3C Core 2.0 §4.4.8).
+//!
+//! `block`, `loop`, `if` and each activation push a label. `end` removes one, and a branch removes all labels inside
+//! its target. specs/Control.antt ties each step to the frozen `exec_instr`, `step` and `unwind_branch`.
+//!
+//! specs/ControlFrames.antt ties the labels and the activations together to the frozen control frames, with the frozen code
+//! that is left at each place. The clauses `enters` and `runs` say that the steps keep that relation, and the clauses
+//! `heights` where the operands end after them. The contracts of the interpreter's loop use these.
+use crate::interp::MAX_CALL_DEPTH;
+use crate::types::TrapCode;
+
+ghost { from Rattle.verified_wasm_core.specs.CallFrame use MatchesCallDepth };
+ghost { from Rattle.verified_wasm_core.specs.Control use LeavesLabel, MatchesSpecUnwindBranch, PushesBlockCtrl };
+ghost { from Rattle.verified_wasm_core.specs.Control use PushesLoopCtrl };
+ghost { from Rattle.verified_wasm_core.specs.ControlFrames use AddsBlockLabel, EntersBlock, EntersLoop, RoutesBranch, UnwindsBranch };
+ghost { from native.List use drop, get_elem?, length, replicate, take };
+ghost { from Prim.Native.Nat use suc, ℕ };
+ghost { from std.Bool use cond };
+ghost { from std.List use foldl, map, reverse, ◌++◌, ◌∷◌ };
+ghost { from X86.Init use some };
+ghost { from Rattle.verified_wasm_core.types use callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as Label };
+
+#[total]
+pub fn push_call_frame(depth: usize) -> Result<usize, TrapCode>
+    ensures { MatchesCallDepth depth result }
+{
+    if depth >= MAX_CALL_DEPTH {
+        return Err(TrapCode::CallStackExhausted);
+    }
+    Ok(depth + 1)
+}
+
+#[derive(Clone, Copy)]
+pub enum LabelKind {
+    Block,
+    Loop,
+    Func,
+}
+
+/// `arity` counts the values that a branch to the label takes along, and `results` those that the end of its code leaves. The
+/// two differ for a loop. `stack_base` is the height of the value stack below the label's operands, and `target_pc` is where a
+/// branch goes.
+#[derive(Clone, Copy)]
+pub struct RuntimeCtrl {
+    pub kind: LabelKind,
+    pub arity: usize,
+    pub results: usize,
+    pub stack_base: usize,
+    pub target_pc: usize,
+}
+
+/// Entry of `block`, and of `if` on both of its ways.
+#[total]
+pub fn enter_block(ctrls: &mut Vec<RuntimeCtrl>, arity: usize, stack_base: usize, target_pc: usize)
+    ensures { PushesBlockCtrl ctrls.old arity stack_base target_pc ctrls.new }
+    ensures enters { EntersBlock ctrls.old arity stack_base target_pc ctrls.new }
+    ensures newest { AddsBlockLabel ctrls.old arity stack_base target_pc ctrls.new }
+    ensures heights { map (λ l. l.stack_base) (reverse ctrls.new) ≡ stack_base ∷ map (λ l. l.stack_base) (reverse ctrls.old) }
+{
+    ctrls.push(RuntimeCtrl { kind: LabelKind::Block, arity, results: arity, stack_base, target_pc });
+}
+
+/// Entry of `loop`. A branch to this label goes back to `target_pc`, the start of the body, and the end of the body leaves
+/// `results` values.
+#[total]
+pub fn enter_loop(ctrls: &mut Vec<RuntimeCtrl>, arity: usize, results: usize, stack_base: usize, target_pc: usize)
+    ensures { PushesLoopCtrl ctrls.old arity stack_base target_pc ctrls.new }
+    ensures enters { arity ≡ 0 → EntersLoop ctrls.old results stack_base target_pc ctrls.new }
+    ensures heights { map (λ l. l.stack_base) (reverse ctrls.new) ≡ stack_base ∷ map (λ l. l.stack_base) (reverse ctrls.old) }
+{
+    ctrls.push(RuntimeCtrl { kind: LabelKind::Loop, arity, results, stack_base, target_pc });
+}
+
+/// Entry of an activation. Its label's `target_pc` is the end of the function's code.
+#[total]
+pub fn enter_func(ctrls: &mut Vec<RuntimeCtrl>, arity: usize, stack_base: usize, target_pc: usize)
+    ensures {
+        ctrls.new ≡ ctrls.old ++ [ record { kind = LabelKind.Func; arity = arity; results = arity; stack_base = stack_base; target_pc = target_pc } ]
+    }
+{
+    ctrls.push(RuntimeCtrl { kind: LabelKind::Func, arity, results: arity, stack_base, target_pc });
+}
+
+/// Normal exit at `end`. A valid label's operands are its results by then, so no value moves.
+#[total]
+pub fn leave_label(ctrls: &mut Vec<RuntimeCtrl>)
+    ensures { LeavesLabel ctrls.old ctrls.new }
+    ensures rest { ctrls.new ≡ take (length ctrls.old - 1) ctrls.old }
+{
+    let _ = ctrls.pop();
+}
+
+/// Removes the labels inside the target, `depth` of them. A branch stays in its activation, so `false` is the result
+/// both when there are fewer labels and when one of them is a function's. The depth is halved, so the recursion is shallow.
+fn skip_labels(depth: u32, ctrls: &mut Vec<RuntimeCtrl>) -> bool
+    ensures {
+        foldl {A = ℕ}
+          (λ left _. elim left [
+            | None ↦ None
+            | Some cs ↦ elim cs [ [] ↦ None | c ∷ more ↦ elim c.kind [ LabelKind.Func ↦ None | _ ↦ Some more ] ]
+          ])
+          (Some (reverse ctrls.old)) (replicate depth 0)
+        ≡ cond result (Some (reverse ctrls.new)) None
+    }
+{
+    if depth == 0 {
+        return true;
+    }
+    if depth == 1 {
+        let Some(label) = ctrls.pop() else {
+            return false;
+        };
+        if let LabelKind::Func = label.kind {
+            return false;
+        }
+        return true;
+    }
+    let half = depth / 2;
+    if !skip_labels(half, ctrls) {
+        return false;
+    }
+    skip_labels(depth - half, ctrls)
+}
+
+/// Moves the `arity` topmost values down to height `base`.
+#[total]
+fn slide_down(stack: &mut Vec<u64>, base: usize, arity: usize)
+    ensures { base + arity ≤ length stack.old → stack.new ≡ take base stack.old ++ drop (length stack.old - arity) stack.old }
+{
+    let len = stack.len();
+    if base >= len || arity >= len - base {
+        return;
+    }
+    let from = len - arity;
+    stack.copy_within(from..len, base);
+    stack.truncate(base + arity);
+}
+
+/// `br`, and `br_if` when it is taken: goes to the label `depth` and returns its program counter.
+pub fn unwind_br(depth: u32, stack: &mut Vec<u64>, ctrls: &mut Vec<RuntimeCtrl>) -> Option<usize>
+    ensures { MatchesSpecUnwindBranch depth stack.old ctrls.old stack.new ctrls.new result }
+    ensures runs { UnwindsBranch depth stack.old ctrls.old stack.new ctrls.new result }
+    ensures routes { RoutesBranch depth stack.old ctrls.old stack.new ctrls.new result }
+    ensures heights {
+        (pc : _) → result ≡ some pc
+        → (label : Label) × (get_elem? (reverse ctrls.old) depth ≡ some label)
+          × (label.stack_base + label.arity ≤ length stack.old
+            → (let after : ℕ × List ℕ = (length stack.new, map (λ l. l.stack_base) (reverse ctrls.new)) in after)
+              ≡ (label.stack_base + label.arity,
+                  map (λ l. l.stack_base) (elim label.kind [
+                    | LabelKind.Loop ↦ drop depth (reverse ctrls.old) | _ ↦ drop (suc depth) (reverse ctrls.old) ])))
+    }
+{
+    if !skip_labels(depth, ctrls) {
+        return None;
+    }
+    let Some(label) = ctrls.pop() else {
+        return None;
+    };
+    slide_down(stack, label.stack_base, label.arity);
+    if let LabelKind::Loop = label.kind {
+        ctrls.push(label);
+    }
+    Some(label.target_pc)
+}

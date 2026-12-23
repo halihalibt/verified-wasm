@@ -1,0 +1,148 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 4: what is known at a place of the code, when a block opens, closes or changes
+-- its operands. `Sound` counts the open blocks from the innermost one, so each lemma has a case for that one and one for the others.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncPlaces {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.FuncBlocks {𝓁} use label_of
+from Rattle.verified_wasm_core.specs.FuncTyping use ContextIs, Fits, Goes, IsInstr, LabelsAre, LaysOutAt, NestsAt, Nests, Sound, TypesRest
+from Rattle.verified_wasm_core.specs.Typecheck use Represents, SameTypes
+from Rattle.verified_wasm_core.types use
+    func_check-BlockKind as BlockKind, func_check-OpenBlock as OpenBlock, typecheck-PolyStack as PolyStack,
+    typecheck-ValContext as ValContext, typecheck-WasmInstr as WasmInstr, types-ValType as LiveType, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, check_seq, finish_frame
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use drop, get_elem?, length, length-append
+from std.Bool use Bool, false, true
+from std.List use map, map-append, reverse, reverse-append
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The parts of `Sound`
+
+abbrev pub Layout : Type 0
+Layout = ℕ → InstrSeq × List InstrSeq
+
+abbrev pub Each : ValContext → List WasmInstr → Layout → List OpenBlock → InstrSeq → List InstrSeq → Type 0
+Each ctx body at opens code rests =
+    (i : ℕ) (block : OpenBlock) (outer : List OpenBlock) (own : InstrSeq) (after : List InstrSeq)
+    → drop i (reverse opens) ≡ block ∷ outer → drop i (code ∷ rests) ≡ own ∷ after → Fits ctx body at opens i block own after
+
+abbrev pub Laid : List WasmInstr → Layout → ℕ → Type 0
+Laid body at pc = (p : ℕ) (ins : WasmInstr) → pc ≤ p → get_elem? body p ≡ some ins → LaysOutAt body at p ins ins.op
+
+pub placed : (body : List WasmInstr) (at : Layout) (pc : ℕ) (op : WasmOp) (code : InstrSeq) (rests : List InstrSeq) → Goes body at pc op code rests
+    → at pc ≡ (code, rests)
+placed body at pc op code rests goes = ap (λ p. p.1) goes
+
+pub goes_at : (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) (op : WasmOp) (code : InstrSeq) (rests : List InstrSeq)
+    → get_elem? body pc ≡ some ins → ins.op ≡ op → at pc ≡ (code, rests) → Goes body at pc op code rests
+goes_at body at pc ins op code rests found is there = rw (found, is, there) refl
+
+-- As many blocks are open as there are codes.
+pub counted : (opens : List OpenBlock) (rests : List InstrSeq) → length opens ≡ suc (length rests)
+    → (let counts : ℕ × List InstrSeq = (length opens, rests) in counts) ≡ (suc (length rests), rests)
+counted opens rests is = rw is refl
+
+pub laid_here : (body : List WasmInstr) (at : Layout) (pc : ℕ) (ins : WasmInstr) → get_elem? body pc ≡ some ins → LaysOutAt body at pc ins ins.op
+    → Laid body at (pc + 1) → Laid body at pc
+laid_here body at pc ins found here later p other low there = elim (split pc p low) [
+    | inl same ↦
+      let is : ins ≡ other = cc only (found, there, same) in
+      rw (sym same, sym is) here
+    | inr above ↦ later p other above there
+  ]
+  where
+    split : (a b : ℕ) → a ≤ b → (a ≡ b) ⊎ (a + 1 ≤ b)
+    split a b h = omega only h
+
+-- ---- The same block under another list of open blocks
+
+pub retyped : (ctx : ValContext) (opens opens' : List OpenBlock) (i j : ℕ) (st : PolyStack) (result : Option LiveType) (code : InstrSeq)
+    → drop i (reverse (map label_of opens)) ≡ drop j (reverse (map label_of opens'))
+    → get_elem? (map label_of opens) 0 ≡ get_elem? (map label_of opens') 0
+    → TypesRest ctx opens' j st result code → TypesRest ctx opens i st result code
+retyped ctx opens opens' i j st result code same last typed C labels before types c ls r b t =
+    rw (ls, same) (typed C (map label_of opens') before types c refl (r ∙ ap (λ l. get_elem? l 0) ls ∙ last) b t)
+
+pub moved : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (opens opens' : List OpenBlock) (i j : ℕ) (block : OpenBlock) (code : InstrSeq)
+    (rests : List InstrSeq) → drop i (reverse (map label_of opens)) ≡ drop j (reverse (map label_of opens'))
+    → get_elem? (map label_of opens) 0 ≡ get_elem? (map label_of opens') 0
+    → Fits ctx body at opens' j block code rests → Fits ctx body at opens i block code rests
+moved ctx body at opens opens' i j block code rests same last (typed, end, other) =
+    (retyped ctx opens opens' i j block.st block.result code same last typed, end,
+      λ is. let (second, start, goes, second_typed) = other is in
+        (second, start, goes, retyped ctx opens opens' i j _ block.result second same last second_typed))
+
+pub turned : (opens : List OpenBlock) (block : OpenBlock) → reverse (map label_of (opens ++ [ block ])) ≡ label_of block ∷ reverse (map label_of opens)
+turned opens block = ap reverse (map-append label_of opens [ block ]) ∙ reverse-append (map label_of opens) [ label_of block ]
+
+pub first_of : (opens : List OpenBlock) (block : OpenBlock) → (opens ≡ [] → ⊥)
+    → get_elem? (map label_of opens) 0 ≡ get_elem? (map label_of (opens ++ [ block ])) 0
+first_of [] block some_open = absurd (some_open refl)
+first_of (_ ∷ _) block some_open = refl
+
+pub same_labels : (below : List OpenBlock) (top top' : OpenBlock) → label_of top ≡ label_of top'
+    → map label_of (below ++ [ top ]) ≡ map label_of (below ++ [ top' ])
+same_labels below top top' label =
+    map-append label_of below [ top ] ∙ ap (λ l. map label_of below ++ [ l ]) label ∙ sym (map-append label_of below [ top' ])
+
+-- The innermost block changes, and the ones around it stay as they are.
+pub innermost : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (below : List OpenBlock) (top top' : OpenBlock) (code code' : InstrSeq)
+    (rests : List InstrSeq) → label_of top ≡ label_of top' → Fits ctx body at (below ++ [ top ]) 0 top code rests
+    → Each ctx body at (below ++ [ top' ]) code' rests → Each ctx body at (below ++ [ top ]) code rests
+innermost ctx body at below top top' code code' rests label first each zero block outer own after opens_are codes_are =
+    let is : top ∷ reverse below ≡ block ∷ outer = sym (reverse-append below [ top ]) ∙ opens_are in
+    let top_is : top ≡ block = cc only is in
+    let code_is : code ≡ own = cc only codes_are in
+    let rests_are : rests ≡ after = cc only codes_are in
+    rw (sym top_is, sym code_is, sym rests_are) first
+innermost ctx body at below top top' code code' rests label first each (suc i) block outer own after opens_are codes_are =
+    let labels = same_labels below top top' label in
+    let around : drop (suc i) (reverse (below ++ [ top' ])) ≡ block ∷ outer =
+      ap (drop (suc i)) (reverse-append below [ top' ]) ∙ sym (ap (drop (suc i)) (reverse-append below [ top ])) ∙ opens_are in
+    moved ctx body at (below ++ [ top ]) (below ++ [ top' ]) (suc i) (suc i) block own after
+      (ap (λ l. drop (suc i) (reverse l)) labels) (ap (λ l. get_elem? l 0) labels) (each (suc i) block outer own after around codes_are)
+
+-- Without the innermost block.
+pub without : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (opens : List OpenBlock) (block : OpenBlock) (inner code : InstrSeq)
+    (rests : List InstrSeq) → (opens ≡ [] → ⊥) → Each ctx body at (opens ++ [ block ]) inner (code ∷ rests) → Each ctx body at opens code rests
+without ctx body at opens block inner code rests some_open each i other outer own after opens_are codes_are =
+    moved ctx body at opens (opens ++ [ block ]) i (suc i) other own after (sym (ap (drop (suc i)) (turned opens block))) (first_of opens block some_open)
+      (each (suc i) other outer own after (ap (drop (suc i)) (reverse-append opens [ block ]) ∙ opens_are) codes_are)
+
+-- With one more block inside.
+pub within_block : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (opens : List OpenBlock) (block : OpenBlock) (inner code : InstrSeq)
+    (rests : List InstrSeq) → (opens ≡ [] → ⊥) → Fits ctx body at (opens ++ [ block ]) 0 block inner (code ∷ rests) → Each ctx body at opens code rests
+    → Each ctx body at (opens ++ [ block ]) inner (code ∷ rests)
+within_block ctx body at opens block inner code rests some_open first each zero other outer own after opens_are codes_are =
+    let is : block ∷ reverse opens ≡ other ∷ outer = sym (reverse-append opens [ block ]) ∙ opens_are in
+    let block_is : block ≡ other = cc only is in
+    let code_is : inner ≡ own = cc only codes_are in
+    let rests_are : code ∷ rests ≡ after = cc only codes_are in
+    rw (sym block_is, sym code_is, sym rests_are) first
+within_block ctx body at opens block inner code rests some_open first each (suc i) other outer own after opens_are codes_are =
+    moved ctx body at (opens ++ [ block ]) opens (suc i) i other own after (ap (drop (suc i)) (turned opens block)) (sym (first_of opens block some_open))
+      (each i other outer own after (sym (ap (drop (suc i)) (reverse-append opens [ block ])) ∙ opens_are) codes_are)
+
+-- The innermost block of a list, from its last entry.
+pub the_first : (ctx : ValContext) (body : List WasmInstr) (at : Layout) (opens : List OpenBlock) (block : OpenBlock) (code : InstrSeq)
+    (rests : List InstrSeq) → Each ctx body at (opens ++ [ block ]) code rests → Fits ctx body at (opens ++ [ block ]) 0 block code rests
+the_first ctx body at opens block code rests each = each 0 block (reverse opens) code rests (reverse-append opens [ block ]) refl
+
+pub some_open : (opens : List OpenBlock) (block : OpenBlock) → opens ++ [ block ] ≡ [] → ⊥
+some_open [] block is = cc only is
+some_open (_ ∷ _) block is = cc only is
+
+-- ---- Sequences
+
+pub one_more : (ctx : ValContext) (opens : List OpenBlock) (i : ℕ) (st st' : PolyStack) (result : Option LiveType) (ins : Instr) (rest : InstrSeq)
+    → ((C : ValCtx) (labels : List (List ValType)) (before : StackState) → ContextIs ctx C → LabelsAre opens labels → C.return_ty ≡ get_elem? labels 0
+        → Represents st before → (after : StackState) × Represents st' after × (check_instr (record C { labels = drop i (reverse labels) }) ins before ≡ some after))
+    → TypesRest ctx opens i st' result rest → TypesRest ctx opens i st result (InstrSeq.scons ins rest)
+unfolding check_seq
+one_more ctx opens i st st' result ins rest step typed C labels before types c ls r b t =
+    let (after, a, goes) = step C labels before c ls r b in
+    rw goes (typed C labels after types c ls r a t)

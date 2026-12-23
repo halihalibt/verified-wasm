@@ -1,0 +1,226 @@
+//! The Core ABI accepts no host bindings. Keep the complete import list,
+//! the two index-space boundaries needed for validation, and every symbolic
+//! initializer. No slot in this context supplies an executable host value.
+use crate::decoder::enabled_valtype;
+use crate::import_section::import_desc;
+use crate::import_section::{ImportDesc, WasmImport};
+use crate::leb128::{decode_u32_leb128, read_slice};
+use crate::types::{DecodeErr, EngineConfig, GlobalDef, MemLimits, WasmTableType};
+
+#[derive(Clone, Copy)]
+pub enum InitTarget {
+    Global(usize),
+    Element(usize),
+    Data(usize),
+}
+
+#[derive(Clone, Copy)]
+pub struct InitBinding {
+    pub target: InitTarget,
+    pub source: u32,
+}
+
+#[derive(Clone, Drop)]
+pub struct ImportContext {
+    pub items: Vec<WasmImport>,
+    pub functions: usize,
+    pub globals: usize,
+    pub bindings: Vec<InitBinding>,
+}
+
+pub fn empty_imports() -> ImportContext {
+    ImportContext { items: Vec::new(), functions: 0, globals: 0, bindings: Vec::new() }
+}
+
+// Only called following a rejected section. Keep bad names and unknown
+// kinds distinct from bad framing, without accepting any rejected input.
+pub fn import_error(bytes: &[u8]) -> DecodeErr {
+    let bad = DecodeErr::SectionOrderOrBounds;
+    let (mut n, mut pos) = match decode_u32_leb128(bytes, 0) {
+        Ok(pair) => pair,
+        Err(_) => return bad,
+    };
+    while n > 0 {
+        let mut names = 2u32;
+        while names > 0 {
+            let (len, begin) = match decode_u32_leb128(bytes, pos) {
+                Ok(pair) => pair,
+                Err(_) => return bad,
+            };
+            let (name, end) = match read_slice(bytes, begin, len as usize) {
+                Ok(pair) => pair,
+                Err(_) => return bad,
+            };
+            if core::str::from_utf8(name).is_err() {
+                return DecodeErr::InvalidUtf8Export;
+            }
+            pos = end;
+            names -= 1;
+        }
+        if pos >= bytes.len() { return bad; }
+        if bytes[pos] > 3 { return DecodeErr::InvalidTypeByte; }
+        pos = match import_desc(bytes, pos) {
+            Some(pair) => pair.1,
+            None => return bad,
+        };
+        n -= 1;
+    }
+    bad
+}
+
+pub fn check_memory(lim: MemLimits, cap: u32) -> Result<(), DecodeErr> {
+    if lim.min_pages > cap { return Err(DecodeErr::MemoryLimitInvalid); }
+    if let Some(hi) = lim.max_pages {
+        if hi > cap { return Err(DecodeErr::MemoryLimitInvalid); }
+    }
+    Ok(())
+}
+
+// The four name spaces are independent. In particular a function's
+// index does not depend on interleaved imported tables or globals.
+pub fn index_imports(
+    context: &mut ImportContext, cfg: EngineConfig, types: usize,
+    functions: &mut Vec<u32>, tables: &mut Vec<WasmTableType>,
+    globals: &mut Vec<GlobalDef>,
+) -> Result<Option<MemLimits>, DecodeErr> {
+    let mut memory: Option<MemLimits> = None;
+    let mut i: usize = 0;
+    while i < context.items.len() {
+        let desc = context.items[i].desc;
+        match desc {
+            ImportDesc::Func(t) => {
+                if t as usize >= types { return Err(DecodeErr::UnknownIndex); }
+                functions.push(t);
+            }
+            ImportDesc::Table(table) => tables.push(table),
+            ImportDesc::Mem(lim) => {
+                if memory.is_some() { return Err(DecodeErr::MemoryLimitInvalid); }
+                check_memory(lim, cfg.max_memory_pages)?;
+                memory = Some(lim);
+            }
+            ImportDesc::Global { val_type, mutable } => {
+                enabled_valtype(val_type, cfg)?;
+                // Only the type and mutability participate in validation.
+                // The value of each imported slot is unresolved.
+                globals.push(GlobalDef { val_type, mutable, init_bits: 0 });
+            }
+        }
+        i += 1;
+    }
+    context.functions = functions.len();
+    context.globals = globals.len();
+    Ok(memory)
+}
+
+// An imported immutable global is a symbolic constant expression. Resolve
+// its type and index now. Its actual bits are available only after linking.
+use crate::decoder::{decode_const_init_expr, decode_enabled_valtype};
+use crate::element_fields::{active_element, elem_table, elem_type, ElemHead};
+use crate::element_section::{append_refs, elem_entry, WasmElemSeg};
+use crate::leb128::read_u8;
+use crate::types::ValType;
+
+fn import_get(
+    bytes: &[u8], pos: usize, ty: ValType, target: InitTarget,
+    imports: &mut ImportContext, globals: &[GlobalDef],
+) -> Result<usize, DecodeErr> {
+    let (op, after) = read_u8(bytes, pos)?;
+    if op != 0x23 { return Err(DecodeErr::TypeMismatch); }
+    let (source, end) = decode_u32_leb128(bytes, after)?;
+    let (marker, next) = read_u8(bytes, end)?;
+    if marker != 0x0B { return Err(DecodeErr::ControlMismatch); }
+    let i = source as usize;
+    if i >= imports.globals || i >= globals.len() { return Err(DecodeErr::UnknownIndex); }
+    if globals[i].mutable || globals[i].val_type != ty { return Err(DecodeErr::TypeMismatch); }
+    imports.bindings.push(InitBinding { target, source });
+    Ok(next)
+}
+
+// Constants use the ordinary section reader even inside a mixed sequence.
+// The target of a symbolic initializer is its index in the full global space.
+pub fn global_expressions(
+    bytes: &[u8], cfg: EngineConfig, imports: &mut ImportContext, globals: &mut Vec<GlobalDef>,
+) -> Result<(), DecodeErr> {
+    let (mut n, mut pos) = decode_u32_leb128(bytes, 0)?;
+    while n > 0 {
+        if pos > bytes.len() { return Err(DecodeErr::UnexpectedEof); }
+        if let Some((entry, next)) = crate::global_section::global_entry(bytes, pos, cfg.wasm_floats_enabled) {
+            globals.push(entry);
+            pos = next;
+        } else {
+            let (tag, flag) = read_u8(bytes, pos)?;
+            let ty = decode_enabled_valtype(tag, cfg)?;
+            let (mutable, expr) = read_u8(bytes, flag)?;
+            if mutable > 1 { return Err(DecodeErr::InvalidTypeByte); }
+            // The checked entry reader rejected. Only global.get extends
+            // this grammar. Replay other opcodes solely for diagnostics.
+            if expr >= bytes.len() || bytes[expr] != 0x23 {
+                let _ = decode_const_init_expr(bytes, expr, ty, cfg)?;
+                return Err(DecodeErr::SectionOrderOrBounds);
+            }
+            let target = InitTarget::Global(globals.len());
+            pos = import_get(bytes, expr, ty, target, imports, globals)?;
+            globals.push(GlobalDef { val_type: ty, mutable: mutable == 1, init_bits: 0 });
+        }
+        n -= 1;
+    }
+    if pos != bytes.len() { return Err(DecodeErr::SectionOrderOrBounds); }
+    Ok(())
+}
+
+pub fn element_expressions(
+    bytes: &[u8], imports: &mut ImportContext, globals: &[GlobalDef],
+) -> Result<Vec<WasmElemSeg>, DecodeErr> {
+    let bad = DecodeErr::SectionOrderOrBounds;
+    let (mut n, mut pos) = match crate::prefix::uleb_prefix(bytes, 0, bytes.len(), 5, 32) {
+        Some(pair) => pair,
+        None => return Err(bad),
+    };
+    let mut entries = Vec::new();
+    while n > 0 {
+        if pos > bytes.len() { return Err(bad); }
+        if let Some((entry, next)) = elem_entry(bytes, pos) {
+            entries.push(entry);
+            pos = next;
+        } else {
+            let Some((flag, begin)) = crate::prefix::uleb_prefix(bytes, pos, bytes.len(), 5, 32) else {
+                return Err(bad);
+            };
+            if begin > bytes.len() || !active_element(flag) { return Err(bad); }
+            let Some((table, expr)) = elem_table(bytes, begin, flag) else { return Err(bad); };
+            if expr >= bytes.len() || bytes[expr] != 0x23 { return Err(bad); }
+            let target = InitTarget::Element(entries.len());
+            let kind = import_get(bytes, expr, ValType::I32, target, imports, globals)?;
+            if kind > bytes.len() { return Err(bad); }
+            let Some((tag, size)) = elem_type(bytes, kind, flag) else { return Err(bad); };
+            if size > bytes.len() { return Err(bad); }
+            let Some((count, body)) = crate::prefix::uleb_prefix(bytes, size, bytes.len(), 5, 32) else {
+                return Err(bad);
+            };
+            if body > bytes.len() { return Err(bad); }
+            let mut refs = Vec::new();
+            pos = match append_refs(bytes, body, count, flag, tag, &mut refs) {
+                Some(end) => end,
+                None => return Err(bad),
+            };
+            let info = ElemHead { flag, table, offset: 0, tag };
+            entries.push(WasmElemSeg { info, refs });
+        }
+        n -= 1;
+    }
+    if pos != bytes.len() { return Err(bad); }
+    Ok(entries)
+}
+
+pub fn data_offset(
+    bytes: &[u8], pos: usize, cfg: EngineConfig, ordinal: usize,
+    imports: &mut ImportContext, globals: &[GlobalDef],
+) -> Result<(u32, usize), DecodeErr> {
+    if !imports.items.is_empty() && pos < bytes.len() && bytes[pos] == 0x23 {
+        let next = import_get(bytes, pos, ValType::I32, InitTarget::Data(ordinal), imports, globals)?;
+        return Ok((0, next));
+    }
+    let (bits, next) = decode_const_init_expr(bytes, pos, ValType::I32, cfg)?;
+    if bits > 4294967295 { return Err(DecodeErr::TypeMismatch); }
+    Ok((bits as u32, next))
+}

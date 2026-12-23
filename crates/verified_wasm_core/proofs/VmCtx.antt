@@ -1,0 +1,123 @@
+from RattleGenerated.Prelude use ThisTarget
+mod VmCtx {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌, ◌≤◌, ◌<◌
+from Rattle.verified_wasm_core.specs.VmCtx use ValidVmCtxOffset
+from Rattle.verified_wasm_core.types use vmctx-VmCtxField as Field
+from RattleIntegers.Integer use ℤ, modulo
+from VerifiedWasmSpec.Semantics use Store, WasmVal
+from VerifiedWasmSpec.Syntax use U64, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    AccessContained, JitEntryState, SandboxRegions, X86MachineState, read_u64_mem
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, ◌#◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub vmctx-vmctx_offset-returns : needs.vmctx-vmctx_offset-returns-goal
+vmctx-vmctx_offset-returns it =
+    elim it.match-field.branch [
+      | inl w ↦ rw (w.in-MemBase.is, w.value-is) refl
+      | inr (inl w) ↦ rw (w.in-MemLen.is, w.value-is) refl
+      | inr (inr (inl w)) ↦ rw (w.in-ScratchBase.is, w.value-is) refl
+      | inr (inr (inr (inl w))) ↦ rw (w.in-Fuel.is, w.value-is) refl
+      | inr (inr (inr (inr (inl w)))) ↦ rw (w.in-CallDepth.is, w.value-is) refl
+      | inr (inr (inr (inr (inr (inl w))))) ↦ rw (w.in-RetVal.is, w.value-is) refl
+      | inr (inr (inr (inr (inr (inr (inl w)))))) ↦ rw (w.in-TrapCode.is, w.value-is) refl
+      | inr (inr (inr (inr (inr (inr (inr (inl w))))))) ↦ rw (w.in-GlobalsBase.is, w.value-is) refl
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl w)))))))) ↦ rw (w.in-ScratchCap.is, w.value-is) refl
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr w)))))))) ↦ rw (w.in-MemCapPages.is, w.value-is) refl
+    ]
+
+abbrev index : Field → ℕ
+index field = elim field [
+    | Field.MemBase ↦ 0 | Field.MemLen ↦ 1 | Field.ScratchBase ↦ 2
+    | Field.Fuel ↦ 3 | Field.CallDepth ↦ 4 | Field.RetVal ↦ 5
+    | Field.TrapCode ↦ 6 | Field.GlobalsBase ↦ 7 | Field.ScratchCap ↦ 8
+    | Field.MemCapPages ↦ 9
+  ]
+
+abbrev at_slot : ℕ → Field
+at_slot n =
+    cond (eqb n 0) Field.MemBase (cond (eqb n 1) Field.MemLen
+      (cond (eqb n 2) Field.ScratchBase (cond (eqb n 3) Field.Fuel
+        (cond (eqb n 4) Field.CallDepth (cond (eqb n 5) Field.RetVal
+          (cond (eqb n 6) Field.TrapCode (cond (eqb n 7) Field.GlobalsBase
+            (cond (eqb n 8) Field.ScratchCap Field.MemCapPages))))))))
+
+slot : (f : Field) → (index f < 10) × (at_slot (index f) ≡ f)
+slot Field.MemBase = (omega, refl)
+slot Field.MemLen = (omega, refl)
+slot Field.ScratchBase = (omega, refl)
+slot Field.Fuel = (omega, refl)
+slot Field.CallDepth = (omega, refl)
+slot Field.RetVal = (omega, refl)
+slot Field.TrapCode = (omega, refl)
+slot Field.GlobalsBase = (omega, refl)
+slot Field.ScratchCap = (omega, refl)
+slot Field.MemCapPages = (omega, refl)
+
+-- Even a partial overlap of two word-sized windows identifies the field.
+pub same_field : (a b : Field) (x y : ℤ)
+    → ValidVmCtxOffset a x → ValidVmCtxOffset b y
+    → modulo x (2 ^ 32) < modulo y (2 ^ 32) + 8
+    → modulo y (2 ^ 32) < modulo x (2 ^ 32) + 8
+    → a ≡ b
+same_field a b x y hx hy left right =
+    let sx : modulo x (2 ^ 32) ≡ 8 * index a = ap (λ view. view.1) hx in
+    let sy : modulo y (2 ^ 32) ≡ 8 * index b = ap (λ view. view.1) hy in
+    let aligned : index a ≡ index b = omega only (sx, sy, left, right) in
+    sym (slot a).1 ∙ ap at_slot aligned ∙ (slot b).1
+
+-- The last byte of a context word precedes even an empty globals area.
+pub slot_contained :
+    {entry : X86MachineState} {m : WasmModule} {fn : ℕ} {sb : SandboxRegions} {code : List Byte} {ret : U64}
+    {fuel : ℕ} {args : List WasmVal} {store : Store}
+    (j : JitEntryState m fn sb code ret fuel args store entry)
+    (f : Field) (d : ℤ) (write : Bool) → ValidVmCtxOffset f d
+    → (j.ctx_addr + modulo d (2 ^ 32) + 8 ≤ j.globals_addr)
+      × AccessContained sb (record { addr = j.ctx_addr + modulo d (2 ^ 32); width = 8; is_write = write })
+slot_contained j f d write valid =
+    let exact : modulo d (2 ^ 32) ≡ 8 * index f = ap (λ view. view.1) valid in
+    let end = j.ctx_addr + modulo d (2 ^ 32) + 8 in
+    let bounded : end ≤ j.globals_addr = omega only (exact, (slot f).0, j.layout_ctx_before_globals) in
+    (bounded, inr (omega only j.layout_ctx_in_scratch,
+      omega only (bounded, j.layout_globals_before_frames, j.layout_frames_before_stack,
+                  j.layout_stack_reserve, j.layout_rsp_in_scratch)))
+
+-- Read the corresponding frozen entry projection for every field. The
+-- scratch cap counts bytes. The memory cap counts 64 KiB pages.
+pub entry_read :
+    {entry : X86MachineState} {m : WasmModule} {fn : ℕ} {sb : SandboxRegions} {code : List Byte} {ret : U64}
+    {fuel : ℕ} {args : List WasmVal} {store : Store}
+    (j : JitEntryState m fn sb code ret fuel args store entry)
+    (f : Field) (d : ℤ) → ValidVmCtxOffset f d
+    → read_u64_mem entry.mem (j.ctx_addr + modulo d (2 ^ 32)) ≡ elim f [
+      | Field.MemBase ↦ Bits.ofNat 64 sb.mem_base
+      | Field.MemLen ↦ Bits.ofNat 64 sb.mem_len
+      | Field.ScratchBase ↦ Bits.ofNat 64 j.frames_addr
+      | Field.Fuel ↦ Bits.ofNat 64 fuel
+      | Field.CallDepth ↦ 0 # 64
+      | Field.RetVal ↦ 0 # 64
+      | Field.TrapCode ↦ 0 # 64
+      | Field.GlobalsBase ↦ Bits.ofNat 64 j.globals_addr
+      | Field.ScratchCap ↦ Bits.ofNat 64 j.frames_cap
+      | Field.MemCapPages ↦ Bits.ofNat 64 store.max_pages
+    ]
+entry_read {entry} j Field.MemBase d valid =
+    ap (λ view. view.2 entry.mem j.ctx_addr) valid
+      ∙ ap (read_u64_mem entry.mem) (let e : j.ctx_addr + 0 ≡ j.ctx_addr = omega in e)
+      ∙ j.vmctx_mem_base
+entry_read {entry} j Field.MemLen d valid = ap (λ view. view.2 entry.mem j.ctx_addr) valid ∙ j.vmctx_mem_len
+entry_read {entry} j Field.ScratchBase d valid = ap (λ view. view.2 entry.mem j.ctx_addr) valid ∙ j.vmctx_scratch_base
+entry_read {entry} j Field.Fuel d valid = ap (λ view. view.2 entry.mem j.ctx_addr) valid ∙ j.vmctx_fuel
+entry_read {entry} j Field.CallDepth d valid = ap (λ view. view.2 entry.mem j.ctx_addr) valid ∙ j.vmctx_call_depth
+entry_read {entry} j Field.RetVal d valid = ap (λ view. view.2 entry.mem j.ctx_addr) valid ∙ j.vmctx_ret_val
+entry_read {entry} j Field.TrapCode d valid = ap (λ view. view.2 entry.mem j.ctx_addr) valid ∙ j.vmctx_trap_code
+entry_read {entry} j Field.GlobalsBase d valid = ap (λ view. view.2 entry.mem j.ctx_addr) valid ∙ j.vmctx_globals_base
+entry_read {entry} j Field.ScratchCap d valid = ap (λ view. view.2 entry.mem j.ctx_addr) valid ∙ j.vmctx_scratch_cap
+entry_read {entry} j Field.MemCapPages d valid = ap (λ view. view.2 entry.mem j.ctx_addr) valid ∙ j.vmctx_mem_cap_pages

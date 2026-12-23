@@ -1,0 +1,81 @@
+-- The bytes that `lower_br_table` emits, and the run of the jump table in any image that holds them.
+from Prim.Native.Nat use suc, zero, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.BrTableMachine use decode_slot
+from Rattle.verified_wasm_core.crate.proofs.BrTableRun use Same, Setting, header, runs
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here, Runs, regs_at
+from VerifiedWasmJitProofs.LoweringProofs use prove_chunk_sim_via_wp
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth, x86_jmp_rel32
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, ModelWp, RegTable, SandboxRegions, SimulatesChunkOnModel, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get
+from X86.Init use List, [], Nat, min, refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr
+use X86.Std.List
+from native.List use drop-drop, take-append-drop
+from std.Logic use ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+module _ (sb : SandboxRegions) (image : List Byte) (start goal : Nat) (n idx : U32) (entry : X86MachineState) where
+  abbrev slot : Nat
+  slot = min (toNat idx) (toNat n)
+
+  abbrev size : Nat
+  size = 34 + 5 * (toNat n + 1)
+
+  abbrev Good : X86MachineState → Type 0
+  Good final = (final.mem ≡ entry.mem) × IsUserState64 final.regs
+      × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rcx → get final.regs.gpr r ≡ get entry.regs.gpr r)
+
+  pub table_runs : toNat n < 2 ^ 24 → List.take 34 (List.drop start image) ≡ header n
+      → List.take 5 (List.drop (start + 34 + 5 * slot) image)
+          ≡ 0xE9 # 8 ∷ Bits.toBytes (Bits.ofNat 32 (goal + 2 ^ 32 - (start + 34 + 5 * slot + 5)))
+      → start + size ≤ goal → goal ≤ List.length image → goal < 2 ^ 31
+      → SimulatesChunkOnModel sb image
+          (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + start))
+            × (get st.regs.gpr Gpr.rax ≡ Bits.zext 64 idx))
+          (Bits.ofNat 64 (sb.code_base + goal)) Good
+  unfolding Bits.toBytes
+  table_runs few held_header held_slot room inside goal_low =
+      prove_chunk_sim_via_wp λ cpu st valid fits usr (same, rip, ax).
+        let regs_same = ap (λ s. s.regs) same in
+        let user : IsUserState64 entry.regs = subst IsUserState64 regs_same usr in
+        let after = List.drop 34 (List.drop start image) in
+        let whole : header n ++ after ≡ List.drop start image =
+          ap (λ l. l ++ after) (sym held_header) ∙ take-append-drop 34 (List.drop start image) in
+        let C : Frame = record {
+          cpu = cpu; sb = sb; code = image; body = header n; after = after; r = entry.regs; m = entry.mem;
+          start = start; size = size; stop = goal;
+          Q = λ final accesses. AllAccessesContained sb accesses × Good final;
+          near = omega (valid.code_canonical, fits);
+          held = λ o. sym (ap (List.drop o) whole ∙ drop-drop o start image);
+          room = room; inside = inside; mode = user.long_mode;
+        } in
+        let o = 34 + 5 * slot in
+        let field = Bits.ofNat 32 (goal + 2 ^ 32 - (start + 34 + 5 * slot + 5)) in
+        let at_slot : List.drop o (header n ++ after) ≡ (0xE9 # 8 ∷ Bits.toBytes field) ++ List.drop 5 (List.drop (start + 34 + 5 * slot) image) =
+          ap (List.drop o) whole ∙ drop-drop o start image ∙ ap (λ k. List.drop k image) omega
+            ∙ sym (take-append-drop 5 (List.drop (start + 34 + 5 * slot) image))
+            ∙ ap (λ l. l ++ List.drop 5 (List.drop (start + 34 + 5 * slot) image)) held_slot in
+        let linked : Here C o 5 (x86_jmp_rel32 (Bits.sext 64 (rel32 (start + o + 1) goal))) = record {
+          bytes = 0xE9 # 8 ∷ Bits.toBytes field; rest = List.drop 5 (List.drop (start + 34 + 5 * slot) image);
+          sized = refl; filled = omega; fits = omega; found = at_slot;
+          both = subst (λ d. DecodesBoth (0xE9 # 8 ∷ Bits.toBytes field) (x86_jmp_rel32 (Bits.sext 64 d)))
+            (ap (Bits.ofNat 32) omega) (decode_slot field);
+        } in
+        let setting : Setting C n idx after entry.regs.gpr entry.regs.flags = record {
+          laid = refl; few = few; sized = refl; user = user; clear = refl;
+          ax = ap (λ s. get s.gpr Gpr.rax) (sym regs_same) ∙ ax;
+        } in
+        let (k, wp) = runs C n idx after entry.regs.gpr entry.regs.flags setting goal_low linked
+          (λ g' f' same_regs df. (tt, (refl, still_user entry.regs _ g' f' df user, same_regs))) in
+        let here : Bits.ofNat 64 (sb.code_base + (start + 0)) ≡ entry.regs.rip =
+          ap (λ k. Bits.ofNat 64 (sb.code_base + k)) omega ∙ sym rip ∙ ap (λ s. s.rip) regs_same in
+        (k, subst (λ s. ModelWp k cpu sb image (Bits.ofNat 64 (sb.code_base + goal)) s C.Q) (sym same)
+            (subst (λ p. ModelWp k cpu sb image (Bits.ofNat 64 (sb.code_base + goal))
+                (record { regs = record entry.regs { rip = p }; mem = entry.mem }) C.Q) here wp))

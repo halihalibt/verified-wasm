@@ -1,0 +1,161 @@
+-- Binary comparisons read both popped operands. A zero test only reads RAX.
+-- In both cases the destination, including bits 63:32, is the Wasm i32 result.
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.specs.FuelStep use Metered
+from Rattle.verified_wasm_core.types use
+    x86_enc-CondCode as Code, jit_divrem-JitFuncState as JitFuncState
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use
+    Frame, InstrOutcome, StepResult, Store, Trap, WasmVal, apply_fuel, eval_i32_relop,
+    eval_i64_relop, exec_instr, step
+from VerifiedWasmSpec.Syntax use I32RelOp, I64RelOp, Instr, InstrSeq, U32, U64, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    IsUserState64, ModelWp, RegTable, SandboxRegions, SimulatesChunkOnModel, ValidSandbox, X86MachineState
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, [], eqBits, ◌#◌, ◌++◌, ◌==◌, ◌∷◌, ◌≡◌
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.List
+
+abbrev pub ComparisonFrame : List Nat → JitFuncState → JitFuncState → (RegTable → Type 0) → U32 → Type 0
+ComparisonFrame chunk old new inputs out =
+    ((sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState) →
+      SimulatesChunkOnModel sb (before ++ (as_bytes chunk ++ after))
+        (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before))
+          × inputs st.regs.gpr)
+        (Bits.ofNat 64 (sb.code_base + (List.length before + List.length (as_bytes chunk))))
+        (λ final. (get final.regs.gpr Gpr.rax ≡ Bits.zext 64 out)
+          × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax (Bits.zext 64 out))
+          × (final.mem ≡ entry.mem) × IsUserState64 final.regs))
+    × ((cpu : CpuModel) (sb : SandboxRegions) (tail : List Byte) (entry : X86MachineState) →
+      let image = as_bytes new.code ++ tail in
+      let stop = Bits.ofNat 64 (sb.code_base + List.length (as_bytes new.code)) in
+      ValidSandbox sb → List.length image ≤ sb.code_len →
+      entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length (as_bytes old.code)) →
+      inputs entry.regs.gpr →
+      ModelWp 3 cpu sb image stop entry (λ final acc.
+        (final.regs.rip ≡ stop) × (final.regs.gpr ≡ set entry.regs.gpr Gpr.rax (Bits.zext 64 out))
+        × (final.regs.flags.df ≡ entry.regs.flags.df) × (final.mem ≡ entry.mem) × (acc ≡ [])))
+
+-- Wasm charges a single tick before either comparison, irrespective of
+-- the number of machine instructions needed to realize the result.
+abbrev pub MeteredComparison : WasmModule → Store → Frame → InstrSeq → Instr → Frame → Type 0
+MeteredComparison m s src rest instr dst =
+    (step m zero s src (InstrSeq.scons instr rest) ≡ StepResult.Trapped zero s Trap.OutOfFuel)
+    × ((n : Nat) → step m (suc n) s src (InstrSeq.scons instr rest) ≡
+      apply_fuel n (InstrOutcome.Next s dst rest))
+
+-- The charged prefix runs in the same image, before the register loads.
+-- The intervening bytes are left arbitrary so both pop widths are covered.
+abbrev pub ComparisonTick : List Nat → Type 0
+ComparisonTick chunk =
+    (sb : SandboxRegions) (before pops after : List Byte) (trap : Nat) →
+    let start = List.length before in
+    let field = Bits.ofNat 32 (trap + 2 ^ 32 - (start + 10 + 4)) in
+    let tick = as_bytes [ 0x48, 0x8B, 0x43, 24, 0x48, 0x83, 0xE8, 1, 0x0F, 0x82 ]
+      ++ (Bits.toBytes field ++ as_bytes [ 0x48, 0x89, 0x43, 24 ]) in
+    let image = before ++ (tick ++ (pops ++ (as_bytes chunk ++ after))) in
+    start + 18 < trap → trap < List.length image → trap < 2 ^ 31 →
+    Metered sb image start (start + 18) trap
+
+abbrev pub SimulatesI32RelopChunkOnX86Model : Code → List Nat → JitFuncState → JitFuncState → Type 0
+SimulatesI32RelopChunkOnX86Model c chunk old new =
+    (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal) (a b : U32) →
+    (out : U32)
+    × (let op : I32RelOp = elim c [
+         | Code.Eq ↦ I32RelOp.eq | Code.Ne ↦ I32RelOp.ne
+         | Code.Less ↦ I32RelOp.lt_s | Code.Below ↦ I32RelOp.lt_u
+         | Code.Greater ↦ I32RelOp.gt_s | Code.Above ↦ I32RelOp.gt_u
+         | Code.LessEq ↦ I32RelOp.le_s | Code.BelowEq ↦ I32RelOp.le_u
+         | Code.GreaterEq ↦ I32RelOp.ge_s | Code.AboveEq ↦ I32RelOp.ge_u ] in
+       eval_i32_relop op a b ≡ out)
+    × (let op : I32RelOp = elim c [
+         | Code.Eq ↦ I32RelOp.eq | Code.Ne ↦ I32RelOp.ne
+         | Code.Less ↦ I32RelOp.lt_s | Code.Below ↦ I32RelOp.lt_u
+         | Code.Greater ↦ I32RelOp.gt_s | Code.Above ↦ I32RelOp.gt_u
+         | Code.LessEq ↦ I32RelOp.le_s | Code.BelowEq ↦ I32RelOp.le_u
+         | Code.GreaterEq ↦ I32RelOp.ge_s | Code.AboveEq ↦ I32RelOp.ge_u ] in
+       let nib : Nat = elim c [
+         | Code.Eq ↦ 4 | Code.Ne ↦ 5 | Code.Below ↦ 2 | Code.BelowEq ↦ 6 | Code.Above ↦ 7
+         | Code.AboveEq ↦ 3 | Code.Less ↦ 12 | Code.LessEq ↦ 14 | Code.Greater ↦ 15 | Code.GreaterEq ↦ 13 ] in
+       let body : List Nat = [ 0x39, 0xC8 ] ++ [ 0x0F, 0x90 + nib, 0xC0, 0x0F, 0xB6, 0xC0 ] in
+       let observed : (InstrOutcome × List Nat × JitFuncState) =
+         (exec_instr m (Instr.i32_relop op) rest s (record fr { stack = WasmVal.v32 b ∷ WasmVal.v32 a ∷ tl }), chunk, new) in
+       observed ≡ (InstrOutcome.Next s (record fr { stack = WasmVal.v32 out ∷ tl }) rest,
+         body, record { code = old.code ++ chunk; traps = old.traps; sp = old.sp - 1 }))
+    × (MeteredComparison m s (record fr { stack = WasmVal.v32 b ∷ WasmVal.v32 a ∷ tl }) rest
+         (Instr.i32_relop (elim c [
+         | Code.Eq ↦ I32RelOp.eq | Code.Ne ↦ I32RelOp.ne
+         | Code.Less ↦ I32RelOp.lt_s | Code.Below ↦ I32RelOp.lt_u
+         | Code.Greater ↦ I32RelOp.gt_s | Code.Above ↦ I32RelOp.gt_u
+         | Code.LessEq ↦ I32RelOp.le_s | Code.BelowEq ↦ I32RelOp.le_u
+         | Code.GreaterEq ↦ I32RelOp.ge_s | Code.AboveEq ↦ I32RelOp.ge_u ])) (record fr { stack = WasmVal.v32 out ∷ tl }))
+    × ComparisonTick chunk
+    × ComparisonFrame chunk old new (λ g. (get g Gpr.rax ≡ Bits.zext 64 a) × (get g Gpr.rcx ≡ Bits.zext 64 b)) out
+
+abbrev pub SimulatesI32EqzChunkOnX86Model : List Nat → JitFuncState → JitFuncState → Type 0
+SimulatesI32EqzChunkOnX86Model chunk old new =
+    (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal) (a : U32) →
+    (out : U32)
+    × (eval_i32_relop I32RelOp.eq a (0 # 32) ≡ out)
+    × (let body : List Nat = [ 0x85, 0xC0 ] ++ [ 0x0F, 0x94, 0xC0, 0x0F, 0xB6, 0xC0 ] in
+       let observed : (InstrOutcome × List Nat × JitFuncState) =
+         (exec_instr m (Instr.i32_eqz) rest s (record fr { stack = WasmVal.v32 a ∷ tl }), chunk, new) in
+       observed ≡ (InstrOutcome.Next s (record fr { stack = WasmVal.v32 out ∷ tl }) rest,
+         body, record { code = old.code ++ chunk; traps = old.traps; sp = old.sp }))
+    × (MeteredComparison m s (record fr { stack = WasmVal.v32 a ∷ tl }) rest
+         (Instr.i32_eqz) (record fr { stack = WasmVal.v32 out ∷ tl }))
+    × ComparisonTick chunk
+    × ComparisonFrame chunk old new (λ g. get g Gpr.rax ≡ Bits.zext 64 a) out
+
+abbrev pub SimulatesI64RelopChunkOnX86Model : Code → List Nat → JitFuncState → JitFuncState → Type 0
+SimulatesI64RelopChunkOnX86Model c chunk old new =
+    (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal) (a b : U64) →
+    (out : U32)
+    × (let op : I64RelOp = elim c [
+         | Code.Eq ↦ I64RelOp.eq | Code.Ne ↦ I64RelOp.ne
+         | Code.Less ↦ I64RelOp.lt_s | Code.Below ↦ I64RelOp.lt_u
+         | Code.Greater ↦ I64RelOp.gt_s | Code.Above ↦ I64RelOp.gt_u
+         | Code.LessEq ↦ I64RelOp.le_s | Code.BelowEq ↦ I64RelOp.le_u
+         | Code.GreaterEq ↦ I64RelOp.ge_s | Code.AboveEq ↦ I64RelOp.ge_u ] in
+       eval_i64_relop op a b ≡ out)
+    × (let op : I64RelOp = elim c [
+         | Code.Eq ↦ I64RelOp.eq | Code.Ne ↦ I64RelOp.ne
+         | Code.Less ↦ I64RelOp.lt_s | Code.Below ↦ I64RelOp.lt_u
+         | Code.Greater ↦ I64RelOp.gt_s | Code.Above ↦ I64RelOp.gt_u
+         | Code.LessEq ↦ I64RelOp.le_s | Code.BelowEq ↦ I64RelOp.le_u
+         | Code.GreaterEq ↦ I64RelOp.ge_s | Code.AboveEq ↦ I64RelOp.ge_u ] in
+       let nib : Nat = elim c [
+         | Code.Eq ↦ 4 | Code.Ne ↦ 5 | Code.Below ↦ 2 | Code.BelowEq ↦ 6 | Code.Above ↦ 7
+         | Code.AboveEq ↦ 3 | Code.Less ↦ 12 | Code.LessEq ↦ 14 | Code.Greater ↦ 15 | Code.GreaterEq ↦ 13 ] in
+       let body : List Nat = [ 0x48, 0x39, 0xC8 ] ++ [ 0x0F, 0x90 + nib, 0xC0, 0x0F, 0xB6, 0xC0 ] in
+       let observed : (InstrOutcome × List Nat × JitFuncState) =
+         (exec_instr m (Instr.i64_relop op) rest s (record fr { stack = WasmVal.v64 b ∷ WasmVal.v64 a ∷ tl }), chunk, new) in
+       observed ≡ (InstrOutcome.Next s (record fr { stack = WasmVal.v32 out ∷ tl }) rest,
+         body, record { code = old.code ++ chunk; traps = old.traps; sp = old.sp - 1 }))
+    × (MeteredComparison m s (record fr { stack = WasmVal.v64 b ∷ WasmVal.v64 a ∷ tl }) rest
+         (Instr.i64_relop (elim c [
+         | Code.Eq ↦ I64RelOp.eq | Code.Ne ↦ I64RelOp.ne
+         | Code.Less ↦ I64RelOp.lt_s | Code.Below ↦ I64RelOp.lt_u
+         | Code.Greater ↦ I64RelOp.gt_s | Code.Above ↦ I64RelOp.gt_u
+         | Code.LessEq ↦ I64RelOp.le_s | Code.BelowEq ↦ I64RelOp.le_u
+         | Code.GreaterEq ↦ I64RelOp.ge_s | Code.AboveEq ↦ I64RelOp.ge_u ])) (record fr { stack = WasmVal.v32 out ∷ tl }))
+    × ComparisonTick chunk
+    × ComparisonFrame chunk old new (λ g. (get g Gpr.rax ≡ a) × (get g Gpr.rcx ≡ b)) out
+
+abbrev pub SimulatesI64EqzChunkOnX86Model : List Nat → JitFuncState → JitFuncState → Type 0
+SimulatesI64EqzChunkOnX86Model chunk old new =
+    (m : WasmModule) (s : Store) (fr : Frame) (rest : InstrSeq) (tl : List WasmVal) (a : U64) →
+    (out : U32)
+    × (eval_i64_relop I64RelOp.eq a (0 # 64) ≡ out)
+    × (let body : List Nat = [ 0x48, 0x85, 0xC0 ] ++ [ 0x0F, 0x94, 0xC0, 0x0F, 0xB6, 0xC0 ] in
+       let observed : (InstrOutcome × List Nat × JitFuncState) =
+         (exec_instr m (Instr.i64_eqz) rest s (record fr { stack = WasmVal.v64 a ∷ tl }), chunk, new) in
+       observed ≡ (InstrOutcome.Next s (record fr { stack = WasmVal.v32 out ∷ tl }) rest,
+         body, record { code = old.code ++ chunk; traps = old.traps; sp = old.sp }))
+    × (MeteredComparison m s (record fr { stack = WasmVal.v64 a ∷ tl }) rest
+         (Instr.i64_eqz) (record fr { stack = WasmVal.v32 out ∷ tl }))
+    × ComparisonTick chunk
+    × ComparisonFrame chunk old new (λ g. get g Gpr.rax ≡ a) out

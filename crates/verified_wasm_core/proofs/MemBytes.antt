@@ -1,0 +1,113 @@
+-- Byte-level lemmas shared by the linear-memory bricks: the model reads and writes `List Byte`, the code
+-- reads and writes `u8` elements. `same_bytes`, `mod_mul` and the `bytes_of` chain are those of the
+-- x86 immediate encoder (s3-x86-le-imm, proofs/LeImmProofs.antt), as in the open s2-mem-store-i32 work (PR 59);
+-- `drop_map_at` follows the open s2-mem-load-i32 work (PR 52).
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from X86.Proofs.Encode.Address use length_toBytes, valueOf, valueOf_toBytes
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, [], ◌#◌, ◌∷◌
+use X86.Std.BitVec
+use X86.Std.List
+from native.List use get_elem?, length, set
+from native.Nat use add-mul-mod_self_left, mod-add-div, mod-eq_of_lt, mod-lt, pow-add
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub word_value : (w x : ℕ) → x < 2 ^ w → BitVec.toNat (x # w) ≡ x
+word_value w x below = BitVec.toNat_ofNat w x ∙ mod-eq_of_lt below
+
+pub length_map : (f : ℕ → Byte) (xs : List ℕ) → List.length (List.map f xs) ≡ length xs
+length_map f [] = refl
+length_map f (_ ∷ rest) = ap suc (length_map f rest)
+
+pub drop_map_at : (f : ℕ → Byte) (xs : List ℕ) (i : ℕ) {x : ℕ} → get_elem? xs i ≡ some x
+    → List.drop i (List.map f xs) ≡ f x ∷ List.drop (i + 1) (List.map f xs)
+drop_map_at f [] _ found = absurd (grind only found)
+drop_map_at f (_ ∷ _) zero found = grind only found
+drop_map_at f (_ ∷ rest) (suc i) found = grind only (drop_map_at f rest i found)
+
+pub map_set : (f : ℕ → Byte) (xs : List ℕ) (i v : ℕ) → List.map f (set xs i v) ≡ List.set (List.map f xs) i (f v)
+map_set f [] _ _ = grind
+map_set f (_ ∷ _) zero _ = grind
+map_set f (_ ∷ rest) (suc i) v = grind only (map_set f rest i v)
+
+pub same_bytes :
+    (xs ys : List Byte) → List.length xs ≡ List.length ys → valueOf xs ≡ valueOf ys → xs ≡ ys
+unfolding valueOf
+same_bytes [] [] _ _ = refl
+same_bytes (x ∷ xs) (y ∷ ys) size value =
+    let small = BitVec.toNat_lt x in
+    let head = BitVec.ext x y (omega (BitVec.toNat_lt y)) in
+    let tail = same_bytes xs ys omega (omega (BitVec.toNat_lt y)) in λ i. head i ∷ tail i
+same_bytes _ _ size _ = absurd omega
+
+pub mod_mul : (v p : ℕ) → 0 < p → v % (p * 256) ≡ v % 256 + 256 * (v / 256 % p)
+mod_mul v p positive =
+    let r = v % 256 + 256 * (v / 256 % p) in
+    let small : r < p * 256 = omega (mod-lt (v / 256) positive) in
+    let split : v ≡ r + p * 256 * (v / 256 / p) = omega (mod-add-div (v / 256) p) in
+    ap (◌% (p * 256)) split ∙ add-mul-mod_self_left r (p * 256) (v / 256 / p) ∙ mod-eq_of_lt small
+
+abbrev pub bytes_of : (width value : ℕ) → List Byte
+bytes_of width value = Bits.toBytes (Bits.ofNat (8 * width) value)
+
+pub value_of : (width value : ℕ) → valueOf (bytes_of width value) ≡ value % 2 ^ (8 * width)
+value_of width value = valueOf_toBytes (8 * width) omega _ ∙ BitVec.toNat_ofNat _ value
+
+pub length_of : (width value : ℕ) → List.length (bytes_of width value) ≡ width
+length_of width value = length_toBytes (8 * width) _ ∙ omega
+
+pub first_byte : (width value : ℕ)
+    → 0 < width
+    → Bits.ofNat 8 (value % 256) ∷ bytes_of (width - 1) (value / 256) ≡ bytes_of width value
+first_byte width value positive =
+    let less = 8 * (width - 1) in
+    let sum : 8 * width ≡ less + 8 = omega in
+    let whole : valueOf (bytes_of width value) ≡ value % 256 + 256 * (value / 256 % 2 ^ less) =
+      value_of width value
+      ∙ ap (value %◌) (ap (2 ^◌) sum ∙ pow-add 2 less 8)
+      ∙ mod_mul value (2 ^ less) omega in
+    let byte : Bits.toNat (Bits.ofNat 8 (value % 256)) ≡ value % 256 =
+      BitVec.toNat_ofNat 8 _ ∙ omega in
+    same_bytes _ _ (omega (length_of width value, length_of (width - 1) (value / 256)))
+      ((unfold valueOf in λ i. byte i + 256 * value_of (width - 1) (value / 256) i) ∙ sym whole)
+
+pub no_bytes : (value : ℕ) → bytes_of 0 value ≡ []
+unfolding Bits.toBytes
+no_bytes value = refl
+
+-- ---- Extending a loaded word
+
+pub zext_word : (from_bits to_bits x : ℕ) → x < 2 ^ from_bits → Bits.zext to_bits (x # from_bits) ≡ x # to_bits
+unfolding Bits.zext BitVec.setWidth
+zext_word n w x below = ap (λ k. k # w) (word_value n x below)
+
+pub sext8_32 : (v : ℕ) → v < 256 → Bits.sext 32 (v # 8) ≡ (v + v / 128 * 4294967040) # 32
+unfolding Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt
+sext8_32 v small = BitVec.ext _ _ (grind_qf (word_value 8 v small))
+
+pub sext16_32 : (v : ℕ) → v < 65536 → Bits.sext 32 (v # 16) ≡ (v + v / 32768 * 4294901760) # 32
+unfolding Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt
+sext16_32 v small = BitVec.ext _ _ (grind_qf (word_value 16 v small))
+
+pub sext32_64 : (v : ℕ) → v < 4294967296
+    → Bits.sext 64 (v # 32) ≡ (v + v / 2147483648 * 18446744069414584320) # 64
+unfolding Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt
+sext32_64 v small = BitVec.ext _ _ (grind_qf (word_value 32 v small))
+
+-- ---- The payload of a narrow store
+
+pub narrow32_8 : (v : ℕ) → Bits.zext 8 (v # 32) ≡ v # 8
+unfolding Bits.zext BitVec.setWidth
+narrow32_8 v =
+    let twice : v % 2 ^ 32 % 2 ^ 8 ≡ v % 2 ^ 8 = omega in
+    BitVec.ext _ _
+      (BitVec.toNat_ofNat 8 _ ∙ ap (◌% (2 ^ 8)) (BitVec.toNat_ofNat 32 v) ∙ twice ∙ sym (BitVec.toNat_ofNat 8 v))
+
+pub narrow32_16 : (v : ℕ) → Bits.zext 16 (v # 32) ≡ v # 16
+unfolding Bits.zext BitVec.setWidth
+narrow32_16 v =
+    let twice : v % 2 ^ 32 % 2 ^ 16 ≡ v % 2 ^ 16 = omega in
+    BitVec.ext _ _
+      (BitVec.toNat_ofNat 16 _ ∙ ap (◌% (2 ^ 16)) (BitVec.toNat_ofNat 32 v) ∙ twice ∙ sym (BitVec.toNat_ofNat 16 v))

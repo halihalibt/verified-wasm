@@ -1,0 +1,89 @@
+-- Runs of the guard inside a larger code image, instruction by instruction, up to its jump and past it.
+from Prim.Native.Nat use suc, ◌+◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here, Runs, Then, one, regs_at
+from Rattle.verified_wasm_core.crate.proofs.SfiDecode use cmp_length_instr, load_base_instr
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use borrow, compare_length, load_base
+from VerifiedWasmJitProofs.LoweringProofs use accesses_contained_append, model_wp_mono
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, MemoryAccess, RegTable, SandboxRegions, ValidSandbox, X86MachineState, read_u64_mem
+from X86.Arith.Scalar use Cond-holds, compareFlags, resultFlags, subFlags
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌
+from X86.Base.Table use get, get_set, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, addBits, eqBits, refl, ◌#◌, ◌++◌, ◌==◌, ◌≡◌, ◌+◌ as add_bits
+from X86.Proofs.Basics use beq_self, by_cases, eq_of_beq
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.Operand use Cond
+from std.Logic use ◌≢◌
+from std.Path use ◌∙◌
+
+-- The three registers that a guarded access may write.
+abbrev pub Others : RegTable → RegTable → Type 0
+Others g g' = (x : Gpr) → x ≢ Gpr.rax → x ≢ Gpr.rdx → x ≢ Gpr.rdi → get g' x ≡ get g x
+
+pub other : (g : RegTable) (y x : Gpr) (v : U64) → x ≢ y → get (set g y v) x ≡ get g x
+other g y x v apart =
+    get_set g y x v ∙ by_cases (x == y) (λ h. absurd (apart (eq_of_beq x y h))) (λ h. rw h refl)
+
+pub same : (g : RegTable) (x : Gpr) (v : U64) → get (set g x v) x ≡ v
+same g x v = get_set g x x v ∙ rw (beq_self x) refl
+
+-- The jump is taken exactly when `b < a`.
+pub above : (a b : U64) (f : Flags) → Cond-holds (compareFlags a b f) Cond.above ≡ (toNat b <ᵇ toNat a)
+unfolding Cond-holds
+above a b f = rw (borrow a b f)
+    (unfold subFlags resultFlags BitVec.toNat BitVec.ofNat BitVec.sub in grind_qf only (BitVec.toNat_lt a, BitVec.toNat_lt b))
+
+pub small_width : (w : U32) → toNat w ≤ 16 → toNat (Bits.sext 64 w) ≡ toNat w
+unfolding Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt BitVec.ofNat BitVec.toNat
+small_width w small = grind_qf only small
+
+module _ (sb : SandboxRegions) (valid : ValidSandbox sb) (cpu : CpuModel) (before body after : List Byte) (stop : Nat)
+    (regs : Regs) (user : IsUserState64 regs) (Good : X86MachineState → Type 0)
+    (fits : List.length (before ++ (body ++ after)) ≤ sb.code_len) (room : List.length before + List.length body ≤ stop)
+    (inside : stop ≤ List.length (before ++ (body ++ after))) where
+  abbrev pub frame : Contents → Frame
+  frame m = record {
+    cpu = cpu; sb = sb; code = before ++ (body ++ after); body = body; after = after; r = regs; m = m;
+    start = List.length before; size = List.length body; stop = stop;
+    Q = λ final accesses. AllAccessesContained sb accesses × Good final;
+    near = omega (valid.code_canonical, fits);
+    held = drop_in before (body ++ after);
+    room = room; inside = inside; mode = user.long_mode;
+  }
+
+  -- What was accessed so far stays apart from the rest of the run.
+  pub settle : (m now : Contents) (k : Nat) (r : Regs) (acc : List MemoryAccess) → AllAccessesContained sb acc →
+      Runs (frame now) k r → Then (frame m) k r now acc
+  settle m now k r acc held = λ runs. model_wp_mono k _
+    (λ final more done. (accesses_contained_append sb acc more held done.0, done.1)) runs
+
+  module _ (ctx : Nat) (aligned : ctx % 8 ≡ 0) (starts : sb.scratch_base ≤ ctx) (ends : ctx + 80 ≤ sb.scratch_base + sb.scratch_cap)
+      (m : Contents) (g : RegTable) (f : Flags) (df : f.df ≡ regs.flags.df) (at_ctx : toNat (get g Gpr.rbx) ≡ ctx) where
+    slot : (disp : Nat) → disp < 80 → toNat (add_bits (get g Gpr.rbx) (Bits.ofNat 64 disp)) ≡ ctx + disp
+    unfolding BitVec.add BitVec.ofNat BitVec.toNat
+    slot disp short = omega only (at_ctx, short, ends, valid.scratch_canonical)
+
+    pub loads_base : (k o : Nat) → Here (frame m) o 7 load_base_instr →
+        Runs (frame m) k (regs_at (frame m) (o + 7) (set g Gpr.rdx (read_u64_mem m ctx)) f) →
+        Runs (frame m) (suc k) (regs_at (frame m) o g f)
+    loads_base k o it next =
+        one (frame m) k o 7 g f _ it
+          (load_base sb _ cpu _ _ m _ valid (still_user regs _ g f df user) Gpr.rbx (0 # 64) ctx (slot 0 omega ∙ omega) aligned starts (omega only ends)
+            λ acc held. settle m m k _ acc held next)
+
+    pub compares_length : (k o : Nat) → Here (frame m) o 7 cmp_length_instr →
+        Runs (frame m) k (regs_at (frame m) (o + 7) g (compareFlags (get g Gpr.rdi) (read_u64_mem m (ctx + 8)) f)) →
+        Runs (frame m) (suc k) (regs_at (frame m) o g f)
+    compares_length k o it next =
+        one (frame m) k o 7 g f _ it
+          (compare_length sb _ cpu _ _ m _ valid (still_user regs _ g f df user) Gpr.rbx (8 # 64) (ctx + 8) (slot 8 omega) (omega only aligned) (omega only starts) (omega only ends)
+            λ acc held. settle m m k _ acc held next)

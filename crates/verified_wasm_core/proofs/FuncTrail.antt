@@ -1,0 +1,208 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 9: which open blocks wait for a second branch.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncTrail {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.types use
+    func_check-BlockKind as BlockKind, func_check-OpenBlock as OpenBlock, func_check-Verdict as Verdict, typecheck-PolyStack as PolyStack,
+    typecheck-WasmInstr as WasmInstr, types-WasmOp as WasmOp
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.Bool use eqb
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use map, reverse, reverse-append, reverse-reverse
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub wait_of : OpenBlock → Option ℕ
+wait_of block = elim block.kind [ BlockKind.Then ↦ some block.false_pc | _ ↦ none ]
+
+abbrev pub waits_of : List OpenBlock → List (Option ℕ)
+waits_of opens = map wait_of (reverse opens)
+
+on_top : (below : List OpenBlock) (top : OpenBlock) → waits_of (below ++ [ top ]) ≡ wait_of top ∷ waits_of below
+on_top below top = ap (map wait_of) (reverse-append below [ top ])
+
+two_on_top : (below : List OpenBlock) (top block : OpenBlock) → waits_of (below ++ [ top, block ]) ≡ wait_of block ∷ wait_of top ∷ waits_of below
+two_on_top below top block = ap (map wait_of) (reverse-append below [ top, block ])
+
+stays : (old new below : List OpenBlock) (top : OpenBlock) (st : PolyStack) (t : List (Option ℕ)) → old ≡ below ++ [ top ]
+    → new ≡ below ++ [ record top { st = st } ] → t ≡ waits_of old → t ≡ waits_of new
+stays old new below top st t was now is = is ∙ ap waits_of was ∙ on_top below top ∙ sym (on_top below (record top { st = st })) ∙ sym (ap waits_of now)
+
+opens_one : (old new below : List OpenBlock) (top block : OpenBlock) (st : PolyStack) (t : List (Option ℕ)) → old ≡ below ++ [ top ]
+    → new ≡ below ++ [ record top { st = st }, block ] → t ≡ waits_of old → wait_of block ∷ t ≡ waits_of new
+opens_one old new below top block st t was now is =
+    ap (λ l. wait_of block ∷ l) (is ∙ ap waits_of was ∙ on_top below top) ∙ sym (two_on_top below (record top { st = st }) block) ∙ sym (ap waits_of now)
+
+waiting : (top : OpenBlock) → top.kind ≡ BlockKind.Then → wait_of top ≡ some top.false_pc
+waiting top is = rw is refl
+
+same_eqb : (a b : ℕ) → a ≡ b → eqb a b ≡ true
+same_eqb a b is = grind only is
+
+abbrev pub after_op : WasmOp → List (Option ℕ) → List (Option ℕ)
+after_op op t = elim op [
+  | WasmOp.Block _ _ _ ↦ none ∷ t | WasmOp.Loop _ _ _ _ ↦ none ∷ t | WasmOp.If _ _ other _ ↦ some other ∷ t
+  | WasmOp.ElseJump _ ↦ none ∷ drop 1 t | WasmOp.End ↦ drop 1 t | _ ↦ t
+]
+
+abbrev pub closed_at : WasmOp → List (Option ℕ) → (pc count : ℕ) → Bool
+closed_at op t pc count = elim op [
+  | WasmOp.ElseJump _ ↦ elim t [ [] ↦ false | wait ∷ _ ↦ elim wait [ none ↦ false | some other ↦ eqb other (pc + 1) ] ]
+  | WasmOp.End ↦ elim t [
+      | [] ↦ false
+      | wait ∷ around ↦ cond (elim wait [ none ↦ true | some other ↦ eqb other pc ]) (elim around [ [] ↦ eqb (pc + 1) count | _ ∷ _ ↦ true ]) false
+    ]
+  | _ ↦ true
+]
+
+turned : (old new below : List OpenBlock) (top : OpenBlock) (st : PolyStack) (t : List (Option ℕ)) (pc next : ℕ) → old ≡ below ++ [ top ]
+    → new ≡ below ++ [ record top { st = st; kind = BlockKind.Else } ] → top.kind ≡ BlockKind.Then → top.false_pc ≡ next → next ≡ pc + 1 → t ≡ waits_of old
+    → (none ∷ drop 1 t ≡ waits_of new) × (elim t [ [] ↦ false | wait ∷ _ ↦ elim wait [ none ↦ false | some other ↦ eqb other (pc + 1) ] ] ≡ true)
+turned old new below top st t pc next was now is place next_is t_is =
+    let shape : t ≡ some top.false_pc ∷ waits_of below = t_is ∙ ap waits_of was ∙ on_top below top ∙ ap (λ w. w ∷ waits_of below) (waiting top is) in
+    (rw shape (sym (on_top below (record top { st = st; kind = BlockKind.Else })) ∙ sym (ap waits_of now)),
+      rw shape (same_eqb top.false_pc (pc + 1) (place ∙ next_is)))
+
+shut : (old new : List OpenBlock) (top : OpenBlock) (t : List (Option ℕ)) (pc count : ℕ) → old ≡ new ++ [ top ] → ¬ (new ≡ [])
+    → (top.kind ≡ BlockKind.Then → (top.false_pc ≡ pc) × (top.result ≡ none)) → t ≡ waits_of old
+    → (drop 1 t ≡ waits_of new) × (closed_at WasmOp.End t pc count ≡ true)
+shut old new top t pc count was around ends t_is =
+    let shape : t ≡ wait_of top ∷ waits_of new = t_is ∙ ap waits_of was ∙ on_top new top in
+    (rw shape refl, rw shape (by_kind top.kind refl (waits_of new) (nonempty new around)))
+  where
+    nonempty : (new : List OpenBlock) → ¬ (new ≡ []) → ¬ (waits_of new ≡ [])
+    nonempty new around none_left = around (by_list (reverse new) refl none_left)
+      where
+        by_list : (r : List OpenBlock) → reverse new ≡ r → map wait_of r ≡ [] → new ≡ []
+        by_list [] is _ = sym (reverse-reverse new) ∙ ap reverse is
+        by_list (_ ∷ _) is bad = absurd (cc only bad)
+    more : (l : List (Option ℕ)) → ¬ (l ≡ []) → elim l [ [] ↦ eqb (pc + 1) count | _ ∷ _ ↦ true ] ≡ true
+    more [] bad = absurd (bad refl)
+    more (_ ∷ _) _ = refl
+    by_kind : (kind : BlockKind) → top.kind ≡ kind → (l : List (Option ℕ)) → ¬ (l ≡ [])
+        → closed_at WasmOp.End (wait_of top ∷ l) pc count ≡ true
+    by_kind BlockKind.Then is l some_left = rw is (rw (same_eqb top.false_pc pc (ends is).0) (more l some_left))
+    by_kind BlockKind.Func is l some_left = rw is (more l some_left)
+    by_kind BlockKind.Block is l some_left = rw is (more l some_left)
+    by_kind BlockKind.Loop is l some_left = rw is (more l some_left)
+    by_kind BlockKind.Else is l some_left = rw is (more l some_left)
+
+shut_last : (old : List OpenBlock) (top : OpenBlock) (t : List (Option ℕ)) (pc count : ℕ) → old ≡ [ top ] → top.kind ≡ BlockKind.Func → pc + 1 ≡ count
+    → t ≡ waits_of old → closed_at WasmOp.End t pc count ≡ true
+shut_last old top t pc count was is last t_is =
+    let shape : t ≡ none ∷ [] = t_is ∙ ap waits_of was ∙ rw is refl in
+    rw shape (same_eqb (pc + 1) count last)
+
+pub func_check-check_place-returns-clause-unnamed-3 : needs.func_check-check_place-returns-clause-unnamed-3-goal
+func_check-check_place-returns-clause-unnamed-3 it trail good next_is step waits =
+    let old = it.args.opens.old in
+    let new = it.args.opens.new in
+    let t = trail it.args.pc in
+    elim it.match-op.branch [
+      | inl one ↦
+        let (below, top, st, was, now, steps, arity) = one.enter.ensures.value (sym one.value-is ∙ good) in
+        rw one.in-Block.is ((rw one.in-Block.is at step) ∙ ap (λ w. w ∷ t) (sym (ap wait_of one.opened.ensures.value)) ∙ opens_one old new below top one.opened.result st t was now waits, refl)
+      | inr (inl one) ↦
+        let (below, top, st, was, now, steps, arity) = one.enter-in-Loop.ensures.value (sym one.value-is ∙ good) in
+        rw one.in-Loop.is ((rw one.in-Loop.is at step) ∙ ap (λ w. w ∷ t) (sym (ap wait_of one.opened-in-Loop.ensures.value)) ∙ opens_one old new below top one.opened-in-Loop.result st t was now waits, refl)
+      | inr (inr (inl one)) ↦
+        let (below, top, mid, st, was, now, takes, steps, arity) = one.enter_if.ensures.value (sym one.value-is ∙ good) in
+        rw one.in-If.is ((rw one.in-If.is at step) ∙ ap (λ w. w ∷ t) (sym (ap wait_of one.opened-in-If.ensures.value)) ∙ opens_one old new below top one.opened-in-If.result st t was now waits, refl)
+      | inr (inr (inr (inl one))) ↦
+        let (below, top, was, now, then_is, end_is, false_is, ends) = one.turn.ensures.value (sym one.value-is ∙ good) in
+        let (after, closed) = turned old new below top _ t it.args.pc it.args.next was now then_is false_is next_is waits in
+        rw one.in-ElseJump.is ((rw one.in-ElseJump.is at step) ∙ after, closed)
+      | inr (inr (inr (inr (inl one)))) ↦
+        let (top, was, around, kind, end_is, no_second, ends) = one.close.ensures.value (sym one.value-is ∙ good) in
+        let (after, closed) = shut old new top t it.args.pc it.args.count was around no_second waits in
+        rw one.in-End.is ((rw one.in-End.is at step) ∙ after, closed)
+      | inr (inr (inr (inr (inr (inl one))))) ↦
+        let (below, top, st, was, now, checks) = one.branch.ensures.value (sym one.value-is ∙ good) in
+        rw one.in-Br.is ((rw one.in-Br.is at step) ∙ stays old new below top st t was now waits, refl)
+      | inr (inr (inr (inr (inr (inr (inl one)))))) ↦
+        let (below, top, st, was, now, checks) = one.branch-in-BrIf.ensures.value (sym one.value-is ∙ good) in
+        rw one.in-BrIf.is ((rw one.in-BrIf.is at step) ∙ stays old new below top st t was now waits, refl)
+      | inr (inr (inr (inr (inr (inr (inr (inl one))))))) ↦ elim one.if-depth-eq0.branch [
+        | inl two ↦ absurd (cc only (good, one.value-is, two.value-is))
+        | inr two ↦
+          let (below, top, st, was, now, checks) = two.branch-else-depth-eq0.ensures.value (sym two.value-is ∙ sym one.value-is ∙ good) in
+          rw one.in-Return.is ((rw one.in-Return.is at step) ∙ stays old new below top st t was now waits, refl)
+        ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl one)))))))) ↦
+        let (below, top, st, was, now, checks) = one.call.ensures.value (sym one.value-is ∙ good) in
+        rw one.in-Call.is ((rw one.in-Call.is at step) ∙ stays old new below top st t was now waits, refl)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr one)))))))) ↦
+        let (below, top, st, i, was, now, is, checks) = one.plain.ensures.value (sym one.value-is ∙ good) in
+        let (same, closed) = quiet it.args.ins.now.op one.in_default.is in
+        (step ∙ same ∙ stays old new below top st t was now waits, closed)
+    ]
+  where
+    quiet : (op : WasmOp) (other : needs.func_check-check_place-variants-637-5412 op)
+      → (after_op op (trail it.args.pc) ≡ trail it.args.pc) × (closed_at op (trail it.args.pc) it.args.pc it.args.count ≡ true)
+    quiet op other = (grind only other, grind only other)
+
+pub func_check-check_place-returns-clause-unnamed-4 : needs.func_check-check_place-returns-clause-unnamed-4-goal
+func_check-check_place-returns-clause-unnamed-4 it trail good next_is waits = elim it.match-op.branch [
+      | inl one ↦ absurd (one.enter.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inl one) ↦ absurd (one.enter-in-Loop.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inr (inl one)) ↦ absurd (one.enter_if.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inr (inr (inl one))) ↦ absurd (one.turn.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inr (inr (inr (inl one)))) ↦
+        let (top, was, func, last, ends) = one.close.ensures.unnamed-2 (sym one.value-is ∙ good) in
+        let next_last : it.args.next ≡ it.args.count = grind only last in
+        (sym next_is ∙ next_last, rw one.in-End.is (shut_last it.args.opens.old top (trail it.args.pc) it.args.pc it.args.count was func (sym next_is ∙ next_last) waits))
+      | inr (inr (inr (inr (inr (inl one))))) ↦ absurd (one.branch.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inr (inr (inr (inr (inr (inl one)))))) ↦ absurd (one.branch-in-BrIf.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inr (inr (inr (inr (inr (inr (inl one))))))) ↦ elim one.if-depth-eq0.branch [
+        | inl two ↦ absurd (cc only (good, one.value-is, two.value-is))
+        | inr two ↦ absurd (two.branch-else-depth-eq0.ensures.unnamed-2 (sym two.value-is ∙ sym one.value-is ∙ good))
+        ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl one)))))))) ↦ absurd (one.call.ensures.unnamed-2 (sym one.value-is ∙ good))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr one)))))))) ↦ absurd (one.plain.ensures.unnamed-2 (sym one.value-is ∙ good))
+    ]
+
+-- ---- The whole body
+
+pub inside : {A : Type 0} (l : List A) (i : ℕ) (x : A) → get_elem? l i ≡ some x → suc i ≤ length l
+inside [] i x is = absurd (cc only is)
+inside (_ ∷ l) zero x is = omega only
+inside (_ ∷ l) (suc i) x is = let h = inside l i x is in omega only h
+
+pub here_or_later : (pc p : ℕ) → pc ≤ p → (pc ≡ p) ⊎ (pc + 1 ≤ p)
+here_or_later zero zero h = inl refl
+here_or_later zero (suc p) h = inr (omega only)
+here_or_later (suc pc) zero h = absurd (omega only h)
+here_or_later (suc pc) (suc p) h = elim (here_or_later pc p (omega only h)) [ inl is ↦ inl (ap suc is) | inr more ↦ inr (omega only more) ]
+
+abbrev pub Closed : List WasmInstr → (ℕ → List (Option ℕ)) → ℕ → Type 0
+Closed body trail p = (ins : WasmInstr) → get_elem? body p ≡ some ins → closed_at ins.op (trail p) p (length body) ≡ true
+
+one_place : (body : List WasmInstr) (trail : ℕ → List (Option ℕ)) (pc count : ℕ) (ins : WasmInstr) → get_elem? body pc ≡ some ins → count ≡ length body
+    → closed_at ins.op (trail pc) pc count ≡ true → Closed body trail pc
+one_place body trail pc count ins there count_is closed ins' there' =
+    let same : ins ≡ ins' = cc only (there, there') in subst (λ (i : WasmInstr). closed_at i.op (trail pc) pc (length body) ≡ true) same (rw count_is at closed)
+
+pub func_check-check_from-returns-in-Valid-clause-unnamed-2 : needs.func_check-check_from-returns-in-Valid-clause-unnamed-2-goal
+func_check-check_from-returns-in-Valid-clause-unnamed-2 it _ trail follows waits p ins from found =
+    let body = it.args.body.now in
+    let pc = it.args.pc in
+    let (last, closed) = it.check_place.ensures.unnamed-4 trail it.in-Valid.is refl waits in
+    let now : Closed body trail pc = one_place body trail pc it.len-2.result it.element-body.value it.element-body.is it.len-2.ensures.value closed in
+    elim (here_or_later pc p from) [
+      | inl same ↦ subst (Closed body trail) same now ins found
+      | inr later ↦ absurd (omega only (inside body p ins found, later, last, it.len-2.ensures.value))
+    ]
+
+pub func_check-check_from-returns-clause-unnamed-2 : needs.func_check-check_from-returns-clause-unnamed-2-goal
+func_check-check_from-returns-clause-unnamed-2 it good trail follows waits p ins from found =
+    let body = it.args.body.now in
+    let pc = it.args.pc in
+    let (waits', closed) = it.check_place.ensures.unnamed-3 trail it.in-Next.is refl (follows pc it.element-body.value it.element-body.is) waits in
+    let now : Closed body trail pc = one_place body trail pc it.len-2.result it.element-body.value it.element-body.is it.len-2.ensures.value closed in
+    elim (here_or_later pc p from) [
+      | inl same ↦ subst (Closed body trail) same now ins found
+      | inr later ↦ it.check_from.ensures.unnamed-2 good trail follows waits' p ins later found
+    ]

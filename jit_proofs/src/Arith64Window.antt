@@ -1,0 +1,150 @@
+-- The wrapping arithmetic instruction between the operand pops and result
+-- push can be fetched at its real offset within a larger JIT code buffer.
+from VerifiedWasmJitProofs.LogicalOps use WritesRax
+from VerifiedWasmJitProofs.Multiply use i64_mul_writes_rax
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes, x86_alu64, x86_imul64
+from VerifiedWasmSpec.Semantics use Result, eval_i64_binop
+from VerifiedWasmSpec.Syntax use I64BinOp, U64
+from VerifiedWasmSpec.X86JitSpec use
+    ModelWp, ProgWp, SandboxRegions, ValidSandbox, X86MachineState, fetch_decode_at_rip, x86_64_user_dialect
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel, Vendor
+from X86.Decode.Decoder use decode
+from X86.Init use
+    Bool, List, [], addBits, addNat, eqBits, false, mulBits, refl, some, subBits, subNat, true,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌==◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from X86.Proofs.Encode.Address use zext_self
+from X86.Proofs.Encode.Feed use Parser-feed
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use AluOp
+from X86.Syntax.Instr use Instr
+from std.Path use ap, ◌∙◌
+
+pub data Arith64Op : Type 0 where
+  add sub mul : Arith64Op
+
+abbrev pub arith_bytes : Arith64Op → List Byte
+arith_bytes Arith64Op.add = as_bytes [ 0x48, 0x01, 0xC8 ]
+arith_bytes Arith64Op.sub = as_bytes [ 0x48, 0x29, 0xC8 ]
+arith_bytes Arith64Op.mul = as_bytes [ 0x48, 0x0F, 0xAF, 0xC1 ]
+
+abbrev arith_instr : Arith64Op → Instr
+arith_instr Arith64Op.add = x86_alu64 AluOp.add Gpr.rax Gpr.rcx
+arith_instr Arith64Op.sub = x86_alu64 AluOp.sub Gpr.rax Gpr.rcx
+arith_instr Arith64Op.mul = x86_imul64 Gpr.rax Gpr.rcx
+
+abbrev pub wasm_op : Arith64Op → I64BinOp
+wasm_op Arith64Op.add = I64BinOp.add
+wasm_op Arith64Op.sub = I64BinOp.sub
+wasm_op Arith64Op.mul = I64BinOp.mul
+
+abbrev arith_word : Arith64Op → U64 → U64 → U64
+arith_word Arith64Op.add a b = a + b
+arith_word Arith64Op.sub a b = a - b
+arith_word Arith64Op.mul a b = a * b
+
+eval_word : (op : Arith64Op) (a b : U64) → eval_i64_binop (wasm_op op) a b ≡ Result.ok (arith_word op a b)
+unfolding eval_i64_binop
+eval_word Arith64Op.add a b = refl
+eval_word Arith64Op.sub a b = refl
+eval_word Arith64Op.mul a b = refl
+
+abbrev Decoded : Arith64Op → CpuModel → Bool → List Byte → Type 0
+Decoded op cpu apx tail =
+    Parser-feed (decode (x86_64_user_dialect cpu apx)) (arith_bytes op ++ tail) ≡ some (arith_instr op, tail)
+
+decode_window : (op : Arith64Op) (cpu : CpuModel) (apx : Bool) (tail : List Byte) → Decoded op cpu apx tail
+unfolding Unfold.all Parser-feed
+decode_window Arith64Op.add cpu apx tail =
+    elim cpu.vendor as (λ v. Decoded Arith64Op.add (record cpu { vendor = v }) apx tail) [
+      | Vendor.intel ↦ refl | Vendor.amd ↦ refl
+    ]
+decode_window Arith64Op.sub cpu apx tail =
+    elim cpu.vendor as (λ v. Decoded Arith64Op.sub (record cpu { vendor = v }) apx tail) [
+      | Vendor.intel ↦ refl | Vendor.amd ↦ refl
+    ]
+decode_window Arith64Op.mul cpu apx tail =
+    elim cpu.vendor as (λ v. Decoded Arith64Op.mul (record cpu { vendor = v }) apx tail) [
+      | Vendor.intel ↦ refl | Vendor.amd ↦ refl
+    ]
+
+positive_length : (op : Arith64Op) → 0 < List.length (arith_bytes op)
+unfolding Unfold.all
+positive_length Arith64Op.add = omega
+positive_length Arith64Op.sub = omega
+positive_length Arith64Op.mul = omega
+
+run_arith : (op : Arith64Op) → WritesRax (arith_instr op) (arith_word op)
+unfolding ProgWp Unfold.all
+run_arith Arith64Op.add = λ _ r _ _ _ _ _ done.
+    let x = get r.gpr Gpr.rax in
+    let y = get r.gpr Gpr.rcx in
+    let value : Bits.zext 64 (Bits.zext 64 x + Bits.zext 64 y) ≡ x + y =
+      λ i. zext_self 64 (zext_self 64 x i + zext_self 64 y i) i in
+    done _ refl (ap (set r.gpr Gpr.rax) value)
+run_arith Arith64Op.sub = λ _ r _ _ _ _ _ done.
+    let x = get r.gpr Gpr.rax in
+    let y = get r.gpr Gpr.rcx in
+    let value : Bits.zext 64 (Bits.zext 64 x - Bits.zext 64 y) ≡ x - y =
+      λ i. zext_self 64 (zext_self 64 x i - zext_self 64 y i) i in
+    done _ refl (ap (set r.gpr Gpr.rax) value)
+run_arith Arith64Op.mul = i64_mul_writes_rax
+
+skip_prefix : (prefix rest : List Byte) → List.drop (List.length prefix) (prefix ++ rest) ≡ rest
+skip_prefix [] rest = refl
+skip_prefix (_ ∷ prefix) rest = skip_prefix prefix rest
+
+append_length : (prefix rest : List Byte) → List.length (prefix ++ rest) ≡ List.length prefix + List.length rest
+append_length [] rest = omega
+append_length (_ ∷ prefix) rest = omega only (append_length prefix rest)
+
+abbrev pub arith_next_rip : Arith64Op → SandboxRegions → List Byte → U64
+arith_next_rip op sb prefix = Bits.ofNat 64 (sb.code_base + (List.length prefix + List.length (arith_bytes op)))
+
+-- Fetch, execute and advance one instruction in the original code buffer.
+-- The final GPR table changes only RAX, and the instruction has no memory effects.
+pub arith64_window_wp :
+    (op : Arith64Op) (cpu : CpuModel) (sb : SandboxRegions) (prefix tail : List Byte) (st : X86MachineState) (out : U64)
+    → ValidSandbox sb
+    → List.length (prefix ++ (arith_bytes op ++ tail)) ≤ sb.code_len
+    → st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length prefix)
+    → eval_i64_binop (wasm_op op) (get st.regs.gpr Gpr.rax) (get st.regs.gpr Gpr.rcx) ≡ Result.ok out
+    → ModelWp 1 cpu sb (prefix ++ (arith_bytes op ++ tail)) (arith_next_rip op sb prefix) st
+        (λ final accesses. (final.regs.rip ≡ arith_next_rip op sb prefix)
+          × (final.regs.gpr ≡ set st.regs.gpr Gpr.rax out) × (final.mem ≡ st.mem) × (accesses ≡ []))
+unfolding ModelWp fetch_decode_at_rip Unfold.all
+arith64_window_wp op cpu sb prefix tail st out valid fits start result =
+    let bytes = arith_bytes op in
+    let code = prefix ++ (bytes ++ tail) in
+    let stop = arith_next_rip op sb prefix in
+    let suffix_len = append_length bytes tail in
+    let code_len = append_length prefix (bytes ++ tail) in
+    let positive = positive_length op in
+    let start_fits : sb.code_base + List.length prefix < 2 ^ 64 =
+      omega only (valid.code_canonical, fits, code_len, suffix_len) in
+    let stop_fits : sb.code_base + (List.length prefix + List.length bytes) < 2 ^ 64 =
+      omega only (valid.code_canonical, fits, code_len, suffix_len) in
+    let rip_nat : Bits.toNat st.regs.rip ≡ sb.code_base + List.length prefix =
+      ap Bits.toNat start ∙ omega only start_fits in
+    let not_stop : (st.regs.rip == stop) ≡ false = rw start (grind_qf only (start_fits, stop_fits, positive)) in
+    let in_range : ((sb.code_base ≤ᵇ Bits.toNat st.regs.rip) &&
+        (Bits.toNat st.regs.rip <ᵇ sb.code_base + List.length code)) ≡ true =
+      rw (rip_nat, code_len, suffix_len) (grind_qf only positive) in
+    let offset : Bits.toNat st.regs.rip - sb.code_base ≡ List.length prefix = omega only rip_nat in
+    let consumed : List.length (bytes ++ tail) - List.length tail ≡ List.length bytes = omega only suffix_len in
+    let fetched : fetch_decode_at_rip cpu sb code st.regs ≡ some (arith_instr op, List.length bytes) =
+      rw (in_range, offset, skip_prefix prefix (bytes ++ tail),
+        decode_window op cpu (st.regs.cr4.osxsave && st.regs.xcr0.apx) tail, consumed) refl in
+    let advance : st.regs.rip + Bits.ofNat 64 (List.length bytes) ≡ stop =
+      rw start (BitVec.ext _ _ (omega only (start_fits, stop_fits))) in
+    let value : arith_word op (get st.regs.gpr Gpr.rax) (get st.regs.gpr Gpr.rcx) ≡ out =
+      cc only (eval_word op (get st.regs.gpr Gpr.rax) (get st.regs.gpr Gpr.rcx), result) in
+    rw (not_stop, fetched, advance)
+      (run_arith op cpu st.regs stop sb code st.mem _ λ t rip registers.
+        (rip, (rip, registers ∙ ap (set st.regs.gpr Gpr.rax) value, refl, refl)))

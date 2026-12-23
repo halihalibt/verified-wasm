@@ -1,0 +1,235 @@
+from RattleGenerated.Prelude use ThisTarget
+mod LocalReject {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.LocalSplit {𝓁} as LocalSplit
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.StartSection {𝓁} as Start
+use Rattle.verified_wasm_core.crate.proofs.ValueType {𝓁} as ValueType
+from Rattle.verified_wasm_core.crate.proofs.FramingSpec use length_map_byte
+from Rattle.verified_wasm_core.crate.proofs.FunctionSection {𝓁} use suffix_at_end
+from Rattle.verified_wasm_core.specs.LocalGroups use CompleteLocalPrefix
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.specs.ValueType use SupportedValType
+from Rattle.verified_wasm_core.types use types-ValType as LiveType
+from RattleGenerated.Prelude use None, Option, Some
+from RattleX86Words.Proofs.Words use toNat-ofNat_of_lt
+from VerifiedWasmLemmas.LocalRuns use local_runs, local_runs_bounds, local_runs_split
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use Bool, List, Option as SpecOption, [], some, none, ◌#◌, ◌∷◌
+from native.List use drop, get_elem?, length, take
+from native.Nat use div-lt_iff_lt-mul
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The value, leftover local budget and unconsumed portion of the bounded body.
+abbrev pub parse : Bool → List Byte → SpecOption (List ValType × ℕ × List Byte)
+parse floats input = elim (decode_uleb32 input) [
+  | none ↦ none
+  | some (groups, body) ↦ local_runs (LocalSplit.local_policy floats) groups 4096 body
+]
+
+abbrev Reject : List ℕ → ℕ → ℕ → ℕ → Bool → List LiveType → Type 0
+Reject raw start end count floats before =
+    local_runs (LocalSplit.local_policy floats) count (4096 - length before) (Prefix.bytes_of raw start end) ≡ none
+
+missing_word : (raw : List ℕ) (start end : ℕ) (floats : Bool) (out : List LiveType)
+    → UlebPrefix 5 32 raw start end None → Reject raw start end 1 floats out
+unfolding local_runs
+missing_word raw start end floats out word = rw (sym word) refl
+
+missing_tag : (raw : List ℕ) (start end n : ℕ) (floats : Bool) (out : List LiveType)
+    → UlebPrefix 5 32 raw start end (Some (n, end)) → Reject raw start end 1 floats out
+unfolding local_runs
+missing_tag raw start end n floats out word = rw (sym word, suffix_at_end raw end) refl
+
+tag_policy : (b : ℕ) (floats : Bool) (result : Option LiveType)
+    → b < 256 → SupportedValType b floats result
+    → LocalSplit.local_policy floats (b # 8) ≡ ValueType.observed_type result
+unfolding LocalSplit.local_policy
+tag_policy b floats result bound supported =
+    rw (toNat-ofNat_of_lt 8 b bound) (sym (ValueType.supported_type_exact b floats result supported))
+
+bad_type : (raw : List ℕ) (start end cursor b n : ℕ) (floats : Bool) (out : List LiveType)
+    → UlebPrefix 5 32 raw start end (Some (n, cursor))
+    → get_elem? raw cursor ≡ some b → b < 256 → cursor < end
+    → SupportedValType b floats None → Reject raw start end 1 floats out
+unfolding local_runs
+bad_type raw start end cursor b n floats out word found bound inside unsupported =
+    rw (sym word, Start.bytes_next raw cursor end b inside found, tag_policy b floats None bound unsupported) refl
+
+over_budget : (raw : List ℕ) (start end cursor b n : ℕ) (floats : Bool) (out : List LiveType) (ty : LiveType)
+    → UlebPrefix 5 32 raw start end (Some (n, cursor))
+    → get_elem? raw cursor ≡ some b → b < 256 → cursor < end
+    → SupportedValType b floats (Some ty) → 4096 - length out < n → Reject raw start end 1 floats out
+unfolding local_runs
+over_budget raw start end cursor b n floats out ty word found bound inside supported too_many =
+    rw (sym word, Start.bytes_next raw cursor end b inside found,
+        tag_policy b floats (Some ty) bound supported, Start.not_ble n (4096 - length out) too_many) refl
+
+-- A failure of the first decoder prevents the second from running. Otherwise
+-- the successful first decoder fixes both the budget and the suffix passed on.
+left_failed : (raw : List ℕ) (start end left right : ℕ) (floats : Bool) (before : List LiveType)
+    → Reject raw start end left floats before → Reject raw start end (left + right) floats before
+left_failed raw start end left right floats before failed =
+    rw (local_runs_split (LocalSplit.local_policy floats) left right (4096 - length before)
+        (Prefix.bytes_of raw start end), failed) refl
+
+right_failed : (raw : List ℕ) (start middle end left right : ℕ) (floats : Bool) (before between : List LiveType)
+    → LocalSplit.GroupExact raw start end left floats before between middle
+    → Reject raw middle end right floats between → Reject raw start end (left + right) floats before
+right_failed raw start middle end left right floats before between first failed =
+    let (_, _, earlier) = first in
+    rw (local_runs_split (LocalSplit.local_policy floats) left right (4096 - length before)
+        (Prefix.bytes_of raw start end), earlier, failed) refl
+
+-- Even zero-repetition runs require a nonempty repetition word and a tag.
+-- No bound on the number of groups is assumed.
+short_runs : (floats : Bool) (count budget : ℕ) (input : List Byte)
+    → length input < 2 * count → local_runs (LocalSplit.local_policy floats) count budget input ≡ none
+short_runs floats count budget input short =
+    inspect (local_runs (LocalSplit.local_policy floats) count budget input) refl
+  where
+    inspect : (value : SpecOption (List ValType × ℕ × List Byte))
+        → local_runs (LocalSplit.local_policy floats) count budget input ≡ value → value ≡ none
+    inspect none _ = refl
+    inspect (some (locals, left, rest)) ok =
+        let (_, _, low, _) = local_runs_bounds (LocalSplit.local_policy floats) count budget input locals left rest ok in
+        absurd (omega only (low, short))
+
+take_limit : (n : ℕ) (xs : List ℕ) → length (take n xs) ≤ n
+take_limit zero [] = omega
+take_limit zero (_ ∷ _) = omega
+take_limit (suc n) [] = omega
+take_limit (suc n) (_ ∷ xs) = omega only (take_limit n xs)
+
+pub insufficient_bytes : (raw : List ℕ) (body end groups : ℕ) (floats : Bool)
+    → (end - body) / 2 < groups
+    → local_runs (LocalSplit.local_policy floats) groups 4096 (Prefix.bytes_of raw body end) ≡ none
+insufficient_bytes raw body end groups floats insufficient =
+    let small : end - body < groups * 2 =
+        (div-lt_iff_lt-mul {k = 2} {x = end - body} {y = groups} (omega)).0 insufficient in
+    let size = length_map_byte (take (end - body) (drop body raw)) in
+    let bound = take_limit (end - body) (drop body raw) in
+    short_runs floats groups 4096 (Prefix.bytes_of raw body end) (omega only (small, size, bound))
+
+no_count : (raw : List ℕ) (start end : ℕ) (floats : Bool)
+    → UlebPrefix 5 32 raw start end None → CompleteLocalPrefix local_runs raw start end floats None
+no_count raw start end floats prefix = rw (sym prefix) refl
+
+bad_groups : (raw : List ℕ) (start end count body : ℕ) (floats : Bool)
+    → UlebPrefix 5 32 raw start end (Some (count, body))
+    → local_runs (LocalSplit.local_policy floats) count 4096 (Prefix.bytes_of raw body end) ≡ none
+    → CompleteLocalPrefix local_runs raw start end floats None
+bad_groups raw start end count body floats prefix failed = rw (sym prefix, failed) refl
+
+pub rejected : (raw : List ℕ) (start end : ℕ) (floats : Bool)
+    → CompleteLocalPrefix local_runs raw start end floats None
+    → none ≡ parse floats (Prefix.bytes_of raw start end)
+rejected raw start end floats exact = exact
+
+pub local_groups-append_groups-returns-in-None-clause-rejected :
+    needs.local_groups-append_groups-returns-in-None-clause-rejected-goal
+local_groups-append_groups-returns-in-None-clause-rejected it returned =
+    rw it.if-count-eq1.is
+      (missing_word it.args.bytes.now it.args.start it.args.end it.args.floats it.args.out.old
+        (rw it.in-None.is at it.uleb_prefix.ensures.exact))
+
+pub local_groups-append_groups-returns-then-cursor-end-clause-rejected :
+    needs.local_groups-append_groups-returns-then-cursor-end-clause-rejected-goal
+local_groups-append_groups-returns-then-cursor-end-clause-rejected it returned =
+    let repetition = it.in-Some.field-0 in
+    let parsed = it.in-Some.is ∙ ap Some (Prefix.tuple_view repetition) in
+    let prefix = rw parsed at it.uleb_prefix.ensures.exact in
+    rw it.if-count-eq1.is
+      (missing_tag it.args.bytes.now it.args.start it.args.end repetition.0 it.args.floats it.args.out.old
+        (rw it.if-cursor-end.is at prefix))
+
+pub local_groups-append_groups-returns-in-None-2-clause-rejected :
+    needs.local_groups-append_groups-returns-in-None-2-clause-rejected-goal
+local_groups-append_groups-returns-in-None-2-clause-rejected it returned =
+    let repetition = it.in-Some.field-0 in
+    let parsed = it.in-Some.is ∙ ap Some (Prefix.tuple_view repetition) in
+    let prefix = rw parsed at it.uleb_prefix.ensures.exact in
+    let bounds = it.uleb_prefix.ensures.cursor repetition.0 repetition.1 parsed in
+    let inside : repetition.1 < it.args.end = omega only (bounds.1, it.if-cursor-end.is) in
+    rw it.if-count-eq1.is
+      (bad_type it.args.bytes.now it.args.start it.args.end repetition.1 it.element-bytes.value repetition.0
+        it.args.floats it.args.out.old prefix it.element-bytes.is it.ranges-bytes.value inside
+        (rw it.in-None-supported_type.is at it.supported_type.ensures.value))
+
+pub local_groups-append_groups-returns-then-repetition-available-clause-rejected :
+    needs.local_groups-append_groups-returns-then-repetition-available-clause-rejected-goal
+local_groups-append_groups-returns-then-repetition-available-clause-rejected it returned =
+    let repetition = it.in-Some.field-0 in
+    let parsed = it.in-Some.is ∙ ap Some (Prefix.tuple_view repetition) in
+    let prefix = rw parsed at it.uleb_prefix.ensures.exact in
+    let bounds = it.uleb_prefix.ensures.cursor repetition.0 repetition.1 parsed in
+    let inside : repetition.1 < it.args.end = omega only (bounds.1, it.if-cursor-end.is) in
+    let excess : 4096 - length it.args.out.old < repetition.0 =
+        omega only (it.if-repetition-available.is, it.available.is, it.len.ensures.value) in
+    rw it.if-count-eq1.is
+      (over_budget it.args.bytes.now it.args.start it.args.end repetition.1 it.element-bytes.value repetition.0
+        it.args.floats it.args.out.old it.in-Some-supported_type.field-0 prefix it.element-bytes.is it.ranges-bytes.value inside
+        (rw it.in-Some-supported_type.is at it.supported_type.ensures.value) excess)
+
+pub local_groups-append_groups-returns-in-None-3-clause-rejected :
+    needs.local_groups-append_groups-returns-in-None-3-clause-rejected-goal
+local_groups-append_groups-returns-in-None-3-clause-rejected it returned =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split (left_failed it.args.bytes.now it.args.start it.args.end left right it.args.floats it.args.out.old
+      (it.append_groups.ensures.rejected it.in-None-append_groups.is))
+
+pub local_groups-append_groups-returns-clause-rejected : needs.local_groups-append_groups-returns-clause-rejected-goal
+local_groups-append_groups-returns-clause-rejected it returned =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let middle = it.in-Some-append_groups.field-0 in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    let first = it.append_groups.ensures.expanded middle it.in-Some-append_groups.is in
+    let second = it.append_groups-2.ensures.rejected returned in
+    rw split (right_failed it.args.bytes.now it.args.start middle it.args.end left right it.args.floats
+      it.args.out.old it.borrow-append_groups.new first second)
+
+pub local_groups-decode_compressed_locals-returns-in-None-clause-exact :
+    needs.local_groups-decode_compressed_locals-returns-in-None-clause-exact-goal
+local_groups-decode_compressed_locals-returns-in-None-clause-exact it =
+    no_count it.args.bytes.now it.args.pos it.args.end it.args.floats (rw it.in-None.is at it.uleb_prefix.ensures.exact)
+
+pub local_groups-decode_compressed_locals-returns-then-count-capacity-clause-exact :
+    needs.local_groups-decode_compressed_locals-returns-then-count-capacity-clause-exact-goal
+local_groups-decode_compressed_locals-returns-then-count-capacity-clause-exact it =
+    let count = it.in-Some.field-0 in
+    let parsed = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let failed = insufficient_bytes it.args.bytes.now count.1 it.args.end count.0 it.args.floats
+      (omega only (it.capacity.is, it.if-count-capacity.is)) in
+    bad_groups it.args.bytes.now it.args.pos it.args.end count.0 count.1 it.args.floats
+      (rw parsed at it.uleb_prefix.ensures.exact) failed
+
+pub local_groups-decode_compressed_locals-returns-in-None-2-clause-exact :
+    needs.local_groups-decode_compressed_locals-returns-in-None-2-clause-exact-goal
+local_groups-decode_compressed_locals-returns-in-None-2-clause-exact it =
+    let count = it.in-Some.field-0 in
+    let parsed = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let failed = it.append_groups.ensures.rejected it.in-None-append_groups.is in
+    bad_groups it.args.bytes.now it.args.pos it.args.end count.0 count.1 it.args.floats
+      (rw parsed at it.uleb_prefix.ensures.exact) (rw it.new-locals.ensures.value at failed)
+
+pub local_groups-decode_compressed_locals-returns-clause-exact :
+    needs.local_groups-decode_compressed_locals-returns-clause-exact-goal
+local_groups-decode_compressed_locals-returns-clause-exact it =
+    let count = it.in-Some.field-0 in
+    let cursor = it.in-Some-append_groups.field-0 in
+    let parsed = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let expanded = it.append_groups.ensures.expanded cursor it.in-Some-append_groups.is in
+    LocalSplit.decoded_locals_expanded it.args.bytes.now it.args.pos it.args.end count.0 count.1 cursor it.args.floats
+      it.borrow-append_groups.new (rw parsed at it.uleb_prefix.ensures.exact) (rw it.new-locals.ensures.value at expanded)
+      it.borrow-append_groups.new cursor refl
+
+pub local_groups-decode_CompressedLocals-returns-clause-exact :
+    needs.local_groups-decode_CompressedLocals-returns-clause-exact-goal
+local_groups-decode_CompressedLocals-returns-clause-exact it = it.decode_compressed_locals.ensures.exact

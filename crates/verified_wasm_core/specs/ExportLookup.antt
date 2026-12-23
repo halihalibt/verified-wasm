@@ -1,0 +1,43 @@
+-- The frozen syntax has four descriptor classes and no host import
+-- bindings. Preserve the ABI's closed-module rule at the public boundary.
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.types use types-VerifiedModule as VerifiedModule, types-ExportDef as Row, types-ExportKind as Kind
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmSpec.Syntax use Export, ExportDesc
+from X86.Base.Bits use Byte
+from X86.Init use List, Option as SpecOption, none, some, ◌#◌
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use map
+from std.Path use ◌≡◌
+
+abbrev pub LookupRows :
+    (List Byte → List Export → SpecOption ℕ) → List Row → List ℕ → Option ℕ → Type 0
+LookupRows lookup rows name result =
+    let octets = λ (xs : List ℕ). map (λ n. n # 8) xs in
+    let descriptor : (Row → ExportDesc) = λ row. elim row.kind [
+      | Kind.Func ↦ ExportDesc.func row.index
+      | Kind.Mem ↦ ExportDesc.mem row.index
+      | Kind.Table ↦ ExportDesc.table row.index
+      | Kind.Global ↦ ExportDesc.global row.index
+    ] in
+    let project : (Row → Export) = λ row.
+        record { name = octets row.name; desc = descriptor row } in
+    let observed : SpecOption ℕ = elim result [ None ↦ none | Some n ↦ some n ] in
+    observed ≡ lookup (octets name) (map project rows)
+
+abbrev pub MatchesSpecExportLookup :
+    (List Byte → List Export → SpecOption ℕ) → VerifiedModule → List ℕ → Option ℕ → Type 0
+MatchesSpecExportLookup lookup m name result =
+    let octets = λ (xs : List ℕ). map (λ n. n # 8) xs in
+    let descriptor : (Row → ExportDesc) = λ row. elim row.kind [
+      | Kind.Func ↦ ExportDesc.func row.index
+      | Kind.Mem ↦ ExportDesc.mem row.index
+      | Kind.Table ↦ ExportDesc.table row.index
+      | Kind.Global ↦ ExportDesc.global row.index
+    ] in
+    let project : (Row → Export) = λ row.
+        record { name = octets row.name; desc = descriptor row } in
+    let observed : SpecOption ℕ = elim result [ None ↦ none | Some n ↦ some n ] in
+    observed ≡ cond (eqb (length m.imports.items) 0) (lookup (octets name) (map project m.exports)) none

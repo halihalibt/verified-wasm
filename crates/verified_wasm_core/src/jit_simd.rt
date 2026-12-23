@@ -1,0 +1,381 @@
+//! Lowering of the SIMD instructions. A `v128` takes two slots of the operand stack, as in the interpreter, so its 16
+//! bytes are in lane order at `[rsi - 16]`. Memory accesses use the proved bounds check of `jit_sfi`.
+use crate::jit_divrem::TrapReloc;
+use crate::jit_sfi::emit_sfi_check;
+use crate::jit_simd_lanes::{constant_splat, emit_binary, extend, extend_form, splat_rax, sse, sse38};
+use crate::jit_simd_lanes::{canonicalize, constant, copy, equal, high_half, invert, packed, shift_by};
+use crate::simd_ops::scalar_bits;
+use crate::simd_vec::SimdOp;
+use crate::vstack::append_scratch_push;
+use crate::x86_enc::*;
+use crate::x86_ops::emit_load64_disp32;
+
+/// `movdqu xmm, [rsi - 16 * depth]`.
+fn load_vec(code: &mut Vec<u8>, reg: u8, depth: u8) {
+    code.extend_from_slice(&[0xF3, 0x0F, 0x6F, 0x46 | (reg & 7).wrapping_shl(3), depth.wrapping_mul(16).wrapping_neg()]);
+}
+
+/// `movdqu [rsi - 16], xmm0`.
+fn store_top(code: &mut Vec<u8>) {
+    code.extend_from_slice(&[0xF3, 0x0F, 0x7F, 0x46, 0xF0]);
+}
+
+fn drop_slots(code: &mut Vec<u8>, slots: i32) {
+    emit_sub64_imm32(code, Reg::Rsi, slots.wrapping_mul(8));
+}
+
+/// The displacement from `rsi` of a lane of the `v128` on top.
+fn lane_disp(bits: u32, index: u8) -> u8 {
+    ((bits / 8 % 256) as u8).wrapping_mul(index).wrapping_sub(16)
+}
+
+/// Writes `rax` to a lane of the `v128` on top.
+fn set_lane(code: &mut Vec<u8>, bits: u32, index: u8) {
+    match bits {
+        8 => code.push(0x88),
+        16 => code.extend_from_slice(&[0x66, 0x89]),
+        32 => code.push(0x89),
+        _ => code.extend_from_slice(&[0x48, 0x89]),
+    }
+    code.extend_from_slice(&[0x46, lane_disp(bits, index)]);
+}
+
+/// Reads a lane of the `v128` on top, zero-extended, to `rax`, or to `rcx` if `modrm` is 0x4E.
+fn get_lane(code: &mut Vec<u8>, bits: u32, index: u8, modrm: u8) {
+    match bits {
+        8 => code.extend_from_slice(&[0x0F, 0xB6]),
+        16 => code.extend_from_slice(&[0x0F, 0xB7]),
+        32 => code.push(0x8B),
+        _ => code.extend_from_slice(&[0x48, 0x8B]),
+    }
+    code.extend_from_slice(&[modrm, lane_disp(bits, index)]);
+}
+
+/// Loads `bits` bits, zero-extended, from the checked address to `rax`.
+fn load_scalar(code: &mut Vec<u8>, bits: u32) {
+    match bits {
+        8 => emit_sfi_load8u_eax(code),
+        16 => emit_sfi_load16u_eax(code),
+        32 => emit_sfi_load32(code),
+        _ => emit_sfi_load64_rax(code),
+    }
+}
+
+fn lower_load(code: &mut Vec<u8>, traps: &mut Vec<TrapReloc>, kind: u8, offset: u32) {
+    let bits: u32 = match kind {
+        0 => 128,
+        7 => 8,
+        8 => 16,
+        9 | 92 => 32,
+        _ => 64,
+    };
+    emit_load32_disp32(code, Reg::Rax, Reg::Rsi, -8);
+    emit_sfi_check(code, offset, bits / 8, traps);
+    if kind == 0 {
+        code.extend_from_slice(&[0xF3, 0x0F, 0x6F, 0x04, 0x02]); // movdqu xmm0, [rdx + rax]
+    } else {
+        load_scalar(code, bits);
+        if kind >= 7 && kind <= 10 {
+            splat_rax(code, bits);
+        } else {
+            code.extend_from_slice(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]); // movq xmm0, rax
+        }
+    }
+    if kind >= 1 && kind <= 6 {
+        extend(code, ((kind - 1) / 2) as u16, kind % 2 == 1, 0);
+    }
+    drop_slots(code, -1);
+    store_top(code);
+}
+
+/// The base address is below the `v128`, and the guard uses `rax`, `rdx` and `rdi`.
+fn lower_store(code: &mut Vec<u8>, traps: &mut Vec<TrapReloc>, offset: u32) {
+    load_vec(code, 0, 1);
+    drop_slots(code, 3);
+    emit_load32_disp32(code, Reg::Rax, Reg::Rsi, 0);
+    emit_sfi_check(code, offset, 16, traps);
+    code.extend_from_slice(&[0xF3, 0x0F, 0x7F, 0x04, 0x02]); // movdqu [rdx + rax], xmm0
+}
+
+fn lower_load_lane(code: &mut Vec<u8>, traps: &mut Vec<TrapReloc>, bits: u32, index: u8, offset: u32) {
+    load_vec(code, 0, 1);
+    emit_load32_disp32(code, Reg::Rax, Reg::Rsi, -24);
+    drop_slots(code, 1);
+    store_top(code);
+    emit_sfi_check(code, offset, (bits % 65) / 8, traps);
+    load_scalar(code, bits);
+    set_lane(code, bits, index);
+}
+
+fn lower_store_lane(code: &mut Vec<u8>, traps: &mut Vec<TrapReloc>, bits: u32, index: u8, offset: u32) {
+    get_lane(code, bits, index, 0x4E);
+    drop_slots(code, 3);
+    emit_load32_disp32(code, Reg::Rax, Reg::Rsi, 0);
+    emit_sfi_check(code, offset, (bits % 65) / 8, traps);
+    match bits {
+        8 => emit_sfi_store8_cl(code),
+        16 => emit_sfi_store16_cx(code),
+        32 => emit_sfi_store32_ecx(code),
+        _ => emit_sfi_store64_rcx(code),
+    }
+}
+
+/// The operands are 48 and 32 bytes down and the indices are on top. `pshufb` gives 0 for an index with its top bit
+/// set, so each operand gets its own indices and the two answers are joined.
+fn lower_shuffle(code: &mut Vec<u8>) {
+    load_vec(code, 0, 3);
+    load_vec(code, 1, 2);
+    load_vec(code, 2, 1);
+    drop_slots(code, 4);
+    copy(code, 3, 2);
+    constant_splat(code, 4, 0x7070_7070_7070_7070);
+    sse(code, 0xDC, 2, 4); // paddusb
+    sse38(code, 0x00, 0, 2);
+    constant_splat(code, 4, 0x1010_1010_1010_1010);
+    sse(code, 0xF8, 3, 4); // psubb
+    sse38(code, 0x00, 1, 3);
+    sse(code, 0xEB, 0, 1);
+    store_top(code);
+}
+
+/// Sets `eax` to the answer of a test of `xmm0`.
+fn emit_test(code: &mut Vec<u8>, op: u16) {
+    match op {
+        83 => {
+            sse38(code, 0x17, 0, 0); // ptest
+            code.extend_from_slice(&[0x0F, 0x95, 0xC0]); // setne al
+            emit_movzx_eax_al(code);
+        }
+        100 => sse(code, 0xD7, 0, 0), // pmovmskb eax, xmm0
+        132 => {
+            sse(code, 0x63, 0, 0); // packsswb
+            sse(code, 0xD7, 0, 0);
+            emit_movzx_eax_al(code);
+        }
+        164 => packed(code, false, 0x50, 0, 0), // movmskps
+        196 => packed(code, true, 0x50, 0, 0),
+        _ => {
+            let size: u16 = match op {
+                99 => 0,
+                131 => 1,
+                163 => 2,
+                _ => 3,
+            };
+            sse(code, 0xEF, 1, 1);
+            equal(code, size, 1, 0);
+            sse38(code, 0x17, 1, 1);
+            code.extend_from_slice(&[0x0F, 0x94, 0xC0]); // sete al
+            emit_movzx_eax_al(code);
+        }
+    }
+}
+
+/// Shifts `xmm0` by `eax` modulo the lane width. `size` is 0 to 3 for lanes of 8 to 64 bits, and `form` is 0 for
+/// `shl`, 1 for `shr_s` and 2 for `shr_u`.
+fn emit_shift(code: &mut Vec<u8>, size: u16, form: u16) {
+    let mask: u8 = match size {
+        0 => 7,
+        1 => 15,
+        2 => 31,
+        _ => 63,
+    };
+    code.extend_from_slice(&[0x83, 0xE0, mask]); // and eax, mask
+    code.extend_from_slice(&[0x66, 0x0F, 0x6E, 0xC8]); // movd xmm1, eax
+    let row: u8 = match form {
+        0 => 0xF0,
+        1 => 0xE0,
+        _ => 0xD0,
+    };
+    match size {
+        // No byte shifts exist, so the lanes go through 16 bits.
+        0 => {
+            high_half(code, 2, 0);
+            extend(code, 0, form == 1, 0);
+            extend(code, 0, form == 1, 2);
+            sse(code, row | 1, 0, 1);
+            sse(code, row | 1, 2, 1);
+            if form == 0 {
+                constant_splat(code, 3, 0x00FF_00FF_00FF_00FF);
+                sse(code, 0xDB, 0, 3);
+                sse(code, 0xDB, 2, 3);
+            }
+            sse(code, if form == 1 { 0x63 } else { 0x67 }, 0, 2); // packsswb or packuswb
+        }
+        1 => sse(code, row | 1, 0, 1),
+        2 => sse(code, row | 2, 0, 1),
+        // No arithmetic shift of 64 bits exists: with `m` the shifted sign bit, it is `((x >> n) ^ m) - m`.
+        _ => if form == 1 {
+            constant_splat(code, 2, 0x8000_0000_0000_0000);
+            sse(code, 0xD3, 0, 1);
+            sse(code, 0xD3, 2, 1);
+            sse(code, 0xEF, 0, 2);
+            sse(code, 0xFB, 0, 2);
+        } else {
+            sse(code, row | 3, 0, 1)
+        },
+    }
+}
+
+/// `roundps` or `roundpd`, which does not report an inexact result.
+fn emit_round(code: &mut Vec<u8>, wide: bool, mode: u8) {
+    code.extend_from_slice(&[0x66, 0x0F, 0x3A, if wide { 0x09 } else { 0x08 }, 0xC0, mode | 8]);
+    canonicalize(code, wide);
+}
+
+/// Counts the bits of each byte by a table of 16 entries.
+fn emit_popcnt(code: &mut Vec<u8>) {
+    constant_splat(code, 2, 0x0F0F_0F0F_0F0F_0F0F);
+    copy(code, 3, 0);
+    shift_by(code, 0x71, 2, 3, 4); // psrlw
+    sse(code, 0xDB, 0, 2);
+    sse(code, 0xDB, 3, 2);
+    constant(code, 4, 0x0302_0201_0201_0100, 0x0403_0302_0302_0201);
+    copy(code, 5, 4);
+    sse38(code, 0x00, 4, 0);
+    sse38(code, 0x00, 5, 3);
+    sse(code, 0xFC, 4, 5);
+    copy(code, 0, 4);
+}
+
+fn emit_unary(code: &mut Vec<u8>, op: u16) {
+    match op {
+        77 => invert(code, 0),
+        96 => sse38(code, 0x1C, 0, 0),
+        128 => sse38(code, 0x1D, 0, 0),
+        160 => sse38(code, 0x1E, 0, 0),
+        97 | 129 | 161 | 193 => {
+            sse(code, 0xEF, 1, 1);
+            sse(code, 0xF8 | ((op / 32 - 3) % 4) as u8, 1, 0); // psub
+            copy(code, 0, 1);
+        }
+        192 => {
+            sse(code, 0xEF, 1, 1);
+            sse38(code, 0x37, 1, 0); // pcmpgtq
+            sse(code, 0xEF, 0, 1);
+            sse(code, 0xFB, 0, 1);
+        }
+        98 => emit_popcnt(code),
+        103 | 116 => emit_round(code, op == 116, 2),
+        104 | 117 => emit_round(code, op == 117, 1),
+        105 | 122 => emit_round(code, op == 122, 3),
+        106 | 148 => emit_round(code, op == 148, 0),
+        124 | 125 => {
+            constant_splat(code, 1, 0x0101_0101_0101_0101);
+            if op == 124 {
+                sse38(code, 0x04, 1, 0); // pmaddubsw takes its first operand as unsigned
+                copy(code, 0, 1);
+            } else {
+                sse38(code, 0x04, 0, 1);
+            }
+        }
+        126 => {
+            constant_splat(code, 1, 0x0001_0001_0001_0001);
+            sse(code, 0xF5, 0, 1); // pmaddwd
+        }
+        127 => {
+            // Each lane is taken 2^15 lower to be signed, and 2^16 is added back to the sum.
+            constant_splat(code, 1, 0x8000_8000_8000_8000);
+            sse(code, 0xEF, 0, 1);
+            constant_splat(code, 1, 0x0001_0001_0001_0001);
+            sse(code, 0xF5, 0, 1);
+            constant_splat(code, 1, 0x0001_0000_0001_0000);
+            sse(code, 0xFE, 0, 1);
+        }
+        135..=138 => extend_form(code, 0, op - 135, 0),
+        167..=170 => extend_form(code, 1, op - 167, 0),
+        199..=202 => extend_form(code, 2, op - 199, 0),
+        224 | 236 => {
+            constant_splat(code, 1, if op == 236 { 0x7FFF_FFFF_FFFF_FFFF } else { 0x7FFF_FFFF_7FFF_FFFF });
+            sse(code, 0xDB, 0, 1);
+        }
+        225 | 237 => {
+            constant_splat(code, 1, if op == 237 { 0x8000_0000_0000_0000 } else { 0x8000_0000_8000_0000 });
+            sse(code, 0xEF, 0, 1);
+        }
+        _ => {
+            packed(code, op == 239, 0x51, 0, 0); // sqrt
+            canonicalize(code, op == 239);
+        }
+    }
+}
+
+fn lower_plain(code: &mut Vec<u8>, op: u16, index: u8) {
+    let bits = scalar_bits(op);
+    match op {
+        15..=20 => {
+            emit_load64_disp32(code, Reg::Rax, Reg::Rsi, -8);
+            splat_rax(code, bits);
+            drop_slots(code, -1);
+        }
+        23 | 26 | 28 | 30 | 32 | 34 => {
+            emit_load64_disp32(code, Reg::Rax, Reg::Rsi, -8);
+            drop_slots(code, 1);
+            return set_lane(code, bits, index);
+        }
+        21..=34 => {
+            match op {
+                21 => code.extend_from_slice(&[0x0F, 0xBE, 0x46, lane_disp(8, index)]), // movsx eax, byte
+                24 => code.extend_from_slice(&[0x0F, 0xBF, 0x46, lane_disp(16, index)]), // movsx eax, word
+                _ => get_lane(code, bits, index, 0x46),
+            }
+            drop_slots(code, 1);
+            return emit_store64_disp32(code, Reg::Rsi, -8, Reg::Rax);
+        }
+        82 => {
+            load_vec(code, 0, 3);
+            load_vec(code, 1, 2);
+            load_vec(code, 2, 1);
+            drop_slots(code, 4);
+            sse(code, 0xEF, 0, 1);
+            sse(code, 0xDB, 0, 2);
+            sse(code, 0xEF, 0, 1);
+        }
+        83 | 99 | 100 | 131 | 132 | 163 | 164 | 195 | 196 => {
+            load_vec(code, 0, 1);
+            emit_test(code, op);
+            drop_slots(code, 1);
+            return emit_store64_disp32(code, Reg::Rsi, -8, Reg::Rax);
+        }
+        107..=109 | 139..=141 | 171..=173 | 203..=205 => {
+            emit_load32_disp32(code, Reg::Rax, Reg::Rsi, -8);
+            drop_slots(code, 1);
+            load_vec(code, 0, 1);
+            emit_shift(code, op / 32 - 3, op % 32 - 11);
+        }
+        77 | 96..=98 | 103..=106 | 116 | 117 | 122 | 124..=129 | 135..=138 | 148 | 160 | 161 | 167..=170
+        | 192 | 193 | 199..=202 | 224..=227 | 236..=239 => {
+            load_vec(code, 0, 1);
+            emit_unary(code, op);
+        }
+        _ => {
+            load_vec(code, 0, 2);
+            load_vec(code, 1, 1);
+            drop_slots(code, 2);
+            emit_binary(code, op);
+        }
+    }
+    store_top(code);
+}
+
+pub fn lower_simd(code: &mut Vec<u8>, traps: &mut Vec<TrapReloc>, op: SimdOp) {
+    match op {
+        SimdOp::Half(bits) | SimdOp::Const(bits) => {
+            emit_mov_imm64(code, Reg::Rax, bits);
+            append_scratch_push(code);
+        }
+        SimdOp::Shuffle => lower_shuffle(code),
+        SimdOp::Drop => drop_slots(code, 2),
+        SimdOp::Select => {
+            emit_load32_disp32(code, Reg::Rax, Reg::Rsi, -8);
+            drop_slots(code, 3);
+            // test eax, eax; jne over the copy; movdqu xmm0, [rsi]; movdqu [rsi - 16], xmm0
+            code.extend_from_slice(&[0x85, 0xC0, 0x75, 0x09, 0xF3, 0x0F, 0x6F, 0x06]);
+            store_top(code);
+        }
+        SimdOp::Load { kind, offset } => lower_load(code, traps, kind, offset),
+        SimdOp::Store { offset } => lower_store(code, traps, offset),
+        SimdOp::LoadLane { bits, lane, offset } => lower_load_lane(code, traps, bits as u32, lane, offset),
+        SimdOp::StoreLane { bits, lane, offset } => lower_store_lane(code, traps, bits as u32, lane, offset),
+        SimdOp::Plain { op, lane } => lower_plain(code, op, lane),
+    }
+}

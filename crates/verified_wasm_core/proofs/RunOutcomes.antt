@@ -1,0 +1,47 @@
+-- Outcomes: what a run of the frozen semantics gives from a state on,
+-- with steps enough, and how one step passes it on.
+from Rattle.verified_wasm_core.crate.proofs.RunBudget use run_steps_budget_exact, step_decreases
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use outcome, steps_left
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, ExecOutcome, Frame, Result, StepResult, Store, Trap, WasmVal, default_val, run_metered, run_steps, step
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, InstrSeq, WasmModule
+from X86.Init use List, Nat, Option, [], addNat, mulNat, none, refl, some, suc, zero, ◌++◌, ◌+◌, ◌*◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌-◌, subNat
+use X86.Std.List
+use X86.Std.Nat
+from std.Path use ap, sym, ◌∙◌
+
+pub enough_steps : (budget : Nat) (m : WasmModule) (fuel : Nat) (s : Store) (f : Frame) (code : InstrSeq) → steps_left fuel f < budget
+    → run_steps budget m fuel s f code ≡ outcome m fuel s f code
+enough_steps budget m fuel s f code h =
+    let e : budget ≡ suc (steps_left fuel f) + (budget - suc (steps_left fuel f)) = omega h in
+    ap (λ b. run_steps b m fuel s f code) e ∙ run_steps_budget_exact (suc (steps_left fuel f)) (budget - suc (steps_left fuel f)) m fuel s f code omega
+
+pub moves : (m : WasmModule) (fuel fuel' : Nat) (s s' : Store) (f f' : Frame) (code code' : InstrSeq)
+    → step m fuel s f code ≡ StepResult.Running fuel' s' f' code' → outcome m fuel s f code ≡ outcome m fuel' s' f' code'
+unfolding run_steps
+moves m fuel fuel' s s' f f' code code' h =
+    rw h (enough_steps (steps_left fuel f) m fuel' s' f' code' (step_decreases m fuel fuel' s s' f f' code code' h))
+
+pub returns : (m : WasmModule) (fuel fuel' : Nat) (s s' : Store) (f : Frame) (code : InstrSeq) (vals : List WasmVal)
+    → step m fuel s f code ≡ StepResult.Returned fuel' s' vals
+    → outcome m fuel s f code ≡ record { result = Result.ok vals; store = s'; rem_fuel = fuel' }
+unfolding run_steps
+returns m fuel fuel' s s' f code vals h = rw h refl
+
+pub traps : (m : WasmModule) (fuel fuel' : Nat) (s s' : Store) (f : Frame) (code : InstrSeq) (t : Trap)
+    → step m fuel s f code ≡ StepResult.Trapped fuel' s' t
+    → outcome m fuel s f code ≡ record { result = Result.trap t; store = s'; rem_fuel = fuel' }
+unfolding run_steps
+traps m fuel fuel' s s' f code t h = rw h refl
+
+-- The state in which `run_metered` starts.
+abbrev pub initial : FuncBody → FuncType → (args : List WasmVal) → Frame
+initial fb ft args = record {
+    locals = args ++ List.map default_val fb.locals; stack = [];
+    ctrls = [ record { kind = CtrlKind.func_k (List.length ft.results) []; saved_stack = []; rest_code = InstrSeq.snil } ];
+    call_depth = zero }
+
+pub metered : (m : WasmModule) (i : Nat) (fb : FuncBody) (ft : FuncType) (args : List WasmVal) (s : Store) (fuel : Nat)
+    → List.get? m.funcs i ≡ some fb → List.get? m.types fb.type_idx ≡ some ft
+    → run_metered fuel m i args s ≡ outcome m fuel s (initial fb ft args) fb.body
+unfolding run_metered
+metered m i fb ft args s fuel g1 g2 = rw (g1, g2) (enough_steps (2 * fuel + 256) m fuel s (initial fb ft args) fb.body omega)

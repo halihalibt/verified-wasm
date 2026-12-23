@@ -1,0 +1,226 @@
+-- How the interpreter's labels and activations stand for the frozen control frames, and the contracts of the functions
+-- that push and pop them: bricks `s2-ctrl-block-if` and `s2-ctrl-loop-br`.
+--
+-- The frozen semantics has one list of control frames, with the open blocks of all active calls, and each frame has the
+-- operands below it and the code after it. The interpreter has a list of labels and a list of activations, one stack of
+-- operands and one arena of locals. `HoldsFrames` relates them: it says what the slots between two labels and between two
+-- activations hold, and at which place in the flat code the run goes on after each block and each call.
+--
+-- A branch back to a loop makes the frozen semantics put the operands below the loop on the stack once more, where valid
+-- code never reaches them, and keep them below the loop too. The interpreter doesn't copy them. So the slots of a block
+-- hold as many of the frozen operands as there are slots, from the top down, and nothing is said about those below.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Rattle.verified_wasm_core.specs.InterpState use HoldsOver, HoldsSlots
+from Rattle.verified_wasm_core.types use
+    callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl, state-ActiveFrame as ActiveFrame, types-VerifiedFunc as VerifiedFunc,
+    types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Bool, false, true, ◌≡◌, ◌⊎◌
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, Frame, InstrOutcome, Store, WasmVal, exec_instr, unwind_branch, unwind_return
+from VerifiedWasmSpec.Syntax use BlockType, FuncType, Instr, InstrSeq, WasmModule
+from VerifiedWasmSpec.Validation use resolve_block_type
+from X86.Base.Bits use Bits
+use X86.Std.List
+from X86.Init use List, Option, [], eqBits, if◌then◌else◌, none, some, ◌!=◌, ◌#◌, ◌++◌, ◌∷◌
+from native.Bool use leb
+from native.List use drop, get_elem?, length, take
+from std.List use foldr, map, reverse
+
+-- A block of this type takes no operands and leaves `arity` of them. The validator admits no others.
+abbrev pub IsBlockType : WasmModule → BlockType → (arity : ℕ) → Type 0
+IsBlockType m bt arity =
+    (let counts : Option (ℕ × ℕ) =
+        elim (resolve_block_type m.types bt) [ some ft ↦ some (length ft.params, length ft.results) | none ↦ none ] in
+      counts) ≡ some (0, arity)
+
+-- A run that is at the place `pc` of the function `idx` has the operation `op` next. The frozen run has `code` left there
+-- and, after it, what the control frames `cfs` keep, up to the frame of the function. That is what
+-- the layout `at` has for the place: the code of the innermost block there, and what comes after each block around it.
+abbrev pub GoesOnAt : (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (idx pc : ℕ) → WasmOp → InstrSeq → List CtrlFrame → Type 0
+GoesOnAt funcs at idx pc op code cfs =
+    (let here : Option WasmOp × (InstrSeq × List InstrSeq) =
+        (elim (get_elem? funcs idx) [ some func ↦ get_elem? func.ops pc | none ↦ none ], at idx pc) in
+      here) ≡ (some op, (code, foldr (λ cf rests. elim cf.kind [ CtrlKind.func_k _ _ ↦ [] | _ ↦ cf.rest_code ∷ rests ]) [] cfs))
+
+-- The control frame number `i`, from the innermost one, is a block of the activation `fr`, or its function. `waiting` are
+-- the activations below it. Both lists have the innermost entry first.
+abbrev pub BelongsTo : (acts : List ActiveFrame) (cfs : List CtrlFrame) (i : ℕ) → ActiveFrame → List ActiveFrame → Type 0
+BelongsTo acts cfs i fr waiting =
+    drop (foldr (λ cf n. elim cf.kind [ CtrlKind.func_k _ _ ↦ suc n | _ ↦ n ]) 0 (take i cfs)) acts ≡ fr ∷ waiting
+
+-- The label stands for the control frame `cf` of the activation `fr`, with the frames `outer` around it. The slots from
+-- `base` up to the label's height hold operands that `cf` has saved. The label's target is where the frozen run goes on
+-- after a branch: behind a block, or at the start of a loop, whose frame stays. For the label of a function, the
+-- activation below goes on at its own place, with the locals that the frame has saved. The first function has none below.
+abbrev pub StandsFor : (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (vstack arena : List ℕ) → ActiveFrame → List ActiveFrame
+    → (base : ℕ) → LabelKind → RuntimeCtrl → CtrlFrame → List CtrlFrame → Type 0
+StandsFor funcs at vstack arena fr waiting base LabelKind.Block label cf outer =
+    (op : WasmOp)
+    × ((let found : CtrlKind × ℕ × Bool = (cf.kind, label.arity, leb label.stack_base (length vstack)) in found)
+        ≡ (CtrlKind.block_k label.results, label.results, true))
+    × HoldsOver (take base vstack) (take label.stack_base vstack) (reverse (take (label.stack_base - base) cf.saved_stack))
+    × GoesOnAt funcs at fr.func_idx label.target_pc op cf.rest_code outer
+StandsFor funcs at vstack arena fr waiting base LabelKind.Loop label cf outer =
+    (body : InstrSeq) × (op : WasmOp)
+    × ((let found : CtrlKind × ℕ × Bool = (cf.kind, label.arity, leb label.stack_base (length vstack)) in found)
+        ≡ (CtrlKind.loop_k 0 label.results body, 0, true))
+    × HoldsOver (take base vstack) (take label.stack_base vstack) (reverse (take (label.stack_base - base) cf.saved_stack))
+    × GoesOnAt funcs at fr.func_idx label.target_pc op body (cf ∷ outer)
+StandsFor funcs at vstack arena fr waiting base LabelKind.Func label cf outer =
+    (locals : List WasmVal)
+    × ((let found : CtrlKind × ℕ × ℕ × ℕ × Bool × Bool =
+          (cf.kind, label.arity, label.stack_base, label.target_pc, leb label.stack_base (length vstack), leb fr.locals_base (length arena)) in found)
+        ≡ (CtrlKind.func_k label.results locals, label.results, fr.stack_base, elim (get_elem? funcs fr.func_idx) [ some func ↦ length func.ops | none ↦ 0 ], true, true))
+    × HoldsOver (take base vstack) (take label.stack_base vstack) (reverse (take (label.stack_base - base) cf.saved_stack))
+    × (waiting ≡ [] → (let first : CtrlFrame × List CtrlFrame × ℕ × ℕ = (cf, outer, fr.stack_base, fr.locals_base) in first)
+        ≡ (record { kind = CtrlKind.func_k label.results []; saved_stack = []; rest_code = InstrSeq.snil }, [], 0, 0))
+    × ((caller : ActiveFrame) (others : List ActiveFrame) → waiting ≡ caller ∷ others
+        → (op : WasmOp) × GoesOnAt funcs at caller.func_idx caller.pc op cf.rest_code outer
+          × HoldsOver (take caller.locals_base arena) (take fr.locals_base arena) locals)
+
+-- The activations and the labels stand for the control frames, one label for each frame and one activation for each frame
+-- of a function. The innermost activation is at the operation `op`, where `code` is left. `operands` and `locals` are the
+-- frozen ones there, and the slots above the innermost label and above the activation's base hold them.
+abbrev pub HoldsFrames : (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) → List ActiveFrame → List RuntimeCtrl → (vstack arena : List ℕ)
+    → WasmOp → (locals operands : List WasmVal) → List CtrlFrame → InstrSeq → Type 0
+HoldsFrames funcs at frames ctrls vstack arena op locals operands cfs code =
+    (fr : ActiveFrame) × (waiting : List ActiveFrame) × BelongsTo (reverse frames) cfs 0 fr waiting
+    × ((let counts : ℕ × ℕ = (length frames, length ctrls) in counts)
+        ≡ (foldr (λ cf n. elim cf.kind [ CtrlKind.func_k _ _ ↦ suc n | _ ↦ n ]) 0 cfs, length cfs))
+    × GoesOnAt funcs at fr.func_idx fr.pc op code cfs × HoldsOver (take fr.locals_base arena) arena locals
+    × ((label : RuntimeCtrl) (labels : List RuntimeCtrl) → reverse ctrls ≡ label ∷ labels
+        → HoldsOver (take label.stack_base vstack) vstack (reverse (take (length vstack - label.stack_base) operands)))
+    × ((i : ℕ) (cf : CtrlFrame) (outer : List CtrlFrame) (label : RuntimeCtrl) (labels : List RuntimeCtrl)
+        → drop i cfs ≡ cf ∷ outer → drop i (reverse ctrls) ≡ label ∷ labels
+        → (owner : ActiveFrame) × (below : List ActiveFrame) × BelongsTo (reverse frames) cfs i owner below
+          × StandsFor funcs at vstack arena owner below (elim labels [ [] ↦ 0 | around ∷ _ ↦ around.stack_base ]) label.kind label cf outer)
+
+-- The activations `waiting` once the function above them has returned, with the operands and the locals that the frozen
+-- branch or return hands on. If there are none, the run is over, and the slots are the operands.
+abbrev pub Returns : (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) → (waiting : List ActiveFrame) → List RuntimeCtrl → (vstack arena : List ℕ)
+    → (locals operands : List WasmVal) → List CtrlFrame → InstrSeq → Type 0
+Returns funcs at [] ctrls vstack arena locals operands cfs code =
+    HoldsSlots vstack (reverse operands) × ((let left : List RuntimeCtrl × List ℕ × List CtrlFrame × InstrSeq = (ctrls, arena, cfs, code) in left)
+        ≡ ([], [], [], InstrSeq.snil))
+Returns funcs at (caller ∷ others) ctrls vstack arena locals operands cfs code =
+    (op : WasmOp) × HoldsFrames funcs at (reverse (caller ∷ others)) ctrls vstack arena op locals operands cfs code
+
+-- The operands `live` are enough for a branch to the label `depth`. The frozen validation checks this.
+abbrev pub Suffices : (depth : ℕ) → List CtrlFrame → (live : List WasmVal) → Type 0
+Suffices depth cfs live =
+    elim (get_elem? cfs depth) [
+      | some cf ↦ leb (elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k arity _ _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]) (length live)
+      | none ↦ true
+    ] ≡ true
+
+-- What `unwind_br` promises for every state of the relation. It gives a place exactly if the frozen branch finds its label.
+-- Either that place is where the running function goes on, or it is the end of its code and the branch leaves the function.
+abbrev pub UnwindsBranch : (depth : ℕ) (stack : List ℕ) (ctrls : List RuntimeCtrl) (stack' : List ℕ) (ctrls' : List RuntimeCtrl) → Option ℕ → Type 0
+UnwindsBranch depth stack ctrls stack' ctrls' none =
+    (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (frames : List ActiveFrame) (label : RuntimeCtrl) (labels : List RuntimeCtrl)
+    (arena : List ℕ) (op : WasmOp) (locals operands : List WasmVal) (cfs : List CtrlFrame) (code : InstrSeq)
+    → HoldsFrames funcs at frames ctrls stack arena op locals operands cfs code → reverse ctrls ≡ label ∷ labels
+    → Suffices depth cfs (take (length stack - label.stack_base) operands)
+    → unwind_branch depth operands cfs locals ≡ none
+UnwindsBranch depth stack ctrls stack' ctrls' (some pc) =
+    (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (frames frames' : List ActiveFrame) (label : RuntimeCtrl) (labels : List RuntimeCtrl)
+    (fr : ActiveFrame) (waiting : List ActiveFrame) (arena : List ℕ) (op : WasmOp) (locals operands : List WasmVal) (cfs : List CtrlFrame) (code : InstrSeq)
+    → HoldsFrames funcs at frames ctrls stack arena op locals operands cfs code → reverse ctrls ≡ label ∷ labels
+    → Suffices depth cfs (take (length stack - label.stack_base) operands)
+    → reverse frames ≡ fr ∷ waiting → reverse frames' ≡ record fr { pc = pc } ∷ waiting
+    → ((operands' : List WasmVal) × (cfs' : List CtrlFrame) × (next : InstrSeq) × (op' : WasmOp)
+        × (unwind_branch depth operands cfs locals ≡ some (locals, operands', cfs', next, 0))
+        × HoldsFrames funcs at frames' ctrls' stack' arena op' locals operands' cfs' next)
+      ⊎ ((locals' : List WasmVal) × (operands' : List WasmVal) × (cfs' : List CtrlFrame) × (next : InstrSeq)
+        × ((let left : Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq × ℕ) × ℕ = (unwind_branch depth operands cfs locals, pc) in left)
+            ≡ (some (locals', operands', cfs', next, 1), elim (get_elem? funcs fr.func_idx) [ some func ↦ length func.ops | none ↦ 0 ]))
+        × Returns funcs at waiting ctrls' stack' (take fr.locals_base arena) locals' operands' cfs' next)
+
+-- The same branch on the two lists alone, for any labels and operands, as in #238: the frozen `unwind_branch` alone says
+-- whether the label is in reach, since that doesn't depend on operands, locals or code. The labels stand for their own
+-- frames here, with those three left empty. Then the operands that the label takes, whatever their number, move down to
+-- its height, a loop's label stays, and those inside go. The lists of labels have the innermost one first. The premise is
+-- that the operands are there, which validation gives.
+abbrev pub RoutesBranch : (depth : ℕ) (stack : List ℕ) (ctrls : List RuntimeCtrl) (stack' : List ℕ) (ctrls' : List RuntimeCtrl) → Option ℕ → Type 0
+RoutesBranch depth stack ctrls stack' ctrls' result =
+    elim (get_elem? (reverse ctrls) depth) [ none ↦ true | some label ↦ leb (label.stack_base + label.arity) (length stack) ] ≡ true
+    → (let routed : Option (ℕ × List ℕ × List RuntimeCtrl) =
+          elim result [ none ↦ none | some pc ↦ some (pc, stack', reverse ctrls') ] in
+        routed)
+      ≡ elim (unwind_branch depth [] (map (λ label. record {
+              kind = elim label.kind [
+                | LabelKind.Block ↦ CtrlKind.block_k label.arity
+                | LabelKind.Loop ↦ CtrlKind.loop_k label.arity label.results InstrSeq.snil
+                | LabelKind.Func ↦ CtrlKind.func_k label.arity []
+              ]; saved_stack = []; rest_code = InstrSeq.snil }) (reverse ctrls)) []) [
+          | none ↦ none
+          | some _ ↦ elim (get_elem? (reverse ctrls) depth) [
+            | none ↦ none
+            | some label ↦ some (label.target_pc, take label.stack_base stack ++ drop (length stack - label.arity) stack,
+                elim label.kind [ LabelKind.Loop ↦ drop depth (reverse ctrls) | _ ↦ drop (suc depth) (reverse ctrls) ])
+            ]
+        ]
+
+-- The same for a return, which leaves the function from any depth. It is the branch around all of the open blocks.
+abbrev pub MatchesSpecUnwindReturn : (stack : List ℕ) (ctrls : List RuntimeCtrl) (stack' : List ℕ) (ctrls' : List RuntimeCtrl) → Option ℕ → Type 0
+MatchesSpecUnwindReturn stack ctrls stack' ctrls' none =
+    (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (frames : List ActiveFrame) (label : RuntimeCtrl) (labels : List RuntimeCtrl)
+    (arena : List ℕ) (op : WasmOp) (locals operands : List WasmVal) (cfs : List CtrlFrame) (code : InstrSeq)
+    → HoldsFrames funcs at frames ctrls stack arena op locals operands cfs code → reverse ctrls ≡ label ∷ labels
+    → Suffices (foldr (λ cf n. elim cf.kind [ CtrlKind.func_k _ _ ↦ 0 | _ ↦ suc n ]) 0 cfs) cfs (take (length stack - label.stack_base) operands)
+    → unwind_return operands cfs ≡ none
+MatchesSpecUnwindReturn stack ctrls stack' ctrls' (some pc) =
+    (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (frames : List ActiveFrame) (label : RuntimeCtrl) (labels : List RuntimeCtrl)
+    (fr : ActiveFrame) (waiting : List ActiveFrame) (arena : List ℕ) (op : WasmOp) (locals operands : List WasmVal) (cfs : List CtrlFrame) (code : InstrSeq)
+    → HoldsFrames funcs at frames ctrls stack arena op locals operands cfs code → reverse ctrls ≡ label ∷ labels
+    → Suffices (foldr (λ cf n. elim cf.kind [ CtrlKind.func_k _ _ ↦ 0 | _ ↦ suc n ]) 0 cfs) cfs (take (length stack - label.stack_base) operands)
+    → reverse frames ≡ fr ∷ waiting
+    → (locals' : List WasmVal) × (operands' : List WasmVal) × (cfs' : List CtrlFrame) × (next : InstrSeq)
+      × ((let left : Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq) × ℕ = (unwind_return operands cfs, pc) in left)
+          ≡ (some (locals', operands', cfs', next), elim (get_elem? funcs fr.func_idx) [ some func ↦ length func.ops | none ↦ 0 ]))
+      × (unwind_branch (foldr (λ cf n. elim cf.kind [ CtrlKind.func_k _ _ ↦ 0 | _ ↦ suc n ]) 0 cfs) operands cfs locals ≡ some (locals', operands', cfs', next, 1))
+      × Returns funcs at waiting ctrls' stack' (take fr.locals_base arena) locals' operands' cfs' next
+
+-- The new label stands for the control frame that the frozen `block` pushes, and for that of the frozen `if` with either
+-- condition. The run goes on at the place `pc`, where one of the bodies is left, without operands of its own.
+abbrev pub EntersBlock : List RuntimeCtrl → (arity stack_base target_pc : ℕ) → List RuntimeCtrl → Type 0
+EntersBlock ctrls arity stack_base target_pc ctrls' =
+    (m : WasmModule) (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (frames frames' : List ActiveFrame) (fr : ActiveFrame) (waiting : List ActiveFrame)
+    (vstack arena : List ℕ) (op first after : WasmOp) (pc : ℕ) (bt : BlockType) (body other rest code start : InstrSeq) (s : Store) (f entered : Frame)
+    → HoldsFrames funcs at frames ctrls vstack arena op f.locals f.stack f.ctrls code
+    → reverse frames ≡ fr ∷ waiting → reverse frames' ≡ record fr { pc = pc } ∷ waiting
+    → IsBlockType m bt arity → stack_base ≡ length vstack → GoesOnAt funcs at fr.func_idx target_pc after rest f.ctrls
+    → entered ≡ record f { stack = []; ctrls = record { kind = CtrlKind.block_k arity; saved_stack = f.stack; rest_code = rest } ∷ f.ctrls }
+    → GoesOnAt funcs at fr.func_idx pc first start entered.ctrls
+    → (exec_instr m (Instr.block bt body) rest s f ≡ InstrOutcome.Next s entered body)
+      × ((c : Bits 32) → exec_instr m (Instr.if_else bt body other) rest s (record f { stack = WasmVal.v32 c ∷ f.stack })
+          ≡ InstrOutcome.Next s entered (if c != 0 # 32 then body else other))
+      × HoldsFrames funcs at frames' ctrls' vstack arena first entered.locals entered.stack entered.ctrls start
+
+-- The label that `enter_block` adds, read under any meaning of the two numbers in it, as in #233: a height of the stack stands
+-- for saved operands and a place in the code for the code there. It is the control frame of a block, and the labels
+-- below it stay as they are.
+abbrev pub AddsBlockLabel : List RuntimeCtrl → (arity stack_base target_pc : ℕ) → List RuntimeCtrl → Type 0
+AddsBlockLabel ctrls arity stack_base target_pc ctrls' =
+    (let observed : List RuntimeCtrl × ((ℕ → List WasmVal) → (ℕ → InstrSeq) → Option CtrlFrame) =
+        (ctrls', λ saved code. elim (reverse ctrls') [
+          | [] ↦ none
+          | label ∷ _ ↦ elim label.kind [
+              | LabelKind.Block ↦ some (record { kind = CtrlKind.block_k label.arity; saved_stack = saved label.stack_base; rest_code = code label.target_pc })
+              | _ ↦ none
+            ]
+        ]) in
+      observed) ≡ (ctrls ++ [ record { kind = LabelKind.Block; arity = arity; results = arity; stack_base = stack_base; target_pc = target_pc } ],
+        λ saved code. some (record { kind = CtrlKind.block_k arity; saved_stack = saved stack_base; rest_code = code target_pc }))
+
+-- The same for the frozen `loop`. The label's target is the place where the body starts.
+abbrev pub EntersLoop : List RuntimeCtrl → (arity stack_base target_pc : ℕ) → List RuntimeCtrl → Type 0
+EntersLoop ctrls arity stack_base target_pc ctrls' =
+    (m : WasmModule) (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (frames frames' : List ActiveFrame) (fr : ActiveFrame) (waiting : List ActiveFrame)
+    (vstack arena : List ℕ) (op first : WasmOp) (bt : BlockType) (body rest code : InstrSeq) (s : Store) (f entered : Frame)
+    → HoldsFrames funcs at frames ctrls vstack arena op f.locals f.stack f.ctrls code
+    → reverse frames ≡ fr ∷ waiting → reverse frames' ≡ record fr { pc = target_pc } ∷ waiting
+    → IsBlockType m bt arity → stack_base ≡ length vstack
+    → entered ≡ record f { stack = []; ctrls = record { kind = CtrlKind.loop_k 0 arity body; saved_stack = f.stack; rest_code = rest } ∷ f.ctrls }
+    → GoesOnAt funcs at fr.func_idx target_pc first body entered.ctrls
+    → (exec_instr m (Instr.loop bt body) rest s f ≡ InstrOutcome.Next s entered body)
+      × HoldsFrames funcs at frames' ctrls' vstack arena first entered.locals entered.stack entered.ctrls body

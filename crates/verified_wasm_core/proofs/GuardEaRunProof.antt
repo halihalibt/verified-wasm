@@ -1,0 +1,178 @@
+-- Give both a concrete two-step trace and a total weakest precondition for
+-- those very same two instructions. No assumptions about the bytes around them.
+from Prim.Native.Nat use suc, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.GuardRangeProof use guard_address
+from Rattle.verified_wasm_core.crate.proofs.GuardEaRun use GuardEaAfter, GuardEaRun, GuardEaTrace
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in, still_user
+from Rattle.verified_wasm_core.crate.proofs.SfiDecode use decode_add_offset, decode_offset
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use add_offset, load_offset
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use other, same
+from VerifiedWasmJitProofs.LoweringProofs use
+    model_wp_every_exec, model_wp_mono, prog_wp_exists_step, prog_wp_mono, prove_chunk_sim_via_wp
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth, universal_decode, x86_mov_imm32, x86_alu64
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    ExecutesOnModel, IsUserState64, MemoryAccess, ModelStep, ModelWp, ProgWp,
+    SandboxRegions, ValidSandbox, X86MachineState, fetch_decode_at_rip, sfi_ea64, sfi_no_u32_wraparound,
+    x86_64_user_dialect
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Decode.Decoder use decode
+from X86.Decode.Parser use Parser
+from X86.Init use
+    List, [], Nat, addBits, eqBits, true, false, refl, some, ◌#◌, ◌++◌, ◌&&◌, ◌==◌, ◌∷◌, ◌≡◌, ◌+◌ as add_bits
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Encode.Feed use Parser-feed, bits, length_append, none_ne, some_inj
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use AluOp
+from X86.Syntax.Instr use Instr
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Same parser lemma as in DivRemSteps, here for a fetched ModelStep witness.
+feed_suffix : {A : Type 0} (p : Parser A) (chunk tail : List Byte) {ins : A}
+    → Parser-feed p chunk ≡ some (ins, []) → Parser-feed p (chunk ++ tail) ≡ some (ins, tail)
+unfolding Parser-feed
+feed_suffix (Parser.next k) (b ∷ bs) tail e = feed_suffix (k b) bs tail e
+feed_suffix (Parser.ret x) [] tail e = λ i. some ((some_inj e i).0, tail)
+feed_suffix (Parser.ret x) (b ∷ bs) tail e =
+    let bad : b ∷ bs ≡ [] = λ i. (some_inj e i).1 in absurd cc
+feed_suffix _ _ _ e = none_ne e
+
+-- Lift a memory-free dispatch to one step and a rule for composing its continuation.
+module _ (cpu : CpuModel) (sb : SandboxRegions) (code : List Byte) (stop : U64)
+    (st : X86MachineState) (ins : Instr) (len : Nat) (Post : X86MachineState → Type 0) where
+  abbrev Exact : X86MachineState → Type 0
+  Exact next = (step : ModelStep cpu sb code st next []) × (step.ins ≡ ins) × (step.step_len ≡ len)
+
+  record Advance : Type 1 where
+    running : (st.regs.rip == stop) ≡ false
+    trace : (next : X86MachineState) × Exact next × Post next
+    wp : (k : Nat) (Q : X86MachineState → List MemoryAccess → Type 0) →
+        ((next : X86MachineState) → Post next → ModelWp k cpu sb code stop next Q) →
+        ModelWp (suc k) cpu sb code stop st Q
+
+  advance : (here end : Nat) (chunk rest : List Byte) →
+      sb.code_base + List.length code < 2 ^ 47 → List.length chunk ≡ len →
+      DecodesBoth chunk ins → List.drop here code ≡ chunk ++ rest →
+      here < end → end ≤ List.length code → here + len ≤ end →
+      st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + here) → stop ≡ Bits.ofNat 64 (sb.code_base + end) →
+      ProgWp sb code (dispatch ins (record { cpu = cpu; start = st.regs })
+        (record st.regs { rip = Bits.ofNat 64 (sb.code_base + (here + len)) })) st.mem
+          (λ r m acc. (acc ≡ []) × Post (record { regs = r; mem = m })) →
+      Advance
+  unfolding ModelWp fetch_decode_at_rip bits BitVec.add
+  advance here end chunk rest low sized both found before inside fits rip finish wp =
+      let addr : toNat st.regs.rip ≡ sb.code_base + here = ap toNat rip ∙ omega only (low, before, inside) in
+      let running : (st.regs.rip == stop) ≡ false = rw (rip, finish) (grind_qf only (low, before, inside)) in
+      let in_range : ((sb.code_base ≤ᵇ toNat st.regs.rip) && (toNat st.regs.rip <ᵇ sb.code_base + List.length code)) ≡ true =
+        rw addr (grind_qf only (before, inside)) in
+      let off : toNat st.regs.rip - sb.code_base ≡ here = omega only addr in
+      let apx = st.regs.cr4.osxsave && st.regs.xcr0.apx in
+      let parsed = feed_suffix (decode (x86_64_user_dialect cpu apx)) chunk rest ((universal_decode chunk both cpu).out apx) in
+      let used : List.length (chunk ++ rest) - List.length rest ≡ len = omega only (length_append chunk rest, sized) in
+      let got : fetch_decode_at_rip cpu sb code st.regs ≡ some (ins, len) = rw (in_range, off, found, parsed, used) refl in
+      let ahead : add_bits st.regs.rip (Bits.ofNat 64 len) ≡ Bits.ofNat 64 (sb.code_base + (here + len)) =
+        rw rip (BitVec.ext _ _ (omega only (low, before, inside, fits))) in
+      let tree = dispatch ins (record { cpu = cpu; start = st.regs }) (record st.regs { rip = add_bits st.regs.rip (Bits.ofNat 64 len) }) in
+      let actual : ProgWp sb code tree st.mem (λ r m acc. (acc ≡ []) × Post (record { regs = r; mem = m })) =
+        rw ahead wp in
+      let (r, m, acc, step, (empty, post)) = prog_wp_exists_step tree st.mem _ actual in
+      record {
+        running = running;
+        trace = (record { regs = r; mem = m },
+          (record { ins = ins; step_len = len; fetched = got; dispatched = rw empty at step }, refl, refl), post);
+        wp = λ k Q cont. rw (running, got)
+          (prog_wp_mono tree st.mem (λ r' m' a (nil, p). rw nil (cont (record { regs = r'; mem = m' }) p)) actual);
+      }
+
+sum_is : (base offset : U32) → add_bits (Bits.zext 64 base) (Bits.zext 64 offset) ≡ sfi_ea64 base offset
+unfolding sfi_ea64
+sum_is base offset = refl
+
+abbrev mov_bytes : U32 → List Byte
+mov_bytes offset = 0xBA # 8 ∷ Bits.toBytes offset
+
+abbrev add_bytes : List Byte
+add_bytes = [ 0x48 # 8, 0x01 # 8, 0xD0 # 8 ]
+
+module _ (offset : U32) (sb : SandboxRegions) (before after : List Byte) (base : U32) (entry : X86MachineState) where
+  abbrev body : List Byte
+  body = mov_bytes offset ++ add_bytes
+  abbrev image : List Byte
+  image = before ++ (body ++ after)
+  abbrev i : Nat
+  i = List.length before
+  abbrev start : U64
+  start = Bits.ofNat 64 (sb.code_base + i)
+  abbrev middle : U64
+  middle = Bits.ofNat 64 (sb.code_base + (i + 5))
+  abbrev stop : U64
+  stop = Bits.ofNat 64 (sb.code_base + (i + 8))
+  abbrev post : X86MachineState → Type 0
+  post = GuardEaAfter sb stop entry base offset
+
+  pub run : (cpu : CpuModel) → ValidSandbox sb → List.length image ≤ sb.code_len → IsUserState64 entry.regs →
+      entry.regs.rip ≡ start → get entry.regs.gpr Gpr.rax ≡ Bits.zext 64 base →
+      GuardEaTrace cpu sb image middle stop entry base offset
+      × ModelWp 2 cpu sb image stop entry (λ final acc. (acc ≡ []) × post final)
+  unfolding Bits.toBytes
+  run cpu valid fits user rip ax =
+      let size : List.length body ≡ 8 = refl in
+      let inside : i + 8 ≤ List.length image = omega only (length_append before (body ++ after), length_append body after, size) in
+      let low : sb.code_base + List.length image < 2 ^ 47 = omega only (fits, valid.code_canonical) in
+      let g = entry.regs.gpr in
+      let g1 = set g Gpr.rdx (Bits.zext 64 offset) in
+      let mid : X86MachineState = record { regs = record entry.regs { rip = middle; gpr = g1 }; mem = entry.mem } in
+      let load = x86_mov_imm32 Gpr.rdx offset in
+      let fst : List.drop i image ≡ mov_bytes offset ++ (add_bytes ++ after) =
+        ap (λ n. List.drop n image) omega ∙ drop_in before (body ++ after) 0 in
+      let first = advance cpu sb image stop entry load 5 (λ st. st ≡ mid)
+        i (i + 8) (mov_bytes offset) (add_bytes ++ after) low refl (decode_offset offset) fst omega inside omega rip refl
+        (load_offset sb image cpu entry.regs _ entry.mem _ valid (still_user entry.regs _ g entry.regs.flags refl user)
+          offset (refl, refl)) in
+      let sum = add_bits (get g1 Gpr.rax) (get g1 Gpr.rdx) in
+      let moved : get g1 Gpr.rax ≡ Bits.zext 64 base = unfold get set in ax in
+      let address : get (set g1 Gpr.rax sum) Gpr.rax ≡ sfi_ea64 base offset =
+        same g1 Gpr.rax sum ∙ rw (moved, same g Gpr.rdx (Bits.zext 64 offset)) (sum_is base offset) in
+      let end_ip : Bits.ofNat 64 (sb.code_base + (i + 5 + 3)) ≡ stop = ap (λ n. Bits.ofNat 64 n) omega in
+      let second = advance cpu sb image stop mid (x86_alu64 AluOp.add Gpr.rax Gpr.rdx) 3 post
+        (i + 5) (i + 8) add_bytes after low refl decode_add_offset (drop_in before (body ++ after) 5) omega inside omega refl refl
+        (add_offset sb image cpu mid.regs _ entry.mem _ valid (still_user entry.regs _ g1 entry.regs.flags refl user)
+          λ f df. (refl, record {
+            at_end = end_ip; address = address; exact = ap toNat address ∙ sfi_no_u32_wraparound base offset;
+            reserved = λ arena. rw address (guard_address sb arena base offset);
+            scratch = other g1 Gpr.rax Gpr.rdx sum (λ e. cc) ∙ same g Gpr.rdx (Bits.zext 64 offset);
+            others = λ x a d. other g1 Gpr.rax x sum a ∙ other g Gpr.rdx x (Bits.zext 64 offset) d;
+            frame = rw end_ip refl; memory = refl; user = still_user entry.regs _ _ f df user;
+          })) in
+      let (actual, decoded, loaded) = first.trace in
+      let (mov, mi, ml) = subst (Exact cpu sb image stop entry load 5 (λ st. st ≡ mid)) loaded decoded in
+      let (final, (add, ai, al), done) = second.trace in
+      let wp = second.wp 0 (λ final acc. (acc ≡ []) × post final)
+        (λ fin p. unfold ModelWp in (p.at_end, (refl, p))) in
+      (record {
+        mid = mid; loaded = refl; final = final;
+        mov = mov; mov_ins = mi; mov_size = ml; add = add; add_ins = ai; add_size = al;
+        execution = ExecutesOnModel.step first.running mov
+          (ExecutesOnModel.step second.running add (ExecutesOnModel.at_exit done.at_end));
+        post = done;
+      }, first.wp 1 _ (λ st eq. rw eq wp))
+
+pub guard_ea_run : (offset : U32) →
+    GuardEaRun offset ((0xBA # 8 ∷ Bits.toBytes offset) ++ [ 0x48 # 8, 0x01 # 8, 0xD0 # 8 ])
+unfolding Bits.toBytes
+guard_ea_run offset sb before after base entry =
+    let checked = run offset sb before after base entry in
+    (prove_chunk_sim_via_wp (λ cpu st valid fits usr (same_st, rip, ax).
+      let rs = ap (λ s. s.regs) same_st in
+      let (_, wp) = checked cpu valid fits (subst IsUserState64 rs usr)
+        (ap (λ r. r.rip) (sym rs) ∙ rip) (ap (λ r. get r.gpr Gpr.rax) (sym rs) ∙ ax) in
+      (2, rw same_st (model_wp_mono 2 entry (λ fin acc (empty, p). (rw empty tt, p)) wp))),
+     λ cpu valid fits usr rip ax.
+       let (trace, wp) = checked cpu valid fits usr rip ax in
+       (trace, λ fin acc exec. (model_wp_every_exec 2 wp exec).0))

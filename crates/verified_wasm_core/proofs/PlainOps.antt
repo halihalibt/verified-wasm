@@ -1,0 +1,335 @@
+-- The functions of `src/interp.rt` that find the value of one numeric instruction: each result is the one of the frozen
+-- `exec_instr`. The operators have contracts of their own, and these proofs put them together.
+from RattleGenerated.Prelude use ThisTarget
+mod PlainOps {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.needs use
+    interp-eval_binary-returns-goal, interp-eval_binary-returns-in-I64Bin-goal, interp-eval_binary-returns-in_err-eval_i32_bin-goal,
+    interp-eval_const-returns-goal, interp-eval_float_bin-returns-goal, interp-eval_unary-returns-goal,
+    interp-eval_unary-returns-in-MemLoad-goal
+from Rattle.verified_wasm_core.crate.proofs.PlainValues {𝓁} use
+    Acts0, Acts1, Acts2, Answers, Fits, HasSig, computes0, computes1, computes2, val
+from Rattle.verified_wasm_core.crate.proofs.PlainWords {𝓁} use i32_bin_is, i32_op, i64_bin_is, i64_op
+from Rattle.verified_wasm_core.specs.BitCounts use MatchesSpecI32Unop, MatchesSpecI64Unop
+from Rattle.verified_wasm_core.specs.Compare use MatchesSpecI32Relop, MatchesSpecI64Relop
+from Rattle.verified_wasm_core.specs.ControlRun use IsPlain
+from Rattle.verified_wasm_core.crate.proofs.RunModel use takes
+from Rattle.verified_wasm_core.specs.InterpPlain use Agrees, Computes
+from Rattle.verified_wasm_core.types use
+    types-FloatBinKind as FloatBinKind, types-IntBinKind as IntBinKind, types-IntRelKind as IntRelKind, types-IntUnKind as IntUnKind, types-TrapCode as TrapCode, types-WasmOp as WasmOp
+from RattleGenerated.Prelude use Err, Ok, Result as Actual, inl, inr, ⊤
+from RattleX86Words.Proofs.Words use ofNat-toNat
+from VerifiedWasmSpec.Semantics use
+    Frame, InstrOutcome, Store, Trap, WasmVal, eval_f32_binop, eval_f64_binop, eval_i32_binop, eval_i32_relop, eval_i32_unop,
+    eval_i64_binop, eval_i64_relop, eval_i64_unop, exec_instr
+from VerifiedWasmSpec.Syntax use FloatBinOp, I32BinOp, I32RelOp, I32UnOp, I64BinOp, I64RelOp, I64UnOp, Instr, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, pop_list, push_list, step_sig
+from X86.Base.Bits use Bits, sext, toNat, zext
+use X86.Std.BitVec
+from X86.Init use List, Option, [], none, some, ◌#◌, ◌++◌, ◌∷◌
+use X86.Std.List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The value of a constant.
+abbrev pub Constant : WasmOp → ℕ → Type 0
+Constant (WasmOp.I32Const v) x = (x ≡ v) × (v < 2 ^ 32)
+Constant (WasmOp.I64Const v) x = (x ≡ v) × (v < 2 ^ 64)
+Constant (WasmOp.F32Const v) x = (x ≡ v) × (v < 2 ^ 32)
+Constant (WasmOp.F64Const v) x = (x ≡ v) × (v < 2 ^ 64)
+Constant _ _ = ⊤
+
+pub constant : (op : WasmOp) (x : ℕ) (mem : List ℕ) → takes op ≡ some 0 → Constant op x → Acts0 op mem (Ok x)
+unfolding exec_instr check_instr step_sig pop_list push_list
+constant (WasmOp.I32Const v) x mem _ (is, small) = λ ins plain.
+    let which : ins ≡ Instr.i32_const (v # 32) = grind only plain in
+    (ValType.i32, (λ C st after h. rw which at h), (rw is small, λ m rest s f below _ stack. rw (which, is, stack) refl))
+constant (WasmOp.I64Const v) x mem _ (is, small) = λ ins plain.
+    let which : ins ≡ Instr.i64_const (v # 64) = grind only plain in
+    (ValType.i64, (λ C st after h. rw which at h), (rw is small, λ m rest s f below _ stack. rw (which, is, stack) refl))
+constant (WasmOp.F32Const v) x mem _ (is, small) = λ ins plain.
+    let which : ins ≡ Instr.f32_const (v # 32) = grind only plain in
+    (ValType.f32, (λ C st after h. rw which at h), (rw is small, λ m rest s f below _ stack. rw (which, is, stack) refl))
+constant (WasmOp.F64Const v) x mem _ (is, small) = λ ins plain.
+    let which : ins ≡ Instr.f64_const (v # 64) = grind only plain in
+    (ValType.f64, (λ C st after h. rw which at h), (rw is small, λ m rest s f below _ stack. rw (which, is, stack) refl))
+constant _ x mem h _ = absurd (cc only h)
+
+pub interp-eval_const-returns : interp-eval_const-returns-goal {𝓁}
+interp-eval_const-returns it = λ mem zero.
+    computes0 it.args.op mem (Ok it.after-match-op.value) (constant it.args.op it.after-match-op.value mem zero found)
+  where
+    found : Constant it.args.op it.after-match-op.value
+    found = grind (it.after-match-op.branch, it.ranges)
+
+-- One numeric instruction with a known counterpart: its signature and what it does with its operands.
+unary : (op : WasmOp) (mem : List ℕ) (x : ℕ) (out : Actual ℕ TrapCode) (i : Instr) (a r : ValType)
+    → ((ins : Instr) → IsPlain op ins → ins ≡ i) → HasSig i [ a ] [ r ] → (Fits a x → Answers mem i r [ val a x ] out) → Acts1 op mem x out
+unary op mem x out i a r which sig answers = λ ins plain. rw (which ins plain) (a, r, sig, answers)
+
+binary : (op : WasmOp) (mem : List ℕ) (y x : ℕ) (out : Actual ℕ TrapCode) (i : Instr) (a r : ValType)
+    → ((ins : Instr) → IsPlain op ins → ins ≡ i) → HasSig i [ a, a ] [ r ] → (Fits a x → Fits a y → Answers mem i r [ val a y, val a x ] out)
+    → Acts2 op mem y x out
+binary op mem y x out i a r which sig answers = λ ins plain. rw (which ins plain) (a, r, sig, answers)
+
+low_is : (x low : ℕ) → low ≡ x % 2 ^ 32 → x < 2 ^ 32 → low ≡ x
+low_is x low e small = omega (e, small)
+
+-- The operators of two words, or floats, and one result.
+f32_bin : (op : WasmOp) (o : FloatBinOp) (mem : List ℕ) (y x ly lx z : ℕ) → ((ins : Instr) → IsPlain op ins → ins ≡ Instr.f32_binop o)
+    → lx ≡ x % 2 ^ 32 → ly ≡ y % 2 ^ 32 → eval_f32_binop o (lx # 32) (ly # 32) ≡ (z # 32) → z < 2 ^ 32 → Acts2 op mem y x (Ok z)
+unfolding exec_instr check_instr
+f32_bin op o mem y x ly lx z which ex ey e small =
+    binary op mem y x (Ok z) (Instr.f32_binop o) ValType.f32 ValType.f32 which (λ C st after h. h) λ fx fy.
+      (small, λ m rest s f below _ stack. rw (stack, ← e, low_is x lx ex fx, low_is y ly ey fy) refl)
+
+f64_bin : (op : WasmOp) (o : FloatBinOp) (mem : List ℕ) (y x z : ℕ) → ((ins : Instr) → IsPlain op ins → ins ≡ Instr.f64_binop o)
+    → eval_f64_binop o (x # 64) (y # 64) ≡ (z # 64) → z < 2 ^ 64 → Acts2 op mem y x (Ok z)
+unfolding exec_instr check_instr
+f64_bin op o mem y x z which e small =
+    binary op mem y x (Ok z) (Instr.f64_binop o) ValType.f64 ValType.f64 which (λ C st after h. h) λ fx fy.
+      (small, λ m rest s f below _ stack. rw (stack, ← e) refl)
+
+i32_bin : (kind : IntBinKind) (mem : List ℕ) (y x ly lx : ℕ) (r : Actual ℕ TrapCode) (z : Actual ℕ TrapCode) → lx ≡ x % 2 ^ 32 → ly ≡ y % 2 ^ 32
+    → ((o : I32BinOp) → IsPlain (WasmOp.I32Bin kind) (Instr.i32_binop o) → Agrees (eval_i32_binop o (lx # 32) (ly # 32)) r)
+    → r ≡ z → ((v : ℕ) → r ≡ Ok v → v < 2 ^ 32) → Acts2 (WasmOp.I32Bin kind) mem y x z
+unfolding exec_instr check_instr
+i32_bin kind mem y x ly lx r (Ok z) ex ey agrees is small =
+    λ ins plain. let which = i32_bin_is kind ins plain in
+      let e = rw is at agrees (i32_op kind) (rw which at plain) in
+      rw which (ValType.i32, ValType.i32, (λ C st after h. h), λ fx fy.
+        (small z is, λ m rest s f below _ stack. rw (stack, ← low_is x lx ex fx, ← low_is y ly ey fy, e) refl))
+i32_bin kind mem y x ly lx r (Err code) ex ey agrees is small =
+    λ ins plain. let which = i32_bin_is kind ins plain in
+      let (trap, answers, e) = rw is at agrees (i32_op kind) (rw which at plain) in
+      rw which (ValType.i32, ValType.i32, (λ C st after h. h), λ fx fy.
+        (trap, answers, λ m rest s f below _ stack. rw (stack, ← low_is x lx ex fx, ← low_is y ly ey fy, e) refl))
+
+i64_bin : (kind : IntBinKind) (mem : List ℕ) (y x : ℕ) (z : Actual ℕ TrapCode)
+    → ((o : I64BinOp) → IsPlain (WasmOp.I64Bin kind) (Instr.i64_binop o) → Agrees (eval_i64_binop o (x # 64) (y # 64)) z)
+    → ((v : ℕ) → z ≡ Ok v → v < 2 ^ 64) → Acts2 (WasmOp.I64Bin kind) mem y x z
+unfolding exec_instr check_instr
+i64_bin kind mem y x (Ok z) agrees small =
+    λ ins plain. let which = i64_bin_is kind ins plain in
+      let e = agrees (i64_op kind) (rw which at plain) in
+      rw which (ValType.i64, ValType.i64, (λ C st after h. h), λ fx fy. (small z refl, λ m rest s f below _ stack. rw (stack, e) refl))
+i64_bin kind mem y x (Err code) agrees small =
+    λ ins plain. let which = i64_bin_is kind ins plain in
+      let (trap, answers, e) = agrees (i64_op kind) (rw which at plain) in
+      rw which (ValType.i64, ValType.i64, (λ C st after h. h), λ fx fy. (trap, answers, λ m rest s f below _ stack. rw (stack, e) refl))
+
+-- The comparisons go through a number for the operator.
+abbrev rel_code : IntRelKind → ℕ
+rel_code kind = elim kind [
+    | IntRelKind.Eq ↦ 0 | IntRelKind.Ne ↦ 1 | IntRelKind.LtS ↦ 2 | IntRelKind.LtU ↦ 3 | IntRelKind.GtS ↦ 4
+    | IntRelKind.GtU ↦ 5 | IntRelKind.LeS ↦ 6 | IntRelKind.LeU ↦ 7 | IntRelKind.GeS ↦ 8 | IntRelKind.GeU ↦ 9
+  ]
+
+i32_rel : (kind : IntRelKind) (mem : List ℕ) (y x ly lx code z : ℕ) → lx ≡ x % 2 ^ 32 → ly ≡ y % 2 ^ 32 → code ≡ rel_code kind
+    → MatchesSpecI32Relop code lx ly z → z < 2 ^ 32 → Acts2 (WasmOp.I32Rel kind) mem y x (Ok z)
+unfolding exec_instr check_instr
+i32_rel kind mem y x ly lx code z ex ey c e small =
+    λ ins plain. let (o, which, same) = go kind (rw c at e) ins plain in
+      rw which (ValType.i32, ValType.i32, (λ C st after h. h), λ fx fy.
+        (small, λ m rest s f below _ stack. rw (stack, ← same, low_is x lx ex fx, low_is y ly ey fy) refl))
+  where
+    go : (kind : IntRelKind) → MatchesSpecI32Relop (rel_code kind) lx ly z → (ins : Instr) → IsPlain (WasmOp.I32Rel kind) ins
+        → (o : I32RelOp) × (ins ≡ Instr.i32_relop o) × (eval_i32_relop o (lx # 32) (ly # 32) ≡ (z # 32))
+    go IntRelKind.Eq e ins plain = (I32RelOp.eq, grind only plain, e)
+    go IntRelKind.Ne e ins plain = (I32RelOp.ne, grind only plain, e)
+    go IntRelKind.LtS e ins plain = (I32RelOp.lt_s, grind only plain, e)
+    go IntRelKind.LtU e ins plain = (I32RelOp.lt_u, grind only plain, e)
+    go IntRelKind.GtS e ins plain = (I32RelOp.gt_s, grind only plain, e)
+    go IntRelKind.GtU e ins plain = (I32RelOp.gt_u, grind only plain, e)
+    go IntRelKind.LeS e ins plain = (I32RelOp.le_s, grind only plain, e)
+    go IntRelKind.LeU e ins plain = (I32RelOp.le_u, grind only plain, e)
+    go IntRelKind.GeS e ins plain = (I32RelOp.ge_s, grind only plain, e)
+    go IntRelKind.GeU e ins plain = (I32RelOp.ge_u, grind only plain, e)
+
+i64_rel : (kind : IntRelKind) (mem : List ℕ) (y x code z : ℕ) → code ≡ rel_code kind
+    → MatchesSpecI64Relop code x y z → z < 2 ^ 32 → Acts2 (WasmOp.I64Rel kind) mem y x (Ok z)
+unfolding exec_instr check_instr
+i64_rel kind mem y x code z c e small =
+    λ ins plain. let (o, which, same) = go kind (rw c at e) ins plain in
+      rw which (ValType.i64, ValType.i32, (λ C st after h. h), λ fx fy. (small, λ m rest s f below _ stack. rw (stack, ← same) refl))
+  where
+    go : (kind : IntRelKind) → MatchesSpecI64Relop (rel_code kind) x y z → (ins : Instr) → IsPlain (WasmOp.I64Rel kind) ins
+        → (o : I64RelOp) × (ins ≡ Instr.i64_relop o) × (eval_i64_relop o (x # 64) (y # 64) ≡ (z # 32))
+    go IntRelKind.Eq e ins plain = (I64RelOp.eq, grind only plain, e)
+    go IntRelKind.Ne e ins plain = (I64RelOp.ne, grind only plain, e)
+    go IntRelKind.LtS e ins plain = (I64RelOp.lt_s, grind only plain, e)
+    go IntRelKind.LtU e ins plain = (I64RelOp.lt_u, grind only plain, e)
+    go IntRelKind.GtS e ins plain = (I64RelOp.gt_s, grind only plain, e)
+    go IntRelKind.GtU e ins plain = (I64RelOp.gt_u, grind only plain, e)
+    go IntRelKind.LeS e ins plain = (I64RelOp.le_s, grind only plain, e)
+    go IntRelKind.LeU e ins plain = (I64RelOp.le_u, grind only plain, e)
+    go IntRelKind.GeS e ins plain = (I64RelOp.ge_s, grind only plain, e)
+    go IntRelKind.GeU e ins plain = (I64RelOp.ge_u, grind only plain, e)
+
+-- An operation without a frozen counterpart.
+none_such : (op : WasmOp) (mem : List ℕ) (y x : ℕ) (out : Actual ℕ TrapCode) → ((ins : Instr) → IsPlain op ins → ⊥) → Acts2 op mem y x out
+none_such op mem y x out never = λ ins plain. absurd (never ins plain)
+
+pub interp-eval_float_bin-returns : interp-eval_float_bin-returns-goal {𝓁}
+interp-eval_float_bin-returns it = λ mem. computes2 (WasmOp.FloatBin it.args.kind) mem it.args.b it.args.a (Ok it.match-kind.value) (acts mem)
+  where
+    acts : (mem : List ℕ) → Acts2 (WasmOp.FloatBin it.args.kind) mem it.args.b it.args.a (Ok it.match-kind.value)
+    acts mem = elim it.match-kind.branch [
+      | inl way ↦ rw (way.in-F32Add.is, way.value-is) (f32_bin (WasmOp.FloatBin FloatBinKind.F32Add) FloatBinOp.add mem _ _ _ _ _ (λ ins plain. grind only plain)
+          way.low32.ensures.low way.low32-in-F32Add.ensures.low way.f32_add_det.ensures.value way.f32_add_det.range)
+      | inr (inl way) ↦ rw (way.in-F32Sub.is, way.value-is) (f32_bin (WasmOp.FloatBin FloatBinKind.F32Sub) FloatBinOp.sub mem _ _ _ _ _ (λ ins plain. grind only plain)
+          way.low32-in-F32Sub.ensures.low way.low32-in-F32Sub-2.ensures.low way.f32_sub_det.ensures.value way.f32_sub_det.range)
+      | inr (inr (inl way)) ↦ rw (way.in-F32Mul.is, way.value-is) (f32_bin (WasmOp.FloatBin FloatBinKind.F32Mul) FloatBinOp.mul mem _ _ _ _ _ (λ ins plain. grind only plain)
+          way.low32-in-F32Mul.ensures.low way.low32-in-F32Mul-2.ensures.low way.f32_mul_det.ensures.value way.f32_mul_det.range)
+      | inr (inr (inr (inl way))) ↦ rw (way.in-F32Div.is, way.value-is) (f32_bin (WasmOp.FloatBin FloatBinKind.F32Div) FloatBinOp.div mem _ _ _ _ _ (λ ins plain. grind only plain)
+          way.low32-in-F32Div.ensures.low way.low32-in-F32Div-2.ensures.low way.f32_div_det.ensures.value way.f32_div_det.range)
+      | inr (inr (inr (inr (inl way)))) ↦ rw (way.in-F32Min.is, way.value-is) (f32_bin (WasmOp.FloatBin FloatBinKind.F32Min) FloatBinOp.min mem _ _ _ _ _ (λ ins plain. grind only plain)
+          way.low32-in-F32Min.ensures.low way.low32-in-F32Min-2.ensures.low way.f32_min_det.ensures.value way.f32_min_det.range)
+      | inr (inr (inr (inr (inr (inl way))))) ↦ rw (way.in-F32Max.is, way.value-is) (f32_bin (WasmOp.FloatBin FloatBinKind.F32Max) FloatBinOp.max mem _ _ _ _ _ (λ ins plain. grind only plain)
+          way.low32-in-F32Max.ensures.low way.low32-in-F32Max-2.ensures.low way.f32_max_det.ensures.value way.f32_max_det.range)
+      | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ rw (way.in-F64Add.is, way.value-is)
+          (f64_bin (WasmOp.FloatBin FloatBinKind.F64Add) FloatBinOp.add mem _ _ _ (λ ins plain. grind only plain) way.f64_add_det.ensures.value way.f64_add_det.range)
+      | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ rw (way.in-F64Sub.is, way.value-is)
+          (f64_bin (WasmOp.FloatBin FloatBinKind.F64Sub) FloatBinOp.sub mem _ _ _ (λ ins plain. grind only plain) way.f64_sub_det.ensures.value way.f64_sub_det.range)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ rw (way.in-F64Mul.is, way.value-is)
+          (f64_bin (WasmOp.FloatBin FloatBinKind.F64Mul) FloatBinOp.mul mem _ _ _ (λ ins plain. grind only plain) way.f64_mul_det.ensures.value way.f64_mul_det.range)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦ rw (way.in-F64Div.is, way.value-is)
+          (f64_bin (WasmOp.FloatBin FloatBinKind.F64Div) FloatBinOp.div mem _ _ _ (λ ins plain. grind only plain) way.f64_div_det.ensures.value way.f64_div_det.range)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦ rw (way.in-F64Min.is, way.value-is)
+          (f64_bin (WasmOp.FloatBin FloatBinKind.F64Min) FloatBinOp.min mem _ _ _ (λ ins plain. grind only plain) way.f64_min_det.ensures.value way.f64_min_det.range)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))) ↦ rw (way.in-F64Max.is, way.value-is)
+          (f64_bin (WasmOp.FloatBin FloatBinKind.F64Max) FloatBinOp.max mem _ _ _ (λ ins plain. grind only plain) way.f64_max_det.ensures.value way.f64_max_det.range)
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))) ↦
+          rw way.in-F32Rel.is (none_such (WasmOp.FloatBin (FloatBinKind.F32Rel way.in-F32Rel.field-0)) mem it.args.b it.args.a (Ok it.match-kind.value) (λ ins plain. grind only plain))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way)))))))))))) ↦
+          rw way.in-F64Rel.is (none_such (WasmOp.FloatBin (FloatBinKind.F64Rel way.in-F64Rel.field-0)) mem it.args.b it.args.a (Ok it.match-kind.value) (λ ins plain. grind only plain))
+    ]
+
+pub interp-eval_binary-returns-in_err-eval_i32_bin : interp-eval_binary-returns-in_err-eval_i32_bin-goal {𝓁}
+interp-eval_binary-returns-in_err-eval_i32_bin it = λ mem two.
+    computes2 it.args.op mem it.args.b it.args.a (Err it.in_err-eval_i32_bin.field-0) (rw it.in-I32Bin.is
+      (i32_bin it.in-I32Bin.field-0 mem it.args.b it.args.a it.low32-in-I32Bin.result it.low32.result it.eval_i32_bin.result (Err it.in_err-eval_i32_bin.field-0)
+        it.low32.ensures.low it.low32-in-I32Bin.ensures.low it.eval_i32_bin.ensures.unnamed-2 it.in_err-eval_i32_bin.is it.eval_i32_bin.range-variants.Ok))
+
+pub interp-eval_binary-returns-in-I64Bin : interp-eval_binary-returns-in-I64Bin-goal {𝓁}
+interp-eval_binary-returns-in-I64Bin it = λ mem two.
+    computes2 it.args.op mem it.args.b it.args.a it.eval_i64_bin.result (rw it.in-I64Bin.is
+      (i64_bin it.in-I64Bin.field-0 mem it.args.b it.args.a it.eval_i64_bin.result it.eval_i64_bin.ensures.value it.eval_i64_bin.range-variants.Ok))
+
+pub interp-eval_binary-returns : interp-eval_binary-returns-goal {𝓁}
+interp-eval_binary-returns it = λ mem two.
+    elim it.match-op.branch [
+      | inl way ↦ made mem (rw (way.in-I32Bin.is, way.value-is)
+          (i32_bin way.in-I32Bin.field-0 mem it.args.b it.args.a way.low32-in-I32Bin.result way.low32.result way.eval_i32_bin.result (Ok way.in_ok-eval_i32_bin.field-0)
+            way.low32.ensures.low way.low32-in-I32Bin.ensures.low way.eval_i32_bin.ensures.unnamed-2 way.in_ok-eval_i32_bin.is way.eval_i32_bin.range-variants.Ok))
+      | inr (inl way) ↦ made mem (rw (way.in-I32Rel.is, way.value-is)
+          (i32_rel way.in-I32Rel.field-0 mem it.args.b it.args.a way.low32-in-I32Rel-2.result way.low32-in-I32Rel.result way.selector.result way.i32_relop.result
+            way.low32-in-I32Rel.ensures.low way.low32-in-I32Rel-2.ensures.low (grind only way.selector.ensures) way.i32_relop.ensures.value way.i32_relop.range))
+      | inr (inr (inl way)) ↦ made mem (rw (way.in-I64Rel.is, way.value-is)
+          (i64_rel way.in-I64Rel.field-0 mem it.args.b it.args.a way.selector-in-I64Rel.result way.i64_relop.result
+            (grind only way.selector-in-I64Rel.ensures) way.i64_relop.ensures.value way.i64_relop.range))
+      | inr (inr (inr (inl way))) ↦ rw (way.in-FloatBin.is, way.value-is) (way.eval_float_bin.ensures.value mem)
+      | inr (inr (inr (inr (inl way)))) ↦ made mem (rw (way.in-F32Copysign.is, way.value-is)
+          (f32_bin WasmOp.F32Copysign FloatBinOp.copysign mem _ _ _ _ _ (λ ins plain. grind only plain) way.low32-in-F32Copysign.ensures.low
+            way.low32-in-F32Copysign-2.ensures.low (word32 _ _ way.f32_copysign_bits.ensures.value.0) way.f32_copysign_bits.range))
+      | inr (inr (inr (inr (inr (inl way))))) ↦ made mem (rw (way.in-F64Copysign.is, way.value-is)
+          (f64_bin WasmOp.F64Copysign FloatBinOp.copysign mem _ _ _ (λ ins plain. grind only plain) (word64 _ _ way.f64_copysign_bits.ensures.value.0) way.f64_copysign_bits.range))
+      | inr (inr (inr (inr (inr (inr way))))) ↦ absurd (grind only (two, way.in_default.is))
+    ]
+  where
+    made : (mem : List ℕ) → Acts2 it.args.op mem it.args.b it.args.a (Ok it.match-op.value) → Computes it.args.op mem [ it.args.b, it.args.a ] (Ok it.match-op.value)
+    made mem acts = computes2 it.args.op mem it.args.b it.args.a (Ok it.match-op.value) acts
+    word32 : (w : Bits 32) (z : ℕ) → z ≡ toNat w → w ≡ (z # 32)
+    word32 w z e = rw e (sym (ofNat-toNat w))
+    word64 : (w : Bits 64) (z : ℕ) → z ≡ toNat w → w ≡ (z # 64)
+    word64 w z e = rw e (sym (ofNat-toNat w))
+
+-- The operations with one operand.
+i32_eqz : (mem : List ℕ) (x lx z : ℕ) → lx ≡ x % 2 ^ 32 → MatchesSpecI32Relop 0 lx 0 z → z < 2 ^ 32 → Acts1 WasmOp.I32Eqz mem x (Ok z)
+unfolding exec_instr check_instr eval_i32_relop
+i32_eqz mem x lx z ex e small =
+    unary WasmOp.I32Eqz mem x (Ok z) Instr.i32_eqz ValType.i32 ValType.i32 (λ ins plain. grind only plain) (λ C st after h. h) λ fx.
+      (small, λ m rest s f below _ stack. rw (stack, ← e, low_is x lx ex fx) refl)
+
+i64_eqz : (mem : List ℕ) (x z : ℕ) → MatchesSpecI64Relop 0 x 0 z → z < 2 ^ 32 → Acts1 WasmOp.I64Eqz mem x (Ok z)
+unfolding exec_instr check_instr eval_i64_relop
+i64_eqz mem x z e small =
+    unary WasmOp.I64Eqz mem x (Ok z) Instr.i64_eqz ValType.i64 ValType.i32 (λ ins plain. grind only plain) (λ C st after h. h) λ fx.
+      (small, λ m rest s f below _ stack. rw (stack, ← e) refl)
+
+abbrev un_code : IntUnKind → ℕ
+un_code kind = elim kind [ IntUnKind.Clz ↦ 0 | IntUnKind.Ctz ↦ 1 | IntUnKind.Popcnt ↦ 2 ]
+
+i32_un : (kind : IntUnKind) (mem : List ℕ) (x lx code z : ℕ) → lx ≡ x % 2 ^ 32 → code ≡ un_code kind → MatchesSpecI32Unop code lx z → z < 2 ^ 32
+    → Acts1 (WasmOp.I32Un kind) mem x (Ok z)
+unfolding exec_instr check_instr
+i32_un kind mem x lx code z ex c e small =
+    λ ins plain. let (o, which, same) = go kind (rw c at e) ins plain in
+      rw which (ValType.i32, ValType.i32, (λ C st after h. h), λ fx. (small, λ m rest s f below _ stack. rw (stack, same, low_is x lx ex fx) refl))
+  where
+    go : (kind : IntUnKind) → MatchesSpecI32Unop (un_code kind) lx z → (ins : Instr) → IsPlain (WasmOp.I32Un kind) ins
+        → (o : I32UnOp) × (ins ≡ Instr.i32_unop o) × ((z # 32) ≡ eval_i32_unop o (lx # 32))
+    go IntUnKind.Clz e ins plain = (I32UnOp.clz, grind only plain, ap (λ p. p.0) e)
+    go IntUnKind.Ctz e ins plain = (I32UnOp.ctz, grind only plain, ap (λ p. p.0) e)
+    go IntUnKind.Popcnt e ins plain = (I32UnOp.popcnt, grind only plain, ap (λ p. p.0) e)
+
+i64_un : (kind : IntUnKind) (mem : List ℕ) (x code z : ℕ) → code ≡ un_code kind → MatchesSpecI64Unop code x z → z < 2 ^ 64
+    → Acts1 (WasmOp.I64Un kind) mem x (Ok z)
+unfolding exec_instr check_instr
+i64_un kind mem x code z c e small =
+    λ ins plain. let (o, which, same) = go kind (rw c at e) ins plain in
+      rw which (ValType.i64, ValType.i64, (λ C st after h. h), λ fx. (small, λ m rest s f below _ stack. rw (stack, same) refl))
+  where
+    go : (kind : IntUnKind) → MatchesSpecI64Unop (un_code kind) x z → (ins : Instr) → IsPlain (WasmOp.I64Un kind) ins
+        → (o : I64UnOp) × (ins ≡ Instr.i64_unop o) × ((z # 64) ≡ eval_i64_unop o (x # 64))
+    go IntUnKind.Clz e ins plain = (I64UnOp.clz, grind only plain, ap (λ p. p.0) e)
+    go IntUnKind.Ctz e ins plain = (I64UnOp.ctz, grind only plain, ap (λ p. p.0) e)
+    go IntUnKind.Popcnt e ins plain = (I64UnOp.popcnt, grind only plain, ap (λ p. p.0) e)
+
+wrap : (mem : List ℕ) (x z : ℕ) → (z # 32) ≡ zext 32 (x # 64) → z < 2 ^ 32 → Acts1 WasmOp.I32WrapI64 mem x (Ok z)
+unfolding exec_instr check_instr
+wrap mem x z e small =
+    unary WasmOp.I32WrapI64 mem x (Ok z) Instr.i32_wrap_i64 ValType.i64 ValType.i32 (λ ins plain. grind only plain) (λ C st after h. h) λ fx.
+      (small, λ m rest s f below _ stack. rw (stack, e) refl)
+
+extend_s : (mem : List ℕ) (x lx z : ℕ) → lx ≡ x % 2 ^ 32 → (z # 64) ≡ sext 64 (lx # 32) → z < 2 ^ 64 → Acts1 WasmOp.I64ExtendI32S mem x (Ok z)
+unfolding exec_instr check_instr
+extend_s mem x lx z ex e small =
+    unary WasmOp.I64ExtendI32S mem x (Ok z) Instr.i64_extend_i32_s ValType.i32 ValType.i64 (λ ins plain. grind only plain) (λ C st after h. h) λ fx.
+      (small, λ m rest s f below _ stack. rw (stack, e, low_is x lx ex fx) refl)
+
+extend_u : (mem : List ℕ) (x lx z : ℕ) → lx ≡ x % 2 ^ 32 → (z # 64) ≡ zext 64 (lx # 32) → z < 2 ^ 64 → Acts1 WasmOp.I64ExtendI32U mem x (Ok z)
+unfolding exec_instr check_instr
+extend_u mem x lx z ex e small =
+    unary WasmOp.I64ExtendI32U mem x (Ok z) Instr.i64_extend_i32_u ValType.i32 ValType.i64 (λ ins plain. grind only plain) (λ C st after h. h) λ fx.
+      (small, λ m rest s f below _ stack. rw (stack, e, low_is x lx ex fx) refl)
+
+pub interp-eval_unary-returns-in-MemLoad : interp-eval_unary-returns-in-MemLoad-goal {𝓁}
+interp-eval_unary-returns-in-MemLoad it = λ _. rw it.in-MemLoad.is it.mem_load.ensures.value
+
+pub interp-eval_unary-returns : interp-eval_unary-returns-goal {𝓁}
+interp-eval_unary-returns it = λ one. computes1 it.args.op it.args.mem.now it.args.a (Ok it.match-op.value) (acts one)
+  where
+    none_here : ((ins : Instr) → IsPlain it.args.op ins → ⊥) → Acts1 it.args.op it.args.mem.now it.args.a (Ok it.match-op.value)
+    none_here never = λ ins plain. absurd (never ins plain)
+    acts : takes it.args.op ≡ some 1 → Acts1 it.args.op it.args.mem.now it.args.a (Ok it.match-op.value)
+    acts one = elim it.match-op.branch [
+      | inl way ↦ rw (way.in-I32Eqz.is, way.value-is) (i32_eqz _ _ _ _ way.low32.ensures.low way.i32_relop.ensures.value way.i32_relop.range)
+      | inr (inl way) ↦ rw (way.in-I64Eqz.is, way.value-is) (i64_eqz _ _ _ way.i64_relop.ensures.value way.i64_relop.range)
+      | inr (inr (inl way)) ↦ rw (way.in-I32Un.is, way.value-is) (i32_un way.in-I32Un.field-0 _ _ _ way.bitcount_selector.result _ way.low32-in-I32Un.ensures.low
+          (grind only way.bitcount_selector.ensures) way.i32_unop.ensures.value way.i32_unop.range)
+      | inr (inr (inr (inl way))) ↦ rw (way.in-I64Un.is, way.value-is) (i64_un way.in-I64Un.field-0 _ _ way.bitcount_selector-in-I64Un.result _
+          (grind only way.bitcount_selector-in-I64Un.ensures) way.i64_unop.ensures.value way.i64_unop.range)
+      | inr (inr (inr (inr (inl way)))) ↦ rw (way.in-I32WrapI64.is, way.value-is) (wrap _ _ _ way.wrap_i64.ensures.bits way.wrap_i64.range)
+      | inr (inr (inr (inr (inr (inl way))))) ↦ rw (way.in-I64ExtendI32S.is, way.value-is)
+          (extend_s _ _ _ _ way.low32-in-I64ExtendI32S.ensures.low (ap (λ p. p.0) way.extend_i32_s.ensures.value) way.extend_i32_s.range)
+      | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ rw (way.in-I64ExtendI32U.is, way.value-is)
+          (extend_u _ _ _ _ way.low32-in-I64ExtendI32U.ensures.low way.extend_i32_u.ensures.value way.extend_i32_u.range)
+      | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ none_here (λ ins plain. grind only (plain, way.in-SignExtend.is))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ none_here (λ ins plain. grind only (plain, way.in-FloatUn.is))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦ none_here (λ ins plain. grind only (plain, way.in-F32Abs.is))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦ none_here (λ ins plain. grind only (plain, way.in-F32Neg.is))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))) ↦ none_here (λ ins plain. grind only (plain, way.in-F64Abs.is))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))) ↦ none_here (λ ins plain. grind only (plain, way.in-F64Neg.is))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way)))))))))))) ↦ absurd (grind only (one, way.in_default.is))
+    ]

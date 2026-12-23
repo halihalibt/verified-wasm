@@ -1,0 +1,202 @@
+-- The pieces of a 4-byte store write the four bytes, whatever the cuts and the order, and nothing else.
+from Prim.Native.Nat use suc, zero, ◌+◌, ◌<◌, ◌-◌, ◌*◌
+from Rattle.verified_wasm_core.crate.proofs.SfiLoads use cut_at, cuts
+from Rattle.verified_wasm_core.crate.proofs.SfiPieces use Cut, Cut16, Cut64, quiet_split, quiet_split16, quiet_split64
+from Rattle.verified_wasm_core.crate.proofs.SfiCut use any_cut, region
+from Rattle.verified_wasm_core.crate.proofs.SfiPlaces use byte_piece, guest, pieces_stay, pieces_stay16, pieces_stay64, split_byte, strays, writes
+from Rattle.verified_wasm_core.crate.proofs.SfiQuiet use quiet_then
+from RattleX86Words.Proofs.Lanes use lane-shr
+from VerifiedWasmJitProofs.LoweringProofs use accesses_contained_append
+from VerifiedWasmSpec.X86JitSpec use AllAccessesContained, MemoryAccess, ProgWp, SandboxRegions, bytes_to_accesses
+from X86.Base.Address use Bytes, Contents, Loc, Loc-place, byteAfter
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Base.Prelude use compareNat
+from X86.Base.Table use get
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, [], Nat, eqNat, true, false, inl, refl, if◌then◌else◌, ◌&&◌, ◌∷◌, ◌≡◌, ◌==◌, !◌, ◌++◌, ◌||◌, ◌>>>◌
+use X86.Machine.Prog
+from X86.Machine.Memory use StoreKind
+from X86.Machine.Prog use Prog
+from X86.Proofs.Bytes use Contents-get_write
+from X86.Proofs.Basics use and_right
+from X86.Proofs.Monad use Prog-bind_assoc
+use X86.Sem.Physical
+from X86.Sem.Physical use Atomicity, Piece
+from X86.State.Regs use Regs
+use X86.Std.List
+from std.List use append_assoc
+from std.Path use ap, subst, ◌∙◌
+
+-- The addresses count up from `n`.
+abbrev pub runs : Nat → Loc → Bool
+runs n [] = true
+runs n (x ∷ l) = (x == n) && runs (suc n) l
+
+merge : {A : Type 0} (c d : Bool) (u w b : A) → (c ≡ true → u ≡ w) →
+    (if d then w else (if c then u else b)) ≡ (if c || d then w else b)
+merge true true u w b same = refl
+merge true false u w b same = same refl
+merge false d u w b same = refl
+
+module _ {n : Nat} (a : Nat) (v : Bits n) where
+  abbrev placed : Nat → Loc → Nat → Bytes
+  placed o l j = List.map (λ y. (y.0, Bits.lane (v >>> (8 * o)) 8 y.1)) (List.zipIdxFrom l j)
+
+  after_place : (o : Nat) (l : Loc) (j x : Nat) (b : Byte) → runs (a + o + j) l ≡ true →
+      byteAfter x b (placed o l j) ≡ (if List.contains l x then Bits.lane v 8 (x - a) else b)
+  unfolding byteAfter
+  after_place o [] j x b _ = refl
+  after_place o (y ∷ l) j x b count =
+      let here : y ≡ a + o + j = grind_qf only count in
+      let rest = after_place o l (suc j) x (if x == y then Bits.lane (v >>> (8 * o)) 8 j else b) (subst (λ k. runs k l ≡ true) omega (and_right _ _ count)) in
+      let value : (x == y) ≡ true → Bits.lane (v >>> (8 * o)) 8 j ≡ Bits.lane v 8 (x - a) =
+        λ same. lane-shr v 8 o j ∙ ap (Bits.lane v 8) (grind_qf only (same, here)) in
+      rest ∙ merge (x == y) (List.contains l x) _ _ b value
+
+  -- `now` is `before` with the operand's bytes at the listed addresses.
+  abbrev pub Holds : (listed : Nat → Bool) (before now : Contents) → Type 0
+  Holds listed before now = (x : Nat) → get now x ≡ (if listed x then Bits.lane v 8 (x - a) else get before x)
+
+  abbrev lists : List Piece → Nat → Bool
+  lists ps x = List.any ps (λ p. List.contains p.loc x)
+
+  abbrev crooked : Piece → Bool
+  crooked p = ! (runs (a + p.offset) p.loc)
+
+  module _ (sb : SandboxRegions) (code : List Byte) where
+    stays : (o : Nat) (loc : Loc) (j : Nat) → List.any loc (λ x. ! (guest sb x)) ≡ false → AllAccessesContained sb (bytes_to_accesses (placed o loc j))
+    unfolding bytes_to_accesses
+    stays o [] j _ = tt
+    stays o (x ∷ loc) j fine = (inl grind_qf, stays o loc (suc j) grind_qf)
+
+    store_pieces : (ps : List Piece) (before : Contents) (next : Prog (Unit {0} × Regs))
+        (Post : Regs → Contents → List MemoryAccess → Type 0) →
+        List.any ps (strays sb) ≡ false → List.any ps crooked ≡ false →
+        ((now : Contents) (acc : List MemoryAccess) → Holds (lists ps) before now → AllAccessesContained sb acc →
+          ProgWp sb code next now (λ r m more. Post r m (acc ++ more))) →
+        ProgWp sb code (Prog.bind (Prog.forM (Physical.storePiece StoreKind.plain v) ps) (λ _. next)) before Post
+    unfolding ProgWp Prog.forM Prog.bind Prog.request Physical.storePiece Loc-place
+    store_pieces [] before next Post _ _ rest = rest before [] (λ _. refl) tt
+    store_pieces (p ∷ ps) before next Post fine straight rest =
+        (tt, store_pieces ps _ next _ grind_qf grind_qf λ now acc holds inside.
+          let bytes = placed p.offset p.loc 0 in
+          let straight_here : runs (a + p.offset + 0) p.loc ≡ true = 
+            let unmoved : a + p.offset ≡ a + p.offset + 0 = omega in
+            subst (λ k. runs k p.loc ≡ true) unmoved (let own : runs (a + p.offset) p.loc ≡ true = grind_qf in own) in
+          let all : Holds (lists (p ∷ ps)) before now = λ x.
+            holds x ∙ ap (λ b. if lists ps x then Bits.lane v 8 (x - a) else b)
+              (Contents-get_write before bytes x ∙ after_place p.offset p.loc 0 x (get before x) straight_here)
+            ∙ merge (List.contains p.loc x) (lists ps x) _ _ _ (λ _. refl) in
+          subst (λ (G : List MemoryAccess → List MemoryAccess). ProgWp sb code next now (λ r m more. Post r m (G more)))
+            (λ i more. append_assoc (bytes_to_accesses bytes) acc more i)
+            (rest now (bytes_to_accesses bytes ++ acc) all (accesses_contained_append sb _ acc (stays p.offset p.loc 0 grind_qf) inside)))
+
+    straight_cut : (one two three : Bool) → List.any (cut_at a one two three) crooked ≡ false
+    unfolding Physical.cut Physical.groups Physical.join
+    straight_cut true true true = grind_qf
+    straight_cut true true false = grind_qf
+    straight_cut true false true = grind_qf
+    straight_cut true false false = grind_qf
+    straight_cut false true true = grind_qf
+    straight_cut false true false = grind_qf
+    straight_cut false false true = grind_qf
+    straight_cut false false false = grind_qf
+
+    listed_cut : (one two three : Bool) (x : Nat) → lists (cut_at a one two three) x ≡ List.contains (List.range' a 4) x
+    unfolding Physical.cut Physical.groups Physical.join
+    listed_cut true true true x = grind_qf
+    listed_cut true true false x = grind_qf
+    listed_cut true false true x = grind_qf
+    listed_cut true false false x = grind_qf
+    listed_cut false true true x = grind_qf
+    listed_cut false true false x = grind_qf
+    listed_cut false false true x = grind_qf
+    listed_cut false false false x = grind_qf
+
+pub store_whole : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (a : Nat) (v : Bits 32) (before : Contents)
+    (next : Prog (Unit {0} × Regs)) (Post : Regs → Contents → List MemoryAccess → Type 0) →
+    ((k : Nat) → k < 4 → guest sb (a + k) ≡ true) →
+    ((now : Contents) (acc : List MemoryAccess) → Holds a v (List.contains (List.range' a 4)) before now → AllAccessesContained sb acc →
+      ProgWp sb code next now (λ r m more. Post r m (acc ++ more))) →
+    ProgWp sb code (Prog.bind (Physical.store cpu Atomicity.ordinary StoreKind.plain (List.range' a 4) v) (λ _. next)) before Post
+unfolding Physical.store Physical.storePieces Physical.mayRepeat Prog.bind
+store_whole sb code cpu a v before next Post inside rest =
+    rw Prog-bind_assoc (quiet_then sb code before _ _ {P = Cut a} Post (quiet_split sb code before cpu true a) λ ps acc cut held.
+      let only : (p : Piece → Bool) → List.any ps p ≡ List.any (cut_at a (cut.0 1) (cut.0 2) (cut.0 3)) p = λ p. cut.1.1 p ∙ ap (λ l. List.any l p) (cuts a cut.0) in
+      store_pieces a v sb code ps before next _ (pieces_stay sb code before writes a inside ps cut)
+        (only (crooked a v) ∙ straight_cut a v sb code _ _ _) λ now more holds kept.
+        subst (λ (G : List MemoryAccess → List MemoryAccess). ProgWp sb code next now (λ r m end. Post r m (G end)))
+          (λ i end. append_assoc acc more end i)
+          (rest now (acc ++ more) (λ x. holds x ∙ ap (λ b. if b then Bits.lane v 8 (x - a) else get before x)
+            (only (λ p. List.contains p.loc x) ∙ listed_cut a v sb code _ _ _ x)) (accesses_contained_append sb acc more held kept)))
+
+
+-- In the singleton case the full store rule reduces to one straight piece.
+pub store_byte : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (a : Nat) (v : Byte) (before : Contents)
+    (next : Prog (Unit {0} × Regs)) (Post : Regs → Contents → List MemoryAccess → Type 0) →
+    guest sb a ≡ true →
+    ((now : Contents) (acc : List MemoryAccess) → Holds a v (List.contains (List.range' a 1)) before now → AllAccessesContained sb acc →
+      ProgWp sb code next now (λ r m more. Post r m (acc ++ more))) →
+    ProgWp sb code (Prog.bind (Physical.store cpu Atomicity.ordinary StoreKind.plain (List.range' a 1) v) (λ _. next)) before Post
+unfolding Physical.store Physical.storePieces Physical.mayRepeat Prog.bind
+store_byte sb code cpu a v before next Post inside rest =
+    rw (split_byte cpu true a)
+      (store_pieces a v sb code [ byte_piece a ] before next Post (grind_qf only inside) grind_qf λ now acc saved held.
+        let listed : (x : Nat) → lists a v [ byte_piece a ] x ≡ List.contains (List.range' a 1) x = λ x. grind_qf in
+        rest now acc (λ x. saved x ∙ ap (λ b. if b then Bits.lane v 8 (x - a) else get before x) (listed x)) held)
+
+-- Each store piece still writes successive bytes, beginning at its
+-- address plus its byte offset. The summary survives arbitrary cuts.
+ordered_range : (a width : Nat) → runs a (List.range' a width) ≡ true
+ordered_range a zero = refl
+ordered_range a (suc n) = grind_qf only (ordered_range (suc a) n)
+
+straight_word : {n : Nat} (width a : Nat) (v : Bits n) (starts : Nat → Bool) →
+    List.any (Physical.cut starts (region 0 (List.range' a width))) (crooked a v) ≡ false
+straight_word width a v starts =
+    let step : (k x : Nat) (xs : Loc) →
+          crooked a v (region k (x ∷ xs)) ≡
+          (crooked a v (region k [ x ]) || crooked a v (region (k + 1) xs)) =
+          λ k x xs.
+            let index : a + (k + 1) ≡ suc (a + k) = omega in
+            rw index grind_qf in
+    let sorted : crooked a v (region 0 (List.range' a width)) ≡ false = grind_qf only (ordered_range a width) in
+    any_cut (crooked a v) (λ _. refl) step starts 0 (List.range' a width) ∙ sorted
+
+listed_word : {n : Nat} (width a : Nat) (v : Bits n) (starts : Nat → Bool) (x : Nat) →
+    lists a v (Physical.cut starts (region 0 (List.range' a width))) x ≡ List.contains (List.range' a width) x
+listed_word width a v starts x =
+    any_cut (λ p. List.contains p.loc x) (λ _. refl) (λ _ _ _. grind_qf) starts 0 (List.range' a width)
+
+pub store_whole16 : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (a : Nat) (v : Bits 16) (before : Contents)
+    (next : Prog (Unit {0} × Regs)) (Post : Regs → Contents → List MemoryAccess → Type 0) →
+    ((k : Nat) → k < 2 → guest sb (a + k) ≡ true) →
+    ((now : Contents) (acc : List MemoryAccess) → Holds a v (List.contains (List.range' a 2)) before now → AllAccessesContained sb acc →
+      ProgWp sb code next now (λ r m more. Post r m (acc ++ more))) →
+    ProgWp sb code (Prog.bind (Physical.store cpu Atomicity.ordinary StoreKind.plain (List.range' a 2) v) (λ _. next)) before Post
+unfolding Physical.store Physical.storePieces Physical.mayRepeat Prog.bind
+store_whole16 sb code cpu a v before next Post inside rest =
+    rw Prog-bind_assoc (quiet_then sb code before _ _ {P = Cut16 a} Post (quiet_split16 sb code before cpu true a) λ ps acc cut held.
+      store_pieces a v sb code ps before next _ (pieces_stay16 sb code before writes a inside ps cut)
+        (cut.1.1 (crooked a v) ∙ straight_word 2 a v cut.0) λ now more holds kept.
+        subst (λ (G : List MemoryAccess → List MemoryAccess). ProgWp sb code next now (λ r m end. Post r m (G end)))
+          (λ i end. append_assoc acc more end i)
+          (rest now (acc ++ more) (λ x. holds x ∙ ap (λ b. if b then Bits.lane v 8 (x - a) else get before x)
+            (cut.1.1 (λ p. List.contains p.loc x) ∙ listed_word 2 a v cut.0 x)) (accesses_contained_append sb acc more held kept)))
+
+pub store_whole64 : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (a : Nat) (v : Bits 64) (before : Contents)
+    (next : Prog (Unit {0} × Regs)) (Post : Regs → Contents → List MemoryAccess → Type 0) →
+    ((k : Nat) → k < 8 → guest sb (a + k) ≡ true) →
+    ((now : Contents) (acc : List MemoryAccess) → Holds a v (List.contains (List.range' a 8)) before now → AllAccessesContained sb acc →
+      ProgWp sb code next now (λ r m more. Post r m (acc ++ more))) →
+    ProgWp sb code (Prog.bind (Physical.store cpu Atomicity.ordinary StoreKind.plain (List.range' a 8) v) (λ _. next)) before Post
+unfolding Physical.store Physical.storePieces Physical.mayRepeat Prog.bind
+store_whole64 sb code cpu a v before next Post inside rest =
+    rw Prog-bind_assoc (quiet_then sb code before _ _ {P = Cut64 a} Post (quiet_split64 sb code before cpu true a) λ ps acc cut held.
+      store_pieces a v sb code ps before next _ (pieces_stay64 sb code before writes a inside ps cut)
+        (cut.1.1 (crooked a v) ∙ straight_word 8 a v cut.0) λ now more holds kept.
+        subst (λ (G : List MemoryAccess → List MemoryAccess). ProgWp sb code next now (λ r m end. Post r m (G end)))
+          (λ i end. append_assoc acc more end i)
+          (rest now (acc ++ more) (λ x. holds x ∙ ap (λ b. if b then Bits.lane v 8 (x - a) else get before x)
+            (cut.1.1 (λ p. List.contains p.loc x) ∙ listed_word 8 a v cut.0 x)) (accesses_contained_append sb acc more held kept)))

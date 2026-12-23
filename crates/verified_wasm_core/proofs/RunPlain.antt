@@ -1,0 +1,163 @@
+-- PlainRuns: a step at an instruction that leaves the control frames
+-- alone, seen on the operands of the innermost block only.
+from Rattle.verified_wasm_core.crate.proofs.RunAccepts use live_typed
+from Rattle.verified_wasm_core.crate.proofs.RunLifts use Stuck, above, lifts
+from Rattle.verified_wasm_core.crate.proofs.RunSound use checked, is_plain
+from Rattle.verified_wasm_core.crate.proofs.RunValues use pop_list_known, pop_one_known, step_sig_known, types_of_append, types_of_length
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use Covers, CtrlsOk, GlobalsOk, SeqOk, StateOk, base_of, ctx_at, known, type_of, types_of
+from VerifiedWasmSpec.Semantics use CtrlFrame, Frame, InstrOutcome, StepResult, Store, Trap, WasmVal, apply_fuel, exec_instr, step
+from VerifiedWasmSpec.Syntax use FuncType, GlobalType, Instr, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, check_select, check_seq, finish_frame, pop_any, pop_list, pop_one, push_list, step_sig
+from VerifiedWasmSpec.X86JitSpec use val_has_type, vals_match_types
+from X86.Init use
+    Bool, List, Nat, Option, [], addNat, false, inl, inr, none, refl, some, subNat, suc, true, zero, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌, ◌⊎◌, ◌&&◌
+use X86.Std.List
+use X86.Std.Nat
+from native.List use length, take, drop, take-append-drop
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The two ways to say that values have types.
+pub typed_as : (vs : List WasmVal) → vals_match_types vs (types_of vs) ≡ true
+unfolding vals_match_types val_has_type
+typed_as [] = refl
+typed_as (WasmVal.v32 a ∷ vs) = typed_as vs
+typed_as (WasmVal.v64 a ∷ vs) = typed_as vs
+typed_as (WasmVal.vf32 a ∷ vs) = typed_as vs
+typed_as (WasmVal.vf64 a ∷ vs) = typed_as vs
+typed_as (WasmVal.vv128 a ∷ vs) = typed_as vs
+
+pub types_are : (vs : List WasmVal) (ts : List ValType) → vals_match_types vs ts ≡ true → types_of vs ≡ ts
+unfolding vals_match_types val_has_type
+types_are [] [] h = refl
+types_are [] (t ∷ ts) h = grind h
+types_are (v ∷ vs) [] h = grind h
+types_are (v ∷ vs) (t ∷ ts) h = grind (h, types_are vs ts)
+
+-- Validation knows the operands after such an instruction, unless the
+-- code after it is out of reach.
+pub stays_known : (ctx : ValCtx) (ins : Instr) (ts : List ValType) (st : StackState) → is_plain ins ≡ true → check_instr ctx ins (known ts) ≡ some st
+    → (ins ≡ Instr.unreachable) ⊎ (st ≡ known st.stack)
+unfolding check_instr pop_any check_select pop_one push_list step_sig pop_list
+stays_known ctx Instr.nop ts st k h = grind h
+stays_known ctx Instr.unreachable ts st k h = inl refl
+stays_known ctx Instr.drop ts st k h = grind h
+stays_known ctx Instr.select ts st k h = grind h
+stays_known ctx (Instr.i32_const v) ts st k h = grind h
+stays_known ctx (Instr.i64_const v) ts st k h = grind h
+stays_known ctx (Instr.f32_const v) ts st k h = grind h
+stays_known ctx (Instr.f64_const v) ts st k h = grind h
+stays_known ctx (Instr.v128_const v) ts st k h = grind h
+stays_known ctx Instr.i32_eqz ts st k h = grind h
+stays_known ctx Instr.i64_eqz ts st k h = grind h
+stays_known ctx Instr.i32_wrap_i64 ts st k h = grind h
+stays_known ctx Instr.i64_extend_i32_s ts st k h = grind h
+stays_known ctx Instr.i64_extend_i32_u ts st k h = grind h
+stays_known ctx Instr.memory_size ts st k h = grind h
+stays_known ctx Instr.memory_grow ts st k h = grind h
+stays_known ctx (Instr.i32_unop o) ts st k h = grind h
+stays_known ctx (Instr.i32_binop o) ts st k h = grind h
+stays_known ctx (Instr.i32_relop o) ts st k h = grind h
+stays_known ctx (Instr.i64_unop o) ts st k h = grind h
+stays_known ctx (Instr.i64_binop o) ts st k h = grind h
+stays_known ctx (Instr.i64_relop o) ts st k h = grind h
+stays_known ctx (Instr.f32_binop o) ts st k h = grind h
+stays_known ctx (Instr.f64_binop o) ts st k h = grind h
+stays_known ctx (Instr.simd_binop o) ts st k h = grind h
+stays_known ctx (Instr.local_get i) ts st k h = grind h
+stays_known ctx (Instr.local_set i) ts st k h = grind h
+stays_known ctx (Instr.local_tee i) ts st k h = grind h
+stays_known ctx (Instr.global_get i) ts st k h = grind h
+stays_known ctx (Instr.global_set i) ts st k h = grind h
+stays_known ctx (Instr.mem_load t w g) ts st k h = grind h
+stays_known ctx (Instr.mem_store t w g) ts st k h = grind h
+stays_known ctx (Instr.block _ _) ts st k h = grind k
+stays_known ctx (Instr.loop _ _) ts st k h = grind k
+stays_known ctx (Instr.if_else _ _ _) ts st k h = grind k
+stays_known ctx (Instr.br _) ts st k h = grind k
+stays_known ctx (Instr.br_if _) ts st k h = grind k
+stays_known ctx Instr.return_instr ts st k h = grind k
+stays_known ctx (Instr.call _) ts st k h = grind k
+stays_known ctx (Instr.call_indirect _) ts st k h = grind k
+
+-- The frame with the operands of the innermost block alone, of which
+-- there are `k`, and no control frames.
+abbrev pub top_of : (k : Nat) → Frame → Frame
+top_of k f = record f { stack = take k f.stack; ctrls = [] }
+
+-- The frame after a step that took `top_of k f` to `f'`.
+abbrev pub lifted : (k : Nat) → (f f' : Frame) → Frame
+lifted k f f' = record f { locals = f'.locals; stack = f'.stack ++ drop k f.stack }
+
+abbrev pub TypedState : ValCtx → (ts : List ValType) → Store → Frame → Type 0
+TypedState C ts s f =
+    (vals_match_types f.stack ts ≡ true) × (vals_match_types f.locals C.locals ≡ true)
+    × (vals_match_types s.globals (List.map (λ (g : GlobalType). g.val_type) C.globals) ≡ true)
+
+not_after_unreachable : (m : WasmModule) (rest : InstrSeq) (s s' : Store) (f f' : Frame) → exec_instr m Instr.unreachable rest s f ≡ InstrOutcome.Next s' f' rest → ⊥
+unfolding exec_instr
+not_after_unreachable m rest s s' f f' h = grind h
+
+-- What validation knows at an instruction that leaves the control frames
+-- alone, and what follows from its step on the top operands.
+pub plain_moves : (m : WasmModule) (sigs : List FuncType) (final : List ValType) (ins : Instr) (rest : InstrSeq) (s : Store) (f : Frame) (n : Nat) (bs : List Nat)
+    → is_plain ins ≡ true → GlobalsOk m s → StateOk m sigs final n bs f.locals f.stack f.ctrls (InstrSeq.scons ins rest)
+    → (C : ValCtx) × (ts : List ValType) × (st : StackState) × TypedState C ts s (top_of (n - base_of bs) f)
+      × (check_instr C ins (known ts) ≡ some st) × (n ≡ length ts + base_of bs)
+      × ((s' : Store) (f' : Frame) → exec_instr m ins rest s (top_of (n - base_of bs) f) ≡ InstrOutcome.Next s' f' rest → TypedState C st.stack s' f'
+          → ((fuel : Nat) → step m (suc fuel) s f (InstrSeq.scons ins rest) ≡ StepResult.Running fuel s' (lifted (n - base_of bs) f f') rest)
+            × GlobalsOk m s'
+            × StateOk m sigs final (length f'.stack + base_of bs) bs f'.locals (f'.stack ++ drop (n - base_of bs) f.stack) f.ctrls rest)
+      × ((s' : Store) (t : Trap) → exec_instr m ins rest s (top_of (n - base_of bs) f) ≡ InstrOutcome.Fail s' t → (t ≡ Trap.InvalidModule → ⊥)
+          → (fuel : Nat) → step m (suc fuel) s f (InstrSeq.scons ins rest) ≡ StepResult.Trapped fuel s' t)
+unfolding check_seq step apply_fuel
+plain_moves m sigs final ins rest s f n bs k gl (inr (e1, e2, e3, e4, e5)) = grind e2
+plain_moves m sigs final ins rest s f n bs k gl (inl (ts, labels, ret, results, (below, hs), (out, h1, h2), ctl, hn)) =
+    let (st, e, after) = checked C ins rest (known ts) out h1 in
+    (C, ts, st, (subst (λ t. vals_match_types (take size f.stack) t ≡ true) (live_typed ts f.stack size (omega hn) (below, hs)) (typed_as (take size f.stack)), typed_as f.locals, subst (λ t. vals_match_types s.globals t ≡ true) gl (typed_as s.globals)), e, hn,
+      (λ s' f' ran (t1, t2, t3).
+        ((λ fuel. rw (whole _ ran (λ x. x)) refl), types_are s'.globals _ t3, next st after e s' f' ran t1 t2)),
+      (λ s' t ran no fuel. rw (whole _ ran no) refl))
+  where
+    C : ValCtx
+    C = ctx_at m sigs (types_of f.locals) labels ret
+    size : Nat
+    size = n - base_of bs
+    live : Frame
+    live = top_of size f
+    whole : (o : InstrOutcome) → exec_instr m ins rest s live ≡ o → (Stuck o → ⊥)
+        → exec_instr m ins rest s f ≡ above (drop size f.stack) f.ctrls f.call_depth o
+    whole o e ok =
+        ap (λ stk. exec_instr m ins rest s (record f { stack = stk })) (sym (take-append-drop size f.stack))
+        ∙ lifts m rest s f.locals (drop size f.stack) [] f.ctrls f.call_depth f.call_depth ins k (take size f.stack) (subst (λ o. Stuck o → ⊥) (sym e) ok)
+        ∙ ap (above (drop size f.stack) f.ctrls f.call_depth) e
+    next : (st : StackState) → check_seq C rest st ≡ some out → check_instr C ins (known ts) ≡ some st → (s' : Store) (f' : Frame)
+        → exec_instr m ins rest s live ≡ InstrOutcome.Next s' f' rest → vals_match_types f'.stack st.stack ≡ true → vals_match_types f'.locals C.locals ≡ true
+        → StateOk m sigs final (length f'.stack + base_of bs) bs f'.locals (f'.stack ++ drop size f.stack) f.ctrls rest
+    next st after e s' f' ran t1 t2 = by_known (stays_known C ins ts st k e)
+      where
+        locals_are : types_of f'.locals ≡ types_of f.locals
+        locals_are = types_are f'.locals _ t2
+        by_known : (ins ≡ Instr.unreachable) ⊎ (st ≡ known st.stack)
+            → StateOk m sigs final (length f'.stack + base_of bs) bs f'.locals (f'.stack ++ drop size f.stack) f.ctrls rest
+        by_known (inl u) = absurd (not_after_unreachable m rest s s' live f' (subst (λ i. exec_instr m i rest s live ≡ InstrOutcome.Next s' f' rest) u ran))
+        by_known (inr is) =
+            inl (st.stack, labels, ret, results,
+              (types_of (drop size f.stack), types_of_append f'.stack (drop size f.stack) ∙ ap (λ x. x ++ types_of (drop size f.stack)) (types_are f'.stack st.stack t1)),
+              (out, subst (λ ls. check_seq (ctx_at m sigs ls labels ret) rest (known st.stack) ≡ some out) (sym locals_are)
+                (subst (λ x. check_seq C rest x ≡ some out) is after), h2),
+              subst (λ ls. CtrlsOk m sigs final f.ctrls bs ls labels ret results) (sym locals_are) ctl,
+              omega (sym (types_of_length f'.stack) ∙ ap length (types_are f'.stack st.stack t1)))
+
+-- Such a step leaves the control frames as they are.
+pub no_frames : (m : WasmModule) (ins : Instr) (rest : InstrSeq) (s s' : Store) (f f' : Frame) → is_plain ins ≡ true → f.ctrls ≡ []
+    → exec_instr m ins rest s f ≡ InstrOutcome.Next s' f' rest → f'.ctrls ≡ []
+no_frames m ins rest s s' f f' plain none_there ran =
+    let start : exec_instr m ins rest s (record { locals = f.locals; stack = f.stack; ctrls = []; call_depth = f.call_depth }) ≡ InstrOutcome.Next s' f' rest =
+      rw none_there at ran in
+    let going : Stuck (exec_instr m ins rest s (record { locals = f.locals; stack = f.stack; ctrls = []; call_depth = f.call_depth })) → ⊥ = rw start (λ x. x) in
+    let same = lifts m rest s f.locals [] [] [] f.call_depth f.call_depth ins plain f.stack going in
+    let same' : InstrOutcome.Next s' f' rest ≡ above [] [] f.call_depth (InstrOutcome.Next s' f' rest) =
+      rw (append-nil f.stack, start) at same in
+    let frames : f' ≡ record { locals = f'.locals; stack = f'.stack ++ []; ctrls = []; call_depth = f.call_depth } = cc only same' in
+    ap (λ f. f.ctrls) frames

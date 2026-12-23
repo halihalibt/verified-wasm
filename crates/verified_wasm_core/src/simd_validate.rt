@@ -1,0 +1,217 @@
+//! Immediates and operand types of the fixed-width SIMD instructions, by the opcode after the `0xFD` prefix.
+use crate::leb128::{decode_u32_leb128, read_u64_le, read_u8};
+use crate::simd_vec::SimdOp;
+use crate::types::{DecodeErr, EngineConfig, ValType, WasmOp};
+use crate::validator::{CtrlEntry, decode_checked_memarg, pop_expect, push_ty};
+
+/// One instruction: its 16-byte immediate, if it has one, what it pops, the last operand first, and what it pushes.
+#[derive(Clone, Copy)]
+struct SimdInstr {
+    halves: Option<(u64, u64)>,
+    op: SimdOp,
+    pops: [Option<ValType>; 3],
+    push: Option<ValType>,
+}
+
+const V: Option<ValType> = Some(ValType::V128);
+const I: Option<ValType> = Some(ValType::I32);
+
+fn opcode(sub: u32) -> u16 {
+    (sub % 65536) as u16
+}
+
+fn plain(sub: u32, pops: [Option<ValType>; 3], push: Option<ValType>) -> SimdInstr {
+    SimdInstr { op: SimdOp::Plain { op: opcode(sub), lane: 0 }, halves: None, pops, push }
+}
+
+fn is_float(sub: u32) -> bool {
+    match sub {
+        19 | 20 | 31..=34 | 65..=76 | 94 | 95 | 103..=106 | 116 | 117 | 122 | 148 | 224..=255 => true,
+        _ => false,
+    }
+}
+
+/// The instructions without an immediate.
+fn plain_instr(sub: u32) -> Result<SimdInstr, DecodeErr> {
+    match sub {
+        15..=17 => Ok(plain(sub, [I, None, None], V)),
+        18 => Ok(plain(sub, [Some(ValType::I64), None, None], V)),
+        19 => Ok(plain(sub, [Some(ValType::F32), None, None], V)),
+        20 => Ok(plain(sub, [Some(ValType::F64), None, None], V)),
+        82 => Ok(plain(sub, [V, V, V], V)),
+        83 | 99 | 100 | 131 | 132 | 163 | 164 | 195 | 196 => Ok(plain(sub, [V, None, None], I)),
+        107..=109 | 139..=141 | 171..=173 | 203..=205 => Ok(plain(sub, [I, V, None], V)),
+        77 | 96..=98 | 103..=106 | 116 | 117 | 122 | 124..=129 | 135..=138 | 148 | 160 | 161 | 167..=170
+        | 192 | 193 | 199..=202 | 224 | 225 | 227 | 236 | 237 | 239 => Ok(plain(sub, [V, None, None], V)),
+        14 | 35..=76 | 78..=81 | 101 | 102 | 110..=115 | 118..=121 | 123 | 130 | 133 | 134 | 142..=147
+        | 149..=153 | 155..=159 | 174 | 177 | 181..=186 | 188..=191 | 206 | 209 | 213..=223 | 228..=235
+        | 240..=247 => Ok(plain(sub, [V, V, None], V)),
+        // The conversions between floats and integers and the relaxed operations stay unsupported.
+        94 | 95 | 248..=255 => Err(DecodeErr::UnverifiedStubSocket(401)),
+        _ => if sub >= 256 { Err(DecodeErr::UnverifiedStubSocket(401)) } else { Err(DecodeErr::InvalidTypeByte) },
+    }
+}
+
+fn read_lane(bytes: &[u8], pos: usize, count: u8) -> Result<(u8, usize), DecodeErr> {
+    let (lane, next) = read_u8(bytes, pos)?;
+    if lane >= count { Err(DecodeErr::UnknownIndex) } else { Ok((lane, next)) }
+}
+
+/// `extract_lane` and `replace_lane`.
+fn lane_instr(sub: u32, bytes: &[u8], pos: usize) -> Result<(SimdInstr, usize), DecodeErr> {
+    let (count, scalar, replace) = match sub {
+        21 | 22 => (16, I, false),
+        23 => (16, I, true),
+        24 | 25 => (8, I, false),
+        26 => (8, I, true),
+        27 => (4, I, false),
+        28 => (4, I, true),
+        29 => (2, Some(ValType::I64), false),
+        30 => (2, Some(ValType::I64), true),
+        31 => (4, Some(ValType::F32), false),
+        32 => (4, Some(ValType::F32), true),
+        33 => (2, Some(ValType::F64), false),
+        _ => (2, Some(ValType::F64), true),
+    };
+    let (lane, next) = read_lane(bytes, pos, count)?;
+    let op = SimdOp::Plain { op: opcode(sub), lane };
+    let pops = if replace { [scalar, V, None] } else { [V, None, None] };
+    Ok((SimdInstr { op, halves: None, pops, push: if replace { V } else { scalar } }, next))
+}
+
+fn memory_instr(sub: u32, bytes: &[u8], pos: usize, has_mem: bool) -> Result<(SimdInstr, usize), DecodeErr> {
+    let max_align = match sub {
+        0 | 11 => 4,
+        7 | 84 | 88 => 0,
+        8 | 85 | 89 => 1,
+        9 | 86 | 90 | 92 => 2,
+        _ => 3,
+    };
+    let (_, offset, next) = decode_checked_memarg(bytes, pos, max_align, has_mem)?;
+    if sub < 84 || sub > 91 {
+        let instr = if sub == 11 {
+            SimdInstr { op: SimdOp::Store { offset }, halves: None, pops: [V, I, None], push: None }
+        } else {
+            SimdInstr { op: SimdOp::Load { kind: (sub % 256) as u8, offset }, halves: None, pops: [I, None, None], push: V }
+        };
+        return Ok((instr, next));
+    }
+    let size = sub % 4;
+    let (lane, next) = read_lane(bytes, next, 16u8.wrapping_shr(size))?;
+    let bits = 8u8.wrapping_shl(size);
+    let (op, push) = if sub < 88 {
+        (SimdOp::LoadLane { bits, lane, offset }, V)
+    } else {
+        (SimdOp::StoreLane { bits, lane, offset }, None)
+    };
+    Ok((SimdInstr { op, halves: None, pops: [V, I, None], push }, next))
+}
+
+/// `v128.const` and `i8x16.shuffle`.
+fn wide_instr(sub: u32, bytes: &[u8], pos: usize) -> Result<(SimdInstr, usize), DecodeErr> {
+    let (lo, middle) = read_u64_le(bytes, pos)?;
+    let (hi, next) = read_u64_le(bytes, middle)?;
+    let halves = Some((lo, hi));
+    if sub == 12 {
+        return Ok((SimdInstr { halves, op: SimdOp::Const(hi), pops: [None, None, None], push: V }, next));
+    }
+    if ((lo | hi) & 0xE0E0_E0E0_E0E0_E0E0) != 0 {
+        return Err(DecodeErr::UnknownIndex);
+    }
+    Ok((SimdInstr { halves, op: SimdOp::Shuffle, pops: [V, V, None], push: V }, next))
+}
+
+fn decode_simd(
+    sub: u32,
+    bytes: &[u8],
+    pos: usize,
+    has_mem: bool,
+    cfg: EngineConfig,
+) -> Result<(SimdInstr, usize), DecodeErr> {
+    if is_float(sub) && !cfg.wasm_floats_enabled {
+        return Err(DecodeErr::FloatsDisabled);
+    }
+    match sub {
+        0..=11 | 84..=93 => memory_instr(sub, bytes, pos, has_mem),
+        12 | 13 => wide_instr(sub, bytes, pos),
+        21..=34 => lane_instr(sub, bytes, pos),
+        _ => Ok((plain_instr(sub)?, pos)),
+    }
+}
+
+/// Pops one operand. A `v128` has two entries on the operand stack, one for each slot.
+fn pop_operand(
+    stack: &mut Vec<Option<ValType>>,
+    ctrls: &[CtrlEntry],
+    ty: Option<ValType>,
+) -> Result<Option<ValType>, DecodeErr> {
+    let found = pop_expect(stack, ctrls, ty)?;
+    if found == V { pop_expect(stack, ctrls, V) } else { Ok(found) }
+}
+
+fn push_operand(stack: &mut Vec<Option<ValType>>, ty: Option<ValType>, max_stack: &mut u32) -> Result<(), DecodeErr> {
+    if ty == V {
+        push_ty(stack, V, max_stack)?;
+    }
+    push_ty(stack, ty, max_stack)
+}
+
+/// Checks and lowers the instruction after the prefix `0xFD`, and returns the position after it.
+pub fn check_simd(
+    code: (&[u8], usize),
+    has_mem: bool,
+    cfg: EngineConfig,
+    stack: &mut Vec<Option<ValType>>,
+    ctrls: &[CtrlEntry],
+    max_stack: &mut u32,
+    ops: &mut Vec<WasmOp>,
+) -> Result<usize, DecodeErr> {
+    let (sub, next) = decode_u32_leb128(code.0, code.1)?;
+    let (instr, end) = decode_simd(sub, code.0, next, has_mem, cfg)?;
+    if let Some((lo, hi)) = instr.halves {
+        ops.push(WasmOp::Simd(SimdOp::Half(lo)));
+        if let SimdOp::Shuffle = instr.op {
+            // The indices are on the stack above both operands while it runs.
+            ops.push(WasmOp::Simd(SimdOp::Half(hi)));
+            push_operand(stack, V, max_stack)?;
+            let _ = pop_operand(stack, ctrls, V)?;
+        }
+    }
+    let mut taken: usize = 0;
+    while taken < 3 {
+        if instr.pops[taken].is_some() {
+            let _ = pop_operand(stack, ctrls, instr.pops[taken])?;
+        }
+        taken += 1;
+    }
+    if instr.push.is_some() {
+        push_operand(stack, instr.push, max_stack)?;
+    }
+    ops.push(WasmOp::Simd(instr.op));
+    Ok(end)
+}
+
+/// Checks `drop` (`is_select` false) or the untyped `select` on operands of any type, `v128` included.
+pub fn check_parametric(
+    is_select: bool,
+    stack: &mut Vec<Option<ValType>>,
+    ctrls: &[CtrlEntry],
+    max_stack: &mut u32,
+) -> Result<WasmOp, DecodeErr> {
+    if !is_select {
+        let found = pop_operand(stack, ctrls, None)?;
+        return Ok(if found == V { WasmOp::Simd(SimdOp::Drop) } else { WasmOp::Drop });
+    }
+    let _ = pop_operand(stack, ctrls, I)?;
+    let t2 = pop_operand(stack, ctrls, None)?;
+    let t1 = pop_operand(stack, ctrls, t2)?;
+    let res = match (t1, t2) {
+        (Some(a), Some(b)) if a == b => Some(a),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+        _ => return Err(DecodeErr::TypeMismatch),
+    };
+    push_operand(stack, res, max_stack)?;
+    Ok(if res == V { WasmOp::Simd(SimdOp::Select) } else { WasmOp::Select })
+}

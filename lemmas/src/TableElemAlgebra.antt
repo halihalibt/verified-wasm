@@ -1,0 +1,116 @@
+-- Element-segment placement algebra for `VerifiedWasmSpec.Syntax.TableType`.
+-- The spec carries tables as a `List TableType` (each with `Limits`) and no
+-- element-segment record, so a segment is modelled here as the list of
+-- function indices it writes, placed at an offset into a table whose
+-- declared minimum size is `t.limits.min`.  Every law is stated for an
+-- arbitrary table, offset and segment, so it applies at any table index
+-- and any segment length without a per-size unfolding.
+use X86.Std.List
+from X86.Init use List, Nat, [], addNat, some, suc, zero, ◌++◌, ◌+◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌
+from VerifiedWasmSpec.Syntax use TableType
+from std.Path use ap, sym, ◌∙◌
+
+-- Length of a concatenation, for the spec's list length.  (Proved here by
+-- induction on the left segment; it is the only list fact the segment
+-- splitting laws below consume.)
+length_append : {A : Type 0} (xs ys : List A)
+    → List.length (xs ++ ys) ≡ List.length xs + List.length ys
+length_append [] ys = sym (omega)
+length_append (x ∷ xs) ys = ap suc (length_append xs ys) ∙ omega
+
+-- An index that resolves in a list is below its length.  This is the
+-- table-index form of the same fact the validator's export and
+-- `call_indirect` gates rely on, stated for any element type.
+get_index_lt : {A : Type 0} (xs : List A) (i : Nat) (x : A)
+    → List.get? xs i ≡ some x → i < List.length xs
+get_index_lt [] i x h = absurd cc
+get_index_lt (y ∷ xs) zero x h = omega
+get_index_lt (y ∷ xs) (suc i) x h = omega (get_index_lt xs i x h)
+
+-- Resolving an index in the right half of a concatenated table list:
+-- shifting the index by the left half's length lands on the same entry.
+-- This is how a table index survives appending further tables.
+pub table_get_append_right : (ts us : List TableType) (i : Nat)
+    → List.get? (ts ++ us) (List.length ts + i) ≡ List.get? us i
+table_get_append_right [] us i = ap (List.get? us) (omega)
+table_get_append_right (t ∷ ts) us i =
+    let step : suc (List.length ts) + i ≡ suc (List.length ts + i) = omega in
+    ap (λ k. List.get? ((t ∷ ts) ++ us) k) step ∙ table_get_append_right ts us i
+
+-- A segment fits a table when every slot it writes lies inside the
+-- table's declared minimum size.
+abbrev pub elem_fits : TableType → Nat → List Nat → Type 0
+elem_fits t offset seg = offset + List.length seg ≤ t.limits.min
+
+-- Every individual slot of a fitting segment is a valid table index:
+-- the offset plus any in-segment position stays below the minimum size.
+pub elem_fits_index_lt : (t : TableType) (offset : Nat) (seg : List Nat) (k : Nat)
+    → elem_fits t offset seg → k < List.length seg → offset + k < t.limits.min
+elem_fits_index_lt t offset seg k hfit hk = omega (hfit, hk)
+
+-- The slot written for a resolved segment entry is a valid table index.
+-- Combines the segment fit with index resolution inside the segment, so a
+-- caller holding `List.get? seg k ≡ some f` gets the bound directly.
+pub elem_fits_entry_index_lt :
+    (t : TableType) (offset : Nat) (seg : List Nat) (k f : Nat)
+    → elem_fits t offset seg → List.get? seg k ≡ some f
+    → offset + k < t.limits.min
+elem_fits_entry_index_lt t offset seg k f hfit hget =
+    elem_fits_index_lt t offset seg k hfit (get_index_lt seg k f hget)
+
+-- Splitting a fitting segment at any point: the left part fits at the
+-- original offset and the right part fits at the offset advanced past
+-- the left part.  No slot is gained or lost by the split: the explicit
+-- bounds say the two part lengths still add up to a span ending at or
+-- below the table's declared minimum.
+pub elem_fits_append_split :
+    (t : TableType) (offset : Nat) (xs ys : List Nat)
+    → elem_fits t offset (xs ++ ys)
+    → (elem_fits t offset xs × elem_fits t (offset + List.length xs) ys)
+      × (offset + (List.length xs + List.length ys) ≤ t.limits.min)
+      × (offset + List.length (xs ++ ys) ≤ t.limits.min)
+elem_fits_append_split t offset xs ys hfit =
+    let hlen : List.length (xs ++ ys)
+            ≡ List.length xs + List.length ys =
+          length_append xs ys in
+    let htotal : offset + (List.length xs + List.length ys)
+            ≤ t.limits.min =
+          omega (hfit, hlen) in
+    ((omega (hfit, hlen), omega (hfit, hlen)),
+     htotal,
+     omega (hfit, hlen))
+
+-- The converse: two consecutively placed fitting segments join into one
+-- fitting segment.  Together with the split law this makes segment
+-- placement compositional in both directions.  The explicit bounds
+-- record the joined span, both as the length of the concatenation and
+-- as the sum of the two part lengths, against the declared minimum.
+pub elem_fits_append_join :
+    (t : TableType) (offset : Nat) (xs ys : List Nat)
+    → elem_fits t offset xs
+    → elem_fits t (offset + List.length xs) ys
+    → elem_fits t offset (xs ++ ys)
+      × (offset + List.length (xs ++ ys) ≤ t.limits.min)
+      × (offset + (List.length xs + List.length ys) ≤ t.limits.min)
+elem_fits_append_join t offset xs ys hx hy =
+    let hlen : List.length (xs ++ ys)
+            ≡ List.length xs + List.length ys =
+          length_append xs ys in
+    let htotal : offset + (List.length xs + List.length ys)
+            ≤ t.limits.min =
+          omega (hx, hy, hlen) in
+    (omega (hx, hy, hlen),
+     omega (hx, hy, hlen),
+     htotal)
+
+-- Fit is monotone in the table and antitone in the offset: a segment
+-- that fits a smaller table at a later offset also fits any table with a
+-- larger declared minimum at any earlier offset.  This is the law a
+-- table-growth step (raising `limits.min`) relies on.
+pub elem_fits_mono :
+    (t u : TableType) (offset offset' : Nat) (seg : List Nat)
+    → elem_fits t offset seg
+    → offset' ≤ offset
+    → t.limits.min ≤ u.limits.min
+    → elem_fits u offset' seg
+elem_fits_mono t u offset offset' seg hfit hoff hmin = omega (hfit, hoff, hmin)

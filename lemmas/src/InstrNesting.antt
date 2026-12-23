@@ -1,0 +1,284 @@
+-- The nested part of the binary format (W3C WebAssembly Core, sections 5.4.1 and 5.4.9): blocks with their code inside, up to
+-- the marker that closes them.
+--
+-- `read_code` reads the tree of the frozen instructions from the bytes, and `read_body` a whole function body. `build` makes the same
+-- tree from a list of tokens, and `body_built` says that the two agree.
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+pub from VerifiedWasmLemmas.InstrEncoding use Token, read_tokens
+from VerifiedWasmLemmas.InstrEncoding use add_token, read_token
+from VerifiedWasmSpec.Syntax use BlockType, FuncType, Instr, InstrSeq
+use X86.Base.Bits
+from X86.Init use Bool, List, Option, [], false, none, some, true, ◌∷◌
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The code of one block: its instructions, the opcode of the marker that closes it, and what is behind that marker, which
+-- is a position in the bytes or a list of tokens.
+abbrev pub Code : Type 0 → Type 0
+Code S = Option ((InstrSeq × ℕ) × S)
+
+abbrev pub add_instr : {S : Type 0} → Instr → Code S → Code S
+add_instr i = elim [ none ↦ none | some ((code, mark), next) ↦ some ((InstrSeq.scons i code, mark), next) ]
+
+-- `then` goes on behind a block that `end` closes. Another marker is a fault.
+abbrev pub ended : {S : Type 0} → (InstrSeq → S → Code S) → Code S → Code S
+ended then = elim [ none ↦ none | some ((code, mark), next) ↦ cond (eqb mark 11) (then code next) none ]
+
+-- The two branches of an `if`. Without `else` the second one is empty.
+abbrev pub branches : {S : Type 0} → (InstrSeq → InstrSeq → S → Code S) → (S → Code S) → Code S → Code S
+branches then more = elim [
+  | none ↦ none
+  | some ((first, mark), next) ↦ cond (eqb mark 5) (ended (then first) (more next)) (cond (eqb mark 11) (then first InstrSeq.snil next) none)
+]
+
+-- One instruction and the code after it, up to the marker that closes the block around it. `more` reads code. A token that is a
+-- header has nothing inside yet, and gets it here.
+abbrev pub nest : {S : Type 0} → (S → Code S) → Instr → S → Code S
+nest more (Instr.block bt _) next = ended (λ inner after. add_instr (Instr.block bt inner) (more after)) (more next)
+nest more (Instr.loop bt _) next = ended (λ inner after. add_instr (Instr.loop bt inner) (more after)) (more next)
+nest more (Instr.if_else bt _ _) next = branches (λ first second after. add_instr (Instr.if_else bt first second) (more after)) more (more next)
+nest more i next = add_instr i (more next)
+
+-- A block type that is the index of a type without parameters and with at most one result is the same as the short form, which
+-- names the result.
+abbrev pub short : BlockType → FuncType → BlockType
+short bt sig = elim sig.params [
+  | [] ↦ elim sig.results [ [] ↦ BlockType.empty | ty ∷ more ↦ elim more [ [] ↦ BlockType.val ty | _ ∷ _ ↦ bt ] ]
+  | _ ∷ _ ↦ bt
+]
+
+abbrev pub settle : List FuncType → BlockType → BlockType
+settle types (BlockType.type_idx idx) = elim (get_elem? types idx) [ none ↦ BlockType.type_idx idx | some sig ↦ short (BlockType.type_idx idx) sig ]
+settle types bt = bt
+
+abbrev pub settle_instr : List FuncType → Instr → Instr
+settle_instr types (Instr.block bt code) = Instr.block (settle types bt) code
+settle_instr types (Instr.loop bt code) = Instr.loop (settle types bt) code
+settle_instr types (Instr.if_else bt first second) = Instr.if_else (settle types bt) first second
+settle_instr types i = i
+
+abbrev pub settle_token : List FuncType → Token → Token
+settle_token types (inl i) = inl (settle_instr types i)
+settle_token types (inr mark) = inr mark
+
+-- The nested grammar on the bytes `raw`, with the block types in the short form.
+unfoldable pub read_code : (fuel : ℕ) → List FuncType → List ℕ → ℕ → Code ℕ
+read_code zero types raw p = none
+read_code (suc fuel) types raw p = elim (read_token raw p) [
+  | none ↦ none
+  | some (inr mark, next) ↦ some ((InstrSeq.snil, mark), next)
+  | some (inl i, next) ↦ nest (read_code fuel types raw) (settle_instr types i) next
+]
+
+-- A function body: code that `end` closes, with nothing behind it. Each instruction has at least one byte, so the number of the
+-- bytes is enough fuel.
+unfoldable pub read_body : List FuncType → List ℕ → Option InstrSeq
+read_body types raw = elim (read_code (length raw) types raw 0) [
+  | none ↦ none
+  | some ((code, mark), next) ↦ cond (eqb mark 11) (cond (leb (length raw) next) (some code) none) none
+]
+
+-- The same tree from a list of tokens.
+unfoldable pub build : (fuel : ℕ) → List Token → Code (List Token)
+build zero tokens = none
+build (suc fuel) [] = none
+build (suc fuel) (inr mark ∷ more) = some ((InstrSeq.snil, mark), more)
+build (suc fuel) (inl i ∷ more) = nest (build fuel) i more
+
+-- ---- Both read the same
+
+-- If the tokens give code, then the bytes give the same code, and what is behind is related by `R`.
+abbrev Agree : (ℕ → List Token → Type 0) → Code ℕ → Code (List Token) → Type 0
+Agree R a b = (c : InstrSeq × ℕ) (rest : List Token) → b ≡ some (c, rest) → (next : ℕ) × (a ≡ some (c, next)) × R next rest
+
+agree_add : (R : ℕ → List Token → Type 0) (i : Instr) (a : Code ℕ) (b : Code (List Token)) → Agree R a b → Agree R (add_instr i a) (add_instr i b)
+agree_add R i a none h c rest is = absurd (cc only is)
+agree_add R i a (some ((code, mark), after)) h c rest is =
+  let (next, a_is, r) = h (code, mark) after refl in
+  (next, rw a_is (cc only is), subst (R next) (cc only is) r)
+
+agree_ended : (R : ℕ → List Token → Type 0) (then : InstrSeq → ℕ → Code ℕ) (then' : InstrSeq → List Token → Code (List Token))
+    (a : Code ℕ) (b : Code (List Token)) → ((code : InstrSeq) (next : ℕ) (rest : List Token) → R next rest → Agree R (then code next) (then' code rest))
+    → Agree R a b → Agree R (ended then a) (ended then' b)
+agree_ended R then then' a none on h c rest is = absurd (cc only is)
+agree_ended R then then' a (some ((code, mark), after)) on h c rest is = by_mark (eqb mark 11) refl
+  where
+    by_mark : (closes : Bool) → eqb mark 11 ≡ closes → (next : ℕ) × (ended then a ≡ some (c, next)) × R next rest
+    by_mark false other = absurd (cc only (rw other at is))
+    by_mark true same =
+      let (mid, a_is, r) = h (code, mark) after refl in
+      let (next, then_is, r') = on code mid after r c rest (rw same at is) in
+      (next, rw (a_is, same) then_is, r')
+
+agree_branches : (R : ℕ → List Token → Type 0) (then : InstrSeq → InstrSeq → ℕ → Code ℕ) (then' : InstrSeq → InstrSeq → List Token → Code (List Token))
+    (more : ℕ → Code ℕ) (more' : List Token → Code (List Token)) (a : Code ℕ) (b : Code (List Token))
+    → ((first second : InstrSeq) (next : ℕ) (rest : List Token) → R next rest → Agree R (then first second next) (then' first second rest))
+    → ((next : ℕ) (rest : List Token) → R next rest → Agree R (more next) (more' rest))
+    → Agree R a b → Agree R (branches then more a) (branches then' more' b)
+agree_branches R then then' more more' a none on go h c rest is = absurd (cc only is)
+agree_branches R then then' more more' a (some ((first, mark), after)) on go h c rest is = by_mark (eqb mark 5) refl (eqb mark 11) refl
+  where
+    by_mark : (turns : Bool) → eqb mark 5 ≡ turns → (closes : Bool) → eqb mark 11 ≡ closes → (next : ℕ) × (branches then more a ≡ some (c, next)) × R next rest
+    by_mark true same _ _ =
+      let (mid, a_is, r) = h (first, mark) after refl in
+      let (next, then_is, r') = agree_ended R (then first) (then' first) (more mid) (more' after) (on first) (go mid after r) c rest (rw same at is) in
+      (next, rw (a_is, same) then_is, r')
+    by_mark false other true same =
+      let (mid, a_is, r) = h (first, mark) after refl in
+      let (next, then_is, r') = on first InstrSeq.snil mid after r c rest (rw (other, same) at is) in
+      (next, rw (a_is, other, same) then_is, r')
+    by_mark false other false other' = absurd (cc only (rw (other, other') at is))
+
+agree_nest : (R : ℕ → List Token → Type 0) (more : ℕ → Code ℕ) (more' : List Token → Code (List Token)) (i : Instr) (next : ℕ) (rest : List Token)
+    → ((next : ℕ) (rest : List Token) → R next rest → Agree R (more next) (more' rest)) → R next rest → Agree R (nest more i next) (nest more' i rest)
+agree_nest R more more' (Instr.block bt _) next rest go r =
+  agree_ended R (λ inner after. add_instr (Instr.block bt inner) (more after)) (λ inner after. add_instr (Instr.block bt inner) (more' after)) (more next) (more' rest)
+    (λ inner n rs r'. agree_add R (Instr.block bt inner) (more n) (more' rs) (go n rs r')) (go next rest r)
+agree_nest R more more' (Instr.loop bt _) next rest go r =
+  agree_ended R (λ inner after. add_instr (Instr.loop bt inner) (more after)) (λ inner after. add_instr (Instr.loop bt inner) (more' after)) (more next) (more' rest)
+    (λ inner n rs r'. agree_add R (Instr.loop bt inner) (more n) (more' rs) (go n rs r')) (go next rest r)
+agree_nest R more more' (Instr.if_else bt _ _) next rest go r =
+  agree_branches R (λ first second after. add_instr (Instr.if_else bt first second) (more after)) (λ first second after. add_instr (Instr.if_else bt first second) (more' after))
+    more more' (more next) (more' rest)
+    (λ first second n rs r'. agree_add R (Instr.if_else bt first second) (more n) (more' rs) (go n rs r')) go (go next rest r)
+agree_nest R more more' Instr.nop next rest go r = agree_add R Instr.nop (more next) (more' rest) (go next rest r)
+agree_nest R more more' Instr.unreachable next rest go r = agree_add R Instr.unreachable (more next) (more' rest) (go next rest r)
+agree_nest R more more' Instr.drop next rest go r = agree_add R Instr.drop (more next) (more' rest) (go next rest r)
+agree_nest R more more' Instr.select next rest go r = agree_add R Instr.select (more next) (more' rest) (go next rest r)
+agree_nest R more more' Instr.i32_eqz next rest go r = agree_add R Instr.i32_eqz (more next) (more' rest) (go next rest r)
+agree_nest R more more' Instr.i64_eqz next rest go r = agree_add R Instr.i64_eqz (more next) (more' rest) (go next rest r)
+agree_nest R more more' Instr.i32_wrap_i64 next rest go r = agree_add R Instr.i32_wrap_i64 (more next) (more' rest) (go next rest r)
+agree_nest R more more' Instr.i64_extend_i32_s next rest go r = agree_add R Instr.i64_extend_i32_s (more next) (more' rest) (go next rest r)
+agree_nest R more more' Instr.i64_extend_i32_u next rest go r = agree_add R Instr.i64_extend_i32_u (more next) (more' rest) (go next rest r)
+agree_nest R more more' Instr.memory_size next rest go r = agree_add R Instr.memory_size (more next) (more' rest) (go next rest r)
+agree_nest R more more' Instr.memory_grow next rest go r = agree_add R Instr.memory_grow (more next) (more' rest) (go next rest r)
+agree_nest R more more' Instr.return_instr next rest go r = agree_add R Instr.return_instr (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.i32_const a) next rest go r = agree_add R (Instr.i32_const a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.i64_const a) next rest go r = agree_add R (Instr.i64_const a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.f32_const a) next rest go r = agree_add R (Instr.f32_const a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.f64_const a) next rest go r = agree_add R (Instr.f64_const a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.v128_const a) next rest go r = agree_add R (Instr.v128_const a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.i32_unop a) next rest go r = agree_add R (Instr.i32_unop a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.i32_binop a) next rest go r = agree_add R (Instr.i32_binop a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.i32_relop a) next rest go r = agree_add R (Instr.i32_relop a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.i64_unop a) next rest go r = agree_add R (Instr.i64_unop a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.i64_binop a) next rest go r = agree_add R (Instr.i64_binop a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.i64_relop a) next rest go r = agree_add R (Instr.i64_relop a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.f32_binop a) next rest go r = agree_add R (Instr.f32_binop a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.f64_binop a) next rest go r = agree_add R (Instr.f64_binop a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.simd_binop a) next rest go r = agree_add R (Instr.simd_binop a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.local_get a) next rest go r = agree_add R (Instr.local_get a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.local_set a) next rest go r = agree_add R (Instr.local_set a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.local_tee a) next rest go r = agree_add R (Instr.local_tee a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.global_get a) next rest go r = agree_add R (Instr.global_get a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.global_set a) next rest go r = agree_add R (Instr.global_set a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.br a) next rest go r = agree_add R (Instr.br a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.br_if a) next rest go r = agree_add R (Instr.br_if a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.call a) next rest go r = agree_add R (Instr.call a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.call_indirect a) next rest go r = agree_add R (Instr.call_indirect a) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.mem_load a b c) next rest go r = agree_add R (Instr.mem_load a b c) (more next) (more' rest) (go next rest r)
+agree_nest R more more' (Instr.mem_store a b c) next rest go r = agree_add R (Instr.mem_store a b c) (more next) (more' rest) (go next rest r)
+
+-- The tokens `rest` are those of the bytes from `next` on, with the block types in the short form.
+abbrev Behind : List FuncType → List ℕ → ℕ → List Token → Type 0
+Behind types raw next rest = (left : List Token) × (m : ℕ) × (read_tokens m raw next ≡ some left) × (rest ≡ map (settle_token types) left)
+
+first_token : (m : ℕ) (raw : List ℕ) (p : ℕ) (token : Token) (more : List Token) → read_tokens m raw p ≡ some (token ∷ more)
+    → (next : ℕ) × (m' : ℕ) × (read_token raw p ≡ some (token, next)) × (read_tokens m' raw next ≡ some more)
+unfolding read_tokens
+first_token zero raw p token more is = by_end (leb (length raw) p) is
+  where
+    by_end : (over : Bool) → cond over (some []) none ≡ some (token ∷ more)
+        → (next : ℕ) × (m' : ℕ) × (read_token raw p ≡ some (token, next)) × (read_tokens m' raw next ≡ some more)
+    by_end true is = absurd (cc only is)
+    by_end false is = absurd (cc only is)
+first_token (suc m) raw p token more is = by_end (leb (length raw) p) is
+  where
+    by_rest : (found : Token) (next : ℕ) (left : Option (List Token)) → read_token raw p ≡ some (found, next) → read_tokens m raw next ≡ left
+        → add_token found left ≡ some (token ∷ more) → (next : ℕ) × (m' : ℕ) × (read_token raw p ≡ some (token, next)) × (read_tokens m' raw next ≡ some more)
+    by_rest found next none read left_is is = absurd (cc only is)
+    by_rest found next (some left) read left_is is = (next, m, cc only (read, is), cc only (left_is, is))
+    by_read : (read : Option (Token × ℕ)) → read_token raw p ≡ read
+        → elim read [ none ↦ none | some (found, next) ↦ add_token found (read_tokens m raw next) ] ≡ some (token ∷ more)
+        → (next : ℕ) × (m' : ℕ) × (read_token raw p ≡ some (token, next)) × (read_tokens m' raw next ≡ some more)
+    by_read none read is = absurd (cc only is)
+    by_read (some (found, next)) read is = by_rest found next (read_tokens m raw next) read refl is
+    by_end : (over : Bool) → cond over (some []) (elim (read_token raw p) [ none ↦ none | some (found, next) ↦ add_token found (read_tokens m raw next) ]) ≡ some (token ∷ more)
+        → (next : ℕ) × (m' : ℕ) × (read_token raw p ≡ some (token, next)) × (read_tokens m' raw next ≡ some more)
+    by_end true is = absurd (cc only is)
+    by_end false is = by_read (read_token raw p) refl is
+
+carried : (fuel : ℕ) (types : List FuncType) (raw : List ℕ) (p : ℕ) (rest : List Token) → Behind types raw p rest
+    → Agree (Behind types raw) (read_code fuel types raw p) (build fuel rest)
+unfolding read_code build
+carried zero types raw p rest _ c left is = absurd (cc only is)
+carried (suc fuel) types raw p rest ([], m, reads, rest_is) c left is = absurd (cc only (rw rest_is at is))
+carried (suc fuel) types raw p rest (inr mark ∷ more, m, reads, rest_is) c left is =
+  let (next, m', read, reads') = first_token m raw p (inr mark) more reads in
+  let there : Code (List Token) = some ((InstrSeq.snil, mark), map (settle_token types) more) in
+  let done : there ≡ some (c, left) = rw rest_is at is in
+  (next, rw read (cc only done), (more, m', reads', cc only done))
+carried (suc fuel) types raw p rest (inl i ∷ more, m, reads, rest_is) c left is =
+  let (next, m', read, reads') = first_token m raw p (inl i) more reads in
+  let (after, code_is, behind) = agree_nest (Behind types raw) (read_code fuel types raw) (build fuel) (settle_instr types i) next (map (settle_token types) more)
+    (λ n rs b. carried fuel types raw n rs b) (more, m', reads', refl) c left (rw rest_is at is) in
+  (after, rw read code_is, behind)
+
+pub tokens_count : (fuel : ℕ) (raw : List ℕ) (p : ℕ) (tokens : List Token) → read_tokens fuel raw p ≡ some tokens → length tokens ≤ fuel
+unfolding read_tokens
+tokens_count fuel raw p [] is = omega only
+tokens_count zero raw p (token ∷ more) is = by_end (leb (length raw) p) is
+  where
+    by_end : (over : Bool) → cond over (some []) none ≡ some (token ∷ more) → length (token ∷ more) ≤ 0
+    by_end true is = absurd (cc only is)
+    by_end false is = absurd (cc only is)
+tokens_count (suc fuel) raw p (token ∷ more) is = by_end (λ next. tokens_count fuel raw next more) (leb (length raw) p) is
+  where
+    by_rest : ((next : ℕ) → read_tokens fuel raw next ≡ some more → length more ≤ fuel) → (found : Token) (next : ℕ) (left : Option (List Token)) → read_tokens fuel raw next ≡ left → add_token found left ≡ some (token ∷ more)
+        → length (token ∷ more) ≤ suc fuel
+    by_rest go found next none left_is is = absurd (cc only is)
+    by_rest go found next (some left) left_is is =
+      let counted : length more ≤ fuel = go next (cc only (left_is, is)) in omega only counted
+    by_read : ((next : ℕ) → read_tokens fuel raw next ≡ some more → length more ≤ fuel) → (read : Option (Token × ℕ)) → elim read [ none ↦ none | some (found, next) ↦ add_token found (read_tokens fuel raw next) ] ≡ some (token ∷ more)
+        → length (token ∷ more) ≤ suc fuel
+    by_read go none is = absurd (cc only is)
+    by_read go (some (found, next)) is = by_rest go found next (read_tokens fuel raw next) refl is
+    by_end : ((next : ℕ) → read_tokens fuel raw next ≡ some more → length more ≤ fuel) → (over : Bool) → cond over (some []) (elim (read_token raw p) [ none ↦ none | some (found, next) ↦ add_token found (read_tokens fuel raw next) ]) ≡ some (token ∷ more)
+        → length (token ∷ more) ≤ suc fuel
+    by_end go true is = absurd (cc only is)
+    by_end go false is = by_read go (read_token raw p) is
+
+-- If the tokens of the bytes give a tree that `end` closes, with no token behind it, then the grammar reads this tree.
+pub body_built : (types : List FuncType) (raw : List ℕ) (tokens : List Token) (code : InstrSeq) → read_tokens (length raw) raw 0 ≡ some tokens
+    → build (length raw) (map (settle_token types) tokens) ≡ some ((code, 11), []) → read_body types raw ≡ some code
+unfolding read_body read_tokens
+body_built types raw tokens code reads built =
+  let (next, code_is, (left, m, reads', none_left)) = carried (length raw) types raw 0 (map (settle_token types) tokens) (tokens, length raw, reads, refl) (code, 11) [] built in
+  let over : leb (length raw) next ≡ true = at_end m next left reads' none_left in
+  rw (code_is, over) refl
+  where
+    over_end : (m : ℕ) (next : ℕ) → read_tokens m raw next ≡ some [] → leb (length raw) next ≡ true
+    over_end zero next is = by_end (leb (length raw) next) refl is
+      where
+        by_end : (over : Bool) → leb (length raw) next ≡ over → cond {A = Option (List Token)} over (some []) none ≡ some [] → leb (length raw) next ≡ true
+        by_end true same is = same
+        by_end false same is = absurd (cc only is)
+    over_end (suc m) next is = by_end (leb (length raw) next) refl is
+      where
+        by_rest : (found : Token) (left : Option (List Token)) → add_token found left ≡ some [] → leb (length raw) next ≡ true
+        by_rest found none is = absurd (cc only is)
+        by_rest found (some left) is = absurd (cc only is)
+        by_read : (read : Option (Token × ℕ)) → elim read [ none ↦ none | some (found, n) ↦ add_token found (read_tokens m raw n) ] ≡ some [] → leb (length raw) next ≡ true
+        by_read none is = absurd (cc only is)
+        by_read (some (found, n)) is = by_rest found (read_tokens m raw n) is
+        by_end : (over : Bool) → leb (length raw) next ≡ over
+            → cond {A = Option (List Token)} over (some []) (elim (read_token raw next) [ none ↦ none | some (found, n) ↦ add_token found (read_tokens m raw n) ]) ≡ some [] → leb (length raw) next ≡ true
+        by_end true same is = same
+        by_end false same is = by_read (read_token raw next) is
+    at_end : (m : ℕ) (next : ℕ) (left : List Token) → read_tokens m raw next ≡ some left → [] ≡ map (settle_token types) left → leb (length raw) next ≡ true
+    at_end m next [] is _ = over_end m next is
+    at_end m next (token ∷ more) is bad = absurd (cc only bad)

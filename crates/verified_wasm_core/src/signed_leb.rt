@@ -1,0 +1,25 @@
+//! Wasm i32 signed immediates. A valid final group has exactly one sign.
+//! Reuse a single bounded parser for both signs. The slow path examines
+//! at most five bytes twice, with no allocation or access past the input.
+use crate::magnitude::magnitude;
+
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from VerifiedWasmLemmas.SignedImmediate use signed_stream };
+ghost { from Rattle.verified_wasm_core.specs.SignedLeb use MatchesSleb32 };
+
+pub fn decode_s32_leb(bytes: &[u8], pos: usize) -> Option<(i32, usize)>
+    requires { pos ≤ length bytes.now }
+    ensures { MatchesSleb32 signed_stream bytes.now pos result }
+    ensures cursor { (n : ℤ) (next : ℕ) → result ≡ Some (n, next) → (pos < next) × (next ≤ length bytes.now) }
+{
+    match magnitude(bytes, pos, 5, 31, false) {
+        Some(positive) => return Some((positive.0.cast_signed(), positive.1)),
+        None => (),
+    }
+    let negative = match magnitude(bytes, pos, 5, 31, true) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let word = 4294967295u32 - negative.0;
+    Some((word.cast_signed(), negative.1))
+}

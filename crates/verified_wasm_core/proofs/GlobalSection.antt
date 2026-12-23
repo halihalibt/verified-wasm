@@ -1,0 +1,197 @@
+-- Thread one ordered prefix through both halves, including short-circuit
+-- failure on either side. The top-level cursor must consume the entire slice.
+from RattleGenerated.Prelude use ThisTarget
+mod GlobalSection {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use view
+from Rattle.verified_wasm_core.crate.proofs.DataBytes {𝓁} use slice_window
+from Rattle.verified_wasm_core.crate.proofs.TableEntry {𝓁} use position
+from Rattle.verified_wasm_core.crate.proofs.GlobalViews {𝓁} use project, encode
+from Rattle.verified_wasm_core.specs.GlobalSection use GlobalEntry, AppendsGlobals, ExactGlobalBody
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.types use types-GlobalDef as Decl
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmLemmas.GlobalInitializers use global_entry, globals, extend, extend_empty, follow, follow_extend, globals_split
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use Bool, List, [], false, none, some, true, ◌++◌, ◌∷◌
+from native.Bool use eqb
+from native.List use length
+from std.List use map, map-append, append-nil
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+split_before : (raw : List ℕ) (floats : Bool) (start left right : ℕ) (before : List Decl)
+    → follow encode floats raw right (extend (map project before) (globals encode floats raw left start))
+      ≡ extend (map project before) (globals encode floats raw (left + right) start)
+split_before raw floats start left right before =
+    follow_extend encode floats raw (map project before) right (globals encode floats raw left start) ∙
+      ap (extend (map project before)) (sym (globals_split encode floats raw left right start))
+
+append_left_failed : (raw : List ℕ) (floats : Bool) (start left right : ℕ) (before after : List Decl)
+    → AppendsGlobals globals raw start left floats before after None
+    → AppendsGlobals globals raw start (left + right) floats before after None
+append_left_failed raw floats start left right before after failed =
+    ap (follow encode floats raw right) failed ∙ split_before raw floats start left right before
+
+append_split : (raw : List ℕ) (floats : Bool) (start mid left right : ℕ)
+    (before between after : List Decl) (result : Option ℕ)
+    → AppendsGlobals globals raw start left floats before between (Some mid)
+    → AppendsGlobals globals raw mid right floats between after result
+    → AppendsGlobals globals raw start (left + right) floats before after result
+append_split raw floats start mid left right before between after result first later =
+    later ∙ ap (follow encode floats raw right) first ∙ split_before raw floats start left right before
+
+append_zero : (raw : List ℕ) (floats : Bool) (start : ℕ) (before : List Decl)
+    → AppendsGlobals globals raw start 0 floats before before (Some start)
+unfolding globals
+append_zero raw floats start before =
+    ap (λ vs. some (vs, start)) (sym (append-nil (map project before)))
+
+append_rejected : (raw : List ℕ) (floats : Bool) (start : ℕ) (before after : List Decl)
+    → GlobalEntry global_entry raw start floats None
+    → AppendsGlobals globals raw start 1 floats before after None
+unfolding globals
+append_rejected raw floats start before after failed =
+    let bad : global_entry encode floats raw start ≡ none = sym failed in
+    rw bad refl
+
+append_one : (raw : List ℕ) (floats : Bool) (start next : ℕ) (before after : List Decl) (g : Decl)
+    → GlobalEntry global_entry raw start floats (Some (g, next))
+    → after ≡ before ++ [ g ]
+    → AppendsGlobals globals raw start 1 floats before after (Some next)
+unfolding globals
+append_one raw floats start next before after g first push =
+    let added = ap (map project) push ∙ map-append project before [ g ] in
+    rw (sym first, added) refl
+
+entry_pair : (p : Decl × ℕ) → p ≡ (p.0, p.1)
+entry_pair (d, next) = refl
+
+pub global_section-append_globals-returns-then-count-eq0-clause-exact :
+    needs.global_section-append_globals-returns-then-count-eq0-clause-exact-goal
+global_section-append_globals-returns-then-count-eq0-clause-exact it =
+    rw (it.if-count-eq0.is, it.end-out)
+      (append_zero it.args.bytes.now it.args.floats it.args.start it.args.out.old)
+
+pub global_section-append_globals-returns-in-None-clause-exact :
+    needs.global_section-append_globals-returns-in-None-clause-exact-goal
+global_section-append_globals-returns-in-None-clause-exact it =
+    rw it.if-count-eq1.is
+      (append_rejected it.args.bytes.now it.args.floats it.args.start it.args.out.old it.args.out.new
+         (rw it.in-None.is at it.global_entry.ensures.exact))
+
+pub global_section-append_globals-returns-then-count-eq1-clause-exact :
+    needs.global_section-append_globals-returns-then-count-eq1-clause-exact-goal
+global_section-append_globals-returns-then-count-eq1-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (entry_pair item) in
+    rw it.if-count-eq1.is
+      (append_one it.args.bytes.now it.args.floats it.args.start item.1 it.args.out.old it.args.out.new item.0
+         (rw eq at it.global_entry.ensures.exact) it.push.ensures.value)
+
+pub global_section-append_globals-returns-in-None-2-clause-exact :
+    needs.global_section-append_globals-returns-in-None-2-clause-exact-goal
+global_section-append_globals-returns-in-None-2-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split (append_left_failed it.args.bytes.now it.args.floats it.args.start left right
+      it.args.out.old it.borrow-append_globals.new (rw it.in-None-append_globals.is at it.append_globals.ensures.exact))
+
+pub global_section-append_globals-returns-clause-exact :
+    needs.global_section-append_globals-returns-clause-exact-goal
+global_section-append_globals-returns-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    let mid = it.in-Some-append_globals.field-0 in
+    rw split (append_split it.args.bytes.now it.args.floats it.args.start mid left right
+      it.args.out.old it.borrow-append_globals.new it.args.out.new it.append_globals-2.result
+      (rw it.in-Some-append_globals.is at it.append_globals.ensures.exact) it.append_globals-2.ensures.exact)
+
+no_count : (raw : List ℕ) (floats : Bool)
+    → UlebPrefix 5 32 raw 0 (length raw) None
+    → ExactGlobalBody globals raw floats None
+no_count raw floats failed =
+    let bad : decode_uleb32 (view raw 0) ≡ none = sym failed in
+    rw bad refl
+
+rejected : (raw : List ℕ) (floats : Bool) (count first : ℕ) (after : List Decl)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first)) → first ≤ length raw
+    → AppendsGlobals globals raw first count floats [] after None
+    → ExactGlobalBody globals raw floats None
+rejected raw floats count first after head bound failed =
+    let bad : none ≡ globals encode floats raw count first =
+        failed ∙ extend_empty (globals encode floats raw count first) in
+    rw (sym head, position raw first bound, sym bad) refl
+
+excess : (raw : List ℕ) (floats : Bool) (count first next : ℕ) (after : List Decl)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first)) → first ≤ length raw
+    → AppendsGlobals globals raw first count floats [] after (Some next) → next < length raw
+    → ExactGlobalBody globals raw floats None
+excess raw floats count first next after head bound parsed short =
+    let extra : eqb next (length raw) ≡ false = grind_qf only short in
+    let ok : some (map project after, next) ≡ globals encode floats raw count first =
+        parsed ∙ extend_empty (globals encode floats raw count first) in
+    rw (sym head, position raw first bound, sym ok, extra) refl
+
+accepted : (raw : List ℕ) (floats : Bool) (count first : ℕ) (after : List Decl)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first)) → first ≤ length raw
+    → AppendsGlobals globals raw first count floats [] after (Some (length raw))
+    → ExactGlobalBody globals raw floats (Some after)
+accepted raw floats count first after head bound parsed =
+    let full : eqb (length raw) (length raw) ≡ true = grind_qf only in
+    let ok : some (map project after, length raw) ≡ globals encode floats raw count first =
+        parsed ∙ extend_empty (globals encode floats raw count first) in
+    rw (sym head, position raw first bound, sym ok, full) refl
+
+pub global_section-global_body-returns-in-None :
+    needs.global_section-global_body-returns-in-None-goal
+global_section-global_body-returns-in-None it =
+    no_count it.args.bytes.now it.args.floats
+      (rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+
+pub global_section-global_body-returns-in-None-2 :
+    needs.global_section-global_body-returns-in-None-2-goal
+global_section-global_body-returns-in-None-2 it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let where_count = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    rejected it.args.bytes.now it.args.floats count.0 count.1 it.borrow-append_globals.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at where_count.1)
+      (rw (it.in-None-append_globals.is, it.new-table.ensures.value) at it.append_globals.ensures.exact)
+
+pub global_section-global_body-returns-then-next-len :
+    needs.global_section-global_body-returns-then-next-len-goal
+global_section-global_body-returns-then-next-len it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let where_count = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    let next = it.in-Some-append_globals.field-0 in
+    let cursor = it.append_globals.ensures.cursor next it.in-Some-append_globals.is in
+    excess it.args.bytes.now it.args.floats count.0 count.1 next it.borrow-append_globals.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at where_count.1)
+      (rw (it.in-Some-append_globals.is, it.new-table.ensures.value) at it.append_globals.ensures.exact)
+      (omega only (cursor, it.if-next-len.is, it.len-2.ensures.value))
+
+pub global_section-global_body-returns :
+    needs.global_section-global_body-returns-goal
+global_section-global_body-returns it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let where_count = it.uleb_prefix.ensures.cursor count.0 count.1 got in
+    let consumed = it.in-Some-append_globals.is ∙ ap Some (it.if-next-len.is ∙ it.len-2.ensures.value) in
+    accepted it.args.bytes.now it.args.floats count.0 count.1 it.borrow-append_globals.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw it.len.ensures.value at where_count.1)
+      (rw (consumed, it.new-table.ensures.value) at it.append_globals.ensures.exact)
+
+pub global_section-decode_global_table-returns :
+    needs.global_section-decode_global_table-returns-goal
+global_section-decode_global_table-returns it =
+    rw (it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.args.end)
+      at it.global_body.ensures.value

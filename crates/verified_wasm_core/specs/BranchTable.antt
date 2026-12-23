@@ -1,0 +1,75 @@
+-- Contracts of bricks `s1-typecheck-br-table-indirect` and `s2-ctrl-br-table`: `br_table` in terms of the frozen `br`.
+-- The frozen `Instr` has no `br_table`. W3C Core 2.0 says of each label of a table what the rule of `br` says of its own
+-- (§3.3.8.8), and it reduces `br_table` to `br` with the label that the index picks (§4.4.8.8).
+from Prim.Native.Nat use ℕ
+from Rattle.verified_wasm_core.specs.Typecheck use Represents
+from Rattle.verified_wasm_core.types use
+    label_arity-ValContext as ValContext, typecheck-PolyStack as PolyStack, types-FuncTypeDef as LiveSig,
+    types-ValType as LiveType,
+    validator-CtrlEntry as CtrlEntry, validator-CtrlKind as CtrlKind
+from RattleGenerated.Prelude use Bool, cond, false, true, ◌≡◌
+from VerifiedWasmSpec.Syntax use Instr, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, pop_one, poly_stack
+from X86.Init use List, [], eqNat, none, some, ◌==◌, ◌∷◌
+use X86.Std.List
+from std.List use map, reverse
+
+-- `C` has the labels of the live frames, the innermost one first: a branch takes no operands to the start of a loop, and
+-- the results to the end of any other frame. All else in `C` is free.
+unfoldable pub HasLabels : List CtrlEntry → ValCtx → Type 0
+HasLabels frames C =
+    C.labels ≡ map (λ entry. elim entry.kind [
+      | CtrlKind.Loop ↦ []
+      | _ ↦ elim entry.result_ty [
+        | none ↦ []
+        | some ty ↦ elim ty [
+            | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32
+            | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+          ] ∷ []
+        ]
+      ]) (reverse frames)
+
+-- The rule pops an `i32`. Then the frozen `check_instr` has to accept `br l` on what is left for each label of the table
+-- and for the default, and all of these labels take equally many operands. The code accepts if and only if the rule does,
+-- and it leaves the frozen state after a branch.
+abbrev pub SoundBrTableTyping : ValContext → List ℕ → ℕ → PolyStack → PolyStack → Bool → Type 0
+SoundBrTableTyping ctx targets last old new result =
+    (C : ValCtx) (before after : StackState)
+    → HasLabels ctx.frames.now C → Represents old before → Represents new after
+    → elim (pop_one ValType.i32 before) [
+        | none ↦ none
+        | some below ↦ cond
+            (List.all (last ∷ targets) (λ l. elim (check_instr C (Instr.br l) below) [
+              | none ↦ false
+              | some _ ↦ List.length (elim (List.get? C.labels l) [ none ↦ [] | some types ↦ types ])
+                  == List.length (elim (List.get? C.labels last) [ none ↦ [] | some types ↦ types ])
+            ]))
+            (some poly_stack) none
+      ] ≡ cond result (some after) none
+
+-- `C` has the types of the live type section, in order.
+unfoldable pub HasTypes : List LiveSig → ValCtx → Type 0
+HasTypes types C =
+    C.types ≡ map (λ entry. record {
+      params = map (λ ty. elim ty [
+        | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32
+        | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+      ]) entry.params;
+      results = map (λ ty. elim ty [
+        | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32
+        | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+      ]) entry.results;
+    }) types
+
+-- The frozen rule of `call_indirect`, which the code accepts if and only if the rule does, with the same stack after it.
+abbrev pub SoundCallIndirectTyping : List LiveSig → ℕ → Bool → PolyStack → PolyStack → Bool → Type 0
+SoundCallIndirectTyping types type_idx has_table old new result =
+    (C : ValCtx) (before after : StackState)
+    → HasTypes types C → List.isEmpty C.tables ≡ cond has_table false true
+    → Represents old before → Represents new after
+    → check_instr C (Instr.call_indirect type_idx) before ≡ cond result (some after) none
+
+-- The frozen `br` that `br_table targets last` reduces to when it pops the index `idx`.
+abbrev pub MatchesSpecBrTableSelect : ℕ → List ℕ → ℕ → ℕ → Type 0
+MatchesSpecBrTableSelect idx targets last result =
+    Instr.br result ≡ elim (List.get? targets idx) [ none ↦ Instr.br last | some l ↦ Instr.br l ]

@@ -1,0 +1,179 @@
+//! Fixed-width SIMD on 8-bit and 16-bit lanes, with the same conventions as `simd_lanes`.
+use crate::bitops32::i32_shift;
+
+ghost {
+    from Rattle.verified_wasm_core.specs.SimdLanes use
+        MatchesW3CI16x8AddSatS, MatchesW3CI16x8ExtaddPairwiseU, MatchesW3CI16x8ShrU, MatchesW3CI8x16AddSatU,
+        MatchesW3CI8x16Bitmask, MatchesW3CI8x16Shl, MatchesW3CI8x16Swizzle
+};
+ghost { from RattleLemmas.Widths use of_ℤ, w16 };
+ghost { from VerifiedWasmSpec.Semantics use Result as Outcome, eval_i32_binop };
+ghost { from X86.Arith.Lanes use saturateSigned, saturateUnsigned };
+ghost { from VerifiedWasmSpec.Syntax use I32BinOp };
+ghost { from X86.Base.Bits use sext, toInt, zext };
+ghost { from X86.Init use ◌#◌ };
+ghost { from native.Bool use ltb };
+ghost { from std.Bool use cond };
+
+#[inline]
+#[total]
+fn pick(a: &[u8; 16], j: u8) -> u8
+    ensures { result ≡ cond (ltb j 16) (elim (drop j a.now) [ [] ↦ 0 | v ∷ _ ↦ v ]) 0 }
+{
+    if j < 16 { a[j as usize] } else { 0 }
+}
+
+/// An index of 16 or more selects zero.
+#[total]
+pub fn eval_i8x16_swizzle(a: [u8; 16], idx: [u8; 16]) -> [u8; 16]
+    ensures { MatchesW3CI8x16Swizzle a idx result }
+{
+    let [j0, j1, j2, j3, j4, j5, j6, j7, j8, j9, j10, j11, j12, j13, j14, j15] = idx;
+    [
+        pick(&a, j0), pick(&a, j1), pick(&a, j2), pick(&a, j3), pick(&a, j4), pick(&a, j5), pick(&a, j6), pick(&a, j7),
+        pick(&a, j8), pick(&a, j9), pick(&a, j10), pick(&a, j11), pick(&a, j12), pick(&a, j13), pick(&a, j14),
+        pick(&a, j15),
+    ]
+}
+
+#[inline]
+#[total]
+fn add_sat_u8(x: u8, y: u8) -> u8
+    ensures {
+        elim (eval_i32_binop I32BinOp.add (zext 32 (x # 8)) (zext 32 (y # 8))) [
+          | Outcome.ok s ↦ Outcome.ok (saturateUnsigned 8 (toInt s))
+          | Outcome.trap t ↦ Outcome.trap t
+        ] ≡ Outcome.ok (result # 8)
+    }
+{
+    let s = x as u32 + y as u32;
+    if s < 256 { s as u8 } else { 255 }
+}
+
+#[total]
+pub fn eval_i8x16_add_sat_u(a: [u8; 16], b: [u8; 16]) -> [u8; 16]
+    ensures { MatchesW3CI8x16AddSatU a b result }
+{
+    let [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15] = a;
+    let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15] = b;
+    [
+        add_sat_u8(a0, b0), add_sat_u8(a1, b1), add_sat_u8(a2, b2), add_sat_u8(a3, b3),
+        add_sat_u8(a4, b4), add_sat_u8(a5, b5), add_sat_u8(a6, b6), add_sat_u8(a7, b7),
+        add_sat_u8(a8, b8), add_sat_u8(a9, b9), add_sat_u8(a10, b10), add_sat_u8(a11, b11),
+        add_sat_u8(a12, b12), add_sat_u8(a13, b13), add_sat_u8(a14, b14), add_sat_u8(a15, b15),
+    ]
+}
+
+/// Bit `i` of the result is the sign bit of lane `i`.
+#[total]
+pub fn eval_i8x16_bitmask(a: [u8; 16]) -> u32
+    ensures { MatchesW3CI8x16Bitmask a result }
+{
+    let [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15] = a;
+    let q0 = (a0 / 128) as u32 + 2 * (a1 / 128) as u32 + 4 * (a2 / 128) as u32 + 8 * (a3 / 128) as u32;
+    let q1 = (a4 / 128) as u32 + 2 * (a5 / 128) as u32 + 4 * (a6 / 128) as u32 + 8 * (a7 / 128) as u32;
+    let q2 = (a8 / 128) as u32 + 2 * (a9 / 128) as u32 + 4 * (a10 / 128) as u32 + 8 * (a11 / 128) as u32;
+    let q3 = (a12 / 128) as u32 + 2 * (a13 / 128) as u32 + 4 * (a14 / 128) as u32 + 8 * (a15 / 128) as u32;
+    q0 + 16 * q1 + 256 * q2 + 4096 * q3
+}
+
+#[inline]
+#[total]
+fn shl_u8(x: u8, k: u32) -> u8
+    ensures {
+        elim (eval_i32_binop I32BinOp.shl (zext 32 (x # 8)) (k # 32)) [
+          | Outcome.ok v ↦ Outcome.ok (zext 8 v)
+          | Outcome.trap t ↦ Outcome.trap t
+        ] ≡ Outcome.ok (result # 8)
+    }
+{
+    (i32_shift(0, x as u32, k) % 256) as u8
+}
+
+#[total]
+pub fn eval_i8x16_shl(a: [u8; 16], k: u32) -> [u8; 16]
+    ensures { MatchesW3CI8x16Shl a (k % 8) result }
+{
+    let [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15] = a;
+    let n = k % 8;
+    [
+        shl_u8(a0, n), shl_u8(a1, n), shl_u8(a2, n), shl_u8(a3, n), shl_u8(a4, n), shl_u8(a5, n), shl_u8(a6, n),
+        shl_u8(a7, n), shl_u8(a8, n), shl_u8(a9, n), shl_u8(a10, n), shl_u8(a11, n), shl_u8(a12, n), shl_u8(a13, n),
+        shl_u8(a14, n), shl_u8(a15, n),
+    ]
+}
+
+#[inline]
+#[total]
+fn add_sat_i16(x: i16, y: i16) -> i16
+    ensures {
+        elim (eval_i32_binop I32BinOp.add (sext 32 (of_ℤ w16 x # 16)) (sext 32 (of_ℤ w16 y # 16))) [
+          | Outcome.ok s ↦ Outcome.ok (saturateSigned 16 (toInt s))
+          | Outcome.trap t ↦ Outcome.trap t
+        ] ≡ Outcome.ok (of_ℤ w16 result # 16)
+    }
+{
+    let s = x as i32 + y as i32;
+    if s > 32767 {
+        return 32767;
+    }
+    if s < -32768 {
+        return -32768;
+    }
+    s as i16
+}
+
+#[total]
+pub fn eval_i16x8_add_sat_s(a: [i16; 8], b: [i16; 8]) -> [i16; 8]
+    ensures { MatchesW3CI16x8AddSatS a b result }
+{
+    let [a0, a1, a2, a3, a4, a5, a6, a7] = a;
+    let [b0, b1, b2, b3, b4, b5, b6, b7] = b;
+    [
+        add_sat_i16(a0, b0), add_sat_i16(a1, b1), add_sat_i16(a2, b2), add_sat_i16(a3, b3),
+        add_sat_i16(a4, b4), add_sat_i16(a5, b5), add_sat_i16(a6, b6), add_sat_i16(a7, b7),
+    ]
+}
+
+#[inline]
+#[total]
+fn shr_u16(x: u16, k: u32) -> u16
+    ensures {
+        eval_i32_binop I32BinOp.shr_u (zext 32 (x # 16)) (k # 32) ≡ Outcome.ok (zext 32 (result # 16))
+    }
+{
+    (i32_shift(2, x as u32, k) % 65536) as u16
+}
+
+#[total]
+pub fn eval_i16x8_shr_u(a: [u16; 8], k: u32) -> [u16; 8]
+    ensures { MatchesW3CI16x8ShrU a (k % 16) result }
+{
+    let [a0, a1, a2, a3, a4, a5, a6, a7] = a;
+    let n = k % 16;
+    [
+        shr_u16(a0, n), shr_u16(a1, n), shr_u16(a2, n), shr_u16(a3, n),
+        shr_u16(a4, n), shr_u16(a5, n), shr_u16(a6, n), shr_u16(a7, n),
+    ]
+}
+
+#[inline]
+#[total]
+fn add_pair(x: u8, y: u8) -> u16
+    ensures {
+        eval_i32_binop I32BinOp.add (zext 32 (x # 8)) (zext 32 (y # 8)) ≡ Outcome.ok (zext 32 (result # 16))
+    }
+{
+    x as u16 + y as u16
+}
+
+#[total]
+pub fn eval_i16x8_extadd_pairwise_u(a: [u8; 16]) -> [u16; 8]
+    ensures { MatchesW3CI16x8ExtaddPairwiseU a result }
+{
+    let [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15] = a;
+    [
+        add_pair(a0, a1), add_pair(a2, a3), add_pair(a4, a5), add_pair(a6, a7),
+        add_pair(a8, a9), add_pair(a10, a11), add_pair(a12, a13), add_pair(a14, a15),
+    ]
+}

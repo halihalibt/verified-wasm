@@ -1,0 +1,147 @@
+-- Machine instructions for the checked direct-call prefix. Uses the same
+-- decoder and address rules as the SFI and fuel proofs, with a variable
+-- signed immediate for the argument area and an unsigned depth comparison.
+from Prim.Native.Nat use suc, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.FuelMachine use rax_store
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use borrow, steps
+from RattleX86Words.Proofs.Words use zext_self
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth, disp32_addr, vendor_pair_decode
+from VerifiedWasmSpec.Semantics use MAX_CALL_DEPTH
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use MemoryAccess, ProgWp, SandboxRegions
+from X86.Arith.Scalar use Cond-holds, compareFlags
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
+from X86.Base.Size use Size
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use
+    List, Nat, [], addBits, eqBits, subBits, refl, ◌#◌, ◌∷◌, ◌++◌, ◌≡◌, ◌+◌ as add_bits, ◌-◌ as sub_bits
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Encode.Address use ofBytes_toBytes, zext_self as same_width
+from X86.Proofs.Encode.Feed use Parser-feed, bits
+use X86.Proofs.Unfold
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, Regs, Seg, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use AluOp, Arithmetic, FlagEffect, Move
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Cond, Ndd, Reg, RegMemImm, RmwOperands, TwoOperands
+from std.Path use ap, subst, ◌∙◌
+
+abbrev pub load : Instr
+load = Instr.move (Move.mov Size.b64
+    (TwoOperands.reg (Reg.low Gpr.rax) (RegMemImm.mem (disp32_addr Gpr.rbx Seg.ds (32 # 64)))))
+
+abbrev pub cmp : Instr
+cmp = Instr.arithmetic (Arithmetic.cmp Size.b64
+    (TwoOperands.reg (Reg.low Gpr.rax) (RegMemImm.imm (64 # 64))))
+
+abbrev pub sub : U64 → Instr
+sub n = Instr.arithmetic (Arithmetic.alu AluOp.sub Size.b64
+    (Ndd.inPlace (RmwOperands.reg (Reg.low Gpr.rsi) (RegMemImm.imm n))) FlagEffect.set)
+
+abbrev pub inc : Instr
+inc = Instr.arithmetic (Arithmetic.alu AluOp.add Size.b64
+    (Ndd.inPlace (RmwOperands.reg (Reg.low Gpr.rax) (RegMemImm.imm (1 # 64)))) FlagEffect.set)
+
+abbrev pub store : Instr
+store = rax_store Gpr.rbx (32 # 64)
+
+abbrev pub reading : List Byte
+reading = [ 0x48 # 8, 0x8B # 8, 0x83 # 8, 32 # 8, 0 # 8, 0 # 8, 0 # 8 ]
+abbrev pub checking : List Byte
+checking = [ 0x48 # 8, 0x83 # 8, 0xF8 # 8, 64 # 8 ]
+abbrev pub branching : U32 → List Byte
+branching d = 0x0F # 8 ∷ 0x83 # 8 ∷ Bits.toBytes d
+abbrev pub shifting : U32 → List Byte
+shifting w = 0x48 # 8 ∷ 0x81 # 8 ∷ 0xEE # 8 ∷ Bits.toBytes w
+abbrev pub increasing : List Byte
+increasing = [ 0x48 # 8, 0x83 # 8, 0xC0 # 8, 1 # 8 ]
+abbrev pub writing : List Byte
+writing = [ 0x48 # 8, 0x89 # 8, 0x83 # 8, 32 # 8, 0 # 8, 0 # 8, 0 # 8 ]
+
+abbrev pub body : U32 → U32 → List Byte
+body d w = reading ++ (checking ++ (branching d ++ (shifting w ++ (increasing ++ writing))))
+
+pub size : (d w : U32) → List.length (body d w) ≡ 35
+unfolding Bits.toBytes
+size d w = refl
+
+pub decode_load : DecodesBoth reading load
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_load = refl
+
+pub decode_cmp : DecodesBoth checking cmp
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_cmp = refl
+
+pub decode_sub : (w : U32) → DecodesBoth (shifting w) (sub (Bits.sext 64 w))
+unfolding Bits.toBytes vendor_pair_decode Unfold.all Parser-feed bits
+decode_sub w = subst (λ x. DecodesBoth (shifting w) (sub x))
+    (same_width 64 (Bits.sext 64 (Bits.ofBytes 32 (Bits.toBytes w))) ∙
+      ap (Bits.sext 64) (ofBytes_toBytes 32 refl 32 w ∙ same_width 32 w)) refl
+
+pub decode_inc : DecodesBoth increasing inc
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_inc = refl
+
+pub decode_store : DecodesBoth writing store
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_store = refl
+
+pub decision : (v : U64) (f : Flags) →
+    Cond-holds (compareFlags v (64 # 64) f) Cond.aboveOrEqual ≡ (MAX_CALL_DEPTH ≤ᵇ toNat v)
+unfolding Cond-holds BitVec.ofNat BitVec.toNat
+decision v f = grind_qf only (borrow v (64 # 64) f)
+
+abbrev pub advanced : U64 → U64
+advanced v = add_bits v (1 # 64)
+
+pub advanced_nat : (v : U64) → toNat v < MAX_CALL_DEPTH → toNat (advanced v) ≡ suc (toNat v)
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+advanced_nat v below = omega only below
+
+-- 4096 fits a positive signed imm32. The source width is recovered with
+-- no sign extension artefact, and the subtraction cannot wrap under RSI.
+small : (w : U32) → toNat w ≤ 4096 → toNat (Bits.sext 64 w) ≡ toNat w
+unfolding Bits.sext BitVec.signExtend BitVec.ofInt BitVec.toInt BitVec.ofNat BitVec.toNat
+small w bound = grind_qf only bound
+
+pub immediate : (n : Nat) → n ≤ 4096 → toNat (Bits.sext 64 (n # 32)) ≡ n
+immediate n bound =
+    let fits : toNat (n # 32) ≡ n = unfold BitVec.ofNat BitVec.toNat in omega only bound in
+    small (n # 32) (rw fits bound) ∙ fits
+
+minus : (top n : U64) (base : Nat) → toNat top ≡ base + toNat n →
+    sub_bits top n ≡ Bits.ofNat 64 base
+unfolding BitVec.sub BitVec.toNat BitVec.ofNat
+minus top n base here = BitVec.ext _ _ (omega only (here, BitVec.toNat_lt top, BitVec.toNat_lt n))
+
+module _ (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r : Regs) (m : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) where
+  pub compare_depth : (v : U64) → get r.gpr Gpr.rax ≡ v →
+      Post (record r { flags = compareFlags v (64 # 64) r.flags }) m [] →
+      ProgWp sb code (dispatch cmp (record { cpu = cpu; start = start }) r) m Post
+  unfolding ProgWp steps
+  compare_depth v at_ax next = rw (zext_self (get r.gpr Gpr.rax), at_ax) next
+
+  pub move_base : (n : U64) (base : Nat) → toNat (get r.gpr Gpr.rsi) ≡ base + toNat n →
+      ((f : Flags) → f.df ≡ r.flags.df →
+        Post (record r { gpr = set r.gpr Gpr.rsi (Bits.ofNat 64 base); flags = f }) m []) →
+      ProgWp sb code (dispatch (sub n) (record { cpu = cpu; start = start }) r) m Post
+  unfolding ProgWp steps
+  move_base n base here next =
+      rw (zext_self (get r.gpr Gpr.rsi), minus (get r.gpr Gpr.rsi) n base here,
+          zext_self (Bits.ofNat 64 base)) (next _ refl)
+
+  pub increment : (v : U64) → get r.gpr Gpr.rax ≡ v →
+      ((f : Flags) → f.df ≡ r.flags.df →
+        Post (record r { gpr = set r.gpr Gpr.rax (advanced v); flags = f }) m []) →
+      ProgWp sb code (dispatch inc (record { cpu = cpu; start = start }) r) m Post
+  unfolding ProgWp steps
+  increment v at_ax next =
+      rw (zext_self (get r.gpr Gpr.rax), at_ax, zext_self (advanced v)) (next _ refl)

@@ -1,0 +1,89 @@
+-- Materialized locals are in declaration order. The reverse operand
+-- stack is adjacent to them, so neither kind of write aliases the other.
+from RattleGenerated.Prelude use ThisTarget
+mod LocalFrames {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.ConstPayload {𝓁} use preserved
+from VerifiedWasmSpec.Semantics use WasmVal
+from VerifiedWasmSpec.X86JitSpec use HasSlotVals, encode_wasm_val64, read_u64_mem
+from X86.Base.Address use Contents
+from X86.Base.Table use get
+from X86.Init use List, Nat, [], inl, inr, refl, some, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from X86.Proofs.Bytes use Contents-read_congr
+from X86.Proofs.Encode.Feed use length_append
+use X86.Std.List
+from std.List use reverse, reverse-cons
+from std.Path use ap, sym, ◌∙◌
+
+pub found : (xs : List WasmVal) (i : Nat) → i < List.length xs →
+    (x : WasmVal) × (List.get? xs i ≡ some x)
+found [] i inside = absurd (omega only inside)
+found (x ∷ xs) zero _ = (x, refl)
+found (x ∷ xs) (suc i) inside = found xs i (omega only inside)
+
+pub local_value : (m : Contents) (base : Nat) (xs : List WasmVal) (i : Nat) (x : WasmVal) →
+    List.get? xs i ≡ some x → HasSlotVals m base xs →
+    read_u64_mem m (base + 8 * i) ≡ encode_wasm_val64 x
+local_value m base [] i x pos _ = absurd (cc only pos)
+local_value m base (y ∷ xs) zero x pos (head, _) =
+    let same : y ≡ x = cc only pos in
+    let here : base + 8 * 0 ≡ base = omega in
+    ap (read_u64_mem m) here ∙ head ∙ ap encode_wasm_val64 same
+local_value m base (y ∷ xs) (suc i) x pos (_, tail) =
+    let next : base + 8 * suc i ≡ base + 8 + 8 * i = omega in
+    ap (read_u64_mem m) next ∙ local_value m (base + 8) xs i x pos tail
+
+pub top_value : (m : Contents) (start : Nat) (xs : List WasmVal) (x : WasmVal) →
+    HasSlotVals m start (xs ++ [ x ]) →
+    HasSlotVals m start xs × (read_u64_mem m (start + 8 * List.length xs) ≡ encode_wasm_val64 x)
+top_value m start [] x (head, _) =
+    let at_end : start + 8 * 0 ≡ start = omega in
+    (tt, ap (read_u64_mem m) at_end ∙ head)
+top_value m start (y ∷ xs) x (head, tail) =
+    let next : start + 8 * List.length (y ∷ xs) ≡ start + 8 + 8 * List.length xs = omega in
+    let (prior, last) = top_value m (start + 8) xs x tail in
+    ((head, prior), ap (read_u64_mem m) next ∙ last)
+
+abbrev pub Outside : Contents → Contents → Nat → Type 0
+Outside a b addr = (p : Nat) → (p < addr) ⊎ (addr + 8 ≤ p) → get b p ≡ get a p
+
+earlier : (a b : Contents) (start addr : Nat) → start + 8 ≤ addr →
+    Outside a b addr → read_u64_mem b start ≡ read_u64_mem a start
+unfolding read_u64_mem
+earlier a b start addr before keep =
+    Contents-read_congr _ _ (List.range' start 8) 64
+      (λ p hit. keep p (inl (grind_qf only (hit, before))))
+
+pub below : (a b : Contents) (start addr : Nat) (xs : List WasmVal) →
+    start + 8 * List.length xs ≤ addr → Outside a b addr →
+    HasSlotVals a start xs → HasSlotVals b start xs
+below a b start addr [] _ _ _ = tt
+below a b start addr (y ∷ xs) before keep (head, tail) =
+    (earlier a b start addr (omega only before) keep ∙ head,
+     below a b (start + 8) addr xs (omega only before) keep tail)
+
+pub place_top : (m : Contents) (start addr : Nat) (xs : List WasmVal) (x : WasmVal) →
+    start + 8 * List.length xs ≡ addr → HasSlotVals m start xs →
+    read_u64_mem m addr ≡ encode_wasm_val64 x → HasSlotVals m start (xs ++ [ x ])
+place_top m start addr [] x pos _ last =
+    let same : start ≡ addr = omega only pos in
+    (ap (read_u64_mem m) same ∙ last, tt)
+place_top m start addr (y ∷ xs) x pos (head, tail) last =
+    (head, place_top m (start + 8) addr xs x (omega only pos) tail last)
+
+pub replace : (a b : Contents) (base addr : Nat) (xs : List WasmVal) (i : Nat) (x : WasmVal) →
+    base + 8 * i ≡ addr → Outside a b addr → HasSlotVals a base xs →
+    read_u64_mem b addr ≡ encode_wasm_val64 x → HasSlotVals b base (List.set xs i x)
+replace a b base addr [] i x _ _ _ _ = tt
+replace a b base addr (y ∷ xs) zero x pos keep (_, tail) last =
+    let same : base ≡ addr = omega only pos in
+    (ap (read_u64_mem b) same ∙ last, preserved a b addr (base + 8) xs (omega only pos) keep tail)
+replace a b base addr (y ∷ xs) (suc i) x pos keep (head, tail) last =
+    (earlier a b base addr (omega only pos) keep ∙ head,
+     replace a b (base + 8) addr xs i x (omega only pos) keep tail last)
+
+pub next_free : (start : Nat) (x : WasmVal) (xs : List WasmVal) →
+    start + 8 * List.length (reverse (x ∷ xs)) ≡ start + 8 * List.length (reverse xs) + 8
+next_free start x xs =
+    rw (reverse-cons x xs, length_append (reverse xs) [ x ]) omega

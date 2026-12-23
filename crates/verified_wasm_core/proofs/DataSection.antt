@@ -1,0 +1,200 @@
+-- Invariant of the balanced traversal. Only a successful result is allowed
+-- to expose a vector. It contains the original prefix followed by every
+-- decoded segment in source order. A failure is an exact rejection.
+from RattleGenerated.Prelude use ThisTarget
+mod DataSection {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+use Rattle.verified_wasm_core.crate.proofs.Prefix {𝓁} as Prefix
+use Rattle.verified_wasm_core.crate.proofs.FunctionSection {𝓁} as Section
+from Rattle.verified_wasm_core.crate.proofs.DataFields {𝓁} use view, signed
+from Rattle.verified_wasm_core.crate.proofs.DataBytes {𝓁} use raw_suffix, slice_window
+from Rattle.verified_wasm_core.crate.proofs.DataVector {𝓁} use
+    entries, entries_zero, entries_one, entries_split, extend, extend_empty, follow, follow_extend, parse_entry, segment
+from Rattle.verified_wasm_core.specs.DataSection use AppendsData, DataEntry, ExactDataSection
+from Rattle.verified_wasm_core.specs.Prefix use UlebPrefix
+from Rattle.verified_wasm_core.types use types-DataSegmentDef as Segment
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Base.Bits use Byte
+from X86.Init use List, [], none, some, ◌++◌, ◌∷◌
+from native.List use drop, length, take
+from std.List use map, map-append, append-nil
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+split_before : (before : List Segment) (left right : ℕ) (input : List Byte)
+    → follow right (extend (map segment before) (entries left input))
+      ≡ extend (map segment before) (entries (left + right) input)
+split_before before left right input =
+    follow_extend (map segment before) right (entries left input) ∙
+      ap (extend (map segment before)) (sym (entries_split left right input))
+
+append_left_failed : (raw : List ℕ) (start left right : ℕ) (before after : List Segment)
+    → AppendsData signed raw start left before after None
+    → AppendsData signed raw start (left + right) before after None
+append_left_failed raw start left right before after failed =
+    ap (follow right) failed ∙ split_before before left right (view raw start)
+
+append_split : (raw : List ℕ) (start mid left right : ℕ)
+    (before between after : List Segment) (result : Option ℕ)
+    → AppendsData signed raw start left before between (Some mid)
+    → AppendsData signed raw mid right between after result
+    → AppendsData signed raw start (left + right) before after result
+append_split raw start mid left right before between after result first later =
+    later ∙ ap (follow right) first ∙ split_before before left right (view raw start)
+
+append_zero : (raw : List ℕ) (start : ℕ) (before : List Segment)
+    → AppendsData signed raw start 0 before before (Some start)
+append_zero raw start before =
+    rw (entries_zero (view raw start))
+      (ap (λ vs. some (vs, view raw start)) (sym (append-nil (map segment before))))
+
+append_rejected : (raw : List ℕ) (start : ℕ) (before after : List Segment)
+    → DataEntry signed raw start None
+    → AppendsData signed raw start 1 before after None
+append_rejected raw start before after failed =
+    let bad : parse_entry (view raw start) ≡ none = sym failed in
+    rw (entries_one (view raw start), bad) refl
+
+append_one : (raw : List ℕ) (start next : ℕ) (before after : List Segment) (d : Segment)
+    → DataEntry signed raw start (Some (d, next))
+    → after ≡ before ++ [ d ]
+    → AppendsData signed raw start 1 before after (Some next)
+append_one raw start next before after d first push =
+    let added = ap (map segment) push ∙ map-append segment before [ d ] in
+    rw (entries_one (view raw start), sym first, entries_zero (view raw next), added) refl
+
+entry_pair : (p : Segment × ℕ) → p ≡ (p.0, p.1)
+entry_pair (d, next) = refl
+
+pub data_section-append_data-returns-then-count-eq0-clause-exact :
+    needs.data_section-append_data-returns-then-count-eq0-clause-exact-goal
+data_section-append_data-returns-then-count-eq0-clause-exact it =
+    rw (it.if-count-eq0.is, it.end-out)
+      (append_zero it.args.bytes.now it.args.start it.args.out.old)
+
+pub data_section-append_data-returns-in-None-clause-exact :
+    needs.data_section-append_data-returns-in-None-clause-exact-goal
+data_section-append_data-returns-in-None-clause-exact it =
+    rw it.if-count-eq1.is
+      (append_rejected it.args.bytes.now it.args.start it.args.out.old it.args.out.new
+         (rw it.in-None.is at it.data_entry.ensures.exact))
+
+pub data_section-append_data-returns-then-count-eq1-clause-exact :
+    needs.data_section-append_data-returns-then-count-eq1-clause-exact-goal
+data_section-append_data-returns-then-count-eq1-clause-exact it =
+    let item = it.in-Some.field-0 in
+    let eq = it.in-Some.is ∙ ap Some (entry_pair item) in
+    rw it.if-count-eq1.is
+      (append_one it.args.bytes.now it.args.start item.1 it.args.out.old it.args.out.new item.0
+         (rw eq at it.data_entry.ensures.exact) it.push.ensures.value)
+
+pub data_section-append_data-returns-in-None-2-clause-exact :
+    needs.data_section-append_data-returns-in-None-2-clause-exact-goal
+data_section-append_data-returns-in-None-2-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    rw split (append_left_failed it.args.bytes.now it.args.start left right
+      it.args.out.old it.borrow-append_data.new (rw it.in-None-append_data.is at it.append_data.ensures.exact))
+
+pub data_section-append_data-returns-clause-exact :
+    needs.data_section-append_data-returns-clause-exact-goal
+data_section-append_data-returns-clause-exact it =
+    let left = it.left.result in
+    let right = it.args.count - left in
+    let split : it.args.count ≡ left + right = omega only it.left.is in
+    let mid = it.in-Some-append_data.field-0 in
+    rw split (append_split it.args.bytes.now it.args.start mid left right
+      it.args.out.old it.borrow-append_data.new it.args.out.new it.append_data-2.result
+      (rw it.in-Some-append_data.is at it.append_data.ensures.exact) it.append_data-2.ensures.exact)
+
+-- Recover the top-level result including complete consumption, then
+-- transport from a bounded sub-slice back to the caller's raw buffer.
+pub no_count : (raw : List ℕ)
+    → UlebPrefix 5 32 raw 0 (length raw) None
+    → ExactDataSection signed raw 0 (length raw) None
+no_count raw failed =
+    let bad : decode_uleb32 (view raw 0) ≡ none = sym failed in
+    rw bad refl
+
+pub rejected : (raw : List ℕ) (count first : ℕ) (after : List Segment)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first))
+    → AppendsData signed raw first count [] after None
+    → ExactDataSection signed raw 0 (length raw) None
+rejected raw count first after head failed =
+    let bad : none ≡ entries count (view raw first) =
+          failed ∙ extend_empty (entries count (view raw first)) in
+    rw (sym head, sym bad) refl
+
+pub excess : (raw : List ℕ) (count first next : ℕ) (after : List Segment)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first))
+    → AppendsData signed raw first count [] after (Some next)
+    → next < length raw
+    → ExactDataSection signed raw 0 (length raw) None
+excess raw count first next after head parsed short =
+    let (b, more) = Section.suffix_before_end raw next (length raw) short (omega only) in
+    let ok : some (map segment after, view raw next) ≡ entries count (view raw first) =
+          parsed ∙ extend_empty (entries count (view raw first)) in
+    rw (sym head, sym ok, more) refl
+
+pub accepted : (raw : List ℕ) (count first : ℕ) (after : List Segment)
+    → UlebPrefix 5 32 raw 0 (length raw) (Some (count, first))
+    → AppendsData signed raw first count [] after (Some (length raw))
+    → ExactDataSection signed raw 0 (length raw) (Some after)
+accepted raw count first after head parsed =
+    let ok : some (map segment after, view raw (length raw)) ≡ entries count (view raw first) =
+          parsed ∙ extend_empty (entries count (view raw first)) in
+    rw (sym head, sym ok, Section.suffix_at_end raw (length raw)) refl
+
+pub data_section-data_body-returns-in-None :
+    needs.data_section-data_body-returns-in-None-goal
+data_section-data_body-returns-in-None it =
+    no_count it.args.bytes.now
+      (rw (it.in-None.is, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+
+pub data_section-data_body-returns-in-None-2 :
+    needs.data_section-data_body-returns-in-None-2-goal
+data_section-data_body-returns-in-None-2 it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    rejected it.args.bytes.now count.0 count.1 it.borrow-append_data.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw (it.in-None-append_data.is, it.new-data.ensures.value) at it.append_data.ensures.exact)
+
+pub data_section-data_body-returns-then-next-len :
+    needs.data_section-data_body-returns-then-next-len-goal
+data_section-data_body-returns-then-next-len it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let next = it.in-Some-append_data.field-0 in
+    let cursor = it.append_data.ensures.cursor next it.in-Some-append_data.is in
+    excess it.args.bytes.now count.0 count.1 next it.borrow-append_data.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw (it.in-Some-append_data.is, it.new-data.ensures.value) at it.append_data.ensures.exact)
+      (omega only (cursor.1, it.if-next-len.is, it.len-2.ensures.value))
+
+pub data_section-data_body-returns :
+    needs.data_section-data_body-returns-goal
+data_section-data_body-returns it =
+    let count = it.in-Some.field-0 in
+    let got = it.in-Some.is ∙ ap Some (Prefix.tuple_view count) in
+    let consumed = it.in-Some-append_data.is ∙ ap Some (it.if-next-len.is ∙ it.len-2.ensures.value) in
+    accepted it.args.bytes.now count.0 count.1 it.borrow-append_data.new
+      (rw (got, it.len.ensures.value) at it.uleb_prefix.ensures.exact)
+      (rw (consumed, it.new-data.ensures.value) at it.append_data.ensures.exact)
+
+bounded : (raw : List ℕ) (start end : ℕ) (result : Option (List Segment))
+    → ExactDataSection signed (take (end - start) (drop start raw)) 0 (length (take (end - start) (drop start raw))) result
+    → ExactDataSection signed raw start end result
+bounded raw start end result parsed =
+    let scope = take (end - start) (drop start raw) in
+    rw (raw_suffix scope 0) at parsed
+
+pub data_section-decode_data_section-returns :
+    needs.data_section-decode_data_section-returns-goal
+data_section-decode_data_section-returns it =
+    bounded it.args.bytes.now it.args.start it.args.end it.data_body.result
+      (rw (it.index.ensures.value ∙ slice_window it.args.bytes.now it.args.start it.args.end)
+        at it.data_body.ensures.value)

@@ -1,0 +1,118 @@
+//! Stage 3 encoder sockets with full decode and fetch contracts against `x86-model`:
+//! `s3-x86-enc-{mov, alu32, alu64, cmp-setcc, bitscan-popcnt, mem-disp32}`.
+//! Each contract fixes the exact appended bytes, the preserved prefix, and the decoded instruction.
+
+ghost { from Rattle.verified_wasm_core.types use x86_ops-AluOp as OpSel };
+ghost { from Rattle.verified_wasm_core.types use x86_enc-Reg as GprCode };
+ghost { from Rattle.verified_wasm_core.specs.X86Enc use DecodesOnX86ModelMov64 };
+ghost { from Rattle.verified_wasm_core.specs.X86Enc use DecodesOnX86ModelAlu32, DecodesOnX86ModelAlu64 };
+ghost { from Rattle.verified_wasm_core.specs.X86Enc use DecodesOnX86ModelSetccAl };
+ghost { from Rattle.verified_wasm_core.specs.X86Enc use DecodesOnX86ModelLzcnt };
+ghost { from Rattle.verified_wasm_core.specs.X86Enc use DecodesOnX86ModelLoadDisp32 };
+
+use crate::x86_enc::{CondCode, REX_W, Reg, X86Reg, modrm_checked};
+
+pub type X86Cond = CondCode;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AluOp {
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+}
+
+pub type X86AluOp = AluOp;
+
+impl AluOp {
+    /// The `r/m, r` opcode byte of the operation.
+    #[total]
+    pub fn opcode(self) -> u8
+        ensures {
+            result ≡ elim self [
+                | OpSel.Add ↦ 0x01 | OpSel.Sub ↦ 0x29 | OpSel.And ↦ 0x21 | OpSel.Or ↦ 0x09 | OpSel.Xor ↦ 0x31
+            ]
+        }
+    {
+        match self {
+            AluOp::Add => 0x01,
+            AluOp::Sub => 0x29,
+            AluOp::And => 0x21,
+            AluOp::Or => 0x09,
+            AluOp::Xor => 0x31,
+        }
+    }
+}
+
+/// s3-x86-enc-mov. `REX.W 89 /r`.
+#[total]
+pub fn emit_mov64(buf: &mut Vec<u8>, dst: X86Reg, src: X86Reg)
+    ensures { DecodesOnX86ModelMov64 buf.old buf.new dst src }
+{
+    let d = dst.code();
+    let s = src.code();
+    let m = modrm_checked(3, s, d);
+    buf.extend_from_bytes(&[REX_W, 0x89, m]);
+}
+
+/// s3-x86-enc-alu32.
+#[total]
+pub fn emit_alu32(buf: &mut Vec<u8>, op: X86AluOp, dst: X86Reg, src: X86Reg)
+    ensures { DecodesOnX86ModelAlu32 buf.old buf.new op dst src }
+{
+    let b = op.opcode();
+    let d = dst.code();
+    let s = src.code();
+    let m = modrm_checked(3, s, d);
+    buf.extend_from_bytes(&[b, m]);
+}
+
+/// s3-x86-enc-alu64.
+#[total]
+pub fn emit_alu64(buf: &mut Vec<u8>, op: X86AluOp, dst: X86Reg, src: X86Reg)
+    ensures { DecodesOnX86ModelAlu64 buf.old buf.new op dst src }
+{
+    let b = op.opcode();
+    let d = dst.code();
+    let s = src.code();
+    let m = modrm_checked(3, s, d);
+    buf.extend_from_bytes(&[REX_W, b, m]);
+}
+
+/// s3-x86-enc-cmp-setcc. `0F 90+cc` into `al`.
+#[total]
+pub fn emit_setcc_al(buf: &mut Vec<u8>, cond: X86Cond)
+    ensures { DecodesOnX86ModelSetccAl buf.old buf.new cond }
+{
+    let n = cond.nib();
+    buf.extend_from_bytes(&[0x0F, 0x90 + n, 0xC0]);
+}
+
+/// s3-x86-enc-bitscan-popcnt. `F3 0F BD /r`; needs a CPU with LZCNT (the x86-64-v3 target has it).
+#[total]
+pub fn emit_lzcnt(buf: &mut Vec<u8>, is_64: bool, dst: X86Reg, src: X86Reg)
+    ensures { DecodesOnX86ModelLzcnt buf.old buf.new is_64 dst src }
+{
+    let d = dst.code();
+    let s = src.code();
+    let m = modrm_checked(3, d, s);
+    if is_64 {
+        buf.extend_from_bytes(&[0xF3, REX_W, 0x0F, 0xBD, m]);
+    } else {
+        buf.extend_from_bytes(&[0xF3, 0x0F, 0xBD, m]);
+    }
+}
+
+/// s3-x86-enc-mem-disp32. `mov dst, [base + disp32]`; `rsp` would need a SIB byte.
+#[total]
+pub fn emit_load64_disp32(buf: &mut Vec<u8>, dst: X86Reg, base: X86Reg, disp: i32)
+    requires { base ≢ GprCode.Rsp }
+    ensures { DecodesOnX86ModelLoadDisp32 buf.old buf.new dst base disp }
+{
+    let d = dst.code();
+    let b = base.code();
+    let m = modrm_checked(2, d, b);
+    buf.extend_from_bytes(&[REX_W, 0x8B, m]);
+    buf.extend_from_bytes(&disp.to_le_bytes());
+}

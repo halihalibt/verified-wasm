@@ -1,0 +1,107 @@
+-- Classification algebra for runtime values `WasmVal`.
+-- The spec's value type has no reference/null constructors (five
+-- numeric constructors only), so this module proves the
+-- classification laws that replace ref/null reasoning here: every
+-- value has exactly one `ValType`, pointwise typing of a value list
+-- (`vals_match_types`) fixes its length and composes over append,
+-- and the 64-bit slot encoding (`encode_wasm_val64` /
+-- `decode_wasm_val64`) round-trips and is injective at every scalar
+-- type, with `v128` as the single, explicitly named exception
+-- (its high 64 bits do not fit a slot).
+from VerifiedWasmSpec.Semantics use WasmVal
+from VerifiedWasmSpec.Syntax use ValType
+from VerifiedWasmSpec.X86JitSpec use
+    decode_wasm_val64, encode_wasm_val64, val_has_type, vals_match_types
+use X86.Base.Bits
+from X86.Base.Bits use Bits
+from X86.Init use List, [], inl, inr, refl, suc, true, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+use X86.Std.BitVec
+use X86.Std.List
+from native.Nat use mod-eq_of_lt
+from std.Path use ap, sym, ◌∙◌
+
+-- Truncating a zero-extended 32-bit word back to 32 bits is the
+-- identity; this is the only arithmetic step in the slot round-trip.
+zext32_zext64 : (x : Bits 32) → Bits.zext 32 (Bits.zext 64 x) ≡ x
+unfolding Bits.zext BitVec.setWidth BitVec.ofNat BitVec.toNat
+zext32_zext64 x = BitVec.ext _ _ (grind (BitVec.toNat_lt x, mod-eq_of_lt (BitVec.toNat_lt x)))
+
+-- A value has at most one type: the constructor determines it.
+pub val_has_type_unique :
+    (v : WasmVal) (t1 t2 : ValType) → val_has_type v t1 ≡ true → val_has_type v t2 ≡ true → t1 ≡ t2
+unfolding val_has_type
+val_has_type_unique (WasmVal.v32 _) ValType.i32 ValType.i32 _ _ = refl
+val_has_type_unique (WasmVal.v64 _) ValType.i64 ValType.i64 _ _ = refl
+val_has_type_unique (WasmVal.vf32 _) ValType.f32 ValType.f32 _ _ = refl
+val_has_type_unique (WasmVal.vf64 _) ValType.f64 ValType.f64 _ _ = refl
+val_has_type_unique (WasmVal.vv128 _) ValType.v128 ValType.v128 _ _ = refl
+val_has_type_unique _ _ _ h1 h2 = grind (h1, h2)
+
+-- A value has at least one type.  With `val_has_type_unique`, the
+-- classification of every runtime value is exactly one `ValType`.
+pub val_has_type_exists : (v : WasmVal) → (t : ValType) × (val_has_type v t ≡ true)
+unfolding val_has_type
+val_has_type_exists (WasmVal.v32 _) = (ValType.i32, refl)
+val_has_type_exists (WasmVal.v64 _) = (ValType.i64, refl)
+val_has_type_exists (WasmVal.vf32 _) = (ValType.f32, refl)
+val_has_type_exists (WasmVal.vf64 _) = (ValType.f64, refl)
+val_has_type_exists (WasmVal.vv128 _) = (ValType.v128, refl)
+
+-- Pointwise typing fixes the length: a value list matching a type
+-- list has exactly as many values as the type list has types, so
+-- arity checks on either side transfer to the other.
+pub vals_match_types_length : (vs : List WasmVal) (ts : List ValType)
+    → vals_match_types vs ts ≡ true
+    → List.length vs ≡ List.length ts
+unfolding vals_match_types
+vals_match_types_length [] [] _ = refl
+vals_match_types_length [] (_ ∷ _) h = grind h
+vals_match_types_length (_ ∷ _) [] h = grind h
+vals_match_types_length (_ ∷ vs) (_ ∷ ts) h = ap suc (vals_match_types_length vs ts (grind h))
+
+-- Pointwise typing composes over concatenation, in both the value
+-- list and the type list at once (e.g. params followed by locals,
+-- or two operand-stack segments checked separately).
+pub vals_match_types_append :
+    (vs : List WasmVal) (ts : List ValType) (ws : List WasmVal) (us : List ValType)
+    → vals_match_types vs ts ≡ true
+    → vals_match_types ws us ≡ true
+    → vals_match_types (vs ++ ws) (ts ++ us) ≡ true
+unfolding vals_match_types
+vals_match_types_append [] [] _ _ _ h = h
+vals_match_types_append [] (_ ∷ _) _ _ h _ = grind h
+vals_match_types_append (_ ∷ _) [] _ _ h _ = grind h
+vals_match_types_append (v ∷ vs) (t ∷ ts) ws us h h2 =
+    grind (vals_match_types_append vs ts ws us (grind h) h2, h)
+
+-- Slot round-trip dichotomy: decoding the 64-bit encoding of a
+-- value at its own type recovers the value, except possibly at
+-- `v128`, whose encoding keeps only the low 64 bits.  No other
+-- type loses information in a slot.
+pub decode_encode_val64 : (v : WasmVal) (t : ValType)
+    → val_has_type v t ≡ true
+    → (decode_wasm_val64 t (encode_wasm_val64 v) ≡ v) ⊎ (t ≡ ValType.v128)
+unfolding val_has_type encode_wasm_val64 decode_wasm_val64
+decode_encode_val64 (WasmVal.v32 x) ValType.i32 _ = inl (ap WasmVal.v32 (zext32_zext64 x))
+decode_encode_val64 (WasmVal.v64 _) ValType.i64 _ = inl refl
+decode_encode_val64 (WasmVal.vf32 x) ValType.f32 _ = inl (ap WasmVal.vf32 (zext32_zext64 x))
+decode_encode_val64 (WasmVal.vf64 _) ValType.f64 _ = inl refl
+decode_encode_val64 (WasmVal.vv128 _) ValType.v128 _ = inr refl
+decode_encode_val64 _ _ h = grind h
+
+-- Slot encoding is injective at a fixed type, again with `v128`
+-- the only possible exception: two distinct scalar values of the
+-- same type never share a 64-bit slot encoding, so slot equality
+-- decides value equality for every scalar type.
+pub encode_val64_injective : (v w : WasmVal) (t : ValType)
+    → val_has_type v t ≡ true
+    → val_has_type w t ≡ true
+    → encode_wasm_val64 v ≡ encode_wasm_val64 w
+    → (v ≡ w) ⊎ (t ≡ ValType.v128)
+encode_val64_injective v w t hv hw h = elim (decode_encode_val64 v t hv) [
+  | inr ht ↦ inr ht
+  | inl dv ↦ elim (decode_encode_val64 w t hw) [
+    | inr ht ↦ inr ht
+    | inl dw ↦ inl (sym dv ∙ ap (decode_wasm_val64 t) h ∙ dw)
+  ]
+]

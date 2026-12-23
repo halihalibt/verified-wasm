@@ -1,0 +1,506 @@
+//! Brick `s1-typecheck-control-calls`: the typing rule for a whole function body, against the frozen `check_seq`.
+//!
+//! The body is the flat code that the interpreter runs. Each block is a header, the code inside and a marker `End`, and
+//! the header names the places where the run goes on. The checker walks over the code once and keeps the open blocks.
+//! For each it has the operand stack, what the block has to leave, and the places that its header has named. A place that
+//! is not where the nesting says is refused, so an accepted body is the layout of a tree of instructions that the
+//! frozen validation accepts.
+
+use crate::typecheck::{
+    PolyStack, ValContext, WasmInstr, check_alu_or_local, check_mem_instr, pop_type, push_type, stack_step_sig,
+};
+use crate::types::{FloatBinKind, ValType, WasmOp};
+use crate::value_type::WasmValType;
+
+ghost { from Rattle.verified_wasm_core.specs.FuncTyping use ContextIs, IsInstr, LabelsAre, Nests, PopsAny, Selects, Sound, TypesBody };
+ghost { from Rattle.verified_wasm_core.specs.Typecheck use Represents, SameTypes, Steps };
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌ };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+ghost { from Rattle.verified_wasm_core.specs.ControlRun use IsFloatInstr };
+ghost { from RattleGenerated.Prelude use false, true, ◌≡◌ };
+ghost { from native.List use drop, get_elem?, length };
+ghost { from std.List use map, reverse };
+ghost { from Rattle.verified_wasm_core.types use types-FloatBinKind as FloatBinKind, types-ValType as LiveType, types-WasmOp as Op, typecheck-WasmInstr as Checked, func_check-BlockKind as BlockKind, func_check-OpenBlock as OpenBlock, func_check-Verdict as Verdict, typecheck-PolyStack as PolyStack };
+ghost { from VerifiedWasmLemmas.InstrNesting use build };
+ghost { from VerifiedWasmSpec.Syntax use Instr, InstrSeq, ValType };
+ghost { from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, finish_frame, poly_stack };
+ghost { from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌ };
+
+/// What an open block is. `Then` is the first branch of an `if`, and `Else` the second one.
+#[derive(Clone, Copy)]
+pub enum BlockKind {
+    Func,
+    Block,
+    Loop,
+    Then,
+    Else,
+}
+
+/// An open block: its operands, the type that it leaves, the place of its marker, and the start of the second branch.
+#[derive(Drop)]
+pub struct OpenBlock {
+    pub st: PolyStack,
+    pub kind: BlockKind,
+    pub result: Option<ValType>,
+    pub end_pc: u32,
+    pub false_pc: u32,
+}
+
+/// `Valid` is the end of a valid function.
+#[derive(Clone, Copy)]
+pub enum Verdict {
+    Next,
+    Valid,
+    Refused,
+}
+
+/// Pops an operand of any type, `Some(None)` if the code is unreachable and nothing is known. `None` is a refusal.
+#[inline(always)]
+fn pop_any(st: &mut PolyStack) -> Option<Option<ValType>>
+    ensures { (found : _) → result ≡ some found → PopsAny st.old st.new found }
+{
+    let len = st.stack.len();
+    if len > st.base {
+        let top = st.stack[len - 1];
+        if top.is_some() {
+            st.stack.truncate(len - 1);
+            return Some(top);
+        }
+        if st.poly {
+            st.stack.truncate(st.base);
+        }
+    }
+    if st.poly { Some(None) } else { None }
+}
+
+fn select(st: &mut PolyStack) -> bool
+    ensures { result ≡ true → Selects st.old st.new }
+{
+    if !pop_type(st, ValType::I32) {
+        return false;
+    }
+    let Some(second) = pop_any(st) else { return false };
+    let Some(first) = pop_any(st) else { return false };
+    match (first, second) {
+        (Some(a), Some(b)) => {
+            if a != b {
+                return false;
+            }
+            push_type(st, a);
+        }
+        (Some(a), None) => push_type(st, a),
+        (None, Some(b)) => push_type(st, b),
+        (None, None) => {}
+    }
+    true
+}
+
+/// The code after this place in the block is unreachable.
+fn cut_off(st: &mut PolyStack)
+    ensures { (after : StackState) → Represents st.new after → after ≡ poly_stack }
+{
+    st.stack.truncate(st.base);
+    st.poly = true;
+}
+
+fn check_float(kind: FloatBinKind, st: &mut PolyStack) -> bool
+    ensures {
+        result ≡ true → (i : Instr) × IsFloatInstr (Op.FloatBin kind) (some i)
+          × ((C : ValCtx) (before after : StackState) → Represents st.old before → Represents st.new after → check_instr C i before ≡ some after)
+    }
+{
+    let ty = match kind {
+        FloatBinKind::F32Add | FloatBinKind::F32Sub | FloatBinKind::F32Mul | FloatBinKind::F32Div | FloatBinKind::F32Min
+        | FloatBinKind::F32Max => ValType::F32,
+        FloatBinKind::F64Add | FloatBinKind::F64Sub | FloatBinKind::F64Mul | FloatBinKind::F64Div | FloatBinKind::F64Min
+        | FloatBinKind::F64Max => ValType::F64,
+        _ => return false,
+    };
+    same_type(ty, st)
+}
+
+/// The signature `[ty ty] -> [ty]`.
+fn same_type(ty: ValType, st: &mut PolyStack) -> bool
+    ensures { result ≡ true → Steps [ ty, ty ] [ ty ] st.old st.new true }
+{
+    if !pop_type(st, ty) || !pop_type(st, ty) {
+        return false;
+    }
+    push_type(st, ty);
+    true
+}
+
+/// Types an instruction that leaves the control flow alone.
+#[inline(always)]
+fn check_plain(ctx: &ValContext, ins: &WasmInstr, st: &mut PolyStack) -> bool
+    ensures {
+        result ≡ true → (i : Instr) × IsInstr ins.now i
+          × ((C : ValCtx) (before after : StackState) → ContextIs ctx.now C → Represents st.old before → Represents st.new after
+              → check_instr C i before ≡ some after)
+    }
+{
+    match ins.op {
+        WasmOp::Nop => true,
+        WasmOp::Unreachable => {
+            cut_off(st);
+            true
+        }
+        WasmOp::Drop => pop_any(st).is_some(),
+        WasmOp::Select => select(st),
+        WasmOp::GlobalGet(idx) => {
+            let i = idx as usize;
+            if i >= ctx.globals.len() {
+                return false;
+            }
+            push_type(st, ctx.globals[i].val_type);
+            true
+        }
+        WasmOp::GlobalSet(idx) => {
+            let i = idx as usize;
+            i < ctx.globals.len() && ctx.globals[i].mutable && pop_type(st, ctx.globals[i].val_type)
+        }
+        WasmOp::FloatBin(kind) => check_float(kind, st),
+        WasmOp::F32Copysign => same_type(ValType::F32, st),
+        WasmOp::F64Copysign => same_type(ValType::F64, st),
+        WasmOp::MemLoad { .. } | WasmOp::MemStore { .. } | WasmOp::MemorySize | WasmOp::MemoryGrow => check_mem_instr(ctx, ins, st),
+        _ => check_alu_or_local(ctx, ins, st),
+    }
+}
+
+fn opened(kind: BlockKind, leaves: Option<ValType>, end_pc: u32, false_pc: u32) -> OpenBlock
+    ensures {
+        result ≡ record {
+          st = record { stack = []; base = 0; poly = false }; kind = kind; result = leaves; end_pc = end_pc; false_pc = false_pc }
+    }
+{
+    OpenBlock { st: PolyStack { stack: Vec::new(), base: 0, poly: false }, kind, result: leaves, end_pc, false_pc }
+}
+
+/// The operands of a block at its end: its result and nothing else.
+fn finishes(st: &mut PolyStack, leaves: Option<ValType>) -> bool
+    ensures {
+        result ≡ true → (before : StackState) (types : List ValType) → Represents st.old before
+        → SameTypes (elim leaves [ none ↦ [] | some ty ↦ [ ty ] ]) types → finish_frame types before ≡ true
+    }
+{
+    if let Some(ty) = leaves {
+        if !pop_type(st, ty) {
+            return false;
+        }
+    }
+    let len = st.stack.len();
+    len <= st.base || st.stack[len - 1].is_none()
+}
+
+/// Opens a block whose header has `arity`. Its result is among the operands of the block around it from now on, because
+/// that is where they matter next.
+fn enter(arity: u8, opens: &mut Vec<OpenBlock>, block: OpenBlock) -> Verdict
+    ensures {
+        result ≡ Verdict.Next → (below : List OpenBlock) × (top : OpenBlock) × (st : PolyStack)
+          × (opens.old ≡ below ++ [ top ]) × (opens.new ≡ below ++ [ record top { st = st }, block ])
+          × Steps [] (elim block.result [ none ↦ [] | some ty ↦ [ ty ] ]) top.st st true
+          × (arity ≡ elim block.result [ none ↦ 0 | some _ ↦ 1 ])
+    }
+    ensures { result ≡ Verdict.Valid → ⊥ }
+{
+    let Some(top) = opens.last_mut() else { return Verdict::Refused };
+    match block.result {
+        None => {
+            if arity != 0 {
+                return Verdict::Refused;
+            }
+        }
+        Some(ty) => {
+            if arity != 1 {
+                return Verdict::Refused;
+            }
+            push_type(&mut top.st, ty);
+        }
+    }
+    opens.push(block);
+    Verdict::Next
+}
+
+fn enter_if(arity: u8, opens: &mut Vec<OpenBlock>, block: OpenBlock) -> Verdict
+    ensures {
+        result ≡ Verdict.Next → (below : List OpenBlock) × (top : OpenBlock) × (mid : PolyStack) × (st : PolyStack)
+          × (opens.old ≡ below ++ [ top ]) × (opens.new ≡ below ++ [ record top { st = st }, block ])
+          × Steps [ LiveType.I32 ] [] top.st mid true
+          × Steps [] (elim block.result [ none ↦ [] | some ty ↦ [ ty ] ]) mid st true
+          × (arity ≡ elim block.result [ none ↦ 0 | some _ ↦ 1 ])
+    }
+    ensures { result ≡ Verdict.Valid → ⊥ }
+{
+    let Some(top) = opens.last_mut() else { return Verdict::Refused };
+    if !pop_type(&mut top.st, ValType::I32) {
+        return Verdict::Refused;
+    }
+    enter(arity, opens, block)
+}
+
+/// The end of a first branch. The second one starts at the place `next`, with no operands.
+fn turn(next: usize, end_pc: u32, opens: &mut Vec<OpenBlock>) -> Verdict
+    ensures {
+        result ≡ Verdict.Next → (below : List OpenBlock) × (top : OpenBlock)
+          × (opens.old ≡ below ++ [ top ])
+          × (opens.new ≡ below ++ [ record top { st = record { stack = []; base = 0; poly = false }; kind = BlockKind.Else } ])
+          × (top.kind ≡ BlockKind.Then) × (top.end_pc ≡ end_pc) × (top.false_pc ≡ next)
+          × ((before : StackState) (types : List ValType) → Represents top.st before
+              → SameTypes (elim top.result [ none ↦ [] | some ty ↦ [ ty ] ]) types → finish_frame types before ≡ true)
+    }
+    ensures { result ≡ Verdict.Valid → ⊥ }
+{
+    let Some(top) = opens.last_mut() else { return Verdict::Refused };
+    let BlockKind::Then = top.kind else { return Verdict::Refused };
+    if top.end_pc != end_pc || top.false_pc as usize != next || !finishes(&mut top.st, top.result) {
+        return Verdict::Refused;
+    }
+    top.kind = BlockKind::Else;
+    top.st.stack.truncate(0);
+    top.st.base = 0;
+    top.st.poly = false;
+    Verdict::Next
+}
+
+/// The marker at the place `pc`, the last one of the body if `last` says so.
+fn close(pc: usize, last: bool, opens: &mut Vec<OpenBlock>) -> Verdict
+    ensures {
+        result ≡ Verdict.Next → (top : OpenBlock) × (opens.old ≡ opens.new ++ [ top ]) × (¬ (opens.new ≡ []))
+          × (elim top.kind [ BlockKind.Func ↦ true | _ ↦ false ] ≡ false) × (top.end_pc ≡ pc)
+          × (top.kind ≡ BlockKind.Then → (top.false_pc ≡ pc) × (top.result ≡ none))
+          × ((before : StackState) (types : List ValType) → Represents top.st before
+              → SameTypes (elim top.result [ none ↦ [] | some ty ↦ [ ty ] ]) types → finish_frame types before ≡ true)
+    }
+    ensures {
+        result ≡ Verdict.Valid → (top : OpenBlock) × (opens.old ≡ [ top ]) × (top.kind ≡ BlockKind.Func) × (last ≡ true)
+          × ((before : StackState) (types : List ValType) → Represents top.st before
+              → SameTypes (elim top.result [ none ↦ [] | some ty ↦ [ ty ] ]) types → finish_frame types before ≡ true)
+    }
+{
+    let Some(mut top) = opens.pop() else { return Verdict::Refused };
+    if !finishes(&mut top.st, top.result) {
+        return Verdict::Refused;
+    }
+    if let BlockKind::Func = top.kind {
+        return if last && opens.is_empty() { Verdict::Valid } else { Verdict::Refused };
+    }
+    // An `if` without a second branch goes to its marker, and has no result.
+    if let BlockKind::Then = top.kind {
+        if top.false_pc as usize != pc || top.result.is_some() {
+            return Verdict::Refused;
+        }
+    }
+    if top.end_pc as usize != pc || opens.is_empty() { Verdict::Refused } else { Verdict::Next }
+}
+
+/// What a branch to the block takes along.
+fn label_type(target: &OpenBlock) -> Option<ValType>
+    ensures { result ≡ elim target.now.kind [ BlockKind.Loop ↦ none | _ ↦ target.now.result ] }
+{
+    match target.kind {
+        BlockKind::Loop => None,
+        _ => target.result,
+    }
+}
+
+/// `br` for the block number `depth` from the innermost one, or `br_if` with `cond`.
+fn branch(depth: usize, cond: bool, opens: &mut Vec<OpenBlock>) -> Verdict
+    ensures {
+        result ≡ Verdict.Next → (below : List OpenBlock) × (top : OpenBlock) × (st : PolyStack)
+          × (opens.old ≡ below ++ [ top ]) × (opens.new ≡ below ++ [ record top { st = st } ])
+          × ((C : ValCtx) (labels : List (List ValType)) (before after : StackState)
+              → LabelsAre opens.old labels → C.labels ≡ reverse labels → Represents top.st before → Represents st after
+              → check_instr C (elim cond [ true ↦ Instr.br_if depth | false ↦ Instr.br depth ]) before ≡ some after)
+    }
+    ensures { result ≡ Verdict.Valid → ⊥ }
+{
+    let count = opens.len();
+    if depth >= count {
+        return Verdict::Refused;
+    }
+    let label = label_type(&opens[count - 1 - depth]);
+    let Some(top) = opens.last_mut() else { return Verdict::Refused };
+    if cond && !pop_type(&mut top.st, ValType::I32) {
+        return Verdict::Refused;
+    }
+    if let Some(ty) = label {
+        if !pop_type(&mut top.st, ty) {
+            return Verdict::Refused;
+        }
+        if cond {
+            push_type(&mut top.st, ty);
+        }
+    }
+    if !cond {
+        cut_off(&mut top.st);
+    }
+    Verdict::Next
+}
+
+fn call(ctx: &ValContext, idx: usize, opens: &mut Vec<OpenBlock>) -> Verdict
+    ensures {
+        result ≡ Verdict.Next → (below : List OpenBlock) × (top : OpenBlock) × (st : PolyStack)
+          × (opens.old ≡ below ++ [ top ]) × (opens.new ≡ below ++ [ record top { st = st } ])
+          × ((C : ValCtx) (before after : StackState) → ContextIs ctx.now C → Represents top.st before → Represents st after
+              → check_instr C (Instr.call idx) before ≡ some after)
+    }
+    ensures { result ≡ Verdict.Valid → ⊥ }
+{
+    if idx >= ctx.funcs.len() || ctx.funcs[idx] as usize >= ctx.types.len() {
+        return Verdict::Refused;
+    }
+    let sig = &ctx.types[ctx.funcs[idx] as usize];
+    let Some(top) = opens.last_mut() else { return Verdict::Refused };
+    if stack_step_sig(&mut top.st, &sig.params, &sig.results) { Verdict::Next } else { Verdict::Refused }
+}
+
+#[inline(always)]
+fn plain(ctx: &ValContext, ins: &WasmInstr, opens: &mut Vec<OpenBlock>) -> Verdict
+    ensures {
+        result ≡ Verdict.Next → (below : List OpenBlock) × (top : OpenBlock) × (st : PolyStack) × (i : Instr)
+          × (opens.old ≡ below ++ [ top ]) × (opens.new ≡ below ++ [ record top { st = st } ]) × IsInstr ins.now i
+          × ((C : ValCtx) (before after : StackState) → ContextIs ctx.now C → Represents top.st before → Represents st after
+              → check_instr C i before ≡ some after)
+    }
+    ensures { result ≡ Verdict.Valid → ⊥ }
+{
+    let Some(top) = opens.last_mut() else { return Verdict::Refused };
+    if check_plain(ctx, ins, &mut top.st) { Verdict::Next } else { Verdict::Refused }
+}
+
+/// Types the instruction at the place `pc`, with `next` after it, of a body with `count` places.
+///
+/// `trail` says at each place which open blocks still wait for their second branch, and where it starts, the innermost one first.
+/// A first branch ends right before its second one. The marker of an `if` without one is the place that the header names, and
+/// only the last marker closes the outermost block.
+#[inline(always)]
+fn check_place(ctx: &ValContext, ins: &WasmInstr, pc: usize, next: usize, count: usize, opens: &mut Vec<OpenBlock>) -> Verdict
+    ensures {
+        result ≡ Verdict.Next → (body : List Checked) (at : ℕ → InstrSeq × List InstrSeq) → Nests body at → get_elem? body pc ≡ some ins.now
+        → next ≡ pc + 1 → count ≡ length body → Sound ctx.now body at next opens.new → Sound ctx.now body at pc opens.old
+    }
+    ensures {
+        result ≡ Verdict.Valid → (body : List Checked) (at : ℕ → InstrSeq × List InstrSeq) → Nests body at → get_elem? body pc ≡ some ins.now
+        → next ≡ pc + 1 → count ≡ length body → Sound ctx.now body at pc opens.old
+    }
+    ensures {
+        (trail : ℕ → List (Option ℕ)) → result ≡ Verdict.Next → next ≡ pc + 1
+        → trail next ≡ elim ins.now.op [
+          | Op.Block _ _ _ ↦ none ∷ trail pc | Op.Loop _ _ _ _ ↦ none ∷ trail pc | Op.If _ _ false_pc _ ↦ some false_pc ∷ trail pc
+          | Op.ElseJump _ ↦ none ∷ drop 1 (trail pc) | Op.End ↦ drop 1 (trail pc) | _ ↦ trail pc
+        ]
+        → trail pc ≡ map (λ block. elim block.kind [ BlockKind.Then ↦ some block.false_pc | _ ↦ none ]) (reverse opens.old)
+        → (trail next ≡ map (λ block. elim block.kind [ BlockKind.Then ↦ some block.false_pc | _ ↦ none ]) (reverse opens.new))
+          × (elim ins.now.op [
+            | Op.ElseJump _ ↦ elim (trail pc) [ [] ↦ false | wait ∷ _ ↦ elim wait [ none ↦ false | some other ↦ eqb other (pc + 1) ] ]
+            | Op.End ↦ elim (trail pc) [
+                | [] ↦ false
+                | wait ∷ around ↦ cond (elim wait [ none ↦ true | some other ↦ eqb other pc ]) (elim around [ [] ↦ eqb (pc + 1) count | _ ∷ _ ↦ true ]) false
+              ]
+            | _ ↦ true
+          ] ≡ true)
+    }
+    ensures {
+        (trail : ℕ → List (Option ℕ)) → result ≡ Verdict.Valid → next ≡ pc + 1
+        → trail pc ≡ map (λ block. elim block.kind [ BlockKind.Then ↦ some block.false_pc | _ ↦ none ]) (reverse opens.old)
+        → (pc + 1 ≡ count) × (elim ins.now.op [
+          | Op.ElseJump _ ↦ elim (trail pc) [ [] ↦ false | wait ∷ _ ↦ elim wait [ none ↦ false | some other ↦ eqb other (pc + 1) ] ]
+          | Op.End ↦ elim (trail pc) [
+              | [] ↦ false
+              | wait ∷ around ↦ cond (elim wait [ none ↦ true | some other ↦ eqb other pc ]) (elim around [ [] ↦ eqb (pc + 1) count | _ ∷ _ ↦ true ]) false
+            ]
+          | _ ↦ true
+        ] ≡ true)
+    }
+{
+    match ins.op {
+        WasmOp::Block { arity, end_pc, .. } => enter(arity, opens, opened(BlockKind::Block, ins.block, end_pc, 0)),
+        WasmOp::Loop { arity, end_pc, .. } => enter(arity, opens, opened(BlockKind::Loop, ins.block, end_pc, 0)),
+        WasmOp::If { arity, false_pc, end_pc, .. } => {
+            if false_pc as usize <= pc {
+                return Verdict::Refused;
+            }
+            enter_if(arity, opens, opened(BlockKind::Then, ins.block, end_pc, false_pc))
+        }
+        WasmOp::ElseJump { end_pc } => turn(next, end_pc, opens),
+        WasmOp::End => close(pc, next == count, opens),
+        WasmOp::Br { depth, .. } => branch(depth as usize, false, opens),
+        WasmOp::BrIf { depth, .. } => branch(depth as usize, true, opens),
+        // The validator turns a branch to the label of the function into this.
+        WasmOp::Return { .. } => {
+            let depth = opens.len();
+            if depth == 0 { Verdict::Refused } else { branch(depth - 1, false, opens) }
+        }
+        WasmOp::Call { func_idx } => call(ctx, func_idx as usize, opens),
+        _ => plain(ctx, ins, opens),
+    }
+}
+
+/// Types the code from the place `pc` on.
+fn check_from(ctx: &ValContext, body: &[WasmInstr], pc: usize, opens: &mut Vec<OpenBlock>) -> bool
+    ensures { result ≡ true → (at : ℕ → InstrSeq × List InstrSeq) → Nests body.now at → Sound ctx.now body.now at pc opens.old }
+    ensures {
+        result ≡ true → (trail : ℕ → List (Option ℕ))
+        → ((p : ℕ) (ins : Checked) → get_elem? body.now p ≡ some ins → trail (p + 1) ≡ elim ins.op [
+          | Op.Block _ _ _ ↦ none ∷ trail p | Op.Loop _ _ _ _ ↦ none ∷ trail p | Op.If _ _ false_pc _ ↦ some false_pc ∷ trail p
+          | Op.ElseJump _ ↦ none ∷ drop 1 (trail p) | Op.End ↦ drop 1 (trail p) | _ ↦ trail p
+        ])
+        → trail pc ≡ map (λ block. elim block.kind [ BlockKind.Then ↦ some block.false_pc | _ ↦ none ]) (reverse opens.old)
+        → (p : ℕ) (ins : Checked) → pc ≤ p → get_elem? body.now p ≡ some ins
+        → elim ins.op [
+          | Op.ElseJump _ ↦ elim (trail p) [ [] ↦ false | wait ∷ _ ↦ elim wait [ none ↦ false | some other ↦ eqb other (p + 1) ] ]
+          | Op.End ↦ elim (trail p) [
+              | [] ↦ false
+              | wait ∷ around ↦ cond (elim wait [ none ↦ true | some other ↦ eqb other p ]) (elim around [ [] ↦ eqb (p + 1) (length body.now) | _ ∷ _ ↦ true ]) false
+            ]
+          | _ ↦ true
+        ] ≡ true
+    }
+{
+    if pc >= body.len() {
+        return false;
+    }
+    match check_place(ctx, &body[pc], pc, pc + 1, body.len(), opens) {
+        Verdict::Next => {}
+        Verdict::Valid => return true,
+        Verdict::Refused => return false,
+    }
+    check_from(ctx, body, pc + 1, opens)
+}
+
+/// Types a whole body that has to leave `ret`.
+pub fn check_func_body(ctx: &ValContext, body: &[WasmInstr], ret: &[WasmValType]) -> bool
+    ensures { TypesBody build ctx.now body.now ret.now result }
+{
+    if ret.len() > 1 {
+        return false;
+    }
+    let leaves = if ret.is_empty() { None } else { Some(ret[0]) };
+    let mut opens = Vec::with_capacity(8);
+    opens.push(opened(BlockKind::Func, leaves, 0, 0));
+    check_from(ctx, body, 0, &mut opens)
+}
+
+/// The operations that the frozen instruction set has.
+#[inline(always)]
+pub fn is_core(op: WasmOp) -> bool
+    ensures {
+        result ≡ elim op [
+          | Op.SignExtend _ ↦ false | Op.F32Abs ↦ false | Op.F32Neg ↦ false | Op.F64Abs ↦ false | Op.F64Neg ↦ false
+          | Op.FloatUn _ ↦ false | Op.FloatConvert _ ↦ false | Op.MemoryCopy ↦ false | Op.MemoryFill ↦ false | Op.Simd _ ↦ false | Op.BrTable _ _ ↦ false
+          | Op.FloatBin kind ↦ elim kind [ FloatBinKind.F32Rel _ ↦ false | FloatBinKind.F64Rel _ ↦ false | _ ↦ true ]
+          | _ ↦ true
+        ]
+    }
+{
+    match op {
+        WasmOp::SignExtend(_) | WasmOp::F32Abs | WasmOp::F32Neg | WasmOp::F64Abs | WasmOp::F64Neg | WasmOp::FloatUn(_) | WasmOp::FloatConvert(_)
+        | WasmOp::MemoryCopy | WasmOp::MemoryFill | WasmOp::Simd(_) | WasmOp::BrTable { .. } => false,
+        WasmOp::FloatBin(kind) => match kind {
+            FloatBinKind::F32Rel(_) | FloatBinKind::F64Rel(_) => false,
+            _ => true,
+        },
+        _ => true,
+    }
+}

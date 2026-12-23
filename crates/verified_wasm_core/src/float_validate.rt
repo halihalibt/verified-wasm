@@ -1,0 +1,118 @@
+//! Operand and result types of the floating-point comparison, unary, binary and conversion instructions.
+
+use crate::word_convert::FloatCast;
+use crate::types::{FloatBinKind, FloatRelKind, FloatUnKind, ValType, WasmOp};
+
+/// One float instruction: what it pops and what it pushes.
+#[derive(Clone, Copy)]
+pub struct FloatSig {
+    pub input: ValType,
+    pub output: ValType,
+    pub binary: bool,
+}
+
+fn bin_sig(kind: FloatBinKind) -> (ValType, ValType) {
+    match kind {
+        FloatBinKind::F32Rel(_) => (ValType::F32, ValType::I32),
+        FloatBinKind::F64Rel(_) => (ValType::F64, ValType::I32),
+        FloatBinKind::F32Add | FloatBinKind::F32Sub | FloatBinKind::F32Mul | FloatBinKind::F32Div | FloatBinKind::F32Min
+        | FloatBinKind::F32Max => (ValType::F32, ValType::F32),
+        _ => (ValType::F64, ValType::F64),
+    }
+}
+
+fn un_type(kind: FloatUnKind) -> ValType {
+    match kind {
+        FloatUnKind::F32Ceil | FloatUnKind::F32Floor | FloatUnKind::F32Trunc | FloatUnKind::F32Nearest | FloatUnKind::F32Sqrt => ValType::F32,
+        _ => ValType::F64,
+    }
+}
+
+/// The caller passes only float comparisons, unary and binary operators.
+pub fn float_sig(op: WasmOp) -> FloatSig {
+    let (input, output, binary) = match op {
+        WasmOp::FloatBin(kind) => {
+            let (input, output) = bin_sig(kind);
+            (input, output, true)
+        }
+        WasmOp::FloatUn(kind) => (un_type(kind), un_type(kind), false),
+        WasmOp::F32Copysign => (ValType::F32, ValType::F32, true),
+        WasmOp::F64Copysign => (ValType::F64, ValType::F64, true),
+        WasmOp::F32Abs | WasmOp::F32Neg => (ValType::F32, ValType::F32, false),
+        _ => (ValType::F64, ValType::F64, false),
+    };
+    FloatSig { input, output, binary }
+}
+
+/// The comparisons `0x5B..=0x66`, six for `f32` and then six for `f64`.
+fn comparison(op_byte: u8) -> WasmOp {
+    let rel = match op_byte.wrapping_sub(0x5B) % 6 {
+        0 => FloatRelKind::Eq,
+        1 => FloatRelKind::Ne,
+        2 => FloatRelKind::Lt,
+        3 => FloatRelKind::Gt,
+        4 => FloatRelKind::Le,
+        _ => FloatRelKind::Ge,
+    };
+    WasmOp::FloatBin(if op_byte < 0x61 { FloatBinKind::F32Rel(rel) } else { FloatBinKind::F64Rel(rel) })
+}
+
+/// The operation for a float comparison or a float unary operator. The binary ones are read by `decode_instr`.
+pub fn float_op(op_byte: u8) -> WasmOp {
+    match op_byte {
+        0x8B => WasmOp::F32Abs,
+        0x8C => WasmOp::F32Neg,
+        0x8D => WasmOp::FloatUn(FloatUnKind::F32Ceil),
+        0x8E => WasmOp::FloatUn(FloatUnKind::F32Floor),
+        0x8F => WasmOp::FloatUn(FloatUnKind::F32Trunc),
+        0x90 => WasmOp::FloatUn(FloatUnKind::F32Nearest),
+        0x91 => WasmOp::FloatUn(FloatUnKind::F32Sqrt),
+        0x99 => WasmOp::F64Abs,
+        0x9A => WasmOp::F64Neg,
+        0x9B => WasmOp::FloatUn(FloatUnKind::F64Ceil),
+        0x9C => WasmOp::FloatUn(FloatUnKind::F64Floor),
+        0x9D => WasmOp::FloatUn(FloatUnKind::F64Trunc),
+        0x9E => WasmOp::FloatUn(FloatUnKind::F64Nearest),
+        0x9F => WasmOp::FloatUn(FloatUnKind::F64Sqrt),
+        _ => comparison(op_byte),
+    }
+}
+
+fn cast(kind: FloatCast, input: ValType, output: ValType) -> (WasmOp, FloatSig) {
+    (WasmOp::FloatConvert(kind), FloatSig { input, output, binary: false })
+}
+
+// The low two bits in each truncation group select f32/f64 and s/u.
+// The prefix branch uses its decoded subopcode, independent of LEB length.
+pub fn trunc_sig(n: u8, sat: bool) -> (WasmOp, FloatSig) {
+    let from64 = n & 2 != 0;
+    let to64 = n & 4 != 0;
+    let signed = n & 1 == 0;
+    let src = if from64 { ValType::F64 } else { ValType::F32 };
+    let dst = if to64 { ValType::I64 } else { ValType::I32 };
+    cast(FloatCast::Truncate { from64, to64, signed, sat }, src, dst)
+}
+
+fn from_int(n: u8, to64: bool) -> (WasmOp, FloatSig) {
+    let from64 = n & 2 != 0;
+    let signed = n & 1 == 0;
+    let src = if from64 { ValType::I64 } else { ValType::I32 };
+    let dst = if to64 { ValType::F64 } else { ValType::F32 };
+    cast(FloatCast::FromInt { from64, to64, signed }, src, dst)
+}
+
+// Invoked for the two scalar conversion ranges in the validator.
+pub fn conversion_sig(op: u8) -> (WasmOp, FloatSig) {
+    match op {
+        0xA8..=0xAB => trunc_sig(op - 0xA8, false),
+        0xAE..=0xB1 => trunc_sig(op - 0xAE + 4, false),
+        0xB2..=0xB5 => from_int(op - 0xB2, false),
+        0xB6 => cast(FloatCast::Resize(false), ValType::F64, ValType::F32),
+        0xB7..=0xBA => from_int(op - 0xB7, true),
+        0xBB => cast(FloatCast::Resize(true), ValType::F32, ValType::F64),
+        0xBC => cast(FloatCast::Reinterpret(false), ValType::F32, ValType::I32),
+        0xBD => cast(FloatCast::Reinterpret(true), ValType::F64, ValType::I64),
+        0xBE => cast(FloatCast::Reinterpret(false), ValType::I32, ValType::F32),
+        _ => cast(FloatCast::Reinterpret(true), ValType::I64, ValType::F64),
+    }
+}

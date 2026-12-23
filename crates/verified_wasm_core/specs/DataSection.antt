@@ -1,0 +1,219 @@
+-- Exact parsing for the active, single-memory profile. A successful entry
+-- contributes a frozen offset and byte list, leaving the following bytes
+-- untouched. The section requires a whole, ordered vector and no suffix.
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.verified_wasm_core.types use types-DataSegmentDef as Segment
+from RattleGenerated.Prelude use None, Option, Some
+from VerifiedWasmSpec.Syntax use DataSegment
+from VerifiedWasmSpec.Validation use decode_uleb32, decode_uleb_bounded
+from X86.Base.Bits use Byte, toNat
+from X86.Init use Bool, List, Option as SpecOption, [], false, none, some, true, ◌#◌, ◌++◌, ◌∷◌
+from native.Bool use eqb, leb
+from native.List use drop, length, replicate, take
+from std.Bool use cond
+from std.List use foldr, map
+from std.Path use ◌≡◌
+
+abbrev pub ActiveMode : List ℕ → ℕ → Option ℕ → Type 0
+ActiveMode raw start result =
+    let view = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let mode : (List Byte → SpecOption (List Byte)) = λ input. elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (flag, tail) ↦ cond (eqb flag 0) (some tail)
+          (cond (eqb flag 2)
+            (elim (decode_uleb32 tail) [
+              | none ↦ none
+              | some (mem, rest) ↦ cond (eqb mem 0) (some rest) none
+            ]) none)
+    ] in
+    let actual : SpecOption (List Byte) = elim result [ None ↦ none | Some next ↦ some (view next) ] in
+    actual ≡ mode (view start)
+
+-- Use the same signed input transform as the signed LEB decoder, preserving
+-- the raw unsigned bit pattern for the later bounds check at instantiation.
+abbrev pub OffsetWord : (Bool → List Byte → List Byte) → List ℕ → ℕ → Option (ℕ × ℕ) → Type 0
+OffsetWord signed_stream raw start result =
+    let view = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let actual : SpecOption (ℕ × List Byte) = elim result [
+      | None ↦ none
+      | Some (n, next) ↦ some (n, view next)
+    ] in
+    actual ≡ elim (decode_uleb_bounded 5 31 (signed_stream false (view start))) [
+      | some pair ↦ some pair
+      | none ↦ elim (decode_uleb_bounded 5 31 (signed_stream true (view start))) [
+          | none ↦ none
+          | some (k, rest) ↦ some (4294967295 - k, rest)
+        ]
+    ]
+
+abbrev pub DataBytes : List ℕ → ℕ → Option (List ℕ × ℕ) → Type 0
+DataBytes raw start result =
+    let view = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let payload : (List Byte → SpecOption (List Byte × List Byte)) = λ input. elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (n, tail) ↦ cond (leb n (length tail)) (some (take n tail, drop n tail)) none
+    ] in
+    let actual : SpecOption (List Byte × List Byte) = elim result [
+      | None ↦ none
+      | Some (bs, next) ↦ some (map (λ b. b # 8) bs, view next)
+    ] in
+    actual ≡ payload (view start)
+
+abbrev pub DataEntry : (List Byte → SpecOption (ℕ × List Byte)) → List ℕ → ℕ → Option (Segment × ℕ) → Type 0
+DataEntry parse_s32 raw start result =
+    let view = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let mode : (List Byte → SpecOption (List Byte)) = λ input. elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (flag, tail) ↦ cond (eqb flag 0) (some tail)
+          (cond (eqb flag 2)
+            (elim (decode_uleb32 tail) [
+              | none ↦ none
+              | some (mem, rest) ↦ cond (eqb mem 0) (some rest) none
+            ]) none)
+    ] in
+    let marker : (ℕ → List Byte → SpecOption (List Byte)) = λ tag. elim [
+      | [] ↦ none
+      | b ∷ tail ↦ cond (eqb (toNat b) tag) (some tail) none
+    ] in
+    let payload : (List Byte → SpecOption (List Byte × List Byte)) = λ input. elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (n, tail) ↦ cond (leb n (length tail)) (some (take n tail, drop n tail)) none
+    ] in
+    let entry : (List Byte → SpecOption (DataSegment × List Byte)) = λ input. elim (mode input) [
+      | none ↦ none
+      | some expr ↦ elim (marker 65 expr) [
+          | none ↦ none
+          | some imm ↦ elim (parse_s32 imm) [
+              | none ↦ none
+              | some (off, term) ↦ elim (marker 11 term) [
+                  | none ↦ none
+                  | some body ↦ elim (payload body) [
+                      | none ↦ none
+                      | some (bs, rest) ↦ some (record { offset = off; init = bs }, rest)
+                    ]
+                ]
+            ]
+        ]
+    ] in
+    let segment : (Segment → DataSegment) = λ d. record { offset = d.offset; init = map (λ b. b # 8) d.bytes } in
+    let actual : SpecOption (DataSegment × List Byte) = elim result [
+      | None ↦ none
+      | Some (d, next) ↦ some (segment d, view next)
+    ] in
+    actual ≡ entry (view start)
+
+abbrev pub AppendsData : (List Byte → SpecOption (ℕ × List Byte)) → List ℕ → ℕ → ℕ → List Segment → List Segment → Option ℕ → Type 0
+AppendsData parse_s32 raw start count before after result =
+    let view = λ (i : ℕ). map (λ b. b # 8) (take (length raw - i) (drop i raw)) in
+    let mode : (List Byte → SpecOption (List Byte)) = λ input. elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (flag, tail) ↦ cond (eqb flag 0) (some tail)
+          (cond (eqb flag 2)
+            (elim (decode_uleb32 tail) [
+              | none ↦ none
+              | some (mem, rest) ↦ cond (eqb mem 0) (some rest) none
+            ]) none)
+    ] in
+    let marker : (ℕ → List Byte → SpecOption (List Byte)) = λ tag. elim [
+      | [] ↦ none
+      | b ∷ tail ↦ cond (eqb (toNat b) tag) (some tail) none
+    ] in
+    let payload : (List Byte → SpecOption (List Byte × List Byte)) = λ input. elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (n, tail) ↦ cond (leb n (length tail)) (some (take n tail, drop n tail)) none
+    ] in
+    let entry : (List Byte → SpecOption (DataSegment × List Byte)) = λ input. elim (mode input) [
+      | none ↦ none
+      | some expr ↦ elim (marker 65 expr) [
+          | none ↦ none
+          | some imm ↦ elim (parse_s32 imm) [
+              | none ↦ none
+              | some (off, term) ↦ elim (marker 11 term) [
+                  | none ↦ none
+                  | some body ↦ elim (payload body) [
+                      | none ↦ none
+                      | some (bs, rest) ↦ some (record { offset = off; init = bs }, rest)
+                    ]
+                ]
+            ]
+        ]
+    ] in
+    let segment : (Segment → DataSegment) = λ d. record { offset = d.offset; init = map (λ b. b # 8) d.bytes } in
+    let step : (ℕ → (List Byte → SpecOption (List DataSegment × List Byte)) → List Byte → SpecOption (List DataSegment × List Byte)) =
+          λ ignored next input. elim (entry input) [
+            | none ↦ none
+            | some (d, mid) ↦ elim (next mid) [
+                | none ↦ none
+                | some (ds, rest) ↦ some (d ∷ ds, rest)
+              ]
+          ] in
+    let vector = λ (n : ℕ). foldr step (λ tail. some ([], tail)) (replicate n 0) in
+    let actual : SpecOption (List DataSegment × List Byte) = elim result [
+      | None ↦ none
+      | Some next ↦ some (map segment after, view next)
+    ] in
+    actual ≡ elim (vector count (view start)) [
+      | none ↦ none
+      | some (ds, rest) ↦ some (map segment before ++ ds, rest)
+    ]
+
+abbrev pub ExactDataSection : (List Byte → SpecOption (ℕ × List Byte)) → List ℕ → ℕ → ℕ → Option (List Segment) → Type 0
+ExactDataSection parse_s32 raw start end result =
+    let input = map (λ b. b # 8) (take (end - start) (drop start raw)) in
+    let mode : (List Byte → SpecOption (List Byte)) = λ input. elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (flag, tail) ↦ cond (eqb flag 0) (some tail)
+          (cond (eqb flag 2)
+            (elim (decode_uleb32 tail) [
+              | none ↦ none
+              | some (mem, rest) ↦ cond (eqb mem 0) (some rest) none
+            ]) none)
+    ] in
+    let marker : (ℕ → List Byte → SpecOption (List Byte)) = λ tag. elim [
+      | [] ↦ none
+      | b ∷ tail ↦ cond (eqb (toNat b) tag) (some tail) none
+    ] in
+    let payload : (List Byte → SpecOption (List Byte × List Byte)) = λ input. elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (n, tail) ↦ cond (leb n (length tail)) (some (take n tail, drop n tail)) none
+    ] in
+    let entry : (List Byte → SpecOption (DataSegment × List Byte)) = λ input. elim (mode input) [
+      | none ↦ none
+      | some expr ↦ elim (marker 65 expr) [
+          | none ↦ none
+          | some imm ↦ elim (parse_s32 imm) [
+              | none ↦ none
+              | some (off, term) ↦ elim (marker 11 term) [
+                  | none ↦ none
+                  | some body ↦ elim (payload body) [
+                      | none ↦ none
+                      | some (bs, rest) ↦ some (record { offset = off; init = bs }, rest)
+                    ]
+                ]
+            ]
+        ]
+    ] in
+    let segment : (Segment → DataSegment) = λ d. record { offset = d.offset; init = map (λ b. b # 8) d.bytes } in
+    let step : (ℕ → (List Byte → SpecOption (List DataSegment × List Byte)) → List Byte → SpecOption (List DataSegment × List Byte)) =
+          λ ignored next input. elim (entry input) [
+            | none ↦ none
+            | some (d, mid) ↦ elim (next mid) [
+                | none ↦ none
+                | some (ds, rest) ↦ some (d ∷ ds, rest)
+              ]
+          ] in
+    let vector = λ (n : ℕ). foldr step (λ tail. some ([], tail)) (replicate n 0) in
+    let actual : SpecOption (List DataSegment) = elim result [
+      | None ↦ none
+      | Some ds ↦ some (map segment ds)
+    ] in
+    actual ≡ elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (n, body) ↦ elim (vector n body) [
+          | none ↦ none
+          | some (ds, rest) ↦ elim rest [
+              | [] ↦ some ds
+              | b ∷ bs ↦ none
+            ]
+        ]
+    ]

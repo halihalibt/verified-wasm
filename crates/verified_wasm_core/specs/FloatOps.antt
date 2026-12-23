@@ -1,0 +1,83 @@
+-- Add, sub, min, max, the four roundings and the six comparisons, at both widths.
+-- Every postcondition pins all bits of the result. Add, sub, min and max are the frozen
+-- `eval_f32_binop` / `eval_f64_binop`. The frozen syntax has no float rounding or comparison
+-- instruction, so these two are the x86-model's operations under the initial MXCSR, with the frozen
+-- NaN canonicalization on the result of a rounding and on the operands of a comparison.
+from Prim.Native.Nat use ℕ
+from VerifiedWasmSpec.Semantics use
+    canonicalize_f32, canonicalize_f64, eval_f32_binop, eval_f64_binop
+from VerifiedWasmSpec.Syntax use FloatBinOp
+from X86.Arith.FloatCompare use FloatPredicate-bit, Precision-format
+from X86.Arith.FloatLane use FloatUnaryOp-apply
+from X86.Base.Bits use toNat
+from X86.Init use some, ◌#◌
+use X86.State.Mxcsr
+from X86.State.Mxcsr use RoundMode
+from X86.Syntax.Simd use CompareKind, FloatUnaryOp, Inexact, Precision
+from native.Bool use eqb
+from std.Bool use ◌||◌
+from std.Path use ◌≡◌
+
+abbrev pub CanonicalNanF32Add : ℕ → ℕ → ℕ → Type 0
+CanonicalNanF32Add a b out = eval_f32_binop FloatBinOp.add (a # 32) (b # 32) ≡ (out # 32)
+
+abbrev pub CanonicalNanF32Sub : ℕ → ℕ → ℕ → Type 0
+CanonicalNanF32Sub a b out = eval_f32_binop FloatBinOp.sub (a # 32) (b # 32) ≡ (out # 32)
+
+abbrev pub CanonicalNanF32Min : ℕ → ℕ → ℕ → Type 0
+CanonicalNanF32Min a b out = eval_f32_binop FloatBinOp.min (a # 32) (b # 32) ≡ (out # 32)
+
+abbrev pub CanonicalNanF32Max : ℕ → ℕ → ℕ → Type 0
+CanonicalNanF32Max a b out = eval_f32_binop FloatBinOp.max (a # 32) (b # 32) ≡ (out # 32)
+
+abbrev pub CanonicalNanF32Round : RoundMode → ℕ → ℕ → Type 0
+CanonicalNanF32Round mode a out =
+    canonicalize_f32 (FloatUnaryOp-apply (Precision-format Precision.single) Mxcsr.initial (a # 32)
+      (FloatUnaryOp.round (record {
+        places = 0 # 4; mode = some mode; inexact = Inexact.suppressed }))).value
+    ≡ (out # 32)
+
+-- 0 to 5 are eq, ne, lt, gt, le and ge.
+abbrev pub MatchesIeee754F32Relop : ℕ → ℕ → ℕ → ℕ → Type 0
+MatchesIeee754F32Relop op a b out =
+    toNat (FloatPredicate-bit (record {
+        less = eqb op 1 || (eqb op 2 || eqb op 4);
+        equal = eqb op 0 || (eqb op 4 || eqb op 5);
+        greater = eqb op 1 || (eqb op 3 || eqb op 5);
+        unordered = eqb op 1;
+        kind = CompareKind.quiet })
+      (Precision-format Precision.single) Mxcsr.initial
+      (canonicalize_f32 (a # 32)) (canonicalize_f32 (b # 32))).value
+    ≡ out
+
+abbrev pub CanonicalNanF64Add : ℕ → ℕ → ℕ → Type 0
+CanonicalNanF64Add a b out = eval_f64_binop FloatBinOp.add (a # 64) (b # 64) ≡ (out # 64)
+
+abbrev pub CanonicalNanF64Sub : ℕ → ℕ → ℕ → Type 0
+CanonicalNanF64Sub a b out = eval_f64_binop FloatBinOp.sub (a # 64) (b # 64) ≡ (out # 64)
+
+abbrev pub CanonicalNanF64Min : ℕ → ℕ → ℕ → Type 0
+CanonicalNanF64Min a b out = eval_f64_binop FloatBinOp.min (a # 64) (b # 64) ≡ (out # 64)
+
+abbrev pub CanonicalNanF64Max : ℕ → ℕ → ℕ → Type 0
+CanonicalNanF64Max a b out = eval_f64_binop FloatBinOp.max (a # 64) (b # 64) ≡ (out # 64)
+
+abbrev pub CanonicalNanF64Round : RoundMode → ℕ → ℕ → Type 0
+CanonicalNanF64Round mode a out =
+    canonicalize_f64 (FloatUnaryOp-apply (Precision-format Precision.double) Mxcsr.initial (a # 64)
+      (FloatUnaryOp.round (record {
+        places = 0 # 4; mode = some mode; inexact = Inexact.suppressed }))).value
+    ≡ (out # 64)
+
+-- 0 to 5 are eq, ne, lt, gt, le and ge.
+abbrev pub MatchesIeee754F64Relop : ℕ → ℕ → ℕ → ℕ → Type 0
+MatchesIeee754F64Relop op a b out =
+    toNat (FloatPredicate-bit (record {
+        less = eqb op 1 || (eqb op 2 || eqb op 4);
+        equal = eqb op 0 || (eqb op 4 || eqb op 5);
+        greater = eqb op 1 || (eqb op 3 || eqb op 5);
+        unordered = eqb op 1;
+        kind = CompareKind.quiet })
+      (Precision-format Precision.double) Mxcsr.initial
+      (canonicalize_f64 (a # 64)) (canonicalize_f64 (b # 64))).value
+    ≡ out

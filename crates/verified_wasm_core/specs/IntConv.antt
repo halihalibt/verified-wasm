@@ -1,0 +1,65 @@
+-- Interpret all 64 incoming bits for wrap and only the low 32 bits for
+-- either extension. This also covers a dirty upper half on a narrow input.
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from Rattle.verified_wasm_core.types use int_conv-IntConvKind as Kind, jit_divrem-JitFuncState as JitFuncState
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    IsUserState64, ModelWp, SandboxRegions, ValidSandbox, X86MachineState, encode_wasm_val64
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, [], ◌++◌, ◌∷◌, ◌≡◌
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.List
+
+abbrev pub IntConvStep : Kind → X86MachineState → WasmModule → Store → Frame → InstrSeq → Type 0
+IntConvStep kind entry m s f rest =
+    let word = get entry.regs.gpr Gpr.rax in
+    let lo = Bits.zext 32 word in
+    let source : WasmVal = elim kind [
+      | Kind.Wrap ↦ WasmVal.v64 word
+      | Kind.ExtendSigned ↦ WasmVal.v32 lo
+      | Kind.ExtendUnsigned ↦ WasmVal.v32 lo ] in
+    let ins : Instr = elim kind [
+      | Kind.Wrap ↦ Instr.i32_wrap_i64
+      | Kind.ExtendSigned ↦ Instr.i64_extend_i32_s
+      | Kind.ExtendUnsigned ↦ Instr.i64_extend_i32_u ] in
+    let top : WasmVal = elim kind [
+      | Kind.Wrap ↦ WasmVal.v32 lo
+      | Kind.ExtendSigned ↦ WasmVal.v64 (Bits.sext 64 lo)
+      | Kind.ExtendUnsigned ↦ WasmVal.v64 (Bits.zext 64 lo) ] in
+    exec_instr m ins rest s (record f { stack = source ∷ f.stack })
+       ≡ InstrOutcome.Next s (record f { stack = top ∷ f.stack }) rest
+
+abbrev pub SimulatesIntConvChunkOnX86Model : Kind → List Nat → JitFuncState → JitFuncState → Type 0
+SimulatesIntConvChunkOnX86Model kind chunk old new =
+    (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) (entry : X86MachineState) →
+    IntConvStep kind entry m s f rest
+    × (IntConvStep kind entry m s f rest →
+        (new ≡ record { code = old.code ++ chunk; traps = old.traps; sp = old.sp }))
+    × (IntConvStep kind entry m s f rest →
+        (chunk ≡ elim kind [
+            | Kind.Wrap ↦ [ 0x89, 0xC0 ]
+            | Kind.ExtendSigned ↦ [ 0x48, 0x63, 0xC0 ]
+            | Kind.ExtendUnsigned ↦ [ 0x89, 0xC0 ] ]))
+    × ((sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel) →
+        let word = get entry.regs.gpr Gpr.rax in
+        let lo = Bits.zext 32 word in
+        let top : WasmVal = elim kind [
+          | Kind.Wrap ↦ WasmVal.v32 lo
+          | Kind.ExtendSigned ↦ WasmVal.v64 (Bits.sext 64 lo)
+          | Kind.ExtendUnsigned ↦ WasmVal.v64 (Bits.zext 64 lo) ] in
+        let image = before ++ (as_bytes chunk ++ after) in
+        let stop = Bits.ofNat 64 (sb.code_base + (List.length before + List.length (as_bytes chunk))) in
+        ValidSandbox sb → List.length image ≤ sb.code_len → IsUserState64 entry.regs →
+        entry.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+        ModelWp 1 cpu sb image stop entry (λ final acc.
+          (acc ≡ []) × IsUserState64 final.regs
+          × (get final.regs.gpr Gpr.rax ≡ encode_wasm_val64 top)
+          × (final ≡ record {
+                regs = record entry.regs {
+                  rip = stop; gpr = set entry.regs.gpr Gpr.rax (encode_wasm_val64 top) };
+                mem = entry.mem })))

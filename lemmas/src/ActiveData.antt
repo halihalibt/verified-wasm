@@ -1,0 +1,332 @@
+-- Ordered active data segments over an already allocated linear memory.
+-- The frozen syntax provides DataSegment, but validate_module never checks
+-- these writes. This definition models just initialization, using the
+-- frozen in-place update and the same bounds test as mem_store_bytes.
+from VerifiedWasmLemmas.DataSegmentBounds use data_segment_grow_mono, data_segment_append_length
+from VerifiedWasmLemmas.DataSegmentAlgebra use segment_end, segment_fits, segment_fits_bounds
+from VerifiedWasmLemmas.MemByteCompose use write_bytes_at_length
+from VerifiedWasmLemmas.MemoryWindows use load_before_store, load_inside_store, load_past_store
+from VerifiedWasmSpec.Semantics use
+    Result, Trap, effective_addr, mem_load_bytes, mem_store_bytes, write_bytes_at
+from VerifiedWasmSpec.Syntax use DataSegment, MemArg, U32
+from X86.Base.Bits use Byte
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Init use
+    Bool, List, Nat, [], addNat, false, if◌then◌else◌, some, subNat, suc, true, zero,
+    ◌#◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ◌∷◌, ◌≡◌
+use X86.Std.BitVec
+use X86.Std.List
+use X86.Std.Nat
+from native.List use length
+from native.Nat use zero-add, zero-mod
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+abbrev written : List Byte → DataSegment → List Byte
+written mem d = write_bytes_at mem d.offset d.init
+
+unfoldable pub apply_data : List Byte → List DataSegment → Result (List Byte)
+apply_data mem [] = Result.ok mem
+apply_data mem (d ∷ ds) =
+    if d.offset + List.length d.init ≤ᵇ List.length mem
+    then apply_data (written mem d) ds
+    else Result.trap Trap.OutOfBoundsMemory
+
+abbrev pub FitsData : Nat → List DataSegment → Type 0
+FitsData size ds = (i : Nat) (d : DataSegment) → List.get? ds i ≡ some d → segment_fits size d
+
+not_le : (a b : Nat) → (a ≤ᵇ b) ≡ false → b < a
+not_le a b denied =
+    let cases : (a ≤ b) ⊎ (b < a) = omega only in
+    elim cases [
+      | inl le ↦ absurd (cc only (denied, Nat.ble_of_le a b le))
+      | inr lt ↦ lt
+    ]
+
+pub apply_data_step : (mem : List Byte) (d : DataSegment) (ds : List DataSegment)
+    → segment_fits (List.length mem) d
+    → apply_data mem (d ∷ ds) ≡ apply_data (write_bytes_at mem d.offset d.init) ds
+unfolding apply_data
+apply_data_step mem d ds fits =
+    let (_, _, _, _, _, sum) = segment_fits_bounds (List.length mem) d fits in
+    rw (Nat.ble_of_le (d.offset + List.length d.init) (List.length mem) sum) refl
+
+step_inv : (mem out : List Byte) (d : DataSegment) (ds : List DataSegment)
+    → apply_data mem (d ∷ ds) ≡ Result.ok out
+    → segment_fits (List.length mem) d × (apply_data (written mem d) ds ≡ Result.ok out)
+unfolding apply_data segment_fits segment_end
+step_inv mem out d ds done =
+    check ((d.offset + List.length d.init) ≤ᵇ List.length mem) refl done
+  where
+    check : (flag : Bool) → ((d.offset + List.length d.init) ≤ᵇ List.length mem) ≡ flag
+        → (if flag then apply_data (written mem d) ds else Result.trap Trap.OutOfBoundsMemory) ≡ Result.ok out
+        → segment_fits (List.length mem) d × (apply_data (written mem d) ds ≡ Result.ok out)
+    check true allowed ran =
+        (Nat.le_of_ble (d.offset + List.length d.init) (List.length mem) allowed, ran)
+    check false _ ran = absurd (cc only ran)
+
+fits_cons : (size : Nat) (d : DataSegment) (ds : List DataSegment)
+    → segment_fits size d → FitsData size ds → FitsData size (d ∷ ds)
+fits_cons size d ds head tail zero x found =
+    let same : d ≡ x = cc only found in
+    rw (← same) head
+fits_cons size d ds head tail (suc i) x found = tail i x found
+
+-- Success implies every segment fits the original memory. Earlier
+-- overlapping writes do not resize the memory or change the next bound.
+pub data_success : (mem out : List Byte) (ds : List DataSegment)
+    → apply_data mem ds ≡ Result.ok out
+    → (List.length out ≡ List.length mem) × FitsData (List.length mem) ds
+unfolding apply_data
+data_success mem out [] done = (cc only done, λ i d found. absurd (cc only found))
+data_success mem out (d ∷ ds) done =
+    let (fits, rest) = step_inv mem out d ds done in
+    let size = write_bytes_at_length mem d.init d.offset in
+    let (same, tail) = data_success (written mem d) out ds rest in
+    (same ∙ size, fits_cons (List.length mem) d ds fits (rw size at tail))
+
+pub data_complete : (mem : List Byte) (ds : List DataSegment)
+    → FitsData (List.length mem) ds
+    → (out : List Byte) × (apply_data mem ds ≡ Result.ok out) × (List.length out ≡ List.length mem)
+unfolding apply_data
+data_complete mem [] fits = (mem, refl, refl)
+data_complete mem (d ∷ ds) fits =
+    let size = write_bytes_at_length mem d.init d.offset in
+    let later : FitsData (List.length mem) ds = λ i x found. fits (suc i) x found in
+    let (out, ran, same) = data_complete (written mem d) ds (rw size later) in
+    (out, apply_data_step mem d ds (fits zero d refl) ∙ ran, same ∙ size)
+
+-- A single violating index suffices, even if an earlier segment also
+-- fails. Check the end on empty payloads too, as required at instantiation.
+pub data_oob_at : (mem : List Byte) (ds : List DataSegment) (i : Nat) (bad : DataSegment)
+    → List.get? ds i ≡ some bad → List.length mem < segment_end bad
+    → apply_data mem ds ≡ Result.trap Trap.OutOfBoundsMemory
+unfolding apply_data segment_end
+data_oob_at mem [] i bad found over = absurd (cc only found)
+data_oob_at mem (d ∷ ds) zero bad found over =
+    let same : d ≡ bad = cc only found in
+    let larger : List.length mem < d.offset + List.length d.init = rw same over in
+    let fit = (d.offset + List.length d.init) ≤ᵇ List.length mem in
+    let no : fit ≡ false = reject fit refl larger in
+    rw no refl
+  where
+    reject : (flag : Bool) → ((d.offset + List.length d.init) ≤ᵇ List.length mem) ≡ flag
+        → List.length mem < d.offset + List.length d.init → flag ≡ false
+    reject false eq big = refl
+    reject true eq big = absurd (omega only (big, Nat.le_of_ble (d.offset + List.length d.init) (List.length mem) eq))
+data_oob_at mem (d ∷ ds) (suc i) bad found over =
+    let size = write_bytes_at_length mem d.init d.offset in
+    let fault = data_oob_at (written mem d) ds i bad found (rw size over) in
+    rw fault (same_fault ((d.offset + List.length d.init) ≤ᵇ List.length mem) (Result.trap Trap.OutOfBoundsMemory))
+  where
+    same_fault : (flag : Bool) (outcome : Result (List Byte))
+        → (if flag then outcome else outcome) ≡ outcome
+    same_fault true outcome = refl
+    same_fault false outcome = refl
+
+-- Conversely every trap identifies an offending segment. Its entire
+-- prefix fits, so a client can report the earliest failing declaration.
+pub data_first_fault : (mem : List Byte) (ds : List DataSegment)
+    → apply_data mem ds ≡ Result.trap Trap.OutOfBoundsMemory
+    → (before : List DataSegment) × (bad : DataSegment) × (later : List DataSegment)
+      × (ds ≡ before ++ (bad ∷ later)) × FitsData (List.length mem) before
+      × (List.length mem < segment_end bad)
+unfolding apply_data segment_fits segment_end
+data_first_fault mem [] fault = absurd (cc only fault)
+data_first_fault mem (d ∷ ds) fault =
+    let order : (d.offset + List.length d.init ≤ List.length mem)
+                ⊎ (List.length mem < d.offset + List.length d.init) = omega only in
+    elim order [
+      | inl fits ↦
+          let step = apply_data_step mem d ds fits in
+          let size = write_bytes_at_length mem d.init d.offset in
+          let (before, bad, later, cut, valid, over) = data_first_fault (written mem d) ds (sym step ∙ fault) in
+          (d ∷ before, bad, later, ap (λ tail. d ∷ tail) cut,
+            fits_cons (List.length mem) d before fits (rw size at valid), rw size at over)
+      | inr over ↦ ([], d, ds, refl, λ i x found. absurd (cc only found), over)
+    ]
+
+-- Cut an arbitrary execution at a segment boundary without assuming that
+-- the lists have disjoint address ranges.
+pub data_split : (mem out : List Byte) (before after : List DataSegment)
+    → apply_data mem (before ++ after) ≡ Result.ok out
+    → (mid : List Byte) × (apply_data mem before ≡ Result.ok mid) × (apply_data mid after ≡ Result.ok out)
+unfolding apply_data
+data_split mem out [] after done = (mem, refl, done)
+data_split mem out (d ∷ ds) after done =
+    let (fits, tail) = step_inv mem out d (ds ++ after) done in
+    let (mid, first, second) = data_split (written mem d) out ds after tail in
+    (mid, apply_data_step mem d ds fits ∙ first, second)
+
+abbrev arg_for : DataSegment → MemArg
+arg_for d = record { align = 0; offset = d.offset }
+
+address : (d : DataSegment) → effective_addr (0 # 32) (arg_for d) ≡ d.offset
+unfolding effective_addr
+address d =
+    let small : BitVec.toNat (0 # 32) ≡ 0 = BitVec.toNat_ofNat 32 0 ∙ zero-mod (2 ^ 32) in
+    rw small (zero-add d.offset)
+
+as_store : (mem : List Byte) (d : DataSegment) → segment_fits (List.length mem) d
+    → mem_store_bytes mem (0 # 32) (arg_for d) d.init ≡ Result.ok (written mem d)
+unfolding mem_store_bytes
+as_store mem d fits =
+    let (_, _, _, _, _, sum) = segment_fits_bounds (List.length mem) d fits in
+    rw (address d, Nat.ble_of_le (d.offset + List.length d.init) (List.length mem) sum) refl
+
+-- Per-byte reference algorithm. A later covering segment replaces the
+-- previous observation. A missing byte keeps the old observation, which
+-- may itself be an out-of-bounds trap.
+abbrev observe : Nat → DataSegment → Result (List Byte) → Result (List Byte)
+observe pos d old =
+    if d.offset ≤ᵇ pos
+    then (if suc pos ≤ᵇ d.offset + List.length d.init
+          then Result.ok (List.take 1 (List.drop (pos - d.offset) d.init))
+          else old)
+    else old
+
+unfoldable pub last_byte : Nat → List DataSegment → Result (List Byte) → Result (List Byte)
+last_byte pos [] old = old
+last_byte pos (d ∷ ds) old = last_byte pos ds (observe pos d old)
+
+observe_one : (mem : List Byte) (d : DataSegment) (base : U32) (arg : MemArg)
+    → segment_fits (List.length mem) d
+    → mem_load_bytes (written mem d) base arg 1
+      ≡ observe (effective_addr base arg) d (mem_load_bytes mem base arg 1)
+observe_one mem d base arg fits =
+    left (d.offset ≤ᵇ effective_addr base arg) refl
+  where
+    saved : mem_store_bytes mem (0 # 32) (arg_for d) d.init ≡ Result.ok (written mem d)
+    saved = as_store mem d fits
+    right : d.offset ≤ effective_addr base arg → (flag : Bool)
+        → (suc (effective_addr base arg) ≤ᵇ d.offset + List.length d.init) ≡ flag
+        → mem_load_bytes (written mem d) base arg 1 ≡
+          (if flag then Result.ok (List.take 1 (List.drop (effective_addr base arg - d.offset) d.init)) else mem_load_bytes mem base arg 1)
+    right starts true passed_check =
+        let pos = effective_addr base arg in
+        let ends = Nat.le_of_ble (suc pos) (d.offset + List.length d.init) passed_check in
+        load_inside_store mem d.init (written mem d) (0 # 32) base (arg_for d) arg (pos - d.offset) 1 saved
+          (omega only (address d, starts)) (omega only (starts, ends))
+    right starts false failed_check =
+        let ends = not_le (suc (effective_addr base arg)) (d.offset + List.length d.init) failed_check in
+        load_past_store mem d.init (written mem d) (0 # 32) base (arg_for d) arg 1 saved (omega only (address d, ends))
+    left : (flag : Bool) → (d.offset ≤ᵇ effective_addr base arg) ≡ flag
+        → mem_load_bytes (written mem d) base arg 1 ≡
+          (if flag then
+            (if suc (effective_addr base arg) ≤ᵇ d.offset + List.length d.init
+             then Result.ok (List.take 1 (List.drop (effective_addr base arg - d.offset) d.init)) else mem_load_bytes mem base arg 1)
+           else mem_load_bytes mem base arg 1)
+    left true passed_check =
+        let pos = effective_addr base arg in
+        right (Nat.le_of_ble d.offset pos passed_check) (suc pos ≤ᵇ d.offset + List.length d.init) refl
+    left false failed_check =
+        let early = not_le d.offset (effective_addr base arg) failed_check in
+        load_before_store mem d.init (written mem d) (0 # 32) base (arg_for d) arg 1 saved (omega only (address d, early))
+
+-- No alignment, ordering or non-overlap hypothesis on the segments.
+pub data_last_writer : (mem out : List Byte) (ds : List DataSegment) (base : U32) (arg : MemArg)
+    → apply_data mem ds ≡ Result.ok out
+    → mem_load_bytes out base arg 1 ≡ last_byte (effective_addr base arg) ds (mem_load_bytes mem base arg 1)
+unfolding apply_data last_byte
+data_last_writer mem out [] base arg done =
+    let same : mem ≡ out = cc only done in
+    ap (λ bytes. mem_load_bytes bytes base arg 1) (sym same)
+data_last_writer mem out (d ∷ ds) base arg done =
+    let (fits, tail) = step_inv mem out d ds done in
+    data_last_writer (written mem d) out ds base arg tail ∙
+      ap (last_byte (effective_addr base arg) ds) (observe_one mem d base arg fits)
+
+-- An untouched width may span an empty segment, including one strictly
+-- inside the read range. Nonempty segments must lie to its left or right.
+abbrev pub Untouched : Nat → Nat → List DataSegment → Type 0
+Untouched pos width ds =
+    (i : Nat) (d : DataSegment) → List.get? ds i ≡ some d
+    → (d.init ≡ []) ⊎ ((pos + width ≤ d.offset) ⊎ (d.offset + List.length d.init ≤ pos))
+
+pub data_untouched : (mem out : List Byte) (ds : List DataSegment) (base : U32) (arg : MemArg) (width : Nat)
+    → apply_data mem ds ≡ Result.ok out → Untouched (effective_addr base arg) width ds
+    → mem_load_bytes out base arg width ≡ mem_load_bytes mem base arg width
+unfolding apply_data write_bytes_at
+data_untouched mem out [] base arg width done clear =
+    let same : mem ≡ out = cc only done in
+    ap (λ bytes. mem_load_bytes bytes base arg width) (sym same)
+data_untouched mem out (d ∷ ds) base arg width done clear =
+    let (fits, tail) = step_inv mem out d ds done in
+    let saved = as_store mem d fits in
+    let later : Untouched (effective_addr base arg) width ds = λ i x found. clear (suc i) x found in
+    data_untouched (written mem d) out ds base arg width tail later ∙
+      elim (clear zero d refl) [
+        | inl empty ↦ rw empty refl
+        | inr away ↦ elim away [
+            | inl before ↦ load_before_store mem d.init (written mem d) (0 # 32) base (arg_for d) arg width saved
+                (omega only (address d, before))
+            | inr after ↦ load_past_store mem d.init (written mem d) (0 # 32) base (arg_for d) arg width saved
+                (omega only (address d, after))
+          ]
+      ]
+
+-- Any contained slice of the last relevant segment is visible, even
+-- when arbitrarily many earlier segments overlap it.
+pub data_final_slice : (mem out : List Byte) (before later : List DataSegment) (d : DataSegment)
+    (base : U32) (arg : MemArg) (offset width : Nat)
+    → apply_data mem (before ++ (d ∷ later)) ≡ Result.ok out
+    → effective_addr base arg ≡ d.offset + offset → offset + width ≤ List.length d.init
+    → Untouched (effective_addr base arg) width later
+    → mem_load_bytes out base arg width ≡ Result.ok (List.take width (List.drop offset d.init))
+data_final_slice mem out before later d base arg offset width done addr inside clear =
+    let (mid, first, more) = data_split mem out before (d ∷ later) done in
+    let (fits, tail) = step_inv mid out d later more in
+    data_untouched (written mid d) out later base arg width tail clear ∙
+      load_inside_store mid d.init (written mid d) (0 # 32) base (arg_for d) arg offset width
+        (as_store mid d fits) (omega only (addr, address d)) inside
+
+-- A successful initialization touches no bytes after the old memory.
+-- This statement permits an arbitrary nonzero extension, not only pages
+-- freshly created by memory.grow.
+same_byte_count : (bytes : List Byte) → length bytes ≡ List.length bytes
+same_byte_count [] = refl
+same_byte_count (x ∷ xs) = ap suc (same_byte_count xs)
+
+set_prefix : (mem tail : List Byte) (start : Nat) (b : Byte)
+    → start < List.length mem
+    → List.set (mem ++ tail) start b ≡ List.set mem start b ++ tail
+set_prefix [] tail start b fits = absurd (omega only fits)
+set_prefix (x ∷ mem) tail zero b fits = refl
+set_prefix (x ∷ mem) tail (suc start) b fits =
+    ap (λ rest. x ∷ rest) (set_prefix mem tail start b (omega only fits))
+
+prefix_write : (mem tail bytes : List Byte) (start : Nat)
+    → start + List.length bytes ≤ List.length mem
+    → write_bytes_at (mem ++ tail) start bytes ≡ write_bytes_at mem start bytes ++ tail
+unfolding write_bytes_at
+prefix_write mem tail [] start fits = refl
+prefix_write mem tail (b ∷ bytes) start fits =
+    let size : List.length (List.set mem start b) ≡ List.length mem = write_bytes_at_length mem [ b ] start in
+    let smaller : suc start + List.length bytes ≤ List.length (List.set mem start b) = omega only (fits, size) in
+    ap (λ image. write_bytes_at image (suc start) bytes) (set_prefix mem tail start b (omega only fits))
+      ∙ prefix_write (List.set mem start b) tail bytes (suc start) smaller
+
+extended_room : (mem tail : List Byte) (d : DataSegment)
+    → segment_fits (List.length mem) d → segment_fits (List.length (mem ++ tail)) d
+unfolding segment_fits segment_end
+extended_room mem tail d room =
+    let small : d.offset + length d.init ≤ List.length mem = rw (same_byte_count d.init) room in
+    let larger = data_segment_grow_mono d (List.length mem) (List.length tail) small in
+    let total : List.length (mem ++ tail) ≡ List.length mem + List.length tail =
+          sym (same_byte_count (mem ++ tail)) ∙ data_segment_append_length mem tail
+          ∙ ap (λ n. n + length tail) (same_byte_count mem)
+          ∙ ap (λ n. List.length mem + n) (same_byte_count tail) in
+    rw (total, ← same_byte_count d.init) larger
+
+pub data_extended : (mem out tail : List Byte) (ds : List DataSegment)
+    → apply_data mem ds ≡ Result.ok out
+    → apply_data (mem ++ tail) ds ≡ Result.ok (out ++ tail)
+unfolding apply_data segment_fits segment_end
+data_extended mem out tail [] done =
+    let same : mem ≡ out = cc only done in
+    rw same refl
+data_extended mem out tail (d ∷ ds) done =
+    let (fits, rest) = step_inv mem out d ds done in
+    let step = apply_data_step (mem ++ tail) d ds (extended_room mem tail d fits) in
+    let keep = prefix_write mem tail d.init d.offset fits in
+    step ∙ ap (λ image. apply_data image ds) keep ∙ data_extended (written mem d) out tail ds rest

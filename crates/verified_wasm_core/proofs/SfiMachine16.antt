@@ -1,0 +1,119 @@
+-- The signed path reads and extends in one MOVSX. The unsigned path
+-- uses MOVZX. Both write EAX, zeroing RAX[63:32] even for a negative i32.
+from Prim.Native.Nat use ◌+◌, ◌≤◌, ◌<◌, ◌-◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use Runs, steps, left_zero, right_zero, shift_none, wrap_same
+from Rattle.verified_wasm_core.crate.proofs.SfiPlaces use guest, quiet_load16, quiet_short, reads, user_access, writes
+from Rattle.verified_wasm_core.crate.proofs.SfiQuiet use quiet_then
+from Rattle.verified_wasm_core.crate.proofs.SfiStores use Holds, store_whole16
+from RattleX86Words.Proofs.Addresses use canonical_of_low, not-lassViolation_of_low
+from VerifiedWasmJitProofs.LoweringProofs use accesses_contained_append
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth, sfi_guest_addr, vendor_pair_decode
+from VerifiedWasmSpec.X86JitSpec use AllAccessesContained, IsUserState64, MemoryAccess, ProgWp, SandboxRegions, ValidSandbox
+from X86.Arith.Scalar use Sign-extend
+from X86.Base.Address use Contents, Contents-read
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte
+from X86.Base.Size use Size, Size16Up, Size32Down
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use Bool, List, [], Nat, ◌∷◌, ◌#◌, addBits, eqNat, true, false, refl, ◌++◌, ◌<<<◌, ◌≡◌, ◌+◌ as add_bits
+from X86.Proofs.Encode.Feed use Parser-feed, bits
+use X86.Proofs.Unfold
+from X86.Proofs.Monad use Prog-bind_assoc
+use X86.Sem.Access
+use X86.Sem.Segmentation
+from X86.State.Regs use Gpr, Regs, eqGpr
+from X86.State.Translation use AccessKind
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use Move, Sign
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Reg, RegImm, RegMem, Scale-shift, TwoOperands
+from std.Bool use and-false, cond
+from std.List use append-nil
+
+abbrev pub load16_bytes : Bool → List Byte
+load16_bytes signed = [ 0x0F # 8, cond signed (0xBF # 8) (0xB7 # 8), 0x04 # 8, 0x02 # 8 ]
+
+abbrev pub store16_bytes : List Byte
+store16_bytes = [ 0x66 # 8, 0x89 # 8, 0x0C # 8, 0x02 # 8 ]
+
+abbrev pub load16_instr : Bool → Instr
+load16_instr signed = Instr.move (Move.extend (cond signed Sign.signed Sign.unsigned)
+    Size16Up.b32 Gpr.rax Size32Down.b16 (RegMem.mem sfi_guest_addr))
+
+abbrev pub store16_instr : Instr
+store16_instr = Instr.move (Move.mov Size.b16 (TwoOperands.mem sfi_guest_addr (RegImm.reg (Reg.low Gpr.rcx))))
+
+pub decode_load16 : (signed : Bool) → DecodesBoth (load16_bytes signed) (load16_instr signed)
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_load16 false = refl
+decode_load16 true = refl
+
+pub decode_store16 : DecodesBoth store16_bytes store16_instr
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_store16 = refl
+
+abbrev pub extend16 : Bool → Bits 16 → Bits 64
+extend16 signed x = Bits.zext 64 (cond signed (Bits.sext 32 x) (Bits.zext 32 x))
+
+extended : (signed : Bool) (x : Bits 16) →
+    Bits.zext 64 (Sign-extend 32 x (cond signed Sign.signed Sign.unsigned)) ≡ extend16 signed x
+unfolding Sign-extend
+extended false x = refl
+extended true x = refl
+
+module _ (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (s r : Regs) (m : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) (valid : ValidSandbox sb) (u : IsUserState64 r) where
+  module _ (a : Nat) (here : Bits.toNat (add_bits (get r.gpr Gpr.rdx) (get r.gpr Gpr.rax)) ≡ a)
+      (inside : (k : Nat) → k < 2 → guest sb (a + k) ≡ true) where
+    guest_low16 : a + 2 ≤ 2 ^ 47
+    guest_low16 =
+        let last : a + 1 < sb.mem_base + sb.mem_cap = grind_qf only (inside 1 omega) in
+        omega only (last, valid.mem_canonical)
+
+    pub guest_load16 : (signed : Bool) →
+        ((acc : List MemoryAccess) → AllAccessesContained sb acc →
+          Post (record r { gpr = set r.gpr Gpr.rax (extend16 signed (Contents-read m 16 (List.range' a 2))) }) m acc) →
+        Runs sb code cpu s r m Post valid u (load16_instr signed)
+    unfolding ProgWp steps Scale-shift
+    guest_load16 signed post =
+        let la = add_bits (get r.gpr Gpr.rdx) (get r.gpr Gpr.rax) in
+        let low_end : Bits.toNat la + (2 - 1) < 2 ^ 47 = omega only (here, guest_low16) in
+        let low_start : Bits.toNat la < 2 ^ 47 = omega only low_end in
+        let low_last : Bits.toNat (Segmentation.lastByte la 2) < 2 ^ 47 =
+          unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
+        let no_lass = not-lassViolation_of_low r la 2 low_end (user_access AccessKind.read) refl in
+        let unaligned : Access.checksAlignment r ≡ false = unfold Access.checksAlignment in rw (u.no_ac, and-false r.cr0.am) in
+        let unscaled : (get r.gpr Gpr.rax <<< 0) ≡ get r.gpr Gpr.rax = shift_none _ in
+        rw (u.long_mode, u.no_ignores_tags, unscaled, right_zero la, wrap_same la, left_zero la, wrap_same la,
+            canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 2) low_last r,
+            u.user_mode, u.long_mode, no_lass, unaligned, u.user_mode, u.long_mode)
+          (simp Prog-bind_assoc
+            (quiet_then sb code m _ _ {P = ◌≡ List.range' (Bits.toNat la) 2} Post (quiet_short sb code m reads 2 omega omega la (omega only (here, guest_low16)) (rw here inside))
+              λ loc before found kept. rw (found, here)
+                (quiet_then sb code m _ _ {P = ◌≡ Contents-read m 16 (List.range' a 2)} _ (quiet_load16 sb code m reads a inside cpu)
+                  λ v more same held. rw (same, extended signed (Contents-read m 16 (List.range' a 2)), append-nil more) (post (before ++ more) (accesses_contained_append sb before more kept held)))))
+
+    pub guest_store16 :
+        ((now : Contents) (acc : List MemoryAccess) → Holds a (Bits.zext 16 (get r.gpr Gpr.rcx)) (List.contains (List.range' a 2)) m now →
+          AllAccessesContained sb acc → Post r now acc) →
+        Runs sb code cpu s r m Post valid u store16_instr
+    unfolding ProgWp steps Scale-shift
+    guest_store16 post =
+        let la = add_bits (get r.gpr Gpr.rdx) (get r.gpr Gpr.rax) in
+        let low_end : Bits.toNat la + (2 - 1) < 2 ^ 47 = omega only (here, guest_low16) in
+        let low_start : Bits.toNat la < 2 ^ 47 = omega only low_end in
+        let low_last : Bits.toNat (Segmentation.lastByte la 2) < 2 ^ 47 =
+          unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
+        let no_lass = not-lassViolation_of_low r la 2 low_end (user_access AccessKind.write) refl in
+        let unaligned : Access.checksAlignment r ≡ false = unfold Access.checksAlignment in rw (u.no_ac, and-false r.cr0.am) in
+        let unscaled : (get r.gpr Gpr.rax <<< 0) ≡ get r.gpr Gpr.rax = shift_none _ in
+        rw (u.long_mode, u.no_ignores_tags, unscaled, right_zero la, wrap_same la, left_zero la, wrap_same la,
+            canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 2) low_last r,
+            u.user_mode, u.long_mode, no_lass, unaligned, u.user_mode, u.long_mode)
+          (simp Prog-bind_assoc
+            (quiet_then sb code m _ _ {P = ◌≡ List.range' (Bits.toNat la) 2} Post (quiet_short sb code m writes 2 omega omega la (omega only (here, guest_low16)) (rw here inside))
+              λ loc before found kept. rw (found, here)
+                (store_whole16 sb code cpu a _ m _ _ inside λ now more holds held.
+                  rw (append-nil more) (post now (before ++ more) holds (accesses_contained_append sb before more kept held)))))

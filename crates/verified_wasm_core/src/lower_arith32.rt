@@ -1,0 +1,100 @@
+//! Register-resident i32 arithmetic. The caller has popped the right
+//! operand into ECX and the left operand into EAX, above any live values.
+use crate::jit_divrem::JitFuncState;
+use crate::x86_enc::Reg;
+use crate::x86_ops::{AluOp, emit_alu32};
+
+ghost { from Rattle.verified_wasm_core.specs.LowerArith32 use SimulatesI32ArithChunkOnX86Model };
+ghost { from Rattle.verified_wasm_core.types use x86_ops-AluOp as Sel };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+
+#[total]
+fn add_or_sub(op: u8) -> AluOp
+    ensures { result ≡ cond (eqb op 0) Sel.Add Sel.Sub }
+{
+    if op == 0 {
+        return AluOp::Add;
+    }
+    AluOp::Sub
+}
+
+#[total]
+pub fn lower_i32_arith(st: &mut JitFuncState, op: u8)
+    requires { st.old.sp ≥ 2 × op < 3 }
+    ensures {
+        SimulatesI32ArithChunkOnX86Model op (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    st.sp -= 1;
+    if op == 2 {
+        // IMUL uses the opposite ModRM direction from the two ALU forms.
+        return st.code.extend_from_bytes(&[0x0F, 0xAF, 0xC1]);
+    }
+    let alu = add_or_sub(op);
+    emit_alu32(&mut st.code, alu, Reg::Rax, Reg::Rcx);
+}
+
+// s3-lower-i32-comparisons and s3-lower-i64-comparisons.
+// The caller ticks fuel and pops RAX (unary), or RCX then RAX (binary).
+// SETcc only writes AL. MOVZX EAX, AL defines the whole result slot.
+use crate::types::IntRelKind;
+use crate::x86_enc::{CondCode, emit_movzx_eax_al};
+use crate::x86_ops::{X86Cond, emit_setcc_al};
+
+ghost { from Rattle.verified_wasm_core.types use types-IntRelKind as Kind, x86_enc-CondCode as Code };
+ghost {
+    from Rattle.verified_wasm_core.specs.LowerCompare use
+        SimulatesI32RelopChunkOnX86Model, SimulatesI64RelopChunkOnX86Model
+};
+
+#[total]
+pub fn rel_cond(kind: IntRelKind) -> CondCode
+    ensures {
+        result ≡ elim kind [
+            | Kind.Eq ↦ Code.Eq | Kind.Ne ↦ Code.Ne
+            | Kind.LtS ↦ Code.Less | Kind.LtU ↦ Code.Below
+            | Kind.GtS ↦ Code.Greater | Kind.GtU ↦ Code.Above
+            | Kind.LeS ↦ Code.LessEq | Kind.LeU ↦ Code.BelowEq
+            | Kind.GeS ↦ Code.GreaterEq | Kind.GeU ↦ Code.AboveEq ]
+    }
+{
+    match kind {
+        IntRelKind::Eq => CondCode::Eq,
+        IntRelKind::Ne => CondCode::Ne,
+        IntRelKind::LtS => CondCode::Less,
+        IntRelKind::LtU => CondCode::Below,
+        IntRelKind::GtS => CondCode::Greater,
+        IntRelKind::GtU => CondCode::Above,
+        IntRelKind::LeS => CondCode::LessEq,
+        IntRelKind::LeU => CondCode::BelowEq,
+        IntRelKind::GeS => CondCode::GreaterEq,
+        IntRelKind::GeU => CondCode::AboveEq,
+    }
+}
+
+#[total]
+pub fn lower_i32_relop(st: &mut JitFuncState, cond: X86Cond)
+    requires { st.old.sp ≥ 2 }
+    ensures {
+        SimulatesI32RelopChunkOnX86Model cond (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    st.sp -= 1;
+    st.code.extend_from_bytes(&[0x39, 0xC8]);
+    emit_setcc_al(&mut st.code, cond);
+    emit_movzx_eax_al(&mut st.code);
+}
+
+#[total]
+pub fn lower_i64_relop(st: &mut JitFuncState, cond: X86Cond)
+    requires { st.old.sp ≥ 2 }
+    ensures {
+        SimulatesI64RelopChunkOnX86Model cond (drop (length st.old.code) st.new.code) st.old st.new
+    }
+{
+    st.sp -= 1;
+    st.code.extend_from_bytes(&[0x48, 0x39, 0xC8]);
+    emit_setcc_al(&mut st.code, cond);
+    emit_movzx_eax_al(&mut st.code);
+}

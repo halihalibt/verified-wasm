@@ -1,0 +1,163 @@
+-- Lists of lanes, and the 128-bit value that they make.
+from RattleGenerated.Prelude use ThisTarget
+mod SimdWords {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use ⊤
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌*◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.SimdTerms use at, packed
+from RattleX86Words.Proofs.Bits use bitwise_rules, same_bits
+from RattleX86Words.Proofs.Lanes use lane-ofList, lane-ofLanes, same_lanes
+from RattleX86Words.Proofs.Words use eq-ofNat, toNat-and, toNat-ofNat_of_lt, toNat-or, toNat-xor
+from VerifiedWasmSpec.Semantics use eval_simd_binop
+from VerifiedWasmSpec.Syntax use SimdOp, V128
+from X86.Base.Bits use lane
+use X86.Base.Bits as Words
+from X86.Init use List, [], some, ◌#◌, ◌&&&◌, ◌^^^◌, ◌|||◌, ◌∷◌
+use X86.Std.BitVec
+use X86.Std.List
+from native.Bits use bit_xor-lt-two-pow
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use map
+
+from std.Path use ap, ap₂, refl, ◌∙◌, ◌≡◌
+
+-- `ys` are the elements of `xs` one after another, each found by its index.
+abbrev pub Found : List ℕ → ℕ → List ℕ → Type 0
+Found xs start [] = ⊤
+Found xs start (y ∷ ys) = (get_elem? xs start ≡ some y) × Found xs (suc start) ys
+
+later : (x : ℕ) (xs : List ℕ) (start : ℕ) (ys : List ℕ) → Found (x ∷ xs) (suc start) ys → Found xs start ys
+later x xs start [] _ = tt
+later x xs start (y ∷ ys) found = (found.0, later x xs (suc start) ys found.1)
+
+-- A list with a known length and known elements.
+pub listed : (xs ys : List ℕ) → length xs ≡ length ys → Found xs 0 ys → xs ≡ ys
+listed [] [] _ _ = refl
+listed [] (_ ∷ _) same _ = absurd omega
+listed (_ ∷ _) [] same _ = absurd omega
+listed (x ∷ xs) (y ∷ ys) same found =
+    let first : x ≡ y = grind_qf only (found.0) in
+    ap₂ (λ (head : ℕ) (rest : List ℕ). head ∷ rest) first
+      (listed xs ys (omega only same) (later x xs 0 ys found.1))
+
+pub at_found : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ some x → at xs i ≡ x
+at_found [] i x found = grind_qf only found
+at_found (y ∷ xs) zero x found = grind_qf only found
+at_found (y ∷ xs) (suc i) x found = at_found xs i x found
+
+getD_map : (w : ℕ) (xs : List ℕ) (i : ℕ) → List.getD (map (λ x. x # w) xs) i (0 # w) ≡ (at xs i # w)
+getD_map w [] i = refl
+getD_map w (x ∷ xs) zero = refl
+getD_map w (x ∷ xs) (suc i) = getD_map w xs i
+
+map_length : (w : ℕ) (xs : List ℕ) → List.length (map (λ x. x # w) xs) ≡ length xs
+map_length w [] = refl
+map_length w (_ ∷ xs) = ap suc (map_length w xs)
+
+pub lane_packed : (w : ℕ) (xs : List ℕ) (i : ℕ) → w * length xs ≤ 128 → lane (packed w xs) w i ≡ (at xs i # w)
+lane_packed w xs i fits = lane-ofList 128 (map (λ x. x # w) xs) i (rw map_length fits) ∙ getD_map w xs i
+
+mod _ (x y : V128) (w i : ℕ) where
+  pub lane_and : lane (x &&& y) w i ≡ (lane x w i &&& lane y w i)
+  lane_and = same_bits _ _ λ j _. simp bitwise_rules grind_qf
+  pub lane_or : lane (x ||| y) w i ≡ (lane x w i ||| lane y w i)
+  lane_or = same_bits _ _ λ j _. simp bitwise_rules grind_qf
+  pub lane_xor : lane (x ^^^ y) w i ≡ (lane x w i ^^^ lane y w i)
+  lane_xor = same_bits _ _ λ j _. simp bitwise_rules grind_qf
+
+mod _ (a b : ℕ) (ha : a < 2 ^ 8) (hb : b < 2 ^ 8) where
+  pub byte_and : ((a # 8) &&& (b # 8)) ≡ (bit_and a b # 8)
+  byte_and = eq-ofNat _ _ (rw (toNat-and, toNat-ofNat_of_lt 8 a ha, toNat-ofNat_of_lt 8 b hb))
+  pub byte_or : ((a # 8) ||| (b # 8)) ≡ (bit_or a b # 8)
+  byte_or = eq-ofNat _ _ (rw (toNat-or, toNat-ofNat_of_lt 8 a ha, toNat-ofNat_of_lt 8 b hb))
+  pub byte_xor : ((a # 8) ^^^ (b # 8)) ≡ (bit_xor a b # 8)
+  byte_xor = eq-ofNat _ _ (rw (toNat-xor, toNat-ofNat_of_lt 8 a ha, toNat-ofNat_of_lt 8 b hb))
+
+pub lane_ones : (i : ℕ) → i < 16 → lane (Words.allOnes 128) 8 i ≡ (255 # 8)
+unfolding BitVec.ofNat Words.allOnes BitVec.allOnes
+lane_ones i inside = same_bits _ (Words.allOnes 8) λ j _. simp bitwise_rules grind_qf
+
+-- A property of each index below a bound.
+abbrev pub Each : ℕ → (ℕ → Type 0) → Type 0
+Each zero P = ⊤
+Each (suc n) P = P 0 × Each n (λ i. P (suc i))
+
+pub each : (n : ℕ) (P : ℕ → Type 0) → Each n P → (i : ℕ) → i < n → P i
+each zero P _ i inside = absurd omega
+each (suc n) P all zero _ = all.0
+each (suc n) P all (suc i) inside = each n (λ j. P (suc j)) all.1 i (omega only inside)
+
+-- The frozen lane-wise additions, one lane at a time.
+pub add32 : (a b out : List ℕ) → length a ≡ 4 → length b ≡ 4 → length out ≡ 4
+    → ((i : ℕ) → i < 4 → BitVec.add (at a i # 32) (at b i # 32) ≡ (at out i # 32))
+    → eval_simd_binop SimdOp.i32x4_add (packed 32 a) (packed 32 b) ≡ packed 32 out
+unfolding eval_simd_binop
+add32 a b out la lb lo each =
+    same_lanes 32 _ _ refl λ i inside.
+      lane-ofLanes 128 32 _ i inside
+      ∙ rw (lane_packed 32 a i (omega only la), lane_packed 32 b i (omega only lb),
+          lane_packed 32 out i (omega only lo)) (each i inside)
+
+pub add64 : (a b out : List ℕ) → length a ≡ 2 → length b ≡ 2 → length out ≡ 2
+    → ((i : ℕ) → i < 2 → BitVec.add (at a i # 64) (at b i # 64) ≡ (at out i # 64))
+    → eval_simd_binop SimdOp.i64x2_add (packed 64 a) (packed 64 b) ≡ packed 64 out
+unfolding eval_simd_binop
+add64 a b out la lb lo each =
+    same_lanes 64 _ _ refl λ i inside.
+      lane-ofLanes 128 64 _ i inside
+      ∙ rw (lane_packed 64 a i (omega only la), lane_packed 64 b i (omega only lb),
+          lane_packed 64 out i (omega only lo)) (each i inside)
+
+-- The five bitwise operations on one byte.
+abbrev pub byte_op : ℕ → ℕ → ℕ → ℕ
+byte_op op x y =
+    cond (eqb op 0) (bit_xor x 255) (cond (eqb op 1) (bit_and x y)
+      (cond (eqb op 2) (bit_and x (bit_xor y 255)) (cond (eqb op 3) (bit_or x y) (bit_xor x y))))
+
+mod _ (op : ℕ) (a b out : List ℕ) (la : length a ≡ 16) (lb : length b ≡ 16) (lo : length out ≡ 16)
+    (sa : (i : ℕ) → i < 16 → at a i < 2 ^ 8) (sb : (i : ℕ) → i < 16 → at b i < 2 ^ 8)
+    (each_out : (i : ℕ) → i < 16 → at out i ≡ byte_op op (at a i) (at b i)) where
+
+  flip_lane : (xs : List ℕ) (i : ℕ) → length xs ≡ 16 → i < 16 → at xs i < 2 ^ 8
+      → lane (packed 8 xs ^^^ Words.allOnes 128) 8 i ≡ (bit_xor (at xs i) 255 # 8)
+  flip_lane xs i len inside small =
+      rw (lane_xor (packed 8 xs) (Words.allOnes 128) 8 i, lane_packed 8 xs i (omega only len), lane_ones i inside)
+        (byte_xor (at xs i) 255 small omega)
+
+  out_lane : (i : ℕ) → i < 16 → lane (packed 8 out) 8 i ≡ (byte_op op (at a i) (at b i) # 8)
+  out_lane i inside = rw (lane_packed 8 out i (omega only lo), each_out i inside) refl
+
+  pub bitwise_not : op ≡ 0 → eval_simd_binop SimdOp.v128_xor (packed 8 a) (Words.allOnes 128) ≡ packed 8 out
+  unfolding eval_simd_binop
+  bitwise_not is = same_lanes 8 _ _ refl λ i inside.
+      rw (out_lane i inside, is) (flip_lane a i la inside (sa i inside))
+
+  pub bitwise_and : op ≡ 1 → eval_simd_binop SimdOp.v128_and (packed 8 a) (packed 8 b) ≡ packed 8 out
+  unfolding eval_simd_binop
+  bitwise_and is = same_lanes 8 _ _ refl λ i inside.
+      rw (out_lane i inside, is, lane_and (packed 8 a) (packed 8 b) 8 i, lane_packed 8 a i (omega only la),
+          lane_packed 8 b i (omega only lb)) (byte_and (at a i) (at b i) (sa i inside) (sb i inside))
+
+  pub bitwise_andnot : op ≡ 2
+      → eval_simd_binop SimdOp.v128_and (packed 8 a) (eval_simd_binop SimdOp.v128_xor (packed 8 b) (Words.allOnes 128))
+        ≡ packed 8 out
+  unfolding eval_simd_binop
+  bitwise_andnot is = same_lanes 8 _ _ refl λ i inside.
+      let y = at b i in
+      rw (out_lane i inside, is, lane_and (packed 8 a) (packed 8 b ^^^ Words.allOnes 128) 8 i,
+          lane_packed 8 a i (omega only la), flip_lane b i lb inside (sb i inside))
+        (byte_and (at a i) (bit_xor y 255) (sa i inside) (bit_xor-lt-two-pow 8 y 255 (sb i inside) omega))
+
+  pub bitwise_or : op ≡ 3 → eval_simd_binop SimdOp.v128_or (packed 8 a) (packed 8 b) ≡ packed 8 out
+  unfolding eval_simd_binop
+  bitwise_or is = same_lanes 8 _ _ refl λ i inside.
+      rw (out_lane i inside, is, lane_or (packed 8 a) (packed 8 b) 8 i, lane_packed 8 a i (omega only la),
+          lane_packed 8 b i (omega only lb)) (byte_or (at a i) (at b i) (sa i inside) (sb i inside))
+
+  pub bitwise_xor : op ≡ 4 → eval_simd_binop SimdOp.v128_xor (packed 8 a) (packed 8 b) ≡ packed 8 out
+  unfolding eval_simd_binop
+  bitwise_xor is = same_lanes 8 _ _ refl λ i inside.
+      rw (out_lane i inside, is, lane_xor (packed 8 a) (packed 8 b) 8 i, lane_packed 8 a i (omega only la),
+          lane_packed 8 b i (omega only lb)) (byte_xor (at a i) (at b i) (sa i inside) (sb i inside))

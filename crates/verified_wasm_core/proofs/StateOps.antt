@@ -1,0 +1,164 @@
+-- Proofs of the four functions that the state bricks name and of those beside them: pops, reads and writes of locals and
+-- globals, `select`, `memory.size` and `memory.grow`. Each is compared with the frozen `exec_instr`.
+from RattleGenerated.Prelude use ThisTarget
+mod StateOps {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last
+from Rattle.core.specs.int use SomeIf
+from Rattle.verified_wasm_core.crate.proofs.StateModel use
+    From, Slots, at, beyond, get_put, of_equation, put, put_beyond, put_from, same_length, slot, to_equation
+from Rattle.verified_wasm_core.crate.proofs.StateForms use HoldsFrom, SetsLocal, over_callers
+from Rattle.verified_wasm_core.specs.InterpState use
+    HoldsSlots, MatchesSpecGlobalGet, MatchesSpecGlobalSet, MatchesSpecLocalGet
+from VerifiedWasmSpec.Semantics use WasmVal, exec_instr
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use drop, get_elem?, length, length-drop, set, take-set_of_le
+from RattleGenerated.Prelude use Ok
+from std.Bool use cond, false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub slots_of : (xs : List ℕ) (vs : List WasmVal) → HoldsSlots xs vs → Slots xs vs
+unfolding HoldsSlots
+slots_of xs vs h = of_equation xs vs h
+
+pub holds : (xs : List ℕ) (vs : List WasmVal) → Slots xs vs → HoldsSlots xs vs
+unfolding HoldsSlots
+holds xs vs h = to_equation xs vs h
+
+pub from_of : (b : ℕ) (xs : List ℕ) (vs : List WasmVal) → HoldsFrom b xs vs → From b xs vs
+unfolding HoldsFrom
+from_of b xs vs (low, h) = (low, slots_of (drop b xs) vs h)
+
+pub holds_from : (b : ℕ) (xs : List ℕ) (vs : List WasmVal) → From b xs vs → HoldsFrom b xs vs
+unfolding HoldsFrom
+holds_from b xs vs (low, h) = (low, holds (drop b xs) vs h)
+
+pub one : (v : ℕ) (w : WasmVal) → some v ≡ slot w → HoldsSlots [ v ] [ w ]
+one v w e = holds [ v ] [ w ] (e, tt)
+
+pub one_of : (v : ℕ) (w : WasmVal) → HoldsSlots [ v ] [ w ] → some v ≡ slot w
+one_of v w h = (slots_of [ v ] [ w ] h).0
+
+pub state-pop_u64-returns-clause-popped : needs.state-pop_u64-returns-clause-popped-goal
+state-pop_u64-returns-clause-popped it v is =
+    elim it.match-pop.branch [
+      | inl way ↦
+          let old = it.args.vstack.old in
+          let some_v : it.match-pop.value ≡ Ok way.in-Some.field-0 = way.value-is in
+          let same : way.in-Some.field-0 ≡ v = cc only (some_v, is) in
+          let found : get_elem? old (length old - 1) ≡ some v = cc only (it.pop.ensures.last, way.in-Some.is, same) in
+          let inside = it.if-len-floor.is in
+          let len = it.len.ensures.value in
+          (omega only (inside, len),
+            with_last old (length old - 1) (omega only (inside, len)) found ∙ ap (λ l. l ++ [ v ]) (sym it.pop.ensures.rest))
+      | inr way ↦ absurd (cc only (way.value-is, is))
+    ]
+
+pub local_read : (xs : List ℕ) (idx v : ℕ) → get_elem? xs idx ≡ some v → MatchesSpecLocalGet xs idx (some v)
+unfolding exec_instr
+local_read xs idx v found m rest s f h =
+    let (w, there, e) = at xs f.locals idx v (slots_of xs f.locals h) found in
+    (w, one v w e, rw there refl)
+
+pub local_missing : (xs : List ℕ) (idx : ℕ) → length xs ≤ idx → MatchesSpecLocalGet xs idx none
+unfolding exec_instr
+local_missing xs idx out m rest s f h =
+    rw (beyond f.locals idx (rw (sym (same_length xs f.locals (slots_of xs f.locals h))) out)) refl
+
+pub state-local_get-returns : needs.state-local_get-returns-goal
+state-local_get-returns it =
+    elim it.if-idx-len.branch [
+      | inl way ↦ rw way.value-is (local_read it.args.locals.now it.args.idx way.element-locals.value way.element-locals.is)
+      | inr way ↦ rw way.value-is (local_missing it.args.locals.now it.args.idx (omega only (way.if-idx-len.is, it.len.ensures.value)))
+    ]
+
+pub global_read : (xs : List ℕ) (idx v : ℕ) → get_elem? xs idx ≡ some v → MatchesSpecGlobalGet xs idx (some v)
+unfolding exec_instr
+global_read xs idx v found m rest s f h =
+    let (w, there, e) = at xs s.globals idx v (slots_of xs s.globals h) found in
+    (w, one v w e, rw there refl)
+
+pub global_missing : (xs : List ℕ) (idx : ℕ) → length xs ≤ idx → MatchesSpecGlobalGet xs idx none
+unfolding exec_instr
+global_missing xs idx out m rest s f h =
+    rw (beyond s.globals idx (rw (sym (same_length xs s.globals (slots_of xs s.globals h))) out)) refl
+
+pub state-global_get-returns : needs.state-global_get-returns-goal
+state-global_get-returns it =
+    elim it.if-idx-len.branch [
+      | inl way ↦ rw way.value-is (global_read it.args.globals.now it.args.idx way.element-globals.value way.element-globals.is)
+      | inr way ↦ rw way.value-is (global_missing it.args.globals.now it.args.idx (omega only (way.if-idx-len.is, it.len.ensures.value)))
+    ]
+
+-- A write in range, and a refused one, against the frozen write, which ignores an index out of range.
+pub global_written : (xs : List ℕ) (idx v : ℕ) → idx < length xs → MatchesSpecGlobalSet xs idx v (set xs idx v) true
+unfolding exec_instr
+global_written xs idx v inside m rest s f w below h e top =
+    let held = slots_of xs s.globals h in
+    let there = get_put s.globals idx w (rw (sym (same_length xs s.globals held)) inside) in
+    (record s { globals = List.set s.globals idx w }, holds _ _ (put xs s.globals idx v w held (one_of v w e)),
+      rw top refl, rw (there, sym top) refl)
+
+pub global_refused : (xs : List ℕ) (idx v : ℕ) → length xs ≤ idx → MatchesSpecGlobalSet xs idx v xs false
+unfolding exec_instr
+global_refused xs idx v out m rest s f w below h e top =
+    let held = slots_of xs s.globals h in
+    let gone : length s.globals ≤ idx = rw (sym (same_length xs s.globals held)) out in
+    (s, h, rw (top, put_beyond s.globals idx w gone) refl, rw (beyond s.globals idx gone) refl)
+
+pub local_written : (b : ℕ) (xs : List ℕ) (idx v : ℕ) → b + idx < length xs → SetsLocal b xs idx v (set xs (b + idx) v) true
+unfolding exec_instr
+local_written b xs idx v inside m rest s f w below h e top =
+    let held = from_of b xs f.locals h in
+    let counted = sym (length-drop b xs) ∙ same_length (drop b xs) f.locals held.1 in
+    let there = get_put f.locals idx w (omega only (counted, inside)) in
+    (record f { locals = List.set f.locals idx w; stack = below }, holds_from _ _ _ (put_from b xs f.locals idx v w held (one_of v w e)),
+      take-set_of_le b xs (b + idx) v omega, rw top refl, rw (there, top) refl)
+
+pub local_refused : (b : ℕ) (xs : List ℕ) (idx v : ℕ) → length xs ≤ b + idx → SetsLocal b xs idx v xs false
+unfolding exec_instr
+local_refused b xs idx v out m rest s f w below h e top =
+    let held = from_of b xs f.locals h in
+    let counted = sym (length-drop b xs) ∙ same_length (drop b xs) f.locals held.1 in
+    let gone : length f.locals ≤ idx = omega only (counted, out) in
+    (record f { stack = below }, h, refl, rw (top, put_beyond f.locals idx w gone) refl, rw (beyond f.locals idx gone) refl)
+
+pub state-global_set-returns-then-idx-len : needs.state-global_set-returns-then-idx-len-goal
+state-global_set-returns-then-idx-len it =
+    rw it.end-globals (global_refused it.args.globals.old it.args.idx it.args.val (omega only (it.if-idx-len.is, it.len.ensures.value)))
+
+pub state-global_set-returns : needs.state-global_set-returns-goal
+state-global_set-returns it =
+    rw it.end-globals (global_written it.args.globals.old it.args.idx it.args.val (omega only (it.if-idx-len.is, it.len.ensures.value)))
+
+-- An index that has no address is beyond the end.
+outside : {len space limit : ℕ} (r : Option ℕ) (n : ℕ) → 2 * len < space → space ≡ limit → SomeIf r (n < limit) n → r ≡ none → len ≤ n
+outside none n small same past _ = omega only (small, same, past)
+outside (some _) n small same _ is = absurd (cc only is)
+
+pub state-local_set-returns-then-pos-len : needs.state-local_set-returns-then-pos-len-goal
+state-local_set-returns-then-pos-len it =
+    rw it.end-locals (over_callers _ _ _ _ _ false (local_refused it.args.base it.args.locals.old it.args.idx it.args.val
+      (omega only (it.if-pos-len.is, it.len.ensures.value, pos_is))))
+  where
+    pos_is : it.in-Some.field-0 ≡ it.args.base + it.args.idx
+    pos_is = grind_qf only (it.checked_add.ensures.value, it.in-Some.is)
+
+pub state-local_set-returns : needs.state-local_set-returns-goal
+state-local_set-returns it =
+    let xs = it.args.locals.old in
+    elim it.match-checked_add.branch [
+      | inl way ↦ 
+          let pos_is : way.in-Some.field-0 ≡ it.args.base + it.args.idx = grind_qf only (it.checked_add.ensures.value, way.in-Some.is) in
+          let new_is : it.args.locals.new ≡ set xs (it.args.base + it.args.idx) it.args.val =
+            cc only (way.deref_mut.ensures.before, way.deref_mut.ensures.after, way.end-value, pos_is) in
+          rw (way.value-is, new_is) (over_callers _ _ _ _ _ true (local_written it.args.base xs it.args.idx it.args.val
+            (omega only (way.if-pos-len.is, way.len.ensures.value, pos_is))))
+      | inr way ↦ 
+          rw (way.value-is, way.end-locals) (over_callers _ _ _ _ _ false (local_refused it.args.base xs it.args.idx it.args.val
+            (outside it.checked_add.result (it.args.base + it.args.idx) it.ranges.locals-facts.0 it.target-width it.checked_add.ensures.value way.in-None.is)))
+    ]

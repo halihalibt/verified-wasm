@@ -1,0 +1,221 @@
+//! Scalar global declarations. The bounded slice is the entire universe
+//! of the count, initializer and terminator readers, including on failure.
+use crate::data_section::offset_word;
+use crate::decoder::decode_s64_leb;
+use crate::loads::{exec_i32_load, exec_i64_load};
+use crate::prefix::uleb_prefix;
+use crate::types::{GlobalDef, ValType};
+use crate::value_type::supported_type;
+
+ghost { from Rattle.verified_wasm_core.specs.GlobalSection use GlobalHeader, GlobalBits, GlobalExpr, GlobalEntry, AppendsGlobals, ExactGlobalBody, ExactGlobalSection };
+ghost { from Rattle.verified_wasm_core.types use types-ValType as LiveType, types-GlobalDef as LiveGlobal };
+ghost { from VerifiedWasmLemmas.GlobalInitializers use global_head, immediate, expression, global_entry, globals, float32, float64 };
+ghost { from X86.Init use none, some, ◌#◌ };
+
+pub type WasmGlobal = GlobalDef;
+
+fn global_header(bytes: &[u8], start: usize, floats: bool) -> Option<(ValType, bool)>
+    requires { start ≤ length bytes.now }
+    ensures exact { GlobalHeader global_head bytes.now start floats result }
+    ensures cursor { (ty : LiveType) (flag : Bool) → result ≡ Some (ty, flag) → start + 2 ≤ length bytes.now }
+{
+    if start == bytes.len() {
+        return None;
+    }
+    let tag = bytes[start];
+    let ty = match supported_type(tag, floats) {
+        Some(ty) => ty,
+        None => return None,
+    };
+    let pos = start + 1;
+    if pos == bytes.len() {
+        return None;
+    }
+    let flag = bytes[pos];
+    if flag > 1 {
+        return None;
+    }
+    Some((ty, flag == 1))
+}
+
+#[total]
+fn global_opcode(ty: ValType) -> u8
+    ensures {
+        result ≡ elim ty [
+          | LiveType.I32 ↦ 65 | LiveType.I64 ↦ 66
+          | LiveType.F32 ↦ 67 | LiveType.F64 ↦ 68 | LiveType.V128 ↦ 0
+        ]
+    }
+{
+    match ty {
+        ValType::I32 => return 0x41,
+        ValType::I64 => return 0x42,
+        ValType::F32 => return 0x43,
+        ValType::F64 => return 0x44,
+        ValType::V128 => return 0,
+    }
+}
+
+// Use an exact-size window, never narrowing an absolute cursor to u32.
+// The load is purely little endian and preserves all NaN payloads.
+fn float_word32(bytes: &[u8], start: usize) -> Option<(u64, usize)>
+    requires { start ≤ length bytes.now }
+    ensures { (elim result [ None ↦ none | Some (v, next) ↦ some (v # 64, next) ]) ≡ float32 bytes.now start }
+{
+    let left = bytes.len() - start;
+    if left < 4 {
+        return None;
+    }
+    let end = start + 4;
+    match exec_i32_load(&bytes[start..end], 0, 0) {
+        Ok(v) => return Some((v as u64, end)),
+        Err(_) => return None,
+    }
+}
+
+fn float_word64(bytes: &[u8], start: usize) -> Option<(u64, usize)>
+    requires { start ≤ length bytes.now }
+    ensures { (elim result [ None ↦ none | Some (v, next) ↦ some (v # 64, next) ]) ≡ float64 bytes.now start }
+{
+    let left = bytes.len() - start;
+    if left < 8 {
+        return None;
+    }
+    let end = start + 8;
+    match exec_i64_load(&bytes[start..end], 0, 0) {
+        Ok(v) => return Some((v, end)),
+        Err(_) => return None,
+    }
+}
+
+fn signed_word32(bytes: &[u8], start: usize) -> Option<(u64, usize)>
+    requires { start ≤ length bytes.now }
+    ensures { GlobalBits immediate bytes.now start LiveType.I32 result }
+{
+    let item = match offset_word(bytes, start) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((item.0 as u64, item.1))
+}
+
+fn signed_word64(bytes: &[u8], start: usize) -> Option<(u64, usize)>
+    requires { start ≤ length bytes.now }
+    ensures { GlobalBits immediate bytes.now start LiveType.I64 result }
+{
+    let item = match decode_s64_leb(bytes, start) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    Some((item.0.cast_unsigned(), item.1))
+}
+
+pub fn global_bits(bytes: &[u8], start: usize, ty: ValType) -> Option<(u64, usize)>
+    requires { start ≤ length bytes.now }
+    ensures { GlobalBits immediate bytes.now start ty result }
+{
+    match ty {
+        ValType::I32 => return signed_word32(bytes, start),
+        ValType::I64 => return signed_word64(bytes, start),
+        ValType::F32 => return float_word32(bytes, start),
+        ValType::F64 => return float_word64(bytes, start),
+        ValType::V128 => return None,
+    }
+}
+
+fn global_expr(bytes: &[u8], start: usize, ty: ValType) -> Option<(u64, usize)>
+    requires { start ≤ length bytes.now }
+    ensures { GlobalExpr expression bytes.now start ty result }
+{
+    if start == bytes.len() {
+        return None;
+    }
+    let tag = bytes[start];
+    let opcode = global_opcode(ty);
+    if tag != opcode {
+        return None;
+    }
+    global_bits(bytes, start + 1, ty)
+}
+
+pub fn global_entry(bytes: &[u8], start: usize, floats: bool) -> Option<(GlobalDef, usize)>
+    requires { start ≤ length bytes.now }
+    ensures exact { GlobalEntry global_entry bytes.now start floats result }
+    ensures cursor { (g : LiveGlobal) (next : ℕ) → result ≡ Some (g, next) → next ≤ length bytes.now }
+{
+    let header = match global_header(bytes, start, floats) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let bits = match global_expr(bytes, start + 2, header.0) {
+        Some(pair) => pair,
+        None => return None,
+    };
+    let next = bits.1;
+    if next >= bytes.len() {
+        return None;
+    }
+    let end = bytes[next];
+    if end != 0x0B {
+        return None;
+    }
+    Some((GlobalDef { val_type: header.0, mutable: header.1, init_bits: bits.0 }, next + 1))
+}
+
+// Split on count to limit call depth to O(log count). Never reserve from
+// an unchecked ULEB count, and push only after a complete declaration.
+fn append_globals(bytes: &[u8], start: usize, count: u32, floats: bool, out: &mut Vec<WasmGlobal>) -> Option<usize>
+    requires { start ≤ length bytes.now }
+    ensures exact { AppendsGlobals globals bytes.now start count floats out.old out.new result }
+    ensures cursor { (next : ℕ) → result ≡ Some next → next ≤ length bytes.now }
+{
+    if count == 0 {
+        return Some(start);
+    }
+    if count == 1 {
+        let item = match global_entry(bytes, start, floats) {
+            Some(pair) => pair,
+            None => return None,
+        };
+        out.push(item.0);
+        return Some(item.1);
+    }
+    let left = count / 2;
+    let mid = match append_globals(bytes, start, left, floats, out) {
+        Some(next) => next,
+        None => return None,
+    };
+    append_globals(bytes, mid, count - left, floats, out)
+}
+
+fn global_body(bytes: &[u8], floats: bool) -> Option<Vec<WasmGlobal>>
+    ensures { ExactGlobalBody globals bytes.now floats result }
+{
+    let count = match uleb_prefix(bytes, 0, bytes.len(), 5, 32) {
+        Some(parsed) => parsed,
+        None => return None,
+    };
+    let mut table = Vec::new();
+    let next = match append_globals(bytes, count.1, count.0, floats, &mut table) {
+        Some(pos) => pos,
+        None => return None,
+    };
+    if next != bytes.len() {
+        return None;
+    }
+    Some(table)
+}
+
+pub fn decode_global_table(bytes: &[u8], start: usize, end: usize, floats: bool) -> Option<Vec<WasmGlobal>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactGlobalBody globals (take (end - start) (drop start bytes.now)) floats result }
+{
+    global_body(&bytes[start..end], floats)
+}
+
+pub fn decode_global_section(bytes: &[u8], start: usize, end: usize) -> Option<Vec<WasmGlobal>>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures { ExactGlobalSection globals bytes.now start end result }
+{
+    decode_global_table(bytes, start, end, true)
+}

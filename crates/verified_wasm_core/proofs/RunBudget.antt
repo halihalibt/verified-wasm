@@ -1,0 +1,113 @@
+-- RunBudgetExact: the cap on the number of steps in `run_metered` never
+-- stops a run. An instruction costs one unit of fuel and opens at most
+-- one control frame, and an end costs nothing and closes one. So the
+-- fuel, counted twice, and the open control frames bound the steps.
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use steps_left
+from VerifiedWasmSpec.Semantics use
+    CtrlFrame, CtrlKind, ExecOutcome, Frame, InstrOutcome, Result, StepResult, Store, Trap, WasmVal, apply_fuel, default_val,
+    exec_instr, run_metered, run_steps, step, unwind_branch, unwind_return
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, Instr, InstrSeq, WasmModule
+from X86.Init use
+    List, Nat, Option, [], addNat, mulNat, none, refl, some, suc, zero, ◌++◌, ◌+◌, ◌*◌, ◌<◌, ◌≤◌, ◌∷◌, ◌≡◌
+use X86.Std.List
+use X86.Std.Nat
+from native.Nat use suc-add
+from std.Path use sym
+
+-- An instruction opens at most one control frame.
+branch_shrinks : (l : Nat) (stack locals : List WasmVal) (cfs : List CtrlFrame) (locs stk : List WasmVal) (cfs' : List CtrlFrame) (nxt : InstrSeq) (p : Nat)
+    → unwind_branch l stack cfs locals ≡ some (locs, stk, cfs', nxt, p) → List.length cfs' ≤ List.length cfs
+unfolding unwind_branch
+branch_shrinks l stack locals [] locs stk cfs' nxt p h = grind h
+branch_shrinks zero stack locals (cf ∷ cfs) locs stk cfs' nxt p h = grind h
+branch_shrinks (suc l) stack locals (cf ∷ cfs) locs stk cfs' nxt p h = grind (h, branch_shrinks l stack locals cfs locs stk cfs' nxt p)
+
+return_shrinks : (stack : List WasmVal) (cfs : List CtrlFrame) (locs stk : List WasmVal) (cfs' : List CtrlFrame) (nxt : InstrSeq)
+    → unwind_return stack cfs ≡ some (locs, stk, cfs', nxt) → List.length cfs' ≤ List.length cfs
+unfolding unwind_return
+return_shrinks stack [] locs stk cfs' nxt h = grind h
+return_shrinks stack (cf ∷ cfs) locs stk cfs' nxt h = grind (h, return_shrinks stack cfs locs stk cfs' nxt)
+
+opens_one : (m : WasmModule) (ins : Instr) (rest : InstrSeq) (s s' : Store) (f f' : Frame) (code : InstrSeq)
+    → exec_instr m ins rest s f ≡ InstrOutcome.Next s' f' code → List.length f'.ctrls ≤ suc (List.length f.ctrls)
+unfolding exec_instr
+opens_one m Instr.nop rest s s' f f' code h = grind h
+opens_one m Instr.unreachable rest s s' f f' code h = grind h
+opens_one m Instr.drop rest s s' f f' code h = grind h
+opens_one m Instr.select rest s s' f f' code h = grind h
+opens_one m (Instr.i32_const v) rest s s' f f' code h = grind h
+opens_one m (Instr.i64_const v) rest s s' f f' code h = grind h
+opens_one m (Instr.f32_const v) rest s s' f f' code h = grind h
+opens_one m (Instr.f64_const v) rest s s' f f' code h = grind h
+opens_one m (Instr.v128_const v) rest s s' f f' code h = grind h
+opens_one m Instr.i32_eqz rest s s' f f' code h = grind h
+opens_one m Instr.i64_eqz rest s s' f f' code h = grind h
+opens_one m Instr.i32_wrap_i64 rest s s' f f' code h = grind h
+opens_one m Instr.i64_extend_i32_s rest s s' f f' code h = grind h
+opens_one m Instr.i64_extend_i32_u rest s s' f f' code h = grind h
+opens_one m Instr.memory_size rest s s' f f' code h = grind h
+opens_one m Instr.memory_grow rest s s' f f' code h = grind h
+opens_one m (Instr.i32_unop o) rest s s' f f' code h = grind h
+opens_one m (Instr.i32_binop o) rest s s' f f' code h = grind h
+opens_one m (Instr.i32_relop o) rest s s' f f' code h = grind h
+opens_one m (Instr.i64_unop o) rest s s' f f' code h = grind h
+opens_one m (Instr.i64_binop o) rest s s' f f' code h = grind h
+opens_one m (Instr.i64_relop o) rest s s' f f' code h = grind h
+opens_one m (Instr.f32_binop o) rest s s' f f' code h = grind h
+opens_one m (Instr.f64_binop o) rest s s' f f' code h = grind h
+opens_one m (Instr.simd_binop o) rest s s' f f' code h = grind h
+opens_one m (Instr.local_get i) rest s s' f f' code h = grind h
+opens_one m (Instr.local_set i) rest s s' f f' code h = grind h
+opens_one m (Instr.local_tee i) rest s s' f f' code h = grind h
+opens_one m (Instr.global_get i) rest s s' f f' code h = grind h
+opens_one m (Instr.global_set i) rest s s' f f' code h = grind h
+opens_one m (Instr.mem_load t w g) rest s s' f f' code h = grind h
+opens_one m (Instr.mem_store t w g) rest s s' f f' code h = grind h
+opens_one m (Instr.block b c) rest s s' f f' code h = grind h
+opens_one m (Instr.loop b c) rest s s' f f' code h = grind h
+opens_one m (Instr.if_else b c e) rest s s' f f' code h = grind h
+opens_one m (Instr.call i) rest s s' f f' code h = grind h
+opens_one m (Instr.call_indirect i) rest s s' f f' code h = grind h
+opens_one m (Instr.br l) rest s s' f f' code h = grind (h, branch_shrinks l f.stack f.locals f.ctrls)
+opens_one m (Instr.br_if l) rest s s' f f' code h = go f.stack refl h
+  where
+    go : (stk : List WasmVal) → f.stack ≡ stk → exec_instr m (Instr.br_if l) rest s f ≡ InstrOutcome.Next s' f' code → List.length f'.ctrls ≤ suc (List.length f.ctrls)
+    go [] e h = grind (e, h)
+    go (v ∷ tl) e h = grind (e, h, branch_shrinks l tl f.locals f.ctrls)
+opens_one m Instr.return_instr rest s s' f f' code h = grind (h, return_shrinks f.stack f.ctrls)
+
+pub step_decreases : (m : WasmModule) (fuel nf : Nat) (s ns : Store) (fr nfr : Frame) (code nc : InstrSeq)
+    → step m fuel s fr code ≡ StepResult.Running nf ns nfr nc → steps_left nf nfr < steps_left fuel fr
+unfolding step apply_fuel
+step_decreases m fuel nf s ns fr nfr InstrSeq.snil nc h = go fr.ctrls refl
+  where
+    go : (cfs : List CtrlFrame) → fr.ctrls ≡ cfs → steps_left nf nfr < steps_left fuel fr
+    go [] e = grind (e, h)
+    go (record { kind = CtrlKind.block_k a; saved_stack = saved; rest_code = r } ∷ cfs) e = grind (e, h)
+    go (record { kind = CtrlKind.loop_k p a b; saved_stack = saved; rest_code = r } ∷ cfs) e = grind (e, h)
+    go (record { kind = CtrlKind.func_k a l; saved_stack = saved; rest_code = r } ∷ cfs) e = grind (e, h)
+step_decreases m zero nf s ns fr nfr (InstrSeq.scons ins rest) nc h = grind h
+step_decreases m (suc f) nf s ns fr nfr (InstrSeq.scons ins rest) nc h = go (exec_instr m ins rest s fr) refl h
+  where
+    go : (o : InstrOutcome) → exec_instr m ins rest s fr ≡ o → apply_fuel f o ≡ StepResult.Running nf ns nfr nc → steps_left nf nfr < steps_left (suc f) fr
+    go (InstrOutcome.Next s1 fr1 c1) e h =
+        let e1 : f ≡ nf = grind h in
+        let e2 : List.length fr1.ctrls ≡ List.length nfr.ctrls = grind h in
+        omega (e1, e2, opens_one m ins rest s s1 fr fr1 c1 e)
+    go (InstrOutcome.Done s1 vals) e h = grind h
+    go (InstrOutcome.Fail s1 t) e h = grind h
+
+pub run_steps_budget_exact : (budget extra : Nat) (m : WasmModule) (fuel : Nat) (s : Store) (fr : Frame) (code : InstrSeq)
+    → steps_left fuel fr < budget → run_steps (budget + extra) m fuel s fr code ≡ run_steps budget m fuel s fr code
+unfolding run_steps
+run_steps_budget_exact zero extra m fuel s fr code h = absurd (omega h)
+run_steps_budget_exact (suc budget) extra m fuel s fr code h =
+    go (step m fuel s fr code) refl (λ nf ns nfr nc k. run_steps_budget_exact budget extra m nf ns nfr nc k)
+  where
+    go : (r : StepResult) → step m fuel s fr code ≡ r
+        → ((nf : Nat) (ns : Store) (nfr : Frame) (nc : InstrSeq) → steps_left nf nfr < budget
+            → run_steps (budget + extra) m nf ns nfr nc ≡ run_steps budget m nf ns nfr nc)
+        → run_steps (suc budget + extra) m fuel s fr code ≡ run_steps (suc budget) m fuel s fr code
+    go (StepResult.Running nf ns nfr nc) e ih = rw (suc-add budget extra, run_steps, e) (ih nf ns nfr nc (omega (h, step_decreases m fuel nf s ns fr nfr code nc e)))
+    go (StepResult.Returned rem ns vals) e ih = rw (suc-add budget extra, run_steps, e) refl
+    go (StepResult.Trapped rem ns err) e ih = rw (suc-add budget extra, run_steps, e) refl

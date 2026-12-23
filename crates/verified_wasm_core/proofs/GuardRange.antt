@@ -1,0 +1,84 @@
+-- Reservation in the frozen sandbox. Within it only the guest's present memory is mapped.
+-- The remainder up to the 8 GiB boundary is disjoint from code and scratch.
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from VerifiedWasmSpec.Semantics use Result, Trap, effective_addr, mem_load_bytes, mem_store_bytes, write_bytes_at
+from VerifiedWasmSpec.Syntax use MemArg, U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    AccessContained, MemPerm, SandboxRegions, ValidSandbox, flat_translate, sandbox_permission, sfi_ea64
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Size use Size32Up
+from X86.Init use Bool, List, Nat, addBits, ◌#◌, ◌+◌ as add_bits, ◌≡◌, ◌⊎◌
+from X86.State.Translation use Access, AccessKind, PageFaultCause, Privilege, Translation
+use X86.Std.List
+
+abbrev pub ApartFromArena : (sb : SandboxRegions) (start len : Nat) → Type 0
+ApartFromArena sb start len = (start + len ≤ sb.mem_base) ⊎ (sb.mem_base + 2 ^ 33 ≤ start)
+
+pub record GuardRegionReserved (sb : SandboxRegions) : Type 0 where
+  pub valid : ValidSandbox sb
+  pub memory32 : sb.mem_len ≤ 2 ^ 32
+  pub mapped : sb.mem_cap ≡ sb.mem_len
+  pub canonical : sb.mem_base + 2 ^ 33 < 2 ^ 47
+  pub code_apart : ApartFromArena sb sb.code_base sb.code_len
+  pub scratch_apart : ApartFromArena sb sb.scratch_base sb.scratch_cap
+
+abbrev pub user_data : AccessKind → Access
+user_data kind = record { kind = kind; privilege = Privilege.user; width = Size32Up.b64 }
+
+abbrev pub DataAt : SandboxRegions → Nat → MemPerm → Translation → Type 0
+DataAt sb addr perm answer =
+    (sandbox_permission sb addr ≡ perm)
+    × (addr < 2 ^ 47)
+    × ((n : Nat) → (flat_translate sb n (addr # 64) (user_data AccessKind.read) ≡ answer)
+      × (flat_translate sb n (addr # 64) (user_data AccessKind.write) ≡ answer))
+
+abbrev pub LiveByte : SandboxRegions → Nat → Type 0
+LiveByte sb i =
+    (i < sb.mem_len)
+    × DataAt sb (sb.mem_base + i) MemPerm.read_write (Translation.ok (sb.mem_base + i))
+
+abbrev pub GuardByte : SandboxRegions → Nat → Type 0
+GuardByte sb i =
+    (sb.mem_len ≤ i) × (i < 2 ^ 33)
+    × DataAt sb (sb.mem_base + i) MemPerm.unmapped (Translation.pageFault PageFaultCause.permissions)
+
+-- The first inaccessible byte of the transfer is in the reservation.
+-- A transfer that starts near the end need not fit in its entirety.
+abbrev pub FirstGuardByte : SandboxRegions → Nat → Nat → Type 0
+FirstGuardByte sb ea width =
+    let k = sb.mem_len - ea in
+    (k < width) × GuardByte sb (ea + k)
+    × ((j : Nat) → j < k → LiveByte sb (ea + j))
+
+abbrev pub LiveSpan : SandboxRegions → Nat → Nat → Type 0
+LiveSpan sb ea width =
+    (ea + width ≤ sb.mem_len)
+    × ((j : Nat) → j < width → LiveByte sb (ea + j))
+    × ((w : Bool) → AccessContained sb (record { addr = sb.mem_base + ea; width = width; is_write = w }))
+
+abbrev pub GuardSpan : SandboxRegions → Nat → Nat → Type 0
+GuardSpan sb ea width = (sb.mem_len < ea + width) × FirstGuardByte sb ea width
+
+abbrev pub AccessOutcome : SandboxRegions → List Byte → U32 → MemArg → Nat → Type 0
+AccessOutcome sb guest base arg width =
+    let ea = effective_addr base arg in
+      (LiveSpan sb ea width
+        × (mem_load_bytes guest base arg width ≡ Result.ok (List.take width (List.drop ea guest)))
+        × ((payload : List Byte) → List.length payload ≡ width →
+             mem_store_bytes guest base arg payload ≡ Result.ok (write_bytes_at guest ea payload)))
+    ⊎ (GuardSpan sb ea width
+        × (mem_load_bytes guest base arg width ≡ Result.trap Trap.OutOfBoundsMemory)
+        × ((payload : List Byte) → List.length payload ≡ width →
+             mem_store_bytes guest base arg payload ≡ Result.trap Trap.OutOfBoundsMemory))
+
+pub record GuardAddressAt (sb : SandboxRegions) (base offset : U32) (addr : U64) : Type 0 where
+  pub exact : toNat addr ≡ toNat base + toNat offset
+  pub in_arena : toNat addr < 2 ^ 33
+  pub host : toNat (add_bits (sb.mem_base # 64) addr) ≡ sb.mem_base + toNat addr
+  pub spans : (width : Nat) → 0 < width →
+      LiveSpan sb (toNat addr) width ⊎ GuardSpan sb (toNat addr) width
+  pub accesses : (guest : List Byte) → List.length guest ≡ sb.mem_len → (align width : Nat) → 0 < width →
+      AccessOutcome sb guest base (record { align = align; offset = toNat offset }) width
+
+abbrev pub GuardAddress : SandboxRegions → U32 → U32 → Type 0
+GuardAddress sb base offset = GuardAddressAt sb base offset (sfi_ea64 base offset)

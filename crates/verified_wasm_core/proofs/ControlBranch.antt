@@ -1,0 +1,480 @@
+-- Branches and returns on lists: which label a branch finds, what is left of the operands, and that both are those of the
+-- frozen `unwind_branch` and `unwind_return` for every state of the relation in `specs/ControlFrames.antt`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use with_last
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use
+    Calls, EndOf, Inside, Keeps, Open, Place, Runs, base_is, counted, framed, heads, holds, injected, inside, kept_top, labelled, locals_at, moved, no_operands,
+    stacked, take_length, under
+from Rattle.verified_wasm_core.crate.proofs.StateModel use take_is
+from Rattle.verified_wasm_core.specs.ControlFrames use GoesOnAt, HoldsFrames, UnwindsBranch, MatchesSpecUnwindReturn, Returns, Suffices
+from Rattle.verified_wasm_core.specs.InterpState use HoldsOver, HoldsSlots
+from Rattle.verified_wasm_core.types use
+    control-Flow as Flow, callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl, state-ActiveFrame as ActiveFrame,
+    types-VerifiedFunc as VerifiedFunc, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, WasmVal, unwind_branch, unwind_return
+from VerifiedWasmSpec.Syntax use InstrSeq
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+use X86.Std.List
+from native.List use
+    drop, get_elem?, length, length-append, length-reverse, length-take_of_le, replicate, set, take, take-append-drop, take-append_of_le, take_left
+from std.List use append-nil, append_assoc, foldl, foldr, reverse, reverse-append, reverse-reverse
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The label that a branch to `depth` finds, with those below it. It never leaves the function.
+abbrev pub unwound : (depth : ℕ) → List RuntimeCtrl → Option (RuntimeCtrl × List RuntimeCtrl)
+unwound _ [] = none
+unwound zero (label ∷ labels) = some (label, labels)
+unwound (suc depth) (label ∷ labels) = elim label.kind [ LabelKind.Func ↦ none | _ ↦ unwound depth labels ]
+
+-- The label of the running function, with those below it.
+abbrev pub outermost : List RuntimeCtrl → Option (RuntimeCtrl × List RuntimeCtrl)
+outermost [] = none
+outermost (label ∷ labels) = elim label.kind [ LabelKind.Func ↦ some (label, labels) | _ ↦ outermost labels ]
+
+pub apart : {A : Type 0} {a : A} → none ≡ some a → ⊥
+apart h = absurd (cc only h)
+
+pub pair_is : {A B : Type 0} {a c : A} {b d : B} → ◌≡◌ {A = Option (A × B)} (some (a, b)) (some (c, d)) → (a ≡ c) × (b ≡ d)
+pair_is h = (cc only h, cc only h)
+
+-- How many operands the end of a block leaves, and how many a branch to its label takes along.
+abbrev pub EndArity : CtrlFrame → ℕ
+EndArity cf = elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k _ arity _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]
+
+abbrev pub BranchArity : CtrlFrame → ℕ
+BranchArity cf = elim cf.kind [ CtrlKind.block_k arity ↦ arity | CtrlKind.loop_k arity _ _ ↦ arity | CtrlKind.func_k arity _ ↦ arity ]
+
+-- What a branch to `depth` finds in the frozen control frames: from there on it is a branch to the innermost block. The
+-- blocks that it leaves have the operands `skipped` in the slots.
+pub record Finds (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (acts : List ActiveFrame) (depth : ℕ) (label : RuntimeCtrl)
+    (labels : List RuntimeCtrl) (cfs : List CtrlFrame) (low lo : List ℕ) : Type 0 where
+  pub cf : CtrlFrame
+  pub cfs' : List CtrlFrame
+  pub low' : List ℕ
+  pub skipped : List WasmVal
+  pub branch : (operands locals : List WasmVal) → unwind_branch depth operands cfs locals ≡ unwind_branch zero operands (cf ∷ cfs') locals
+  pub there : get_elem? cfs depth ≡ some cf
+  pub runs : Runs funcs at acts (label ∷ labels) (cf ∷ cfs') low' lo
+  pub skips : HoldsOver low' low (reverse skipped)
+
+finds_first : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {label0 label : RuntimeCtrl}
+    {labels0 labels : List RuntimeCtrl} {cf : CtrlFrame} {cfs : List CtrlFrame} {low lo : List ℕ}
+    → Runs funcs at acts (label0 ∷ labels0) (cf ∷ cfs) low lo → unwound zero (label0 ∷ labels0) ≡ some (label, labels)
+    → Finds funcs at acts zero label labels (cf ∷ cfs) low lo
+finds_first {cf} {cfs} {low} runs found =
+    let (a, b) = pair_is found in
+    record { cf = cf; cfs' = cfs; low' = low; skipped = []; branch = λ _ _. refl; there = refl; runs = rw (a, b) at runs; skips = no_operands low }
+
+finds_deeper : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {label : RuntimeCtrl}
+    {labels : List RuntimeCtrl} {cfs : List CtrlFrame} {low low' lo : List ℕ} {depth : ℕ} (cf : CtrlFrame) (saved : List WasmVal)
+    → Keeps low low' saved
+    → ((operands locals : List WasmVal) → unwind_branch (suc depth) operands (cf ∷ cfs) locals ≡ unwind_branch depth operands cfs locals)
+    → Finds funcs at acts depth label labels cfs low lo → Finds funcs at acts (suc depth) label labels (cf ∷ cfs) low' lo
+finds_deeper {low} {low'} cf saved keeps passes f =
+    record {
+      cf = f.cf; cfs' = f.cfs'; low' = f.low'; skipped = take (length low' - length low) saved ++ f.skipped;
+      branch = λ operands locals. passes operands locals ∙ f.branch operands locals; there = f.there; runs = f.runs;
+      skips = stacked f.low' low low' (take (length low' - length low) saved) f.skipped keeps f.skips
+    }
+
+pub finds : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {labels labels' : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} {label : RuntimeCtrl} (depth : ℕ)
+    → Runs funcs at acts labels cfs low lo → unwound depth labels ≡ some (label, labels') → Finds funcs at acts depth label labels' cfs low lo
+unfolding unwind_branch
+finds zero (Runs.root is a b) found = finds_first (Runs.root is a b) found
+finds zero (Runs.called is a b k l p runs) found = finds_first (Runs.called is a b k l p runs) found
+finds zero (Runs.block is k p runs) found = finds_first (Runs.block is k p runs) found
+finds zero (Runs.loop is k p runs) found = finds_first (Runs.loop is k p runs) found
+finds (suc depth) (Runs.root is a b) found = absurd (apart (rw is at found))
+finds (suc depth) (Runs.called is a b k l p runs) found = absurd (apart (rw is at found))
+finds (suc depth) (Runs.block {saved} is k p runs) found = finds_deeper _ saved k (λ _ _. refl) (finds depth runs (rw is at found))
+finds (suc depth) (Runs.loop {saved} is k p runs) found = finds_deeper _ saved k (λ _ _. refl) (finds depth runs (rw is at found))
+
+-- Without such a label, the frozen branch fails too.
+pub misses : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} (depth : ℕ) → Runs funcs at acts labels cfs low lo → unwound depth labels ≡ none
+    → (operands locals : List WasmVal) → unwind_branch depth operands cfs locals ≡ none
+unfolding unwind_branch
+misses zero (Runs.root is a b) found _ _ = absurd (apart (sym found))
+misses zero (Runs.called is a b k l p runs) found _ _ = absurd (apart (sym found))
+misses zero (Runs.block is k p runs) found _ _ = absurd (apart (sym found))
+misses zero (Runs.loop is k p runs) found _ _ = absurd (apart (sym found))
+misses (suc depth) (Runs.root is a b) found _ _ = refl
+misses (suc depth) (Runs.called is a b k l p runs) found _ _ = refl
+misses (suc depth) (Runs.block is k p runs) found operands locals = misses depth runs (rw is at found) operands locals
+misses (suc depth) (Runs.loop is k p runs) found operands locals = misses depth runs (rw is at found) operands locals
+
+-- A return is a branch to the label of the function, which is always there.
+pub returns_far : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at acts labels cfs low lo
+    → (label : RuntimeCtrl) × (labels' : List RuntimeCtrl) × (outermost labels ≡ some (label, labels')) × (unwound (Open cfs) labels ≡ some (label, labels'))
+      × (label.kind ≡ LabelKind.Func)
+      × ((operands : List WasmVal) → (locals' operands' : List WasmVal) × (cfs' : List CtrlFrame) × (next : InstrSeq)
+          × (unwind_return operands cfs ≡ some (locals', operands', cfs', next))
+          × ((locals : List WasmVal) → unwind_branch (Open cfs) operands cfs locals ≡ some (locals', operands', cfs', next, 1)))
+unfolding unwind_branch unwind_return
+returns_far (Runs.root {label} is a b) = (label, [], rw is refl, refl, rw is refl, λ operands. (_, _, _, _, refl, λ _. refl))
+returns_far (Runs.called {label} {labels} is a b k l p runs) = (label, labels, rw is refl, refl, rw is refl, λ operands. (_, _, _, _, refl, λ _. refl))
+returns_far (Runs.block is k p runs) =
+    let (label, labels, x, y, z, w) = returns_far runs in
+    (label, labels, rw is x, rw is y, z, w)
+returns_far (Runs.loop is k p runs) =
+    let (label, labels, x, y, z, w) = returns_far runs in
+    (label, labels, rw is x, rw is y, z, w)
+
+-- How many operands a branch to the label takes along, and the labels after it.
+abbrev pub takes : RuntimeCtrl → ℕ
+takes label = label.arity
+
+abbrev pub stays : RuntimeCtrl → List RuntimeCtrl → List RuntimeCtrl
+stays label labels = elim label.kind [ LabelKind.Loop ↦ label ∷ labels | _ ↦ labels ]
+
+pub takes_is : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {label : RuntimeCtrl} {labels : List RuntimeCtrl}
+    {cf : CtrlFrame} {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at acts (label ∷ labels) (cf ∷ cfs) low lo → takes label ≡ BranchArity cf
+takes_is (Runs.root is a b) = ap takes is
+takes_is (Runs.called is a b k l p runs) = ap takes is
+takes_is (Runs.block is k p runs) = ap takes is
+takes_is (Runs.loop is k p runs) = ap takes is
+
+-- The operands that are left when `n` of them go on to the block around.
+pub in_reach : (n : ℕ) (live operands : List WasmVal) → take (length live) operands ≡ live → n ≤ length live → List.take n operands ≡ take n live
+in_reach n live operands live_is enough =
+    let split : operands ≡ live ++ drop (length live) operands =
+      sym (take-append-drop (length live) operands) ∙ ap (λ l. l ++ drop (length live) operands) live_is in
+    take_is n operands ∙ ap (take n) split ∙ take-append_of_le n live (drop (length live) operands) enough
+
+handed_on : (a saved : List WasmVal) (k : ℕ) → take (length (a ++ take k saved)) (a ++ saved) ≡ a ++ take k saved
+handed_on [] saved k = take_length k saved
+handed_on (x ∷ a) saved k = ap (λ l. x ∷ l) (handed_on a saved k)
+
+-- The state in the block around, or in the caller, after a block or a function is left with `n` results.
+pub outside : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {fr : ActiveFrame} {waiting : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low low' lo : List ℕ} (frames : List ActiveFrame) (ctrls : List RuntimeCtrl) (stack stack' arena : List ℕ) (n : ℕ)
+    (op : WasmOp) (live skipped saved locals operands : List WasmVal) (rest : InstrSeq)
+    → Runs funcs at (fr ∷ waiting) labels cfs low lo → Keeps low low' saved
+    → HoldsOver low' stack (reverse (live ++ skipped)) → take (length live) operands ≡ live → n ≤ length live
+    → stack' ≡ take (length low') stack ++ drop (length stack - n) stack
+    → reverse frames ≡ fr ∷ waiting → reverse ctrls ≡ labels → GoesOnAt funcs at fr.func_idx fr.pc op rest cfs → HoldsOver lo arena locals
+    → HoldsFrames funcs at frames ctrls stack' arena op locals (List.take n operands ++ saved) cfs rest
+outside {low} {low'} frames ctrls stack stack' arena n op live skipped saved locals operands rest runs keeps held live_is enough stack_is frames_are ctrls_are place locals_held =
+    let more = take (length low' - length low) saved in
+    let left : HoldsOver low' stack' (reverse (take n live)) = rw stack_is (kept_top low' stack live skipped n enough held) in
+    holds frames ctrls stack' arena op (take n live ++ more) locals (List.take n operands ++ saved) rest runs frames_are ctrls_are place locals_held
+      (stacked low low' stack' (take n live) more left keeps)
+      (rw (in_reach n live operands live_is enough) (handed_on (take n live) saved (length low' - length low)))
+
+pub all_slots : (stack : List ℕ) (vals : List WasmVal) → HoldsOver [] stack vals → HoldsSlots stack vals
+unfolding HoldsOver HoldsSlots
+all_slots stack vals h = h
+
+-- A function is left with its results, and the run goes on in its caller or is over.
+pub out_of_function : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {fr : ActiveFrame} {waiting : List ActiveFrame}
+    {label : RuntimeCtrl} {labels : List RuntimeCtrl} {arity : ℕ} {saved_locals saved : List WasmVal} {rest : InstrSeq} {cfs : List CtrlFrame} {low lo : List ℕ}
+    (ctrls : List RuntimeCtrl) (stack stack' : List ℕ) (live skipped operands : List WasmVal) (n : ℕ)
+    → Runs funcs at (fr ∷ waiting) (label ∷ labels) (record { kind = CtrlKind.func_k arity saved_locals; saved_stack = saved; rest_code = rest } ∷ cfs) low lo
+    → HoldsOver low stack (reverse (live ++ skipped)) → take (length live) operands ≡ live → arity ≤ length live
+    → n ≡ arity → stack' ≡ take label.stack_base stack ++ drop (length stack - n) stack → reverse ctrls ≡ labels
+    → (label.target_pc ≡ EndOf funcs fr.func_idx)
+      × Returns funcs at waiting ctrls stack' lo saved_locals (List.take arity operands ++ saved) cfs rest
+out_of_function ctrls stack stack' live skipped operands n (Runs.root {arity} is a b) held live_is enough n_is stack_is ctrls_are =
+    let left : HoldsOver [] stack' (reverse (take arity live)) = rw (stack_is, n_is, is) (kept_top [] stack live skipped arity enough held) in
+    let none_left : ctrls ≡ [] = sym (reverse-reverse ctrls) ∙ ap reverse ctrls_are in
+    (rw is refl, (rw (append-nil (List.take arity operands), in_reach arity live operands live_is enough) (all_slots stack' _ left), cc only none_left))
+out_of_function ctrls stack stack' live skipped operands n (Runs.called {caller} {acts} {arity} {saved_locals} {saved} {rest} {lo'} is a b keeps below_locals (op, place) runs) held live_is enough n_is stack_is ctrls_are =
+    (rw is refl, (op, outside (reverse (caller ∷ acts)) ctrls stack stack' lo' arity op live skipped saved saved_locals operands rest runs keeps held live_is enough
+      (rw (n_is, is) at stack_is) (reverse-reverse (caller ∷ acts)) ctrls_are place below_locals))
+
+-- A branch to the innermost label, from a block inside it. Only a loop stays.
+abbrev pub Lands : (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) → ActiveFrame → List ActiveFrame → (frames : List ActiveFrame) (ctrls : List RuntimeCtrl)
+    (stack arena lo : List ℕ) (locals : List WasmVal) → Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq × ℕ) → (pc : ℕ) → Type 0
+Lands funcs at fr waiting frames ctrls stack arena lo locals left pc =
+    ((operands' : List WasmVal) × (cfs' : List CtrlFrame) × (next : InstrSeq) × (op' : WasmOp) × (left ≡ some (locals, operands', cfs', next, 0))
+      × HoldsFrames funcs at frames ctrls stack arena op' locals operands' cfs' next)
+    ⊎ ((locals' operands' : List WasmVal) × (cfs' : List CtrlFrame) × (next : InstrSeq) × (left ≡ some (locals', operands', cfs', next, 1))
+      × (pc ≡ EndOf funcs fr.func_idx) × Returns funcs at waiting ctrls stack lo locals' operands' cfs' next)
+
+pub lands : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {fr : ActiveFrame} {waiting : List ActiveFrame} {label : RuntimeCtrl}
+    {labels : List RuntimeCtrl} {cf : CtrlFrame} {cfs : List CtrlFrame} {low lo : List ℕ}
+    (frames : List ActiveFrame) (ctrls : List RuntimeCtrl) (stack stack' arena : List ℕ) (live skipped locals operands : List WasmVal)
+    → Runs funcs at (fr ∷ waiting) (label ∷ labels) (cf ∷ cfs) low lo
+    → HoldsOver low stack (reverse (live ++ skipped)) → take (length live) operands ≡ live → BranchArity cf ≤ length live
+    → stack' ≡ take label.stack_base stack ++ drop (length stack - takes label) stack
+    → reverse frames ≡ record fr { pc = label.target_pc } ∷ waiting → reverse ctrls ≡ stays label labels → HoldsOver lo arena locals
+    → Lands funcs at fr waiting frames ctrls stack' arena lo locals (unwind_branch zero operands (cf ∷ cfs) locals) label.target_pc
+unfolding unwind_branch
+lands {funcs} {at} {fr} frames ctrls stack stack' arena live skipped locals operands (Runs.root {arity} is a b) held live_is enough stack_is frames_are ctrls_are locals_held =
+    let (pc_is, returns) = out_of_function {funcs = funcs} {at = at} {fr = fr} ctrls stack stack' live skipped operands _ (Runs.root is a b) held live_is enough (rw is refl) stack_is (rw is at ctrls_are) in
+    inr (_, _, _, _, refl, pc_is, returns)
+lands {funcs} {at} {fr} frames ctrls stack stack' arena live skipped locals operands (Runs.called is a b k l p runs) held live_is enough stack_is frames_are ctrls_are locals_held =
+    let (pc_is, returns) = out_of_function {funcs = funcs} {at = at} {fr = fr} ctrls stack stack' live skipped operands _ (Runs.called is a b k l p runs) held live_is enough
+      (rw is refl) stack_is (rw is at ctrls_are) in
+    inr (_, _, _, _, refl, pc_is, returns)
+lands frames ctrls stack stack' arena live skipped locals operands (Runs.block {arity} {target} {saved} {rest} is keeps (op, place) runs) held live_is enough stack_is frames_are ctrls_are locals_held =
+    inl (_, _, _, op, refl, outside frames ctrls stack stack' arena arity op live skipped saved locals operands rest (moved target runs) keeps held live_is enough
+      (rw is at stack_is) (rw is at frames_are) (rw is at ctrls_are) place locals_held)
+lands frames ctrls stack stack' arena live skipped locals operands (Runs.loop {label} {labels} {target} {saved} {body} {low'} is keeps (op, place) runs) held live_is enough stack_is frames_are ctrls_are locals_held =
+    let again : stays label labels ≡ label ∷ labels = rw is refl in
+    let left : HoldsOver low' stack' [] = rw (rw is at stack_is) (kept_top low' stack live skipped 0 omega held) in
+    inl (saved, _, body, op, refl, holds frames ctrls stack' arena op [] locals saved body (moved target (Runs.loop is keeps (op, place) runs))
+      (rw is at frames_are) (ctrls_are ∙ again) place locals_held left refl)
+
+-- What `keep_results` does if the heights and the operands are as they should be.
+abbrev pub KeepsResults : List ℕ → (inner base arity : ℕ) → List ℕ → Bool → Type 0
+KeepsResults old inner base arity new result =
+    base ≤ inner → inner + arity ≤ length old → (result ≡ true) × (new ≡ take base old ++ drop (length old - arity) old)
+
+pub enough_is : (a b : ℕ) → leb a b ≡ true → a ≤ b
+enough_is a b h = grind_qf only h
+
+-- A branch whose label is found: the operands suffice for what it takes, and it lands.
+found_lands : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {frames : List ActiveFrame} {ctrls : List RuntimeCtrl}
+    {stack arena : List ℕ} {op : WasmOp} {locals operands : List WasmVal} {cfs : List CtrlFrame} {code : InstrSeq}
+    (depth : ℕ) (stack' : List ℕ) (frames' : List ActiveFrame) (ctrls' : List RuntimeCtrl) (label : RuntimeCtrl) (labels : List RuntimeCtrl) (done : Bool)
+    (here : Inside funcs at frames ctrls stack arena op locals operands cfs code)
+    → Suffices depth cfs here.live → unwound depth (here.label ∷ here.labels) ≡ some (label, labels)
+    → KeepsResults stack here.label.stack_base label.stack_base (takes label) stack' done
+    → (done ≡ true) × (reverse frames' ≡ record here.fr { pc = label.target_pc } ∷ here.waiting → reverse ctrls' ≡ stays label labels
+        → Lands funcs at here.fr here.waiting frames' ctrls' stack' arena here.lo locals (unwind_branch depth operands cfs locals) label.target_pc)
+found_lands {stack} {arena} {locals} {operands} depth stack' frames' ctrls' label labels done here enough found keeps =
+    let f = finds depth here.runs found in
+    let few : BranchArity f.cf ≤ length here.live = enough_is _ _ (rw f.there at enough) in
+    let few' : takes label ≤ length here.live = rw (sym (takes_is f.runs)) at few in
+    let inner = base_is here.runs in
+    let base = base_is f.runs in
+    let tall = counted here.low stack here.live here.held in
+    let low_tall = counted f.low' here.low f.skipped f.skips in
+    let (ok, stack_is) = keeps (omega only (inner, base, low_tall)) (omega only (inner, few', tall)) in
+    (ok, λ frames_are ctrls_are. rw (f.branch operands locals)
+      (lands frames' ctrls' stack stack' arena here.live f.skipped locals operands f.runs
+        (stacked f.low' here.low stack here.live f.skipped here.held f.skips) here.live_is few stack_is frames_are ctrls_are here.locals_held))
+
+-- The innermost label is the last of the vector.
+same_label : {label label' : RuntimeCtrl} {labels labels' all : List RuntimeCtrl} → all ≡ label ∷ labels → all ≡ label' ∷ labels' → label ≡ label'
+same_label a b = cc only (a, b)
+
+pub branched : (depth : ℕ) (stack stack' : List ℕ) (ctrls ctrls' : List RuntimeCtrl) (top label : RuntimeCtrl) (others labels : List RuntimeCtrl) (done : Bool)
+    → reverse ctrls ≡ top ∷ others → unwound depth (reverse ctrls) ≡ some (label, labels) → reverse ctrls' ≡ stays label labels
+    → KeepsResults stack top.stack_base label.stack_base (takes label) stack' done
+    → (value : Option ℕ) → ((done ≡ true) × (value ≡ some label.target_pc)) ⊎ ((done ≡ false) × (value ≡ none))
+    → UnwindsBranch depth stack ctrls stack' ctrls' value
+branched depth stack stack' ctrls ctrls' top label others labels done tops found left keeps value (inl (_, is)) =
+    rw is (λ funcs at frames frames' label0 labels0 fr waiting arena op locals operands cfs code state ctrls_are enough frames_are frames_are'.
+      let here = inside state in
+      let top_is : top ≡ here.label = cc only (tops, here.ctrls_are) in
+      let label0_is : label0 ≡ here.label = cc only (ctrls_are, here.ctrls_are) in
+      let fr_is : fr ≡ here.fr = cc only (frames_are, here.frames_are) in
+      let waiting_is : waiting ≡ here.waiting = cc only (frames_are, here.frames_are) in
+      let (_, landed) = found_lands depth stack' frames' ctrls' label labels done here (rw (here.live_top, sym label0_is) enough)
+        (rw (sym here.ctrls_are) found) (rw (sym top_is) keeps) in
+      elim (landed (rw (sym fr_is, sym waiting_is) frames_are') left) [
+        | inl (operands', cfs', next, op', goes, state') ↦ inl (operands', cfs', next, op', goes, state')
+        | inr (locals', operands', cfs', next, goes, pc_is, returns) ↦
+            inr (locals', operands', cfs', next, cc only (goes, pc_is, fr_is), rw (fr_is, waiting_is, sym here.lo_is) returns)
+      ])
+branched depth stack stack' ctrls ctrls' top label others labels done tops found left keeps value (inr (failed, is)) =
+    rw is (λ funcs at frames label0 labels0 arena op locals operands cfs code state ctrls_are enough.
+      let here = inside state in
+      let top_is : top ≡ here.label = cc only (tops, here.ctrls_are) in
+      let label0_is : label0 ≡ here.label = cc only (ctrls_are, here.ctrls_are) in
+      let (ok, _) = found_lands depth stack' [] ctrls' label labels done here (rw (here.live_top, sym label0_is) enough)
+        (rw (sym here.ctrls_are) found) (rw (sym top_is) keeps) in
+      absurd (cc only (ok, failed)))
+
+pub five : {A B C D E : Type 0} {a a' : A} {b b' : B} {c c' : C} {d d' : D} {e e' : E}
+    → ◌≡◌ {A = Option (A × B × C × D × E)} (some (a, b, c, d, e)) (some (a', b', c', d', e'))
+    → (a ≡ a') × (b ≡ b') × (c ≡ c') × (d ≡ d') × (e ≡ e')
+five h = (cc only h, cc only h, cc only h, cc only h, cc only h)
+
+-- The same for a return.
+pub returned : (stack stack' : List ℕ) (ctrls ctrls' : List RuntimeCtrl) (top label : RuntimeCtrl) (others labels : List RuntimeCtrl) (done : Bool)
+    → reverse ctrls ≡ top ∷ others → outermost (reverse ctrls) ≡ some (label, labels) → reverse ctrls' ≡ labels
+    → KeepsResults stack top.stack_base label.stack_base label.arity stack' done
+    → (value : Option ℕ) → ((done ≡ true) × (value ≡ some label.target_pc)) ⊎ ((done ≡ false) × (value ≡ none))
+    → MatchesSpecUnwindReturn stack ctrls stack' ctrls' value
+returned stack stack' ctrls ctrls' top label others labels done tops found left keeps value (inl (_, is)) =
+    rw is (λ funcs at frames label0 labels0 fr waiting arena op locals operands cfs code state ctrls_are enough frames_are.
+      let here = inside state in
+      let top_is : top ≡ here.label = cc only (tops, here.ctrls_are) in
+      let label0_is : label0 ≡ here.label = cc only (ctrls_are, here.ctrls_are) in
+      let fr_is : fr ≡ here.fr = cc only (frames_are, here.frames_are) in
+      let waiting_is : waiting ≡ here.waiting = cc only (frames_are, here.frames_are) in
+      let (label1, labels1, found1, reached, func, result) = returns_far here.runs in
+      let found' : outermost (here.label ∷ here.labels) ≡ some (label, labels) = rw (sym here.ctrls_are) found in
+      let (same, same') = pair_is (sym found1 ∙ found') in
+      let is_func : label.kind ≡ LabelKind.Func = rw same at func in
+      let there : unwound (Open cfs) (here.label ∷ here.labels) ≡ some (label, labels) = reached ∙ cc only (same, same') in
+      let takes_it : takes label ≡ label.arity = refl in
+      let stays_it : stays label labels ≡ labels = rw is_func refl in
+      let frames' = reverse (record here.fr { pc = label.target_pc } ∷ here.waiting) in
+      let (_, landed) = found_lands (Open cfs) stack' frames' ctrls' label labels done here (rw (here.live_top, sym label0_is) enough)
+        there (rw (sym top_is, takes_it) keeps) in
+      let (locals2, operands2, cfs2, next2, goes, branch) = result operands in
+      elim (landed (reverse-reverse _) (left ∙ sym stays_it)) [
+        | inl (_, _, _, _, goes', _) ↦ absurd (cc only ((five (sym goes' ∙ branch locals)).4))
+        | inr (locals', operands', cfs', next, goes', pc_is, returns) ↦
+            let (e1, e2, e3, e4, _) = five (sym goes' ∙ branch locals) in
+            (locals', operands', cfs', next, cc only (goes, pc_is, fr_is, e1, e2, e3, e4), goes', rw (fr_is, waiting_is, sym here.lo_is) returns)
+      ])
+returned stack stack' ctrls ctrls' top label others labels done tops found left keeps value (inr (failed, is)) =
+    rw is (λ funcs at frames label0 labels0 arena op locals operands cfs code state ctrls_are enough.
+      let here = inside state in
+      let top_is : top ≡ here.label = cc only (tops, here.ctrls_are) in
+      let label0_is : label0 ≡ here.label = cc only (ctrls_are, here.ctrls_are) in
+      let (label1, labels1, found1, reached, func, result) = returns_far here.runs in
+      let found' : outermost (here.label ∷ here.labels) ≡ some (label, labels) = rw (sym here.ctrls_are) found in
+      let (same, same') = pair_is (sym found1 ∙ found') in
+      let is_func : label.kind ≡ LabelKind.Func = rw same at func in
+      let there : unwound (Open cfs) (here.label ∷ here.labels) ≡ some (label, labels) = reached ∙ cc only (same, same') in
+      let takes_it : takes label ≡ label.arity = refl in
+      let (ok, _) = found_lands (Open cfs) stack' [] ctrls' label labels done here (rw (here.live_top, sym label0_is) enough)
+        there (rw (sym top_is, takes_it) keeps) in
+      absurd (cc only (ok, failed)))
+
+-- The last label of a vector is the first of the reversed list.
+pub popped_label : {A : Type 0} (old new : List A) (label : A) → get_elem? old (length old - 1) ≡ some label → new ≡ take (length old - 1) old
+    → reverse old ≡ label ∷ reverse new
+popped_label old new label found is =
+    ap reverse (with_last old (length old - 1) omega found) ∙ reverse-append (take (length old - 1) old) [ label ] ∙ ap (λ l. label ∷ reverse l) (sym is)
+
+-- The last entry of a vector, replaced.
+set_top : {A : Type 0} (list : List A) (x y : A) → set (list ++ [ x ]) (length list) y ≡ list ++ [ y ]
+set_top [] x y = refl
+set_top (first ∷ list) x y = ap (λ l. first ∷ l) (set_top list x y)
+
+pub last_set : {A : Type 0} (old : List A) (was now : A) → get_elem? old (length old - 1) ≡ some was
+    → set old (length old - 1) now ≡ take (length old - 1) old ++ [ now ]
+last_set old was now there =
+    let n = length old - 1 in
+    let whole : old ≡ take n old ++ [ was ] = with_last old n omega there in
+    let long : length (take n old) ≡ n = length-take_of_le n old omega in
+    ap (λ l. set l n now) whole ∙ ap (λ k. set (take n old ++ [ was ]) k now) (sym long) ∙ set_top (take n old) was now
+
+pub top_set : {A : Type 0} (old : List A) (was now : A) → get_elem? old (length old - 1) ≡ some was
+    → reverse (set old (length old - 1) now) ≡ now ∷ reverse (take (length old - 1) old)
+top_set old was now there = ap reverse (last_set old was now there) ∙ reverse-append (take (length old - 1) old) [ now ]
+
+-- What is left of a vector without its last entry.
+pub all_but_last : {A : Type 0} (list left : List A) (last : A) (before : List A) → reverse list ≡ last ∷ before → left ≡ take (length list - 1) list
+    → reverse left ≡ before
+all_but_last list left last before is left_is =
+    let whole : list ≡ reverse before ++ [ last ] = sym (reverse-reverse list) ∙ ap reverse is ∙ reverse-append [ last ] before in
+    let long : length list - 1 ≡ length (reverse before) = ap (λ l. length l - 1) whole ∙ (omega only (length-append (reverse before) [ last ])) in
+    let kept : left ≡ reverse before =
+      left_is ∙ ap (take (length list - 1)) whole ∙ ap (λ k. take k (reverse before ++ [ last ])) long
+      ∙ take_left (reverse before) [ last ] in
+    ap reverse kept ∙ reverse-reverse before
+
+pub no_label : {A : Type 0} (old : List A) → length old ≡ 0 → reverse old ≡ []
+no_label [] _ = refl
+no_label (_ ∷ _) h = absurd (omega only h)
+
+-- How many blocks are open in the running function.
+abbrev pub blocks : List RuntimeCtrl → ℕ
+blocks labels = foldr (λ label n. elim label.kind [ LabelKind.Func ↦ 0 | _ ↦ suc n ]) 0 labels
+
+pub blocks_end : (label : RuntimeCtrl) (labels : List RuntimeCtrl) → label.kind ≡ LabelKind.Func → 0 ≡ blocks (label ∷ labels)
+blocks_end label labels is = rw is refl
+
+pub blocks_inner : (label : RuntimeCtrl) (labels : List RuntimeCtrl) → elim label.kind [ LabelKind.Func ↦ true | _ ↦ false ] ≡ false
+    → suc (blocks labels) ≡ blocks (label ∷ labels)
+blocks_inner (record { kind = LabelKind.Func; arity = _; results = _; stack_base = _; target_pc = _ }) labels is = absurd (cc only is)
+blocks_inner (record { kind = LabelKind.Block; arity = _; results = _; stack_base = _; target_pc = _ }) labels _ = refl
+blocks_inner (record { kind = LabelKind.Loop; arity = _; results = _; stack_base = _; target_pc = _ }) labels _ = refl
+
+-- The same in terms of `unwound` and `outermost`.
+-- What `skip_labels` leaves of the labels, as its contract counts it. A branch goes to the first of them.
+abbrev pub skips : (left : Option (List RuntimeCtrl)) (depth : ℕ) → Option (List RuntimeCtrl)
+skips left depth =
+    foldl {A = ℕ}
+      (λ left _. elim left [
+        | none ↦ none
+        | some labels ↦ elim labels [ [] ↦ none | label ∷ more ↦ elim label.kind [ LabelKind.Func ↦ none | _ ↦ some more ] ]
+      ])
+      left (replicate depth 0)
+
+skips_none : (depth : ℕ) → skips none depth ≡ none
+unfolding replicate
+skips_none zero = refl
+skips_none (suc depth) = skips_none depth
+
+abbrev pub first_left : Option (List RuntimeCtrl) → Option (RuntimeCtrl × List RuntimeCtrl)
+first_left left = elim left [ none ↦ none | some labels ↦ elim labels [ [] ↦ none | label ∷ more ↦ some (label, more) ] ]
+
+pub unwound_skips : (depth : ℕ) (labels : List RuntimeCtrl) → unwound depth labels ≡ first_left (skips (some labels) depth)
+unfolding replicate
+unwound_skips zero [] = refl
+unwound_skips zero (_ ∷ _) = refl
+unwound_skips (suc depth) [] = rw (skips_none depth) refl
+unwound_skips (suc depth) (record { kind = LabelKind.Func; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) = rw (skips_none depth) refl
+unwound_skips (suc depth) (record { kind = LabelKind.Block; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) = unwound_skips depth labels
+unwound_skips (suc depth) (record { kind = LabelKind.Loop; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) = unwound_skips depth labels
+
+-- The label that a branch finds has the number `depth`, and those below it are the ones after it in the list.
+pub unwound_at : (depth : ℕ) (labels labels' : List RuntimeCtrl) (label : RuntimeCtrl) → unwound depth labels ≡ some (label, labels')
+    → (get_elem? labels depth ≡ some label) × (drop depth labels ≡ label ∷ labels')
+unwound_at depth [] labels' label is = absurd (apart is)
+unwound_at zero (first ∷ labels) labels' label is = let (a, b) = pair_is is in (cc only a, cc only (a, b))
+unwound_at (suc depth) (record { kind = LabelKind.Func; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) labels' label is = absurd (apart is)
+unwound_at (suc depth) (record { kind = LabelKind.Block; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) labels' label is =
+    unwound_at depth labels labels' label is
+unwound_at (suc depth) (record { kind = LabelKind.Loop; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) labels' label is =
+    unwound_at depth labels labels' label is
+
+-- There is an innermost label then.
+pub unwound_top : (depth : ℕ) (labels labels' : List RuntimeCtrl) (label : RuntimeCtrl) → unwound depth labels ≡ some (label, labels')
+    → (top : RuntimeCtrl) × (others : List RuntimeCtrl) × (labels ≡ top ∷ others)
+unwound_top depth [] labels' label is = absurd (apart is)
+unwound_top depth (top ∷ others) labels' label _ = (top, others, refl)
+
+pub outermost_is : (labels : List RuntimeCtrl)
+    → outermost labels ≡ elim (get_elem? labels (blocks labels)) [ none ↦ none | some label ↦ some (label, drop (suc (blocks labels)) labels) ]
+outermost_is [] = refl
+outermost_is (record { kind = LabelKind.Func; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) = refl
+outermost_is (record { kind = LabelKind.Block; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) = outermost_is labels
+outermost_is (record { kind = LabelKind.Loop; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) = outermost_is labels
+
+pub func_is : (kind : LabelKind) → elim kind [ LabelKind.Func ↦ true | _ ↦ false ] ≡ true → kind ≡ LabelKind.Func
+func_is LabelKind.Func _ = refl
+func_is LabelKind.Block h = absurd (cc only h)
+func_is LabelKind.Loop h = absurd (cc only h)
+
+pub loop_is : (kind : LabelKind) → elim kind [ LabelKind.Loop ↦ true | _ ↦ false ] ≡ true → kind ≡ LabelKind.Loop
+loop_is LabelKind.Loop _ = refl
+loop_is LabelKind.Block h = absurd (cc only h)
+loop_is LabelKind.Func h = absurd (cc only h)
+
+-- A run always has a label, and a branch that finds none has none in the frozen semantics.
+pub unlabelled : (depth : ℕ) (stack stack' : List ℕ) (ctrls ctrls' : List RuntimeCtrl) → unwound depth (reverse ctrls) ≡ none
+    → UnwindsBranch depth stack ctrls stack' ctrls' none
+unlabelled depth stack stack' ctrls ctrls' found funcs at frames label labels arena op locals operands cfs code state ctrls_are enough =
+    let here = inside state in
+    misses depth here.runs (rw (sym here.ctrls_are) found) operands locals
+
+pub never_returns : (stack stack' : List ℕ) (ctrls ctrls' : List RuntimeCtrl) → outermost (reverse ctrls) ≡ none
+    → MatchesSpecUnwindReturn stack ctrls stack' ctrls' none
+never_returns stack stack' ctrls ctrls' found funcs at frames label labels arena op locals operands cfs code state ctrls_are enough =
+    let here = inside state in
+    absurd (apart (sym (rw (sym here.ctrls_are) found) ∙ (returns_far here.runs).2))
+
+-- Whether the run goes on once the innermost activation is gone.
+counts : {A : Type 0} (waiting : List A) → eqb (length waiting) 0 ≡ elim waiting [ [] ↦ true | _ ∷ _ ↦ false ]
+counts [] = refl
+counts (_ ∷ _) = grind_qf
+
+pub empties : {A : Type 0} (xs waiting : List A) → reverse xs ≡ waiting → eqb (length xs) 0 ≡ elim waiting [ [] ↦ true | _ ∷ _ ↦ false ]
+empties xs waiting is =
+    let count : length xs ≡ length waiting = sym (length-reverse xs) ∙ ap length is in
+    ap (λ n. eqb n 0) count ∙ counts waiting
+
+pub flows : {A : Type 0} (waiting : List A) (empty : Bool) → empty ≡ elim waiting [ [] ↦ true | _ ∷ _ ↦ false ]
+    → cond empty Flow.Finished Flow.Next ≡ elim waiting [ [] ↦ Flow.Finished | _ ∷ _ ↦ Flow.Next ]
+flows [] empty is = rw is refl
+flows (_ ∷ _) empty is = rw is refl
+
+pub past : {A : Type 0} (list : List A) (i : ℕ) → length list ≤ i → get_elem? list i ≡ none
+past [] _ _ = refl
+past (_ ∷ _) zero beyond = absurd (omega only beyond)
+past (_ ∷ list) (suc i) beyond = past list i (omega only beyond)

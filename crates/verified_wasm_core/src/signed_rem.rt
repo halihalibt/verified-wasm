@@ -1,0 +1,22 @@
+//! s2-i32-rem-s. The signed remainder has no overflow trap. The all-ones
+//! divisor follows the same zero shortcut as the existing x86 lowering.
+use crate::types::TrapCode;
+
+ghost { from Rattle.verified_wasm_core.specs.SpecResult use MatchesSpecResult };
+ghost { from VerifiedWasmSpec.Semantics use eval_i32_binop };
+ghost { from VerifiedWasmSpec.Syntax use I32BinOp };
+ghost { from X86.Init use ◌#◌ };
+
+#[total]
+pub fn exec_i32_rem_s(a: u32, b: u32) -> Result<u32, TrapCode>
+    ensures { MatchesSpecResult (eval_i32_binop I32BinOp.rem_s (a # 32) (b # 32)) result }
+{
+    if b == 0 {
+        return Err(TrapCode::DivByZero);
+    }
+    // Every dividend is a multiple of -1, including i32::MIN.
+    if b == 0xffff_ffff {
+        return Ok(0);
+    }
+    Ok((a.cast_signed() % b.cast_signed()).cast_unsigned())
+}

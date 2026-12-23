@@ -1,0 +1,130 @@
+-- The labels of the live frames, and the frozen rule of `br` on them, for the proofs of `br_table`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_reverse
+from Rattle.verified_wasm_core.crate.proofs.TypecheckModel use known, spec_state, spec_type
+from Rattle.verified_wasm_core.specs.BranchTable use HasLabels
+from Rattle.verified_wasm_core.types use
+    typecheck-PolyStack as PolyStack, types-ValType as LiveType, validator-CtrlEntry as CtrlEntry, validator-CtrlKind as CtrlKind
+from VerifiedWasmSpec.Syntax use Instr, ValType
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_instr, pop_list, poly_stack
+use X86.Std.List
+from X86.Init use List, Option, [], eqNat, none, some, ◌==◌, ◌∷◌
+from native.List use drop, drop_of_length-le, get_elem?, length, length-reverse, length-take_of_le, take
+from std.Bool use Bool, beq, cond, false, true
+from std.List use map, reverse
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub types_of : Option LiveType → List ValType
+types_of label = elim label [ none ↦ [] | some ty ↦ spec_type ty ∷ [] ]
+
+-- What a branch to the frame takes.
+abbrev pub carried : CtrlEntry → Option LiveType
+carried e = elim e.kind [ CtrlKind.Loop ↦ none | _ ↦ e.result_ty ]
+
+abbrev pub label_of : CtrlEntry → List ValType
+label_of e = types_of (carried e)
+
+pub labels_are : (frames : List CtrlEntry) (C : ValCtx) → HasLabels frames C → C.labels ≡ map label_of (reverse frames)
+unfolding HasLabels
+labels_are frames C has = has ∙ go (reverse frames)
+  where
+    result : (ty : Option LiveType) → (elim ty [
+        | none ↦ []
+        | some ty ↦ elim ty [
+            | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32
+            | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+          ] ∷ []
+        ]) ≡ types_of ty
+    result none = refl
+    result (some LiveType.I32) = refl
+    result (some LiveType.I64) = refl
+    result (some LiveType.F32) = refl
+    result (some LiveType.F64) = refl
+    result (some LiveType.V128) = refl
+    live : CtrlKind → Option LiveType → List ValType
+    live kind result_ty = elim kind [
+        | CtrlKind.Loop ↦ []
+        | _ ↦ elim result_ty [
+          | none ↦ []
+          | some ty ↦ elim ty [
+              | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64 | LiveType.F32 ↦ ValType.f32
+              | LiveType.F64 ↦ ValType.f64 | LiveType.V128 ↦ ValType.v128
+            ] ∷ []
+          ]
+        ]
+    one : (kind : CtrlKind) (ty : Option LiveType) → live kind ty ≡ types_of (elim kind [ CtrlKind.Loop ↦ none | _ ↦ ty ])
+    one CtrlKind.Func ty = result ty
+    one CtrlKind.Block ty = result ty
+    one CtrlKind.Loop ty = refl
+    one CtrlKind.If ty = result ty
+    go : (es : List CtrlEntry) → map (λ e. live e.kind e.result_ty) es ≡ map label_of es
+    go [] = refl
+    go (e ∷ es) = λ i. one e.kind e.result_ty i ∷ go es i
+
+pub get_map : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → List.get? (map f xs) i ≡ some (f x)
+get_map f [] i x found = absurd (cc only found)
+get_map f (y ∷ xs) zero x found = ap (λ o. elim o [ none ↦ none | some v ↦ some (f v) ]) found
+get_map f (y ∷ xs) (suc i) x found = get_map f xs i x found
+
+pub get_past : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ) → length xs ≤ i → List.get? (map f xs) i ≡ none
+get_past f [] i past = refl
+get_past f (y ∷ xs) zero past = absurd (omega only past)
+get_past f (y ∷ xs) (suc i) past = get_past f xs i (omega only past)
+
+-- Label `l` belongs to the frame that is `l` places from the end.
+pub label_at : (frames : List CtrlEntry) (C : ValCtx) (l : ℕ) (e : CtrlEntry) → HasLabels frames C → l < length frames
+    → get_elem? frames (length frames - 1 - l) ≡ some e → List.get? C.labels l ≡ some (label_of e)
+label_at frames C l e has inside found =
+    ap (λ ls. List.get? ls l) (labels_are frames C has)
+      ∙ get_map label_of (reverse frames) l e (at_reverse frames l (length frames - 1 - l) (omega only inside) ∙ found)
+
+pub no_label : (frames : List CtrlEntry) (C : ValCtx) (l : ℕ) → HasLabels frames C → length frames ≤ l
+    → List.get? C.labels l ≡ none
+no_label frames C l has past =
+    ap (λ ls. List.get? ls l) (labels_are frames C has) ∙ get_past label_of (reverse frames) l (rw (length-reverse frames) past)
+
+abbrev pub is_one : Option LiveType → Bool
+is_one label = elim label [ none ↦ false | some _ ↦ true ]
+
+abbrev pub count_of : Option LiveType → ℕ
+count_of label = elim label [ none ↦ 0 | some _ ↦ 1 ]
+
+abbrev pub fits : List ValType → StackState → Bool
+fits types s = elim (pop_list types s) [ none ↦ false | some _ ↦ true ]
+
+-- The verdict on one label, when the labels are to take `size` operands.
+abbrev pub accepts : ValCtx → StackState → ℕ → ℕ → Bool
+accepts C s size l =
+    elim (check_instr C (Instr.br l) s) [
+      | none ↦ false
+      | some _ ↦ List.length (elim (List.get? C.labels l) [ none ↦ [] | some types ↦ types ]) == size
+    ]
+
+pub size_is : (a : Option LiveType) → List.length (types_of a) ≡ count_of a
+size_is none = refl
+size_is (some _) = refl
+
+picked : (popped : Option StackState) (same : Bool)
+    → (elim (elim popped as (λ _. Option StackState) [ none ↦ none | some _ ↦ some poly_stack ]) [ none ↦ false | some _ ↦ same ])
+      ≡ cond same (elim popped [ none ↦ false | some _ ↦ true ]) false
+picked none true = refl
+picked none false = refl
+picked (some _) true = refl
+picked (some _) false = refl
+
+pub accepts_is : (C : ValCtx) (s : StackState) (l : ℕ) (a b : Option LiveType) → List.get? C.labels l ≡ some (types_of a)
+    → accepts C s (count_of b) l ≡ cond (beq (is_one a) (is_one b)) (fits (types_of a) s) false
+unfolding check_instr pop_list
+accepts_is C s l none none at_l = rw at_l refl
+accepts_is C s l none (some _) at_l = rw at_l refl
+accepts_is C s l (some t) none at_l = rw at_l (picked (pop_list (spec_type t ∷ []) s) false)
+accepts_is C s l (some t) (some _) at_l = rw at_l (picked (pop_list (spec_type t ∷ []) s) true)
+
+pub accepts_none : (C : ValCtx) (s : StackState) (size l : ℕ) → List.get? C.labels l ≡ none → accepts C s size l ≡ false
+unfolding check_instr
+accepts_none C s size l missing = rw missing refl
+
+-- The live state after the branch: unreachable code, and nothing of the frame on the stack.
+pub cut_state : (st : PolyStack) → st.poly ≡ true → length st.stack ≤ st.base → spec_state st ≡ poly_stack
+cut_state st poly bare =
+    λ i. record { poly = poly i; stack = known (reverse (drop_of_length-le st.stack bare i)) }

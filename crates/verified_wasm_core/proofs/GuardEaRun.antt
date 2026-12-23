@@ -1,0 +1,60 @@
+-- Semantics of the address computation alone. The caller supplies a zero-extended
+-- wasm32 address in RAX. Neither instruction needs a memory or context pointer.
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.GuardRange use GuardAddressAt, GuardRegionReserved
+from VerifiedWasmJitProofs.X86EncoderProofs use x86_mov_imm32, x86_alu64
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use
+    ExecutesOnModel, IsUserState64, MemoryAccess, ModelStep, SandboxRegions, SimulatesChunkOnModel,
+    ValidSandbox, X86MachineState, sfi_ea64
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, [], ◌++◌, ◌≡◌
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.List
+from X86.Syntax.General use AluOp
+from std.Logic use ◌≢◌
+
+pub record GuardEaAfter (sb : SandboxRegions) (stop : U64) (entry : X86MachineState) (base offset : U32) (final : X86MachineState) : Type 0 where
+  pub at_end : final.regs.rip ≡ stop
+  pub address : get final.regs.gpr Gpr.rax ≡ sfi_ea64 base offset
+  pub exact : toNat (get final.regs.gpr Gpr.rax) ≡ toNat base + toNat offset
+  pub reserved : GuardRegionReserved sb → GuardAddressAt sb base offset (get final.regs.gpr Gpr.rax)
+  pub scratch : get final.regs.gpr Gpr.rdx ≡ Bits.zext 64 offset
+  pub others : (x : Gpr) → x ≢ Gpr.rax → x ≢ Gpr.rdx → get final.regs.gpr x ≡ get entry.regs.gpr x
+  pub frame : final.regs ≡ record entry.regs { rip = stop; gpr = final.regs.gpr; flags = final.regs.flags }
+  pub memory : final.mem ≡ entry.mem
+  pub user : IsUserState64 final.regs
+
+-- MOV determines the entire intermediate state. ADD may
+-- update arithmetic flags. Each step has an empty data-access trace.
+pub record GuardEaTrace (cpu : CpuModel) (sb : SandboxRegions) (image : List Byte) (middle stop : U64)
+    (entry : X86MachineState) (base offset : U32) : Type 0 where
+  pub mid : X86MachineState
+  pub loaded : mid ≡ record { regs = record entry.regs { rip = middle; gpr = set entry.regs.gpr Gpr.rdx (Bits.zext 64 offset) }; mem = entry.mem }
+  pub final : X86MachineState
+  pub mov : ModelStep cpu sb image entry mid []
+  pub mov_ins : mov.ins ≡ x86_mov_imm32 Gpr.rdx offset
+  pub mov_size : mov.step_len ≡ 5
+  pub add : ModelStep cpu sb image mid final []
+  pub add_ins : add.ins ≡ x86_alu64 AluOp.add Gpr.rax Gpr.rdx
+  pub add_size : add.step_len ≡ 3
+  pub execution : ExecutesOnModel cpu sb image stop entry final []
+  pub post : GuardEaAfter sb stop entry base offset final
+
+-- Both existence and the result of *every* model execution, anywhere in a fitting image.
+abbrev pub GuardEaRun : (offset : U32) (body : List Byte) → Type 0
+GuardEaRun offset body =
+    (sb : SandboxRegions) (before after : List Byte) (base : U32) (entry : X86MachineState) →
+    let image = before ++ (body ++ after) in
+    let start = Bits.ofNat 64 (sb.code_base + List.length before) in
+    let middle = Bits.ofNat 64 (sb.code_base + (List.length before + 5)) in
+    let stop = Bits.ofNat 64 (sb.code_base + (List.length before + List.length body)) in
+    let post = GuardEaAfter sb stop entry base offset in
+    SimulatesChunkOnModel sb image (λ st. (st ≡ entry) × (st.regs.rip ≡ start) × (get st.regs.gpr Gpr.rax ≡ Bits.zext 64 base)) stop post
+    × ((cpu : CpuModel) → ValidSandbox sb → List.length image ≤ sb.code_len → IsUserState64 entry.regs →
+        entry.regs.rip ≡ start → get entry.regs.gpr Gpr.rax ≡ Bits.zext 64 base →
+        GuardEaTrace cpu sb image middle stop entry base offset
+        × ((final : X86MachineState) (acc : List MemoryAccess) → ExecutesOnModel cpu sb image stop entry final acc → acc ≡ []))

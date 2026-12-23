@@ -1,0 +1,312 @@
+-- One plain instruction of a run of a valid module, from the contract of `step_plain`: that one speaks of the operands of the
+-- innermost block alone, and this puts the other blocks and calls back below them.
+from RattleGenerated.Prelude use ThisTarget
+mod RunInstr {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use Inside, Runs, Under, base_is, counted, cut_at, holds, inside, locals_at, moved, under
+from Rattle.verified_wasm_core.crate.proofs.PlainMemory {𝓁} use load_is
+from Rattle.verified_wasm_core.crate.proofs.PlainStores {𝓁} use store_is
+from Rattle.verified_wasm_core.crate.proofs.RunOutcomes use moves, traps
+from Rattle.verified_wasm_core.crate.proofs.RunPlain use lifted, no_frames, plain_moves, top_of
+from Rattle.verified_wasm_core.crate.proofs.RunSound use is_plain
+from Rattle.verified_wasm_core.specs.ControlRun use HoldsRun, IsPlain, LowersModule, Unfolds
+from Rattle.verified_wasm_core.specs.ControlFrames use GoesOnAt, HoldsFrames
+from Rattle.verified_wasm_core.specs.InterpPlain use SimulatesPlain, TrapIs
+from Rattle.verified_wasm_core.crate.proofs.RunModel use Follows, bases
+from Rattle.verified_wasm_core.specs.InterpState use HasTypes, HoldsOver, HoldsState
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use FuncsOk, GlobalsOk, StateOk, base_of, outcome
+from Rattle.verified_wasm_core.types use
+    control-Flow as Flow, callframe-RuntimeCtrl as RuntimeCtrl, interp-VerifiedInstance as VerifiedInstance, state-ActiveFrame as ActiveFrame,
+    types-FloatBinKind as FloatBinKind, types-TrapCode as TrapCode, types-VerifiedFunc as VerifiedFunc, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Semantics use CtrlFrame, Frame, InstrOutcome, StepResult, Store, Trap, WasmVal, exec_instr, step
+from VerifiedWasmSpec.Syntax use FuncType, Instr, InstrSeq, ValType, WasmModule
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.List use drop, length, length-append, take, take_left
+from std.Bool use Bool, false, true
+from std.List use append-nil, reverse
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A plain operation is an instruction that leaves the control frames alone.
+clear : (a b : Option Instr) (c : ℕ → Bool → Option Instr) (d : Option Instr) (ins : Instr)
+    → elim a [ some i ↦ is_plain i | none ↦ true ] ≡ true → elim b [ some i ↦ is_plain i | none ↦ true ] ≡ true
+    → ((n : ℕ) (x : Bool) → elim (c n x) [ some i ↦ is_plain i | none ↦ true ] ≡ true) → elim d [ some i ↦ is_plain i | none ↦ true ] ≡ true
+    → ((some ins ≡ a) ⊎ ((some ins ≡ b) ⊎ (((n : ℕ) × (x : Bool) × (some ins ≡ c n x)) ⊎ (some ins ≡ d)))) → is_plain ins ≡ true
+clear a b c d ins ha hb hc hd (inl h) = rw (sym h) at ha
+clear a b c d ins ha hb hc hd (inr (inl h)) = rw (sym h) at hb
+clear a b c d ins ha hb hc hd (inr (inr (inl (n, x, h)))) = rw (sym h) at (hc n x)
+clear a b c d ins ha hb hc hd (inr (inr (inr h))) = rw (sym h) at hd
+
+pub plain_is : (op : WasmOp) (ins : Instr) → IsPlain op ins → is_plain ins ≡ true
+plain_is WasmOp.Unreachable ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.Nop ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.Drop ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.Select ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.I32Eqz ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.I64Eqz ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.I32WrapI64 ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.I64ExtendI32S ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.I64ExtendI32U ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.MemorySize ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.MemoryGrow ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.ElseJump _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.End ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.F32Abs ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.F32Neg ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.F32Copysign ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.F64Abs ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.F64Neg ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.F64Copysign ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.Simd _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.MemoryCopy ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is WasmOp.MemoryFill ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.I32Const _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.I64Const _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.F32Const _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.F64Const _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.I32Un _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.I64Un _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.I32Bin _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.I64Bin _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.I32Rel _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.I64Rel _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.SignExtend _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.LocalGet _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.LocalSet _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.LocalTee _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.GlobalGet _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.GlobalSet _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.Block _ _ _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.Loop _ _ _ _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.If _ _ _ _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.Br _ _ _ _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.BrIf _ _ _ _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.BrTable _ _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.Return _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.Call _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatUn _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatConvert _) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.MemLoad kind offset) ins h = let (_, _, _, ins_is, _) = load_is kind offset ins h in rw ins_is refl
+plain_is (WasmOp.MemStore kind offset) ins h = let (_, _, _, ins_is, _) = store_is kind offset ins h in rw ins_is refl
+plain_is (WasmOp.FloatBin FloatBinKind.F32Add) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin FloatBinKind.F32Sub) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin FloatBinKind.F32Mul) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin FloatBinKind.F32Div) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin FloatBinKind.F32Min) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin FloatBinKind.F32Max) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin FloatBinKind.F64Add) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin FloatBinKind.F64Sub) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin FloatBinKind.F64Mul) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin FloatBinKind.F64Div) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin FloatBinKind.F64Min) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin FloatBinKind.F64Max) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin (FloatBinKind.F32Rel _)) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+plain_is (WasmOp.FloatBin (FloatBinKind.F64Rel _)) ins h = clear _ _ _ _ ins refl refl (λ _ _. refl) refl h
+
+-- The operands of the innermost block start above those of the running activation's callers.
+pub above_callers : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {fr : ActiveFrame} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at (fr ∷ acts) labels cfs low lo → fr.stack_base ≤ length low
+above_callers (Runs.root is a b) = omega only a
+above_callers (Runs.called is a b k l p runs) = omega only a
+above_callers (Runs.block {low} {low'} is k p runs) = let (_, fits) = cut_at low low' (under low low' _ k) in omega only (above_callers runs, fits)
+above_callers (Runs.loop {low} {low'} is k p runs) = let (_, fits) = cut_at low low' (under low low' _ k) in omega only (above_callers runs, fits)
+
+-- No trap that the code reports is `InvalidModule`.
+pub never_invalid : (code : TrapCode) → TrapIs code Trap.InvalidModule → ⊥
+never_invalid code h = grind only h
+
+-- The operations that the default arm of `step_instr` gets.
+abbrev pub steps_alone : WasmOp → Bool
+steps_alone op =
+    elim op [
+      | WasmOp.Block _ _ _ ↦ false | WasmOp.Loop _ _ _ _ ↦ false | WasmOp.If _ _ _ _ ↦ false | WasmOp.ElseJump _ ↦ false | WasmOp.End ↦ false
+      | WasmOp.Br _ _ _ _ ↦ false | WasmOp.BrIf _ _ _ _ ↦ false | WasmOp.BrTable _ _ ↦ false | WasmOp.Return _ ↦ false | WasmOp.Call _ ↦ false | _ ↦ true
+    ]
+
+abbrev pub PlainAt : (funcs : List VerifiedFunc) (at : ℕ → ℕ → InstrSeq × List InstrSeq) (idx pc : ℕ) → WasmOp → InstrSeq → List CtrlFrame → Type 0
+PlainAt funcs at idx pc op code cfs =
+    (ins : Instr) × (rest : InstrSeq) × (next : WasmOp)
+    × (code ≡ InstrSeq.scons ins rest) × IsPlain op ins × GoesOnAt funcs at idx (pc + 1) next rest cfs
+
+pub plain_code : {m : WasmModule} {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {idx pc : ℕ} {code : InstrSeq} {cfs : List CtrlFrame}
+    (op : WasmOp) → steps_alone op ≡ true → Unfolds m funcs at idx pc op code cfs → PlainAt funcs at idx pc op code cfs
+plain_code WasmOp.Unreachable plain code_is = code_is
+plain_code WasmOp.Nop plain code_is = code_is
+plain_code WasmOp.Drop plain code_is = code_is
+plain_code WasmOp.Select plain code_is = code_is
+plain_code WasmOp.I32Eqz plain code_is = code_is
+plain_code WasmOp.I64Eqz plain code_is = code_is
+plain_code WasmOp.I32WrapI64 plain code_is = code_is
+plain_code WasmOp.I64ExtendI32S plain code_is = code_is
+plain_code WasmOp.I64ExtendI32U plain code_is = code_is
+plain_code WasmOp.MemorySize plain code_is = code_is
+plain_code WasmOp.MemoryGrow plain code_is = code_is
+plain_code WasmOp.F32Abs plain code_is = code_is
+plain_code WasmOp.F32Neg plain code_is = code_is
+plain_code WasmOp.F32Copysign plain code_is = code_is
+plain_code WasmOp.F64Abs plain code_is = code_is
+plain_code WasmOp.F64Neg plain code_is = code_is
+plain_code WasmOp.F64Copysign plain code_is = code_is
+plain_code (WasmOp.Simd _) plain code_is = code_is
+plain_code WasmOp.MemoryCopy plain code_is = code_is
+plain_code WasmOp.MemoryFill plain code_is = code_is
+plain_code (WasmOp.I32Const _) plain code_is = code_is
+plain_code (WasmOp.I64Const _) plain code_is = code_is
+plain_code (WasmOp.F32Const _) plain code_is = code_is
+plain_code (WasmOp.F64Const _) plain code_is = code_is
+plain_code (WasmOp.I32Un _) plain code_is = code_is
+plain_code (WasmOp.I64Un _) plain code_is = code_is
+plain_code (WasmOp.I32Bin _) plain code_is = code_is
+plain_code (WasmOp.I64Bin _) plain code_is = code_is
+plain_code (WasmOp.I32Rel _) plain code_is = code_is
+plain_code (WasmOp.I64Rel _) plain code_is = code_is
+plain_code (WasmOp.SignExtend _) plain code_is = code_is
+plain_code (WasmOp.LocalGet _) plain code_is = code_is
+plain_code (WasmOp.LocalSet _) plain code_is = code_is
+plain_code (WasmOp.LocalTee _) plain code_is = code_is
+plain_code (WasmOp.GlobalGet _) plain code_is = code_is
+plain_code (WasmOp.GlobalSet _) plain code_is = code_is
+plain_code (WasmOp.FloatUn _) plain code_is = code_is
+plain_code (WasmOp.FloatConvert _) plain code_is = code_is
+plain_code (WasmOp.FloatBin _) plain code_is = code_is
+plain_code (WasmOp.MemLoad _ _) plain code_is = code_is
+plain_code (WasmOp.MemStore _ _) plain code_is = code_is
+plain_code (WasmOp.ElseJump _) plain code_is = absurd (cc only plain)
+plain_code WasmOp.End plain code_is = absurd (cc only plain)
+plain_code (WasmOp.Block _ _ _) plain code_is = absurd (cc only plain)
+plain_code (WasmOp.Loop _ _ _ _) plain code_is = absurd (cc only plain)
+plain_code (WasmOp.If _ _ _ _) plain code_is = absurd (cc only plain)
+plain_code (WasmOp.Br _ _ _ _) plain code_is = absurd (cc only plain)
+plain_code (WasmOp.BrIf _ _ _ _) plain code_is = absurd (cc only plain)
+plain_code (WasmOp.BrTable _ _) plain code_is = absurd (cc only plain)
+plain_code (WasmOp.Return _) plain code_is = absurd (cc only plain)
+plain_code (WasmOp.Call _) plain code_is = absurd (cc only plain)
+
+-- Every operation but the two markers stands for an instruction.
+pub needs_fuel : {m : WasmModule} {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {idx pc : ℕ} {code : InstrSeq} {cfs : List CtrlFrame}
+    (op : WasmOp) → elim op [ WasmOp.End ↦ true | WasmOp.ElseJump _ ↦ true | _ ↦ false ] ≡ false → Unfolds m funcs at idx pc op code cfs
+    → (ins : Instr) × (rest : InstrSeq) × (code ≡ InstrSeq.scons ins rest)
+needs_fuel WasmOp.End marker h = absurd (cc only marker)
+needs_fuel (WasmOp.ElseJump _) marker h = absurd (cc only marker)
+needs_fuel (WasmOp.Block _ _ _) marker (_, _, rest, _, _, code_is, _, _, _) = (_, rest, code_is)
+needs_fuel (WasmOp.Loop _ _ _ _) marker (_, _, rest, _, code_is, _, _) = (_, rest, code_is)
+needs_fuel (WasmOp.If _ _ _ _) marker (_, _, _, rest, _, _, _, code_is, _, _, _, _) = (_, rest, code_is)
+needs_fuel (WasmOp.Br _ _ _ _) marker (rest, _, code_is, _) = (_, rest, code_is)
+needs_fuel (WasmOp.BrIf _ _ _ _) marker (rest, _, code_is, _) = (_, rest, code_is)
+needs_fuel (WasmOp.Return _) marker (rest, _, inl code_is, _) = (_, rest, code_is)
+needs_fuel (WasmOp.Return _) marker (rest, _, inr code_is, _) = (_, rest, code_is)
+needs_fuel (WasmOp.BrTable _ _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.Call _) marker (rest, _, code_is, _) = (_, rest, code_is)
+needs_fuel WasmOp.Unreachable marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.Nop marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.Drop marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.Select marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.I32Eqz marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.I64Eqz marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.I32WrapI64 marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.I64ExtendI32S marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.I64ExtendI32U marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.MemorySize marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.MemoryGrow marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.F32Abs marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.F32Neg marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.F32Copysign marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.F64Abs marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.F64Neg marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.F64Copysign marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.Simd _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.MemoryCopy marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel WasmOp.MemoryFill marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.I32Const _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.I64Const _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.F32Const _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.F64Const _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.I32Un _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.I64Un _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.I32Bin _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.I64Bin _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.I32Rel _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.I64Rel _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.SignExtend _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.LocalGet _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.LocalSet _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.LocalTee _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.GlobalGet _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.GlobalSet _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.FloatUn _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.FloatConvert _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.FloatBin _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.MemLoad _ _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+needs_fuel (WasmOp.MemStore _ _) marker (ins, rest, _, code_is, _, _) = (ins, rest, code_is)
+
+mod _ {m : WasmModule} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {op : WasmOp} {fr : ActiveFrame}
+    {inst inst' : VerifiedInstance} {frames frames' : List ActiveFrame} {ctrls : List RuntimeCtrl} {vstack arena vstack' arena' : List ℕ}
+    {s : Store} {f : Frame} {code : InstrSeq} {waiting : List ActiveFrame} (sigs : List FuncType) (final : List ValType)
+    (alone : steps_alone op ≡ true) (run : HoldsRun m inst at op frames ctrls vstack arena s f code) (gl : GlobalsOk m s)
+    (ok : StateOk m sigs final (length vstack) (bases (reverse ctrls)) f.locals f.stack f.ctrls code)
+    (frames_are : reverse frames ≡ fr ∷ waiting) (frames'_are : reverse frames' ≡ record fr { pc = fr.pc + 1 } ∷ waiting)
+    (module_is : inst'.module ≡ inst.module) where
+
+  abbrev funcs : List VerifiedFunc
+  funcs = inst.module.funcs
+
+  here : Inside funcs at frames ctrls vstack arena op f.locals f.stack f.ctrls code
+  here = inside run.1
+
+  fr_is : here.fr ≡ fr
+  fr_is = cc only (frames_are, here.frames_are)
+
+  code_at : PlainAt funcs at fr.func_idx fr.pc op code f.ctrls
+  code_at = plain_code {m = m} {funcs = funcs} {at = at} {idx = fr.func_idx} {pc = fr.pc} {code = code} {cfs = f.ctrls} op alone (run.0.1 fr.func_idx fr.pc op code f.ctrls (rw fr_is at here.place))
+
+  runs : Runs funcs at (fr ∷ waiting) (here.label ∷ here.labels) f.ctrls here.low here.lo
+  runs = rw (fr_is, (let w : here.waiting ≡ waiting = cc only (frames_are, here.frames_are) in w)) at here.runs
+
+  abbrev bs : List ℕ
+  bs = bases (reverse ctrls)
+
+  abbrev own : ℕ
+  own = length vstack - base_of bs
+
+  base_eq : base_of bs ≡ length here.low
+  base_eq = ap (λ ls. base_of (bases ls)) here.ctrls_are ∙ base_is runs
+
+  live_eq : here.live ≡ take own f.stack
+  live_eq = here.live_top ∙ ap (λ b. take (length vstack - b) f.stack) (sym (ap (λ ls. base_of (bases ls)) here.ctrls_are))
+
+  before : HoldsState here.low here.lo inst vstack arena s (top_of own f)
+  before = record {
+    operands = rw (live_eq, sym (append-nil (take own f.stack))) at here.held; locals = here.locals_held;
+    globals = run.3; store = run.4
+  }
+
+  -- The instruction, on the operands of the innermost block.
+  pub steps : (result : Option TrapCode) (fuel : ℕ) → SimulatesPlain op fr inst vstack arena inst' vstack' arena' result
+      → Follows m at sigs final inst' frames' ctrls vstack' arena' fuel (outcome m (suc fuel) s f code) (elim result [ none ↦ Flow.Next | some trap ↦ Flow.Trapped trap ])
+  steps none fuel simulates =
+      let (ins, rest, next, code_is, plain, place) = code_at in
+      let easy = plain_is op ins plain in
+      let (C, ts, st, typed, accepts, _, goes, _) = plain_moves m sigs final ins rest s f (length vstack) bs easy gl (rw code_is at ok) in
+      let (s', f', ran, after, types) = simulates m C ins rest s (top_of own f) ts st here.low here.lo plain (above_callers runs) (sym (locals_at runs)) before
+        (record { stack = typed.0; locals = typed.1; globals = typed.2 }) accepts in
+      let (there, gl', ok') = goes s' f' ran (types.stack, types.locals, types.globals) in
+      let alone' : f'.ctrls ≡ [] = no_frames m ins rest s s' (top_of own f) f' easy refl ran in
+      let held : HoldsOver here.low vstack' (reverse f'.stack) = rw (alone', append-nil f'.stack) at after.operands in
+      let state : HoldsFrames funcs at frames' ctrls vstack' arena' next f'.locals (f'.stack ++ drop own f.stack) f.ctrls rest =
+        holds frames' ctrls vstack' arena' next f'.stack f'.locals (f'.stack ++ drop own f.stack) rest (moved (fr.pc + 1) runs) frames'_are here.ctrls_are place
+          after.locals held (take_left f'.stack (drop own f.stack)) in
+      let high : length f'.stack + base_of bs ≡ length vstack' = omega only (counted here.low vstack' f'.stack held, base_eq) in
+      (s', lifted own f f', rest, ((next, (subst (λ md. LowersModule m md.funcs at) (sym module_is) run.0,
+          subst (λ md. HoldsFrames md.funcs at frames' ctrls vstack' arena' next f'.locals (f'.stack ++ drop own f.stack) f.ctrls rest) (sym module_is) state,
+          run.2, after.globals, after.store)), gl', rw high at ok'),
+        rw code_is (moves m (suc fuel) fuel s s' f (lifted own f f') (InstrSeq.scons ins rest) rest (there fuel)))
+  steps (some trap) fuel simulates =
+      let (ins, rest, next, code_is, plain, place) = code_at in
+      let easy = plain_is op ins plain in
+      let (C, ts, st, typed, accepts, _, _, fails) = plain_moves m sigs final ins rest s f (length vstack) bs easy gl (rw code_is at ok) in
+      let (t, which, ran, globals, store) = simulates m C ins rest s (top_of own f) ts st here.low here.lo plain (above_callers runs) (sym (locals_at runs)) before
+        (record { stack = typed.0; locals = typed.1; globals = typed.2 }) accepts in
+      let there = fails s t ran (λ bad. never_invalid trap (rw bad at which)) in
+      rw (code_is, traps m (suc fuel) fuel s s f (InstrSeq.scons ins rest) t (there fuel)) ((globals, store), refl, (t, which, refl))

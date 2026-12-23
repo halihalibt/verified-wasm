@@ -1,0 +1,64 @@
+-- Proofs of brick `s1-instr-core-decoder`, part 9: if the nested grammar makes a tree from the tokens of a body, then it reads
+-- the same tree from the bytes of the body.
+from RattleGenerated.Prelude use ThisTarget
+mod BodyTree {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.verified_wasm_core.specs.FuncTyping use Goes, IsSettled
+from Rattle.verified_wasm_core.specs.InstrDecode use DecodesToSpecInstrSeq, IsToken
+from Rattle.verified_wasm_core.types use typecheck-WasmInstr as WasmInstr, types-WasmOp as WasmOp
+unfoldable pub from VerifiedWasmLemmas.InstrNesting use build
+pub from VerifiedWasmLemmas.InstrNesting use Token, add_instr, ended, nest, read_body, read_tokens, settle, settle_token, short
+from VerifiedWasmLemmas.InstrNesting use body_built, tokens_count
+from VerifiedWasmSpec.Syntax use FuncType, Instr, InstrSeq
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌∷◌
+from native.List use get_elem?, length, take
+from std.List use map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+everything : {A : Type 0} (xs : List A) → take (length xs) xs ≡ xs
+everything [] = refl
+everything (x ∷ xs) = ap (λ l. x ∷ l) (everything xs)
+
+pub size_of_map : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+size_of_map f [] = refl
+size_of_map f (x ∷ xs) = ap suc (size_of_map f xs)
+
+pub of_map : {A B : Type 0} (f : A → B) (xs : List A) (k : ℕ) (y : B) → get_elem? (map f xs) k ≡ some y → (x : A) × (get_elem? xs k ≡ some x) × (f x ≡ y)
+of_map f [] k y is = absurd (cc only is)
+of_map f (x ∷ xs) zero y is = (x, refl, cc only is)
+of_map f (_ ∷ xs) (suc k) y is = of_map f xs k y is
+
+-- `old` is what the decoder makes of the bytes `raw`, and `body` is `old` with the settled instructions.
+abbrev pub Kept : List FuncType → List WasmInstr → List WasmInstr → Type 0
+Kept types old body =
+    (length body ≡ length old)
+    × ((tokens : List (Instr ⊎ ℕ))
+      → ((k : ℕ) (ins : WasmInstr) (token : Instr ⊎ ℕ) → 0 ≤ k → get_elem? old k ≡ some ins → get_elem? tokens k ≡ some token → IsToken ins token)
+      → (k : ℕ) (ins : WasmInstr) (token : Instr ⊎ ℕ) → 0 ≤ k → get_elem? body k ≡ some ins → get_elem? tokens k ≡ some token
+      → IsSettled ins (settle_token types token))
+
+pub tree_read : (types : List FuncType) (raw : List ℕ) (old body : List WasmInstr) (at : ℕ → InstrSeq × List InstrSeq) (op : WasmOp) (code : InstrSeq)
+    → DecodesToSpecInstrSeq read_tokens raw 0 (length raw) (some (old, length raw)) ⊎ (old ≡ []) → Kept types old body → Goes body at 0 op code []
+    → ((tokens : List (Instr ⊎ ℕ)) (fuel : ℕ) → length tokens ≡ length body → length body ≤ fuel
+      → ((k : ℕ) (ins : WasmInstr) (token : Instr ⊎ ℕ) → get_elem? body k ≡ some ins → get_elem? tokens k ≡ some token → IsSettled ins token)
+      → build fuel tokens ≡ some ((code, 11), []))
+    → read_body types raw ≡ some code
+tree_read types raw old body at op code (inr nothing) (same_size, _) goes _ = absurd (no_body body (same_size ∙ ap length nothing) goes)
+  where
+    no_body : (body : List WasmInstr) → length body ≡ 0 → ¬ (Goes body at 0 op code [])
+    no_body [] _ goes = absurd (cc only goes)
+    no_body (_ ∷ _) size _ = absurd (omega only size)
+tree_read types raw old body at op code (inl (tokens, is, stands)) (same_size, settles) goes built =
+    let reads : read_tokens (length raw) (take (length raw) raw) 0 ≡ some tokens = cc only is in
+    let reads' : read_tokens (length raw) raw 0 ≡ some tokens = rw (everything raw) at reads in
+    let size : length old ≡ length tokens = cc only is in
+    body_built types raw tokens code reads' (built (map (settle_token types) tokens) (length raw)
+      (size_of_map (settle_token types) tokens ∙ sym size ∙ sym same_size)
+      (rw (same_size ∙ size) (tokens_count (length raw) raw 0 tokens reads'))
+      (λ k ins token found token_is.
+        let (first, first_is, token_of) = of_map (settle_token types) tokens k token token_is in
+        subst (λ (t : Instr ⊎ ℕ). IsSettled ins t) token_of
+          (settles tokens (λ k ins token _ found token_is. stands k ins token found token_is) k ins first (omega only) found first_is)))

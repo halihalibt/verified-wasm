@@ -1,0 +1,127 @@
+-- Each projection is lossless in the frozen profile. In particular a
+-- table retains its wire element tag in addition to the frozen TableType.
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.verified_wasm_core.types use
+    import_section-ImportDesc as Desc, import_section-WasmImport as Decl, types-ValType as LiveType, types-MemLimits as Bounds
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmSpec.Syntax use GlobalType, ValType, Limits, MemType, TableType
+from VerifiedWasmSpec.Validation use decode_uleb32
+from X86.Init use List, Option as SpecOption, inl, inr, none, some, ◌#◌, ◌++◌, ◌⊎◌
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use cond
+from std.List use map
+from std.Path use ◌≡◌
+
+abbrev pub ExactImportDesc : (List ℕ → ℕ → SpecOption ((ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType))) × ℕ))
+    → List ℕ → ℕ → Option (Desc × ℕ) → Type 0
+ExactImportDesc parse raw start result =
+    let to_type : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let to_limits : (Bounds → Limits) = λ lim.
+      let high : SpecOption ℕ = elim lim.max_pages [ None ↦ none | Some n ↦ some n ] in
+      record { min = lim.min_pages; max = high } in
+    let payload : (Desc → (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType)))) = elim [
+      | Desc.Func ti ↦ inl ti
+      | Desc.Table tab ↦ inr (inl (tab.tag, record { limits = to_limits tab.limits }))
+      | Desc.Mem lim ↦ inr (inr (inl (record { limits = to_limits lim })))
+      | Desc.Global ty flag ↦ inr (inr (inr (record { val_type = to_type ty; mutable = flag })))
+    ] in
+    let actual : SpecOption ((ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType))) × ℕ) = elim result [
+      | None ↦ none
+      | Some (d, next) ↦ some (payload d, next)
+    ] in
+    actual ≡ parse raw start
+
+abbrev pub ImportEntry : (List ℕ → ℕ → SpecOption ((List ℕ × List ℕ × (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType)))) × ℕ))
+    → List ℕ → ℕ → Option (Decl × ℕ) → Type 0
+ImportEntry parse raw start result =
+    let to_type : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let to_limits : (Bounds → Limits) = λ lim.
+      let high : SpecOption ℕ = elim lim.max_pages [ None ↦ none | Some n ↦ some n ] in
+      record { min = lim.min_pages; max = high } in
+    let payload : (Desc → (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType)))) = elim [
+      | Desc.Func ti ↦ inl ti
+      | Desc.Table tab ↦ inr (inl (tab.tag, record { limits = to_limits tab.limits }))
+      | Desc.Mem lim ↦ inr (inr (inl (record { limits = to_limits lim })))
+      | Desc.Global ty flag ↦ inr (inr (inr (record { val_type = to_type ty; mutable = flag })))
+    ] in
+    let project : (Decl → (List ℕ × List ℕ × (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType))))) = λ d.
+      (d.module_name, d.field_name, payload d.desc) in
+    let actual : SpecOption ((List ℕ × List ℕ × (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType)))) × ℕ) = elim result [
+      | None ↦ none
+      | Some (item, next) ↦ some (project item, next)
+    ] in
+    actual ≡ parse raw start
+
+abbrev pub AppendsImports : (List ℕ → ℕ → ℕ → SpecOption (List (List ℕ × List ℕ × (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType)))) × ℕ))
+    → List ℕ → ℕ → ℕ → List Decl → List Decl → Option ℕ → Type 0
+AppendsImports imports raw start count before after result =
+    let to_type : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let to_limits : (Bounds → Limits) = λ lim.
+      let high : SpecOption ℕ = elim lim.max_pages [ None ↦ none | Some n ↦ some n ] in
+      record { min = lim.min_pages; max = high } in
+    let payload : (Desc → (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType)))) = elim [
+      | Desc.Func ti ↦ inl ti
+      | Desc.Table tab ↦ inr (inl (tab.tag, record { limits = to_limits tab.limits }))
+      | Desc.Mem lim ↦ inr (inr (inl (record { limits = to_limits lim })))
+      | Desc.Global ty flag ↦ inr (inr (inr (record { val_type = to_type ty; mutable = flag })))
+    ] in
+    let project : (Decl → (List ℕ × List ℕ × (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType))))) = λ d.
+      (d.module_name, d.field_name, payload d.desc) in
+    let actual : SpecOption (List (List ℕ × List ℕ × (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType)))) × ℕ) = elim result [
+      | None ↦ none
+      | Some next ↦ some (map project after, next)
+    ] in
+    actual ≡ elim (imports raw count start) [
+      | none ↦ none
+      | some (rows, next) ↦ some (map project before ++ rows, next)
+    ]
+
+abbrev pub ExactImportBody : (List ℕ → ℕ → ℕ → SpecOption (List (List ℕ × List ℕ × (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType)))) × ℕ))
+    → List ℕ → Option (List Decl) → Type 0
+ExactImportBody imports raw result =
+    let to_type : (LiveType → ValType) = elim [
+      | LiveType.I32 ↦ ValType.i32 | LiveType.I64 ↦ ValType.i64
+      | LiveType.F32 ↦ ValType.f32 | LiveType.F64 ↦ ValType.f64
+      | LiveType.V128 ↦ ValType.v128
+    ] in
+    let to_limits : (Bounds → Limits) = λ lim.
+      let high : SpecOption ℕ = elim lim.max_pages [ None ↦ none | Some n ↦ some n ] in
+      record { min = lim.min_pages; max = high } in
+    let payload : (Desc → (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType)))) = elim [
+      | Desc.Func ti ↦ inl ti
+      | Desc.Table tab ↦ inr (inl (tab.tag, record { limits = to_limits tab.limits }))
+      | Desc.Mem lim ↦ inr (inr (inl (record { limits = to_limits lim })))
+      | Desc.Global ty flag ↦ inr (inr (inr (record { val_type = to_type ty; mutable = flag })))
+    ] in
+    let project : (Decl → (List ℕ × List ℕ × (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType))))) = λ d.
+      (d.module_name, d.field_name, payload d.desc) in
+    let input = map (λ b. b # 8) (take (length raw - 0) (drop 0 raw)) in
+    let actual : SpecOption (List (List ℕ × List ℕ × (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType))))) = elim result [
+      | None ↦ none
+      | Some table ↦ some (map project table)
+    ] in
+    actual ≡ elim (decode_uleb32 input) [
+      | none ↦ none
+      | some (count, rest) ↦ elim (imports raw count (length raw - length rest)) [
+          | none ↦ none
+          | some (rows, next) ↦ cond (eqb next (length raw)) (some rows) none
+        ]
+    ]
+
+abbrev pub ExactImportSection : (List ℕ → ℕ → ℕ → SpecOption (List (List ℕ × List ℕ × (ℕ ⊎ ((ℕ × TableType) ⊎ (MemType ⊎ GlobalType)))) × ℕ))
+    → List ℕ → ℕ → ℕ → Option (List Decl) → Type 0
+ExactImportSection imports raw start end result =
+    ExactImportBody imports (take (end - start) (drop start raw)) result

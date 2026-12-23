@@ -1,0 +1,88 @@
+-- Execute the same linked bounds test as the shorter accesses. A
+-- successful access has exactly one more instruction, the four-byte MOV.
+from Prim.Native.Nat use ◌+◌, ◌<◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use one
+from Rattle.verified_wasm_core.crate.proofs.SfiAccess use Frame_of, address_is, all_of, laid_rest, last, passes, past
+from Rattle.verified_wasm_core.crate.proofs.SfiGuest use outside16, reads_slice16, writes_slice16
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine16 use
+    decode_load16, decode_store16, extend16, guest_load16, guest_store16, load16_bytes, store16_bytes
+from Rattle.verified_wasm_core.crate.proofs.SfiPlaces use guest
+from Rattle.verified_wasm_core.crate.proofs.SfiReach use access_bytes
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use other, same
+from Rattle.verified_wasm_core.specs.SfiLowering use ReachesFromGuestAccess
+from RattleX86Words.Proofs.Bits use bitwise_rules, same_bits
+from VerifiedWasmSpec.Semantics use write_bytes_at
+from VerifiedWasmSpec.Syntax use U32
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions, ValidSandbox, X86MachineState, read_bytes_mem
+use X86.Base.Bits
+from X86.Base.Bits use Bits, Byte, toNat
+from X86.Base.Table use get
+from X86.Init use Bool, List, [], Nat, true, refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from X86.State.Regs use Gpr, eqGpr
+use X86.Std.List
+from std.Path use ap, ◌∙◌
+
+low_cx : (x : U32) → Bits.zext 16 (Bits.zext 64 x) ≡ Bits.zext 16 x
+low_cx x = same_bits _ _ λ _ _. simp bitwise_rules grind_qf
+
+module _ (sb : SandboxRegions) (before after : List Byte) (entry : X86MachineState) (guest_mem : List Byte)
+    (rcx : Bits 64) (base offset w field : U32) (small : toNat w ≤ 16)
+    (zero_offset : Bool) (none : zero_offset ≡ true → offset ≡ 0 # 32) where
+
+  abbrev at : Nat
+  at = toNat base + toNat offset
+
+  fine_here : toNat w ≡ 2 → at + toNat w ≤ List.length guest_mem → List.length guest_mem ≡ sb.mem_len → at + 2 ≤ sb.mem_len
+  fine_here two fine sized = omega only (sized, fine, two)
+
+  covered : toNat w ≡ 2 → at + toNat w ≤ List.length guest_mem →
+      ValidSandbox sb → List.length guest_mem ≡ sb.mem_len → (k : Nat) → k < 2 → guest sb (sb.mem_base + at + k) ≡ true
+  covered two fine valid sized k short = grind_qf only (fine_here two fine sized, valid.mem_bounded, short)
+
+  -- The guard and the load.
+  pub load16_passes : (signed : Bool) → toNat w ≡ 2 → (After : X86MachineState → Type 0) →
+      at + toNat w ≤ List.length guest_mem →
+      (inside : List.length before + List.length (access_bytes zero_offset offset w field (load16_bytes signed))
+        ≤ List.length (before ++ (access_bytes zero_offset offset w field (load16_bytes signed) ++ after))) →
+      ((final : X86MachineState) → final.mem ≡ entry.mem → read_bytes_mem entry.mem sb.mem_base sb.mem_len ≡ guest_mem →
+        get final.regs.gpr Gpr.rax ≡ extend16 signed (Bits.ofBytes 16 (List.take 2 (List.drop at guest_mem))) → After final) →
+      ReachesFromGuestAccess sb (before ++ (access_bytes zero_offset offset w field (load16_bytes signed) ++ after)) (List.length before)
+        (List.length before + List.length (access_bytes zero_offset offset w field (load16_bytes signed))) guest_mem (Bits.zext 64 base) rcx entry After
+  load16_passes signed two After fine inside after_is =
+      passes sb before after entry guest_mem rcx base offset w field small zero_offset none (load16_bytes signed) After inside fine 1 λ cpu valid fits user given g f df ax dx others.
+        one (Frame_of sb before after entry guest_mem rcx base offset w field small zero_offset none (load16_bytes signed) After inside fine cpu valid fits user entry.mem) 0 (past zero_offset) 4 g f _
+          (record { bytes = _; rest = _; sized = refl; filled = omega; fits = omega only (all_of zero_offset offset w field (load16_bytes signed));
+            found = laid_rest zero_offset offset w field (load16_bytes signed) after; both = decode_load16 signed })
+          (guest_load16 sb _ cpu _ _ entry.mem _ valid (still_user entry.regs _ g f df user) (sb.mem_base + at)
+            (rw (ax, dx) (address_is sb valid base offset (omega only (fine_here two fine given.sized)))) (covered two fine valid given.sized) signed
+            λ acc held. last sb before after entry guest_mem rcx base offset w field small zero_offset none (load16_bytes signed) After inside fine cpu valid fits user _ f df
+              (λ x nax ndx ndi. other g Gpr.rax x _ nax ∙ others x nax ndx ndi) entry.mem acc held _
+              (all_of zero_offset offset w field (load16_bytes signed)) λ ip. after_is _ refl given.holds
+                (same g Gpr.rax _ ∙ ap (extend16 signed) (reads_slice16 entry.mem guest_mem sb.mem_base sb.mem_len at given.holds (fine_here two fine given.sized))))
+
+  -- The guard and the store of the low 16 bits of ECX.
+  pub store16_passes : toNat w ≡ 2 → (After : X86MachineState → Type 0) →
+      at + toNat w ≤ List.length guest_mem → (value : U32) → rcx ≡ Bits.zext 64 value →
+      (inside : List.length before + List.length (access_bytes zero_offset offset w field store16_bytes)
+        ≤ List.length (before ++ (access_bytes zero_offset offset w field store16_bytes ++ after))) →
+      ((final : X86MachineState) → read_bytes_mem final.mem sb.mem_base sb.mem_len ≡ write_bytes_at guest_mem at (Bits.toBytes (Bits.zext 16 value)) →
+        ((a : Nat) → (a < sb.mem_base) ⊎ (sb.mem_base + sb.mem_len ≤ a) → get final.mem a ≡ get entry.mem a) → After final) →
+      ReachesFromGuestAccess sb (before ++ (access_bytes zero_offset offset w field store16_bytes ++ after)) (List.length before)
+        (List.length before + List.length (access_bytes zero_offset offset w field store16_bytes)) guest_mem (Bits.zext 64 base) rcx entry After
+  store16_passes two After fine value is_value inside after_is =
+      passes sb before after entry guest_mem rcx base offset w field small zero_offset none store16_bytes After inside fine 1 λ cpu valid fits user given g f df ax dx others.
+        let stored : Bits.zext 16 (get g Gpr.rcx) ≡ Bits.zext 16 value =
+          ap (Bits.zext 16) (others Gpr.rcx (λ e. cc) (λ e. cc) (λ e. cc) ∙ given.at_rcx ∙ is_value)
+          ∙ low_cx value in
+        one (Frame_of sb before after entry guest_mem rcx base offset w field small zero_offset none store16_bytes After inside fine cpu valid fits user entry.mem) 0 (past zero_offset) 4 g f _
+          (record { bytes = _; rest = _; sized = refl; filled = omega; fits = omega only (all_of zero_offset offset w field store16_bytes);
+            found = laid_rest zero_offset offset w field store16_bytes after; both = decode_store16 })
+          (guest_store16 sb _ cpu _ _ entry.mem _ valid (still_user entry.regs _ g f df user) (sb.mem_base + at)
+            (rw (ax, dx) (address_is sb valid base offset (omega only (fine_here two fine given.sized)))) (covered two fine valid given.sized)
+            λ now acc holds held.
+              let written = rw stored at holds in
+              last sb before after entry guest_mem rcx base offset w field small zero_offset none store16_bytes After inside fine cpu valid fits user g f df others now acc held _
+                (all_of zero_offset offset w field store16_bytes) λ ip. after_is _
+                  (writes_slice16 entry.mem now guest_mem sb.mem_base sb.mem_len at (Bits.zext 16 value) given.holds written)
+                  (outside16 entry.mem now sb.mem_base sb.mem_len at (Bits.zext 16 value) (fine_here two fine given.sized) written))

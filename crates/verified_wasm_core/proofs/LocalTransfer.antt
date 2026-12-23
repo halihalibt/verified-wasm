@@ -1,0 +1,247 @@
+-- Run a complete local payload in an arbitrary surrounding image.
+-- Transfer records the read word in RAX, the new RSI and a one-slot
+-- memory frame. The trace includes both the read and the write.
+from RattleGenerated.Prelude use ThisTarget
+mod LocalTransfer {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.ConstMov {𝓁} use loaded, push_bytes
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemChunks use small
+from Rattle.verified_wasm_core.crate.proofs.DivRemProgram use Frame, Here, Runs, one, pos, regs_at
+from Rattle.verified_wasm_core.crate.proofs.DropStep {𝓁} use decode_sub, discard, shrink, sub
+from Rattle.verified_wasm_core.crate.proofs.FuelMachine use
+    elsewhere, rax_to, readback, save_to, store_contained
+from Rattle.verified_wasm_core.crate.proofs.LocalAccess {𝓁} use
+    at_local, at_stack, at_store, back, fetch_local, get_both, offset, payload, peek, peek_both,
+    put_both, read_ax, read_both, stack_read, write_local
+from Rattle.verified_wasm_core.crate.proofs.LocalFrames {𝓁} use Outside
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use load_from
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use frame, other, same, settle
+from Rattle.verified_wasm_core.crate.proofs.VStack {𝓁} use Pushed, push
+from Rattle.verified_wasm_core.types use vstack-LocalOpKind as Op
+from VerifiedWasmJitProofs.LoweringProofs use model_wp_mono
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Syntax use U64
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, IsUserState64, MemoryAccess, ModelWp, RegTable, SandboxRegions,
+    ValidSandbox, X86MachineState, bytes_to_accesses, read_u64_mem
+from X86.Base.Address use Loc-place
+from X86.Arith.Scalar use resultFlags, subFlags
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use
+    List, Nat, addBits, inl, inr, refl, ◌#◌, ◌++◌, ◌≡◌, ◌⊎◌, ◌+◌ as add_bits
+from X86.Proofs.Encode.Feed use length_append
+from X86.State.Control use Flags
+from X86.State.Regs use Gpr, Seg, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from std.List use append-nil, append_assoc
+from std.Logic use ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub Moved : X86MachineState → Nat → Nat → U64 → X86MachineState → Type 0
+Moved entry dest result word final =
+    IsUserState64 final.regs × (get final.regs.gpr Gpr.rax ≡ word)
+    × (toNat (get final.regs.gpr Gpr.rsi) ≡ result)
+    × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rsi → get final.regs.gpr r ≡ get entry.regs.gpr r)
+    × (read_u64_mem final.mem dest ≡ word) × Outside entry.mem final.mem dest
+
+abbrev pub count : Op → Nat
+count Op.Get = 3
+count Op.Set = 3
+count Op.Tee = 2
+
+abbrev pub load_addr : Op → Nat → Nat → Nat
+load_addr Op.Get loc top = loc
+load_addr Op.Set loc top = top
+load_addr Op.Tee loc top = top
+
+abbrev pub dest_addr : Op → Nat → Nat → Nat
+dest_addr Op.Get loc top = top
+dest_addr Op.Set loc top = loc
+dest_addr Op.Tee loc top = loc
+
+abbrev pub initial : Op → Nat → Nat
+initial Op.Get top = top
+initial Op.Set top = top + 8
+initial Op.Tee top = top + 8
+
+abbrev pub advanced : Op → Nat → Nat
+advanced Op.Get top = top + 8
+advanced Op.Set top = top
+advanced Op.Tee top = top + 8
+
+module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel) (st : X86MachineState)
+    (base top i : Nat) (word : U64) (short : i < 2 ^ 28) (valid : ValidSandbox sb)
+    (user : IsUserState64 st.regs) (lo : sb.scratch_base ≤ base) (aligned : base % 8 ≡ 0)
+    (between : base + 8 * i + 8 ≤ top) (hi : top + 8 ≤ sb.scratch_base + sb.scratch_cap)
+    (exact : top % 8 ≡ 0) (bp : toNat (get st.regs.gpr Gpr.rbp) ≡ base) where
+  abbrev loc : Nat
+  loc = base + 8 * i
+
+  abbrev bytes : Op → List Byte
+  bytes kind = as_bytes (payload kind i)
+
+  abbrev image : Op → List Byte
+  image kind = before ++ (bytes kind ++ after)
+
+  abbrev Fits : Op → Type 0
+  Fits kind = List.length (image kind) ≤ sb.code_len
+
+  abbrev stop : Op → Nat
+  stop kind = List.length before + List.length (bytes kind)
+
+  inside : (kind : Op) → stop kind ≤ List.length (image kind)
+  inside kind = omega only (length_append before (bytes kind ++ after), length_append (bytes kind) after)
+
+  abbrev C : (kind : Op) → Fits kind → Nat → Nat → Frame
+  C kind fits dest result =
+      frame sb valid cpu before (bytes kind) after (stop kind) st.regs user
+        (Moved st dest result word) fits omega (inside kind) st.mem
+
+  low : loc < 2 ^ 47
+  low = omega only (between, hi, valid.scratch_canonical)
+
+  limit : top + 8 < 2 ^ 47
+  limit = omega only (hi, valid.scratch_canonical)
+
+  -- Load into RAX. The read has its own access trace even though
+  -- it leaves memory unchanged. Append that trace to the rest.
+  read : (kind : Op) (fits : Fits kind) (dest result k o : Nat)
+      (g : RegTable) (f : Flags) (reg : Gpr) (seg : Seg) (d : U64) (a : Nat) →
+      let ctx = C kind fits dest result in
+      Here ctx o 7 (read_ax reg seg d) → (seg ≡ Seg.ds) ⊎ (seg ≡ Seg.ss) →
+      f.df ≡ st.regs.flags.df → toNat (add_bits (get g reg) d) ≡ a →
+      a % 8 ≡ 0 → sb.scratch_base ≤ a → a + 8 ≤ sb.scratch_base + sb.scratch_cap →
+      read_u64_mem st.mem a ≡ word →
+      Runs ctx k (regs_at ctx (o + 7) (set g Gpr.rax word) f) →
+      Runs ctx (suc k) (regs_at ctx o g f)
+  read kind fits dest result k o g f reg seg d a here tag df address al begin end_pos value next =
+      let ctx = C kind fits dest result in
+      one ctx k o 7 g f _ here
+        (load_from sb _ cpu _ _ st.mem _ valid (still_user st.regs _ g f df user)
+           reg d a address al begin end_pos seg tag Gpr.rax λ acc safe.
+          settle sb valid cpu before (bytes kind) after (stop kind) st.regs user (Moved st dest result word)
+            fits omega (inside kind) st.mem st.mem k _ acc safe (rw value next))
+
+  put : (kind : Op) (fits : Fits kind) (result o : Nat) (g : RegTable) (f : Flags) →
+      let ctx = C kind fits loc result in
+      Here ctx o 7 (rax_to Seg.ss Gpr.rbp (offset i)) → o + 7 ≡ List.length (bytes kind) →
+      f.df ≡ st.regs.flags.df → get g Gpr.rax ≡ word → toNat (get g Gpr.rsi) ≡ result →
+      ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rsi → get g r ≡ get st.regs.gpr r) →
+      Runs ctx 1 (regs_at ctx o g f)
+  unfolding ModelWp
+  put kind fits result o g f here last df ax ptr keep =
+      let ctx = C kind fits loc result in
+      let place = ap toNat (keep Gpr.rbp (λ e. absurd cc) (λ e. absurd cc)) ∙ bp in
+      let arrived : pos ctx (o + 7) ≡ Bits.ofNat 64 (sb.code_base + stop kind) =
+        ap (λ k. Bits.ofNat 64 (sb.code_base + (List.length before + k))) last in
+      one ctx 0 o 7 g f _ here
+        (save_to Seg.ss (inr refl) sb _ cpu _ _ st.mem _ loc word Gpr.rbp (offset i) valid
+           (still_user st.regs _ g f df user) (at_store _ base i place low)
+           (omega only aligned) (omega only lo) (omega only (between, hi)) ax
+           (arrived, rw (append-nil (bytes_to_accesses (Loc-place (List.range' loc 8) word)))
+             (store_contained sb loc word (omega only lo) (omega only (between, hi)),
+              (still_user st.regs _ g f df user, ax, ptr, keep, readback st.mem loc word,
+               elsewhere st.mem loc word))))
+
+  pushed : (ip : U64) (final : X86MachineState) (acc : List MemoryAccess) →
+      Pushed sb (loaded st ip word) top final acc →
+      AllAccessesContained sb acc × Moved st top (top + 8) word final
+  pushed ip final acc (safe, _, usr, regs, _, value, outside, _) =
+      let g = set st.regs.gpr Gpr.rax word in
+      let ptr = Bits.ofNat 64 (top + 8) in
+      let ax = same st.regs.gpr Gpr.rax word in
+      (safe, (usr, ap (λ gs. get gs Gpr.rax) regs ∙ other g Gpr.rsi Gpr.rax ptr (λ e. absurd cc) ∙ ax,
+         ap (λ gs. toNat (get gs Gpr.rsi)) regs ∙ ap toNat (same g Gpr.rsi ptr) ∙ small limit,
+         (λ r ra rs. ap (λ gs. get gs r) regs ∙ other g Gpr.rsi r ptr rs ∙ other st.regs.gpr Gpr.rax r word ra),
+         value ∙ ax, outside))
+
+  put_top : (fits : Fits Op.Get) → toNat (get st.regs.gpr Gpr.rsi) ≡ top →
+      let ctx = C Op.Get fits top (top + 8) in
+      Runs ctx 2 (regs_at ctx 7 (set st.regs.gpr Gpr.rax word) st.regs.flags)
+  put_top fits ptr =
+      let ctx = C Op.Get fits top (top + 8) in
+      let ip = pos ctx 7 in
+      let ready = loaded st ip word in
+      let head = as_bytes (fetch_local i) in
+      let tail = as_bytes push_bytes ++ after in
+      let join = append_assoc before head tail in
+      let len = length_append before head in
+      let end_pos : List.length before + List.length head + 14 ≡ stop Op.Get = omega in
+      let no_offset : top + 0 ≡ top = omega in
+      let kept = other st.regs.gpr Gpr.rax Gpr.rsi word (λ e. absurd cc) in
+      let stored : ModelWp 2 cpu sb (image Op.Get) (Bits.ofNat 64 (sb.code_base + stop Op.Get)) ready
+            (Pushed sb ready top) =
+        let part = push 0 sb (before ++ head) after cpu ready top valid (rw join fits)
+          (still_user st.regs _ _ _ refl user) (rw len refl)
+          (omega only (lo, between)) (omega only hi) (rw no_offset exact) (omega only (ptr, ap toNat kept)) in
+        rw (join, len, end_pos, no_offset) at part in
+      model_wp_mono 2 ready (pushed ip) stored
+
+  first : (kind : Op) (fits : Fits kind) →
+      toNat (get st.regs.gpr Gpr.rsi) ≡ initial kind top →
+      read_u64_mem st.mem (load_addr kind loc top) ≡ word →
+      let ctx = C kind fits (dest_addr kind loc top) (advanced kind top) in
+      Runs ctx (count kind) (regs_at ctx 0 st.regs.gpr st.regs.flags)
+  unfolding subFlags resultFlags
+  first Op.Get fits ptr value =
+      read Op.Get fits top (top + 8) 2 0 st.regs.gpr st.regs.flags Gpr.rbp Seg.ss (offset i) loc
+        (record { bytes = as_bytes (fetch_local i); rest = as_bytes push_bytes ++ after;
+           sized = refl; filled = omega; fits = omega; found = refl; both = get_both i short })
+        (inr refl) refl (at_local _ base i bp low) (omega only aligned) (omega only lo)
+        (omega only (between, hi)) value (put_top fits ptr)
+  first Op.Set fits ptr value =
+      let ctx = C Op.Set fits loc top in
+      let g = st.regs.gpr in
+      let next = Bits.ofNat 64 top in
+      let g' = set g Gpr.rsi next in
+      let f = subFlags (get g Gpr.rsi) (8 # 64) next st.regs.flags in
+      let df : f.df ≡ st.regs.flags.df = refl in
+      let new_ptr : toNat (get g' Gpr.rsi) ≡ top = ap toNat (same g Gpr.rsi next) ∙ small (omega only limit) in
+      let where_read : toNat (add_bits (get g' Gpr.rsi) (0 # 64)) ≡ top =
+        unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only (new_ptr, limit) in
+      one ctx 2 0 7 g st.regs.flags sub
+        (record { bytes = as_bytes discard; rest = as_bytes stack_read ++ (as_bytes (write_local i) ++ after);
+           sized = refl; filled = omega; fits = omega; found = refl; both = decode_sub })
+        (shrink sb _ cpu _ _ st.mem _ top ptr
+          (read Op.Set fits loc top 1 7 g' f Gpr.rsi Seg.ds (0 # 64) top
+            (record { bytes = as_bytes stack_read; rest = as_bytes (write_local i) ++ after;
+               sized = refl; filled = omega; fits = omega; found = refl; both = read_both })
+            (inl refl) df where_read exact (omega only (lo, between)) hi value
+            (put Op.Set fits top 14 (set g' Gpr.rax word) f
+              (record { bytes = as_bytes (write_local i); rest = after;
+                 sized = refl; filled = omega; fits = omega; found = refl; both = put_both i short })
+              refl df (same g' Gpr.rax word)
+              (ap toNat (other g' Gpr.rax Gpr.rsi word (λ e. absurd cc)) ∙ new_ptr)
+              (λ r ra rs. other g' Gpr.rax r word ra ∙ other g Gpr.rsi r next rs))))
+  first Op.Tee fits ptr value =
+      let g = st.regs.gpr in
+      read Op.Tee fits loc (top + 8) 1 0 g st.regs.flags Gpr.rsi Seg.ds back top
+        (record { bytes = as_bytes peek; rest = as_bytes (write_local i) ++ after;
+           sized = refl; filled = omega; fits = omega; found = refl; both = peek_both })
+        (inl refl) refl (at_stack _ top ptr) exact (omega only (lo, between)) hi value
+        (put Op.Tee fits (top + 8) 7 (set g Gpr.rax word) st.regs.flags
+          (record { bytes = as_bytes (write_local i); rest = after;
+             sized = refl; filled = omega; fits = omega; found = refl; both = put_both i short })
+          refl refl (same g Gpr.rax word)
+          (ap toNat (other g Gpr.rax Gpr.rsi word (λ e. absurd cc)) ∙ ptr)
+          (λ r ra _. other g Gpr.rax r word ra))
+
+  pub transfer : (kind : Op) → Fits kind →
+      st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + List.length before) →
+      toNat (get st.regs.gpr Gpr.rsi) ≡ initial kind top →
+      read_u64_mem st.mem (load_addr kind loc top) ≡ word →
+      ModelWp (count kind) cpu sb (image kind) (Bits.ofNat 64 (sb.code_base + stop kind)) st
+        (λ final acc. AllAccessesContained sb acc × Moved st (dest_addr kind loc top) (advanced kind top) word final)
+  transfer kind fits rip ptr value =
+      let at_start : Bits.ofNat 64 (sb.code_base + (List.length before + 0)) ≡ st.regs.rip =
+        ap (λ k. Bits.ofNat 64 (sb.code_base + k)) omega ∙ sym rip in
+      subst (λ ip. ModelWp (count kind) cpu sb (image kind) (Bits.ofNat 64 (sb.code_base + stop kind))
+        (record { regs = record st.regs { rip = ip }; mem = st.mem })
+        (λ final acc. AllAccessesContained sb acc × Moved st (dest_addr kind loc top) (advanced kind top) word final))
+        at_start (first kind fits ptr value)

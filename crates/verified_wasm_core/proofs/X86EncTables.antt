@@ -1,0 +1,95 @@
+-- The byte and instruction tables of the encoder contracts, under names the proofs can share.
+-- Each is definitionally what the matching predicate in `specs/X86Enc.antt` writes out inline.
+from Rattle.verified_wasm_core.types use x86_enc-CondCode as CondSel
+from Rattle.verified_wasm_core.types use x86_enc-Reg as GprCode
+from Rattle.verified_wasm_core.types use x86_ops-AluOp as OpSel
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    as_bytes, disp32_addr, x86_alu32, x86_alu64, x86_mov64, x86_setcc_al
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Base.Size use Size, Size16Up
+from X86.Config.Config use CpuModel, CpuModel-has
+from X86.Config.Feature use Feature, lzcnt
+from X86.Decode.Decoder use decode
+from X86.Init use
+    Bool, List, Nat, Option, [], addNat,
+    mulNat, some, true, ◌++◌, ◌≡◌, ◌+◌,
+    ◌*◌, ◌∷◌
+from X86.Proofs.Encode.Feed use Parser-feed
+from X86.State.Regs use Gpr, Gpr-ofNumber, Regs, Seg
+use X86.Std.List
+from X86.Syntax.General use AluOp, BitOps, FlagEffect, Move
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use Cond, Half, Reg, RegMem, RegMemImm, TwoOperands
+from std.Bool use cond
+from RattleIntegers.Integer use ℤ
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Numbers.Int use unsigned
+
+abbrev pub reg_num : GprCode → Nat
+reg_num r = elim r [
+      | GprCode.Rax ↦ 0 | GprCode.Rcx ↦ 1 | GprCode.Rdx ↦ 2 | GprCode.Rbx ↦ 3
+      | GprCode.Rsp ↦ 4 | GprCode.Rbp ↦ 5 | GprCode.Rsi ↦ 6 | GprCode.Rdi ↦ 7
+    ]
+
+abbrev pub gpr_of : GprCode → Gpr
+gpr_of r = Gpr-ofNumber (reg_num r)
+
+abbrev pub mov64_bytes : Nat → Nat → List Nat
+mov64_bytes d s = [ 0x48, 0x89, 0xC0 + 8 * s + d ]
+
+abbrev pub alu_opcode : OpSel → Nat
+alu_opcode op = elim op [ | OpSel.Add ↦ 0x01 | OpSel.Sub ↦ 0x29 | OpSel.And ↦ 0x21 | OpSel.Or ↦ 0x09 | OpSel.Xor ↦ 0x31 ]
+
+abbrev pub alu_of : OpSel → AluOp
+alu_of op = elim op [ | OpSel.Add ↦ AluOp.add | OpSel.Sub ↦ AluOp.sub | OpSel.And ↦ AluOp.and | OpSel.Or ↦ AluOp.or | OpSel.Xor ↦ AluOp.xor ]
+
+abbrev pub alu32_bytes : OpSel → Nat → Nat → List Nat
+alu32_bytes op d s = [ alu_opcode op, 0xC0 + 8 * s + d ]
+
+abbrev pub alu64_bytes : OpSel → Nat → Nat → List Nat
+alu64_bytes op d s = [ 0x48, alu_opcode op, 0xC0 + 8 * s + d ]
+
+abbrev pub cond_nib : CondSel → Nat
+cond_nib c = elim c [
+      | CondSel.Eq ↦ 4 | CondSel.Ne ↦ 5 | CondSel.Below ↦ 2 | CondSel.BelowEq ↦ 6 | CondSel.Above ↦ 7
+      | CondSel.AboveEq ↦ 3 | CondSel.Less ↦ 12 | CondSel.LessEq ↦ 14 | CondSel.Greater ↦ 15 | CondSel.GreaterEq ↦ 13
+    ]
+
+abbrev pub cond_of : CondSel → Cond
+cond_of c = elim c [
+      | CondSel.Eq ↦ Cond.equal | CondSel.Ne ↦ Cond.notEqual | CondSel.Below ↦ Cond.below
+      | CondSel.BelowEq ↦ Cond.belowOrEqual | CondSel.Above ↦ Cond.above | CondSel.AboveEq ↦ Cond.aboveOrEqual
+      | CondSel.Less ↦ Cond.less | CondSel.LessEq ↦ Cond.lessOrEqual | CondSel.Greater ↦ Cond.greater
+      | CondSel.GreaterEq ↦ Cond.greaterOrEqual
+    ]
+
+abbrev pub setcc_bytes : CondSel → List Nat
+setcc_bytes c = [ 0x0F, 0x90 + cond_nib c, 0xC0 ]
+
+abbrev pub rel_word : ℤ → Nat
+rel_word rel = unsigned 32 rel
+
+abbrev pub seg_of : GprCode → Seg
+seg_of base = elim base [
+      | GprCode.Rax ↦ Seg.ds | GprCode.Rcx ↦ Seg.ds | GprCode.Rdx ↦ Seg.ds | GprCode.Rbx ↦ Seg.ds
+      | GprCode.Rsp ↦ Seg.ss | GprCode.Rbp ↦ Seg.ss | GprCode.Rsi ↦ Seg.ds | GprCode.Rdi ↦ Seg.ds
+    ]
+
+abbrev pub load_bytes : Nat → Nat → ℤ → List Nat
+load_bytes d b disp = [ 0x48, 0x8B, 0x80 + 8 * d + b ] ++ little_endian 4 (rel_word disp)
+
+abbrev pub load_ins : Gpr → Gpr → Seg → Nat → Instr
+load_ins dst base seg word =
+    Instr.move (Move.mov Size.b64 (TwoOperands.reg (Reg.low dst)
+      (RegMemImm.mem (disp32_addr base seg (Bits.sext 64 (Bits.ofNat 32 word))))))
+
+abbrev pub lzcnt_bytes : Bool → Nat → Nat → List Nat
+lzcnt_bytes wide d s =
+    cond wide [ 0xF3, 0x48, 0x0F, 0xBD, 0xC0 + 8 * d + s ] [ 0xF3, 0x0F, 0xBD, 0xC0 + 8 * d + s ]
+
+abbrev pub lzcnt_ins : Bool → Gpr → Gpr → Instr
+lzcnt_ins wide dst src =
+    cond wide
+      (Instr.bitOps (BitOps.countZeros Half.high Size16Up.b64 dst (RegMem.reg (Reg.low src)) FlagEffect.set))
+      (Instr.bitOps (BitOps.countZeros Half.high Size16Up.b32 dst (RegMem.reg (Reg.low src)) FlagEffect.set))

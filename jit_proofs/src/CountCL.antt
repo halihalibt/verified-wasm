@@ -1,0 +1,263 @@
+-- CL holds the low byte of RCX. Variable shifts and rotations take its
+-- low five (i32) or six (i64) bits, exactly the Wasm count modulo the width.
+from VerifiedWasmJitProofs.LogicalOps use WritesRax, flag_cases, lift32, socket32, socket64
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, as_bytes, decode_shl32_cl, decode_shl64_cl, decode_shr32_cl,
+    decode_shr64_cl, decode_sar64_cl, universal_decode, vendor_pair_decode, x86_shift32_cl, x86_shift64_cl
+from VerifiedWasmSockets.Sockets use Stage3RegAlu32Socket, Stage3RegAlu64Socket
+from VerifiedWasmSpec.Semantics use eval_i32_binop, eval_i64_binop
+from VerifiedWasmSpec.Syntax use I32BinOp, I64BinOp, U64
+from VerifiedWasmSpec.X86JitSpec use ProgWp
+from X86.Arith.Scalar use ShiftOp-apply
+use X86.Base.Bits
+from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
+from X86.Base.Table use get, set
+from X86.Init use
+    [], false, eqNat, modNat, refl, ◌!=◌, ◌%◌, ◌==◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Address use zext_self
+from X86.Proofs.Basics use by_cases
+from X86.Proofs.Encode.Feed use Parser-feed, bits
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, eqGpr
+from X86.Syntax.General use ShiftOp
+from std.Path use ap
+
+mask32 : (y : U64) → Bits.field (Bits.zext 8 y) 0 5 ≡ Bits.toNat (Bits.zext 32 y) % 32
+unfolding bits
+mask32 y = omega
+
+mask64 : (y : U64) → Bits.field (Bits.zext 8 y) 0 6 ≡ Bits.toNat y % 64
+unfolding bits
+mask64 y = omega
+
+short32 : (y : U64) → (32 ≤ᵇ Bits.field (Bits.zext 8 y) 0 5) ≡ false
+unfolding bits
+short32 y = grind_qf only (mask32 y)
+
+short64 : (y : U64) → (64 ≤ᵇ Bits.field (Bits.zext 8 y) 0 6) ≡ false
+unfolding bits
+short64 y = grind_qf only (mask64 y)
+
+-- The 64-bit model operations still pass through register-width casts.
+result64 : (op : ShiftOp) (x y : U64) →
+    Bits.zext 64 (ShiftOp-apply (Bits.zext 64 x) (Bits.field (Bits.zext 8 y) 0 6) op)
+      ≡ ShiftOp-apply x (Bits.toNat y % 64) op
+result64 op x y = λ i. zext_self 64 (ShiftOp-apply (zext_self 64 x i) (mask64 y i) op) i
+
+-- Rotations leave OF undefined for counts above one. A zero count preserves the flags.
+decode_i32_rotl : DecodesBoth (as_bytes [ 0xD3, 0xC0 ]) (x86_shift32_cl ShiftOp.rol Gpr.rax)
+unfolding Unfold.all vendor_pair_decode Parser-feed
+decode_i32_rotl = refl
+
+pub i32_rotl : Stage3RegAlu32Socket I32BinOp.rotl
+unfolding ProgWp Unfold.all eval_i32_binop
+i32_rotl =
+    socket32 I32BinOp.rotl (λ a b. ShiftOp-apply a (Bits.toNat b % 32) ShiftOp.rol)
+      (as_bytes [ 0xD3, 0xC0 ]) (x86_shift32_cl ShiftOp.rol Gpr.rax)
+      (λ _ _. refl) omega (universal_decode _ decode_i32_rotl)
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let k = Bits.field (Bits.zext 8 y) 0 5 in
+        let eq = ap (λ t. Bits.zext 64 (ShiftOp-apply (Bits.zext 32 x) t ShiftOp.rol)) (mask32 y) in
+        let gprs = ap (set r.gpr Gpr.rax) eq in
+        by_cases (k != 0)
+          (λ nz. by_cases (k == 1)
+            (λ one. rw (nz, one) (done _ refl gprs))
+            (λ many. rw (nz, many)
+              (flag_cases (done _ refl gprs) (λ _ _. done _ refl gprs))))
+          (λ zero. rw zero (done _ refl gprs)))
+
+decode_i32_rotr : DecodesBoth (as_bytes [ 0xD3, 0xC8 ]) (x86_shift32_cl ShiftOp.ror Gpr.rax)
+unfolding Unfold.all vendor_pair_decode Parser-feed
+decode_i32_rotr = refl
+
+pub i32_rotr : Stage3RegAlu32Socket I32BinOp.rotr
+unfolding ProgWp Unfold.all eval_i32_binop
+i32_rotr =
+    socket32 I32BinOp.rotr (λ a b. ShiftOp-apply a (Bits.toNat b % 32) ShiftOp.ror)
+      (as_bytes [ 0xD3, 0xC8 ]) (x86_shift32_cl ShiftOp.ror Gpr.rax)
+      (λ _ _. refl) omega (universal_decode _ decode_i32_rotr)
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let k = Bits.field (Bits.zext 8 y) 0 5 in
+        let eq = ap (λ t. Bits.zext 64 (ShiftOp-apply (Bits.zext 32 x) t ShiftOp.ror)) (mask32 y) in
+        let gprs = ap (set r.gpr Gpr.rax) eq in
+        by_cases (k != 0)
+          (λ nz. by_cases (k == 1)
+            (λ one. rw (nz, one) (done _ refl gprs))
+            (λ many. rw (nz, many)
+              (flag_cases (done _ refl gprs) (λ _ _. done _ refl gprs))))
+          (λ zero. rw zero (done _ refl gprs)))
+
+decode_i64_rotl : DecodesBoth (as_bytes [ 0x48, 0xD3, 0xC0 ]) (x86_shift64_cl ShiftOp.rol Gpr.rax)
+unfolding Unfold.all vendor_pair_decode Parser-feed
+decode_i64_rotl = refl
+
+pub i64_rotl : Stage3RegAlu64Socket I64BinOp.rotl
+unfolding ProgWp Unfold.all eval_i64_binop
+i64_rotl =
+    socket64 I64BinOp.rotl (λ a b. ShiftOp-apply a (Bits.toNat b % 64) ShiftOp.rol)
+      (as_bytes [ 0x48, 0xD3, 0xC0 ]) (x86_shift64_cl ShiftOp.rol Gpr.rax)
+      (λ _ _. refl) omega (universal_decode _ decode_i64_rotl)
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let k = Bits.field (Bits.zext 8 y) 0 6 in
+        let eq = result64 ShiftOp.rol x y in
+        let gprs = ap (set r.gpr Gpr.rax) eq in
+        by_cases (k != 0)
+          (λ nz. by_cases (k == 1)
+            (λ one. rw (nz, one) (done _ refl gprs))
+            (λ many. rw (nz, many)
+              (flag_cases (done _ refl gprs) (λ _ _. done _ refl gprs))))
+          (λ zero. rw zero (done _ refl gprs)))
+
+decode_i64_rotr : DecodesBoth (as_bytes [ 0x48, 0xD3, 0xC8 ]) (x86_shift64_cl ShiftOp.ror Gpr.rax)
+unfolding Unfold.all vendor_pair_decode Parser-feed
+decode_i64_rotr = refl
+
+pub i64_rotr : Stage3RegAlu64Socket I64BinOp.rotr
+unfolding ProgWp Unfold.all eval_i64_binop
+i64_rotr =
+    socket64 I64BinOp.rotr (λ a b. ShiftOp-apply a (Bits.toNat b % 64) ShiftOp.ror)
+      (as_bytes [ 0x48, 0xD3, 0xC8 ]) (x86_shift64_cl ShiftOp.ror Gpr.rax)
+      (λ _ _. refl) omega (universal_decode _ decode_i64_rotr)
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let k = Bits.field (Bits.zext 8 y) 0 6 in
+        let eq = result64 ShiftOp.ror x y in
+        let gprs = ap (set r.gpr Gpr.rax) eq in
+        by_cases (k != 0)
+          (λ nz. by_cases (k == 1)
+            (λ one. rw (nz, one) (done _ refl gprs))
+            (λ many. rw (nz, many)
+              (flag_cases (done _ refl gprs) (λ _ _. done _ refl gprs))))
+          (λ zero. rw zero (done _ refl gprs)))
+
+-- Nonzero shifts leave AF undefined. Counts above one also leave OF undefined.
+pub i32_shl : Stage3RegAlu32Socket I32BinOp.shl
+unfolding ProgWp Unfold.all eval_i32_binop
+i32_shl =
+    socket32 I32BinOp.shl (λ a b. ShiftOp-apply a (Bits.toNat b % 32) ShiftOp.shl)
+      (as_bytes [ 0xD3, 0xE0 ]) (x86_shift32_cl ShiftOp.shl Gpr.rax)
+      (λ _ _. refl) omega (universal_decode _ (decode_shl32_cl LowGpr.rax))
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let k = Bits.field (Bits.zext 8 y) 0 5 in
+        let eq = ap (λ t. Bits.zext 64 (ShiftOp-apply (Bits.zext 32 x) t ShiftOp.shl)) (mask32 y) in
+        let gprs = ap (set r.gpr Gpr.rax) eq in
+        by_cases (k != 0)
+          (λ nz. by_cases (k != 1)
+            (λ many. rw (nz, short32 y, many)
+              (flag_cases (done _ refl gprs) (λ _ _ _ _. done _ refl gprs)))
+            (λ one. rw (nz, short32 y, one)
+              (flag_cases (done _ refl gprs) (λ _ _. done _ refl gprs))))
+          (λ zero. rw zero (done _ refl gprs)))
+
+pub i32_shr_u : Stage3RegAlu32Socket I32BinOp.shr_u
+unfolding ProgWp Unfold.all eval_i32_binop
+i32_shr_u =
+    socket32 I32BinOp.shr_u (λ a b. ShiftOp-apply a (Bits.toNat b % 32) ShiftOp.shr)
+      (as_bytes [ 0xD3, 0xE8 ]) (x86_shift32_cl ShiftOp.shr Gpr.rax)
+      (λ _ _. refl) omega (universal_decode _ (decode_shr32_cl LowGpr.rax))
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let k = Bits.field (Bits.zext 8 y) 0 5 in
+        let eq = ap (λ t. Bits.zext 64 (ShiftOp-apply (Bits.zext 32 x) t ShiftOp.shr)) (mask32 y) in
+        let gprs = ap (set r.gpr Gpr.rax) eq in
+        by_cases (k != 0)
+          (λ nz. by_cases (k != 1)
+            (λ many. rw (nz, short32 y, many)
+              (flag_cases (done _ refl gprs) (λ _ _ _ _. done _ refl gprs)))
+            (λ one. rw (nz, short32 y, one)
+              (flag_cases (done _ refl gprs) (λ _ _. done _ refl gprs))))
+          (λ zero. rw zero (done _ refl gprs)))
+
+pub i64_shl : Stage3RegAlu64Socket I64BinOp.shl
+unfolding ProgWp Unfold.all eval_i64_binop
+i64_shl =
+    socket64 I64BinOp.shl (λ a b. ShiftOp-apply a (Bits.toNat b % 64) ShiftOp.shl)
+      (as_bytes [ 0x48, 0xD3, 0xE0 ]) (x86_shift64_cl ShiftOp.shl Gpr.rax)
+      (λ _ _. refl) omega (universal_decode _ (decode_shl64_cl LowGpr.rax))
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let k = Bits.field (Bits.zext 8 y) 0 6 in
+        let eq = result64 ShiftOp.shl x y in
+        let gprs = ap (set r.gpr Gpr.rax) eq in
+        by_cases (k != 0)
+          (λ nz. by_cases (k != 1)
+            (λ many. rw (nz, short64 y, many)
+              (flag_cases (done _ refl gprs) (λ _ _ _ _. done _ refl gprs)))
+            (λ one. rw (nz, short64 y, one)
+              (flag_cases (done _ refl gprs) (λ _ _. done _ refl gprs))))
+          (λ zero. rw zero (done _ refl gprs)))
+
+pub i64_shr_u : Stage3RegAlu64Socket I64BinOp.shr_u
+unfolding ProgWp Unfold.all eval_i64_binop
+i64_shr_u =
+    socket64 I64BinOp.shr_u (λ a b. ShiftOp-apply a (Bits.toNat b % 64) ShiftOp.shr)
+      (as_bytes [ 0x48, 0xD3, 0xE8 ]) (x86_shift64_cl ShiftOp.shr Gpr.rax)
+      (λ _ _. refl) omega (universal_decode _ (decode_shr64_cl LowGpr.rax))
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let k = Bits.field (Bits.zext 8 y) 0 6 in
+        let eq = result64 ShiftOp.shr x y in
+        let gprs = ap (set r.gpr Gpr.rax) eq in
+        by_cases (k != 0)
+          (λ nz. by_cases (k != 1)
+            (λ many. rw (nz, short64 y, many)
+              (flag_cases (done _ refl gprs) (λ _ _ _ _. done _ refl gprs)))
+            (λ one. rw (nz, short64 y, one)
+              (flag_cases (done _ refl gprs) (λ _ _. done _ refl gprs))))
+          (λ zero. rw zero (done _ refl gprs)))
+
+-- SAR can also leave OF defined for a multi-bit shift. Cover both model choices.
+pub i64_shr_s : Stage3RegAlu64Socket I64BinOp.shr_s
+unfolding ProgWp Unfold.all eval_i64_binop
+i64_shr_s =
+    socket64 I64BinOp.shr_s (λ a b. ShiftOp-apply a (Bits.toNat b % 64) ShiftOp.sar)
+      (as_bytes [ 0x48, 0xD3, 0xF8 ]) (x86_shift64_cl ShiftOp.sar Gpr.rax)
+      (λ _ _. refl) omega (universal_decode _ (decode_sar64_cl LowGpr.rax))
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let k = Bits.field (Bits.zext 8 y) 0 6 in
+        let eq = result64 ShiftOp.sar x y in
+        let gprs = ap (set r.gpr Gpr.rax) eq in
+        by_cases (k != 0)
+          (λ nz. rw nz (flag_cases
+            (flag_cases (done _ refl gprs) (λ _ _. done _ refl gprs))
+            (by_cases (k != 1)
+              (λ many. rw many
+                (flag_cases (done _ refl gprs) (λ _ _ _ _. done _ refl gprs)))
+              (λ one. rw one
+                (flag_cases (done _ refl gprs) (λ _ _. done _ refl gprs))))))
+          (λ zero. rw zero (done _ refl gprs)))
+
+-- The i32 emitter appends MOV EAX, EAX. This lemma covers just the SAR step.
+pub sar32_step : WritesRax (x86_shift32_cl ShiftOp.sar Gpr.rax)
+    (lift32 (λ a b. ShiftOp-apply a (Bits.toNat b % 32) ShiftOp.sar))
+unfolding ProgWp Unfold.all
+sar32_step =
+      (λ _ r _ _ _ _ _ done.
+        let x = get r.gpr Gpr.rax in
+        let y = get r.gpr Gpr.rcx in
+        let k = Bits.field (Bits.zext 8 y) 0 5 in
+        let eq = ap (λ t. Bits.zext 64 (ShiftOp-apply (Bits.zext 32 x) t ShiftOp.sar)) (mask32 y) in
+        let gprs = ap (set r.gpr Gpr.rax) eq in
+        by_cases (k != 0)
+          (λ nz. rw nz (flag_cases
+            (flag_cases (done _ refl gprs) (λ _ _. done _ refl gprs))
+            (by_cases (k != 1)
+              (λ many. rw many
+                (flag_cases (done _ refl gprs) (λ _ _ _ _. done _ refl gprs)))
+              (λ one. rw one
+                (flag_cases (done _ refl gprs) (λ _ _. done _ refl gprs))))))
+          (λ zero. rw zero (done _ refl gprs)))

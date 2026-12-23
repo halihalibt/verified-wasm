@@ -1,0 +1,41 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ScalarEmit {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.types use jit_float-SseOp as Kind
+from Rattle.verified_wasm_core.crate.proofs.ScalarTables use
+    binary_byte, feature, packet, scalar_bytes, select_sse, wanted
+from Rattle.verified_wasm_core.crate.proofs.ScalarDecode use scalar_decode
+from Rattle.verified_wasm_core.crate.proofs.DivEnc {𝓁} use low_reg
+from Rattle.verified_wasm_core.crate.proofs.X86EncStream {𝓁} use emitted_with
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from X86.Init use Bool, List, Nat, addNat, mulNat, true, false, ◌++◌, ◌+◌, ◌*◌, ◌<◌, ◌≡◌
+use X86.Std.List
+
+nonempty : (wide : Bool) (kind : Kind) (d s : Nat) → 0 < List.length (as_bytes (packet wide kind d s))
+nonempty false Kind.Add d s = omega
+nonempty false Kind.Sub d s = omega
+nonempty false Kind.Mul d s = omega
+nonempty false Kind.Div d s = omega
+nonempty false Kind.Compare d s = omega
+nonempty true Kind.Add d s = omega
+nonempty true Kind.Sub d s = omega
+nonempty true Kind.Mul d s = omega
+nonempty true Kind.Div d s = omega
+nonempty true Kind.Compare d s = omega
+
+pub jit_float-emit_sse_float_op-returns : needs.jit_float-emit_sse_float_op-returns-goal
+jit_float-emit_sse_float_op-returns it =
+    let wide = it.args.is_f64 in
+    let d = it.args.dst_xmm in
+    let s = it.args.src_xmm in
+    let kind = select_sse it.args.op in
+    let code : it.sse_byte-b.result ≡ binary_byte kind =
+        rw it.sse_op-kind.ensures.value at it.sse_byte-b.ensures.value in
+    let byte : it.modrm_checked-m.result ≡ 0xC0 + 8 * d + s =
+        omega only (it.modrm_checked-m.ensures.value.0) in
+    let eq : it.args.buf.new ≡ it.args.buf.old ++ packet wide kind d s =
+        rw (code, byte) at it.append_scalar.ensures.value in
+    emitted_with (feature wide) it.args.buf.old it.args.buf.new (packet wide kind d s) (wanted wide kind d s)
+      eq (nonempty wide kind d s) (scalar_decode wide kind
+        (low_reg d it.requires.0) (low_reg s it.requires.1))

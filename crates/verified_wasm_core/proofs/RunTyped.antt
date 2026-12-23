@@ -1,0 +1,108 @@
+-- What the frozen validation knows in the middle of a run, with a name for each part. `specs/RunTyping.antt` says the same
+-- in terms of the frozen contexts, and `proofs/RunBridge.antt` goes from one form to the other. The proofs use this one.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌
+from RattleGenerated.Prelude use Bool, false, true, ◌≡◌, ◌⊎◌
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, ExecOutcome, Frame, Store, WasmVal, run_steps
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, GlobalType, InstrSeq, ValType, WasmModule
+from VerifiedWasmSpec.Validation use StackState, ValCtx, check_seq, finish_frame
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+use X86.Std.List
+from std.List use map, reverse
+
+-- The type that validation gives to a value.
+abbrev pub type_of : WasmVal → ValType
+type_of value =
+    elim value [
+      | WasmVal.v32 _ ↦ ValType.i32 | WasmVal.v64 _ ↦ ValType.i64 | WasmVal.vf32 _ ↦ ValType.f32 | WasmVal.vf64 _ ↦ ValType.f64
+      | WasmVal.vv128 _ ↦ ValType.v128
+    ]
+
+abbrev pub types_of : List WasmVal → List ValType
+types_of vs = map type_of vs
+
+-- A known operand stack: no unknown types below it.
+abbrev pub known : List ValType → StackState
+known ts = record { poly = false; stack = ts }
+
+-- The validation context at a place of a function: the module, the
+-- types of its locals, the labels of the open blocks, and its results.
+abbrev pub ctx_at : WasmModule → List FuncType → (locals : List ValType) (labels : List (List ValType)) (ret : List ValType) → ValCtx
+ctx_at m sigs locals labels ret =
+    record {
+      types = m.types; funcs = sigs; tables = m.tables; mems = m.mems; globals = m.globals;
+      locals = locals; labels = labels; return_ty = some ret;
+    }
+
+-- The code passes the validator on operands of the types `ts` and
+-- leaves `results`.
+abbrev pub SeqOk : ValCtx → InstrSeq → (ts results : List ValType) → Type 0
+SeqOk ctx code ts results = (out : StackState) × (check_seq ctx code (known ts) ≡ some out) × (finish_frame results out ≡ true)
+
+-- The operands on top have the types `ts`. Others may lie below: a
+-- branch back to a loop leaves them there.
+abbrev pub Covers : (ts : List ValType) (stack : List WasmVal) → Type 0
+Covers ts stack = (below : List ValType) × types_of stack ≡ ts ++ below
+
+-- Where the operands of the innermost block start.
+abbrev pub base_of : List ℕ → ℕ
+base_of [] = 0
+base_of (b ∷ _) = b
+
+-- The control frames continue code that leaves `results`, down to a
+-- first call that leaves `final`. `bs` are the heights at which the
+-- operands of the blocks start: those between two of them are the ones
+-- that the outer block has left.
+unfoldable pub CtrlsOk : WasmModule → List FuncType → (final : List ValType) → List CtrlFrame → (bs : List ℕ)
+    → (locals : List ValType) (labels : List (List ValType)) (ret results : List ValType) → Type 0
+CtrlsOk _ _ _ [] _ _ _ _ _ = ⊥
+CtrlsOk _ _ _ (_ ∷ _) [] _ _ _ _ = ⊥
+CtrlsOk m sigs final (cf ∷ rest) (b ∷ bs) locals labels ret results =
+    elim cf.kind [
+      | CtrlKind.block_k arity ↦
+          (outer : List ValType) × (labels' : List (List ValType)) × (results' : List ValType)
+          × (labels ≡ results ∷ labels') × (arity ≡ List.length results) × Covers outer cf.saved_stack
+          × SeqOk (ctx_at m sigs locals labels' ret) cf.rest_code (reverse results ++ outer) results'
+          × CtrlsOk m sigs final rest bs locals labels' ret results' × (b ≡ List.length outer + base_of bs)
+      | CtrlKind.loop_k param_arity arity body ↦
+          (outer params : List ValType) × (labels' : List (List ValType)) × (results' : List ValType)
+          × (labels ≡ params ∷ labels') × (param_arity ≡ List.length params) × (arity ≡ List.length results)
+          × Covers outer cf.saved_stack
+          × SeqOk (ctx_at m sigs locals labels ret) body (reverse params) results
+          × SeqOk (ctx_at m sigs locals labels' ret) cf.rest_code (reverse results ++ outer) results'
+          × CtrlsOk m sigs final rest bs locals labels' ret results' × (b ≡ List.length outer + base_of bs)
+      | CtrlKind.func_k arity saved ↦
+          (labels ≡ [ ret ]) × (results ≡ ret) × (arity ≡ List.length ret)
+          × (((rest ≡ []) × (cf.saved_stack ≡ []) × (cf.rest_code ≡ InstrSeq.snil) × (ret ≡ final) × (b ≡ 0) × (bs ≡ []) × (saved ≡ []))
+            ⊎ ((outer : List ValType) × (labels' : List (List ValType)) × (ret' results' : List ValType)
+              × Covers outer cf.saved_stack
+              × SeqOk (ctx_at m sigs (types_of saved) labels' ret') cf.rest_code (reverse ret ++ outer) results'
+              × CtrlsOk m sigs final rest bs (types_of saved) labels' ret' results' × (b ≡ List.length outer + base_of bs)))
+    ]
+
+-- A state from which the run goes on, or one in which it is over. Its
+-- operands end at the height `n`, not counting those that no code uses.
+abbrev pub StateOk : WasmModule → List FuncType → (final : List ValType) → (n : ℕ) (bs : List ℕ)
+    → (locals stack : List WasmVal) → List CtrlFrame → InstrSeq → Type 0
+StateOk m sigs final n bs locals stack cfs code =
+    ((ts : List ValType) × (labels : List (List ValType)) × (ret results : List ValType)
+      × Covers ts stack × SeqOk (ctx_at m sigs (types_of locals) labels ret) code ts results
+      × CtrlsOk m sigs final cfs bs (types_of locals) labels ret results × (n ≡ List.length ts + base_of bs))
+    ⊎ ((cfs ≡ []) × (code ≡ InstrSeq.snil) × (types_of stack ≡ reverse final) × (n ≡ List.length final) × (bs ≡ []))
+
+-- The globals have the types that the module declares.
+abbrev pub GlobalsOk : WasmModule → Store → Type 0
+GlobalsOk m s = types_of s.globals ≡ map (λ (g : GlobalType). g.val_type) m.globals
+
+-- Every function of a valid module has the signature that calls are
+-- checked with, and a body that passes with it.
+abbrev pub FuncsOk : WasmModule → List FuncType → Type 0
+FuncsOk m sigs = (i : ℕ) (ft : FuncType) → List.get? sigs i ≡ some ft
+    → (fb : FuncBody) × (List.get? m.funcs i ≡ some fb) × (List.get? m.types fb.type_idx ≡ some ft)
+      × SeqOk (ctx_at m sigs (ft.params ++ fb.locals) [ ft.results ] ft.results) fb.body [] ft.results
+
+-- The steps that a state has left at most.
+abbrev pub steps_left : (fuel : ℕ) → Frame → ℕ
+steps_left fuel fr = 2 * fuel + List.length fr.ctrls
+
+abbrev pub outcome : WasmModule → (fuel : ℕ) → Store → Frame → InstrSeq → ExecOutcome
+outcome m fuel s f code = run_steps (suc (steps_left fuel f)) m fuel s f code

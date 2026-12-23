@@ -1,0 +1,90 @@
+-- Guard of a direct call, after its fuel charge. The virtual stack grows up.
+-- The callee reuses the caller's top argument slots rather than copying them.
+-- This chunk selects their base in RSI. Saving RBP and checking space for
+-- additional locals and operands are separate operations in the caller/callee.
+from Prim.Native.Nat use suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.specs.FuelStep use Reaches
+from Rattle.verified_wasm_core.types use jit_divrem-TrapPadKind as Pad, jit_divrem-TrapReloc as Patch
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use
+    CtrlFrame, CtrlKind, Frame, InstrOutcome, MAX_CALL_DEPTH, Store, Trap, WasmVal, default_val, exec_instr
+from VerifiedWasmSpec.Syntax use FuncBody, FuncType, Instr, InstrSeq, WasmModule
+from VerifiedWasmSpec.X86JitSpec use HasSlotVals, IsUserState64, SandboxRegions, X86MachineState, read_u64_mem
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get
+from X86.Init use List, Nat, [], some, ◌∷◌, ◌++◌, ◌≡◌, ◌⊎◌
+from X86.State.Regs use Gpr
+use X86.Std.List
+from std.Logic use ◌≢◌
+
+abbrev pub RejectsDepth : (sb : SandboxRegions) (code : List Byte) (start trap : Nat) (entry : X86MachineState) → Type 0
+RejectsDepth sb code start trap entry =
+    Reaches sb code start trap entry (λ final.
+    IsUserState64 final.regs × (final.mem ≡ entry.mem)
+    × ((r : Gpr) → r ≢ Gpr.rax → get final.regs.gpr r ≡ get entry.regs.gpr r)
+    × ((m : WasmModule) (s : Store) (f : Frame) (i : Nat) (rest : InstrSeq) →
+        f.call_depth ≡ toNat (read_u64_mem entry.mem (toNat (get entry.regs.gpr Gpr.rbx) + 32)) →
+        exec_instr m (Instr.call i) rest s f ≡ InstrOutcome.Fail s Trap.CallStackExhausted))
+
+-- The caller may have additional slots below the arguments. Require no
+-- arity, payload or lookup hypotheses for the machine's depth and RSI
+-- updates. Relate a resolved call to exec_instr for its exact parameter span.
+abbrev pub EntersFrame : (sb : SandboxRegions) (code : List Byte) (start end width slot base : Nat)
+    (entry : X86MachineState) → Type 0
+EntersFrame sb code start end width slot base entry =
+    Reaches sb code start end entry (λ final.
+    let actual = toNat (read_u64_mem final.mem slot) in
+    IsUserState64 final.regs × (actual ≡ suc (toNat (read_u64_mem entry.mem slot)))
+    × (toNat (get final.regs.gpr Gpr.rsi) ≡ base)
+    × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rsi → get final.regs.gpr r ≡ get entry.regs.gpr r)
+    × ((a : Nat) → (a < slot) ⊎ (slot + 8 ≤ a) → get final.mem a ≡ get entry.mem a)
+    × ((args : List WasmVal) → HasSlotVals entry.mem base args → HasSlotVals final.mem base args)
+    × ((m : WasmModule) (s : Store) (f : Frame) (i : Nat) (rest : InstrSeq) (callee : FuncBody) (ft : FuncType) →
+        f.call_depth ≡ toNat (read_u64_mem entry.mem slot) →
+        List.get? m.funcs i ≡ some callee → List.get? m.types callee.type_idx ≡ some ft →
+        width ≡ 8 * List.length ft.params →
+        let args = List.reverse (List.take (List.length ft.params) f.stack) in
+        let caller : CtrlFrame = record {
+            kind = CtrlKind.func_k (List.length ft.results) f.locals;
+            saved_stack = List.drop (List.length ft.params) f.stack; rest_code = rest } in
+        (toNat (get entry.regs.gpr Gpr.rsi) ≡ toNat (get final.regs.gpr Gpr.rsi) + 8 * List.length ft.params)
+        × (exec_instr m (Instr.call i) rest s f ≡
+          InstrOutcome.Next s (record { locals = args ++ List.map default_val callee.locals; stack = [];
+            ctrls = caller ∷ f.ctrls; call_depth = actual }) callee.body)))
+
+abbrev pub Guard : (sb : SandboxRegions) (code : List Byte) (start end trap width : Nat) → Type 0
+Guard sb code start end trap width =
+    (entry : X86MachineState) →
+    toNat (get entry.regs.gpr Gpr.rbx) % 8 ≡ 0 →
+    sb.scratch_base ≤ toNat (get entry.regs.gpr Gpr.rbx) →
+    toNat (get entry.regs.gpr Gpr.rbx) + 80 ≤ sb.scratch_base + sb.scratch_cap →
+    (MAX_CALL_DEPTH ≤ toNat (read_u64_mem entry.mem (toNat (get entry.regs.gpr Gpr.rbx) + 32)) →
+        RejectsDepth sb code start trap entry)
+    × ((base : Nat) → toNat (read_u64_mem entry.mem (toNat (get entry.regs.gpr Gpr.rbx) + 32)) < MAX_CALL_DEPTH →
+        toNat (get entry.regs.gpr Gpr.rbx) + 80 ≤ base →
+        base + width ≤ sb.scratch_base + sb.scratch_cap →
+        toNat (get entry.regs.gpr Gpr.rsi) ≡ base + width →
+        EntersFrame sb code start end width (toNat (get entry.regs.gpr Gpr.rbx) + 32) base entry)
+
+-- Both output sequences are fixed, including the displacement's position
+-- relative to the old buffer. Execute after applying the appended relocation.
+abbrev pub SimulatesCallDepthGuardOnX86Model : (width : Nat) (chunk : List Nat)
+    (old new : List Patch) (prefix emitted : List Nat) → Type 0
+SimulatesCallDepthGuardOnX86Model width chunk old new prefix emitted =
+    ((let out : List Nat × List Patch = (emitted, new) in out) ≡
+      (prefix ++ [ 0x48, 0x8B, 0x83, 32, 0, 0, 0, 0x48, 0x83, 0xF8, MAX_CALL_DEPTH, 0x0F, 0x83,
+                   0, 0, 0, 0, 0x48, 0x81, 0xEE, width % 256, width / 256 % 256,
+                   width / 256 / 256 % 256, width / 256 / 256 / 256 % 256,
+                   0x48, 0x83, 0xC0, 1, 0x48, 0x89, 0x83, 32, 0, 0, 0 ],
+       old ++ [ record { patch_pos = List.length prefix + 13; kind = Pad.CallDepth } ]))
+    × ((sb : SandboxRegions) (before after : List Byte) (exits : Pad → Nat) →
+      List.length before ≡ List.length prefix →
+      List.length before + List.length chunk < exits Pad.CallDepth →
+      exits Pad.CallDepth < List.length (before ++ (as_bytes chunk ++ after)) →
+      exits Pad.CallDepth < 2 ^ 31 →
+      Guard sb (List.foldl (λ image t. List.take t.patch_pos image
+            ++ (Bits.toBytes (Bits.ofNat 32 (exits t.kind + 2 ^ 32 - (t.patch_pos + 4)))
+                ++ List.drop (t.patch_pos + 4) image))
+          (before ++ (as_bytes chunk ++ after)) (List.drop (List.length old) new))
+        (List.length before) (List.length before + List.length chunk) (exits Pad.CallDepth) width)

@@ -1,0 +1,164 @@
+from RattleGenerated.Prelude use ThisTarget
+mod ExportLookup {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.ExportBytes {𝓁} use octets
+from Rattle.verified_wasm_core.crate.proofs.ExportDistinct {𝓁} use Checks
+from Rattle.verified_wasm_core.crate.proofs.InitModel {𝓁} use empty, singleton
+from Rattle.verified_wasm_core.specs.ExportLookup use LookupRows, MatchesSpecExportLookup
+from Rattle.verified_wasm_core.types use types-VerifiedModule as VerifiedModule, types-ExportDef as Row, types-ExportKind as Kind
+from RattleGenerated.Prelude use None, Some, Option
+from VerifiedWasmLemmas.ExportLookup use names, names_reflexive, names_equal, lookup, lookup_append, prefer, select
+from VerifiedWasmSpec.Syntax use Export, ExportDesc
+from X86.Init use Bool, List, Option as SpecOption, [], false, none, some, true, ◌++◌, ◌∷◌
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, take, take-append-drop
+from std.List use map, map-append
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev descriptor : Row → ExportDesc
+descriptor row = elim row.kind [
+  | Kind.Func ↦ ExportDesc.func row.index
+  | Kind.Mem ↦ ExportDesc.mem row.index
+  | Kind.Table ↦ ExportDesc.table row.index
+  | Kind.Global ↦ ExportDesc.global row.index
+]
+
+abbrev project : Row → Export
+project row = record { name = octets row.name; desc = descriptor row }
+
+abbrev observe : Option ℕ → SpecOption ℕ
+observe = elim [ None ↦ none | Some n ↦ some n ]
+
+abbrev answer : List Row → List ℕ → SpecOption ℕ
+answer rows name = lookup (octets name) (map project rows)
+
+single : (row : Row) (name : List ℕ)
+    → answer [ row ] name ≡ select (octets name) (octets row.name) (descriptor row)
+unfolding lookup
+single row name = finish (select (octets name) (octets row.name) (descriptor row))
+  where
+    finish : (a : SpecOption ℕ) → prefer a none ≡ a
+    finish none = refl
+    finish (some i) = refl
+
+matched : (row : Row) (name : List ℕ) (index : ℕ)
+    → row.kind ≡ Kind.Func → Checks true (octets row.name ≡ octets name)
+    → index ≡ row.index → LookupRows lookup [ row ] name (Some index)
+matched row name index is_func same value =
+    let parsed = single row name in
+    let agrees : names (octets row.name) (octets name) ≡ true =
+        rw (same.0 refl) (names_reflexive (octets name)) in
+    rw value (sym (parsed ∙ rw (is_func, agrees) refl))
+
+missed : (row : Row) (name : List ℕ)
+    → row.kind ≡ Kind.Func → Checks false (octets row.name ≡ octets name)
+    → LookupRows lookup [ row ] name None
+missed row name is_func different =
+    let parsed = single row name in
+    let refused = test (names (octets row.name) (octets name)) refl in
+    sym (parsed ∙ rw (is_func, refused) refl)
+  where
+    test : (b : Bool) → names (octets row.name) (octets name) ≡ b → names (octets row.name) (octets name) ≡ false
+    test false eq = eq
+    test true eq =
+        let bad = different.1 (names_equal (octets row.name) (octets name) eq) in
+        absurd (cc only bad)
+
+-- Split at the actual slice boundary. Neither operand is reordered or
+-- duplicated, and an earlier hit is independent of every later descriptor.
+split : (rows : List Row) (name : List ℕ) (cut : ℕ)
+    → answer rows name ≡ prefer (answer (take cut rows) name) (answer (drop cut rows) name)
+split rows name cut =
+    let both = map-append project (take cut rows) (drop cut rows) in
+    let reassemble = sym (ap (map project) (take-append-drop cut rows)) ∙ both in
+    ap (lookup (octets name)) reassemble
+      ∙ lookup_append (octets name) (map project (take cut rows)) (map project (drop cut rows))
+
+earlier : (rows : List Row) (name : List ℕ) (cut idx : ℕ)
+    → LookupRows lookup (take cut rows) name (Some idx)
+    → LookupRows lookup rows name (Some idx)
+earlier rows name cut idx hit =
+    let first : answer (take cut rows) name ≡ some idx = sym hit in
+    sym (rw first at (split rows name cut))
+
+later : (rows : List Row) (name : List ℕ) (cut : ℕ) (result : Option ℕ)
+    → LookupRows lookup (take cut rows) name None
+    → LookupRows lookup (drop cut rows) name result
+    → LookupRows lookup rows name result
+later rows name cut result absent right =
+    let first : answer (take cut rows) name ≡ none = sym absent in
+    right ∙ sym (rw first at (split rows name cut))
+
+empty_search : (rows : List Row) (name : List ℕ) → length rows ≡ 0 → LookupRows lookup rows name None
+unfolding lookup
+empty_search rows name size = rw (empty rows size) refl
+
+one_search : (rows : List Row) (name : List ℕ) (row : Row) (result : Option ℕ)
+    → length rows ≡ 1 → get_elem? rows 0 ≡ some row
+    → LookupRows lookup [ row ] name result → LookupRows lookup rows name result
+one_search rows name row result size read single_result = rw (singleton rows row size read) single_result
+
+pub export_section-lookup_one-returns-then-same_name :
+    needs.export_section-lookup_one-returns-then-same_name-goal
+export_section-lookup_one-returns-then-same_name it =
+    matched it.args.row.now it.args.name.now it.index.result it.in-Func.is
+      (rw (it.deref.ensures.value, it.if-same_name.is) at it.same_name.ensures.bytes) it.index.is
+
+pub export_section-lookup_one-returns-in-Func :
+    needs.export_section-lookup_one-returns-in-Func-goal
+export_section-lookup_one-returns-in-Func it =
+    missed it.args.row.now it.args.name.now it.in-Func.is
+      (rw (it.deref.ensures.value, it.if-same_name.is) at it.same_name.ensures.bytes)
+
+pub export_section-lookup_one-returns-in-Table :
+    needs.export_section-lookup_one-returns-in-Table-goal
+export_section-lookup_one-returns-in-Table it =
+    let parsed = single it.args.row.now it.args.name.now in
+    sym (parsed ∙ rw it.in-Table.is refl)
+
+pub export_section-lookup_one-returns-in-Mem :
+    needs.export_section-lookup_one-returns-in-Mem-goal
+export_section-lookup_one-returns-in-Mem it =
+    let parsed = single it.args.row.now it.args.name.now in
+    sym (parsed ∙ rw it.in-Mem.is refl)
+
+pub export_section-lookup_one-returns-in-Global :
+    needs.export_section-lookup_one-returns-in-Global-goal
+export_section-lookup_one-returns-in-Global it =
+    let parsed = single it.args.row.now it.args.name.now in
+    sym (parsed ∙ rw it.in-Global.is refl)
+
+pub export_section-search-returns-then-n-eq0 : needs.export_section-search-returns-then-n-eq0-goal
+export_section-search-returns-then-n-eq0 it =
+    empty_search it.args.rows.now it.args.name.now (sym it.len-n.ensures.value ∙ it.if-n-eq0.is)
+
+pub export_section-search-returns-then-n-eq1 : needs.export_section-search-returns-then-n-eq1-goal
+export_section-search-returns-then-n-eq1 it =
+    one_search it.args.rows.now it.args.name.now it.element-rows.value it.lookup_one.result
+      (sym it.len-n.ensures.value ∙ it.if-n-eq1.is) it.element-rows.is it.lookup_one.ensures.value
+
+pub export_section-search-returns-in-Some : needs.export_section-search-returns-in-Some-goal
+export_section-search-returns-in-Some it =
+    earlier it.args.rows.now it.args.name.now it.cut.result it.in-Some.field-0
+      (rw (it.index.ensures.value, it.in-Some.is) at it.search.ensures.value)
+
+pub export_section-search-returns-in-None : needs.export_section-search-returns-in-None-goal
+export_section-search-returns-in-None it =
+    later it.args.rows.now it.args.name.now it.cut.result it.search-in-None.result
+      (rw (it.index.ensures.value, it.in-None.is) at it.search.ensures.value)
+      (rw it.index-in-None.ensures.value at it.search-in-None.ensures.value)
+
+pub export_section-find_exported_func-returns-then-imports-ne0 :
+    needs.export_section-find_exported_func-returns-then-imports-ne0-goal
+export_section-find_exported_func-returns-then-imports-ne0 it =
+    let disabled : eqb (length it.args.mod_ref.now.imports.items) 0 ≡ false =
+        grind_qf only (it.len-imports.ensures.value, it.if-imports-ne0.is) in
+    rw disabled refl
+
+pub export_section-find_exported_func-returns : needs.export_section-find_exported_func-returns-goal
+export_section-find_exported_func-returns it =
+    let enabled : eqb (length it.args.mod_ref.now.imports.items) 0 ≡ true =
+        grind_qf only (it.len-imports.ensures.value, it.if-imports-ne0.is) in
+    rw enabled (rw it.deref.ensures.value at it.search.ensures.value)

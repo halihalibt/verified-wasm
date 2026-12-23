@@ -1,0 +1,201 @@
+-- One operation of a run of a valid module: the interpreter's step is the frozen one, and what the frozen validation knows
+-- goes on to the next state. The heights of the interpreter's labels are those that the frozen typing keeps.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.ControlBranch use BranchArity, blocks, enough_is
+from Rattle.verified_wasm_core.crate.proofs.ControlStates use Open, Runs, cut_at, framed, injected, inside, under
+from Rattle.verified_wasm_core.crate.proofs.ControlOps use block_type
+from Rattle.verified_wasm_core.crate.proofs.RunAccepts use accepted
+from Rattle.verified_wasm_core.crate.proofs.RunBlocks use control_heights, types_of_reverse
+from Rattle.verified_wasm_core.crate.proofs.RunOutcomes use moves, returns, traps
+from Rattle.verified_wasm_core.crate.proofs.RunSound use control_moves, end_heights, end_moves, is_plain
+from Rattle.verified_wasm_core.crate.proofs.RunStates use branch_heights, return_heights
+from Rattle.verified_wasm_core.specs.ControlRun use Accepts, HoldsRun, SimulatesControl
+from Rattle.verified_wasm_core.specs.ControlFrames use IsBlockType
+from Rattle.verified_wasm_core.crate.proofs.RunModel use Ends, Follows, bases, heights
+from Rattle.verified_wasm_core.crate.proofs.RunTyped use CtrlsOk, FuncsOk, GlobalsOk, StateOk, base_of, outcome, types_of
+from Rattle.verified_wasm_core.types use
+    control-Flow as Flow, callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl, interp-VerifiedInstance as VerifiedInstance,
+    state-ActiveFrame as ActiveFrame, types-TrapCode as TrapCode, types-VerifiedFunc as VerifiedFunc, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, Frame, StepResult, Store, Trap, WasmVal, step
+from VerifiedWasmSpec.Syntax use BlockType, FuncType, Instr, InstrSeq, ValType, WasmModule
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌∷◌
+from native.Bool use leb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, false, true
+from std.List use reverse, reverse-reverse
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The heights after the label number `k` has been left, or entered again.
+abbrev pub Left : List RuntimeCtrl → ℕ → RuntimeCtrl → ℕ × List ℕ
+Left labels k label = (label.stack_base + label.arity, bases (elim label.kind [ LabelKind.Loop ↦ drop k labels | _ ↦ drop (suc k) labels ]))
+
+pub branch_at : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at acts labels cfs low lo
+    → (k : ℕ) (label : RuntimeCtrl) → get_elem? labels k ≡ some label → branch_heights k cfs (bases labels) ≡ Left labels k label
+unfolding branch_heights
+branch_at (Runs.root is a b) zero label h = rw (sym (injected h), is) refl
+branch_at (Runs.root is a b) (suc k) label h = absurd (cc only h)
+branch_at (Runs.called is a b k0 l p runs) zero label h = rw (sym (injected h), is) refl
+branch_at (Runs.called is a b k0 l p runs) (suc k) label h = branch_at runs k label h
+branch_at (Runs.block is k0 p runs) zero label h = rw (sym (injected h), is) refl
+branch_at (Runs.block is k0 p runs) (suc k) label h = branch_at runs k label h
+branch_at (Runs.loop is k0 p runs) zero label h = rw (sym (injected h), is) refl
+branch_at (Runs.loop is k0 p runs) (suc k) label h = branch_at runs k label h
+
+-- What the frozen validation has checked of a branch with `n` operands.
+abbrev pub TakesAt : (depth n : ℕ) → List CtrlFrame → Type 0
+TakesAt depth n cfs = elim (get_elem? cfs depth) [ none ↦ false | some cf ↦ leb (BranchArity cf) n ] ≡ true
+
+pub takes_at : (left : Option (List WasmVal × List WasmVal × List CtrlFrame × InstrSeq × ℕ)) (b : Bool)
+    → elim left [ none ↦ false | some _ ↦ b ] ≡ true → b ≡ true
+takes_at none b h = absurd (cc only h)
+takes_at (some _) b h = h
+
+-- So the operands that it takes along lie above the height of its label.
+pub branch_fits : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at acts labels cfs low lo
+    → (depth n : ℕ) (label : RuntimeCtrl) → get_elem? labels depth ≡ some label → TakesAt depth n cfs → label.stack_base + label.arity ≤ length low + n
+branch_fits (Runs.root is a b) zero n label h enough = rw (sym (injected h), is) (omega only (enough_is _ n enough))
+branch_fits (Runs.root is a b) (suc depth) n label h enough = absurd (cc only h)
+branch_fits (Runs.called is a b k0 l p runs) zero n label h enough = rw (sym (injected h), is) (omega only (enough_is _ n enough))
+branch_fits (Runs.called {low} {low'} is a b k0 l p runs) (suc depth) n label h enough =
+    omega only (branch_fits runs depth n label h enough, (cut_at low low' (under low low' _ k0)).1)
+branch_fits (Runs.block is k0 p runs) zero n label h enough = rw (sym (injected h), is) (omega only (enough_is _ n enough))
+branch_fits (Runs.block {low} {low'} is k0 p runs) (suc depth) n label h enough =
+    omega only (branch_fits runs depth n label h enough, (cut_at low low' (under low low' _ k0)).1)
+branch_fits (Runs.loop is k0 p runs) zero n label h enough = rw (sym (injected h), is) (omega only (enough_is _ n enough))
+branch_fits (Runs.loop {low} {low'} is k0 p runs) (suc depth) n label h enough =
+    omega only (branch_fits runs depth n label h enough, (cut_at low low' (under low low' _ k0)).1)
+
+pub open_is : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at acts labels cfs low lo → blocks labels ≡ Open cfs
+open_is (Runs.root is a b) = rw is refl
+open_is (Runs.called is a b k l p runs) = rw is refl
+open_is (Runs.block is k p runs) = rw is (ap suc (open_is runs))
+open_is (Runs.loop is k p runs) = rw is (ap suc (open_is runs))
+
+pub return_is : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at acts labels cfs low lo → return_heights cfs (bases labels) ≡ branch_heights (Open cfs) cfs (bases labels)
+unfolding branch_heights return_heights
+return_is (Runs.root is a b) = refl
+return_is (Runs.called is a b k l p runs) = refl
+return_is (Runs.block is k p runs) = return_is runs
+return_is (Runs.loop is k p runs) = return_is runs
+
+pub end_at : {funcs : List VerifiedFunc} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {acts : List ActiveFrame} {label : RuntimeCtrl} {labels : List RuntimeCtrl}
+    {cfs : List CtrlFrame} {low lo : List ℕ} → Runs funcs at acts (label ∷ labels) cfs low lo
+    → end_heights cfs (bases (label ∷ labels)) ≡ (label.stack_base + label.results, bases labels)
+unfolding end_heights
+end_at (Runs.root is a b) = rw is refl
+end_at (Runs.called is a b k l p runs) = rw is refl
+end_at (Runs.block is k p runs) = rw is refl
+end_at (Runs.loop is k p runs) = rw is refl
+
+-- The frozen validation accepts the instruction for the operands of the innermost block that the interpreter has.
+pub run_accepts : {m : WasmModule} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {op : WasmOp} {inst : VerifiedInstance} {frames : List ActiveFrame}
+    {ctrls : List RuntimeCtrl} {vstack arena : List ℕ} {s : Store} {f : Frame} {code : InstrSeq} (sigs : List FuncType) (final : List ValType)
+    → FuncsOk m sigs → HoldsRun m inst at op frames ctrls vstack arena s f code
+    → StateOk m sigs final (length vstack) (bases (reverse ctrls)) f.locals f.stack f.ctrls code
+    → (label : RuntimeCtrl) × (labels : List RuntimeCtrl) × (reverse ctrls ≡ label ∷ labels) × Accepts m code f.ctrls (take (length vstack - label.stack_base) f.stack)
+run_accepts {m} {ctrls} {vstack} {f} {code} sigs final funcs run ok =
+    let (_, state, _, _, _) = run in
+    let here = inside state in
+    let (cf, cfs, cfs_are) = framed here.runs in
+    let base : base_of (bases (reverse ctrls)) ≡ here.label.stack_base = ap (λ l. base_of (bases l)) here.ctrls_are in
+    (here.label, here.labels, here.ctrls_are,
+      rw (cfs_are, sym base) (accepted m sigs final funcs (length vstack) (bases (reverse ctrls)) f.locals f.stack cf cfs code (rw cfs_are at ok)))
+
+-- What the run returns has the types of the results.
+pub finished_typed : (m : WasmModule) (sigs : List FuncType) (final : List ValType) (n : ℕ) (bs : List ℕ) (f : Frame) (s : Store) (fuel : ℕ) (values : List WasmVal)
+    → StateOk m sigs final n bs f.locals f.stack f.ctrls InstrSeq.snil → step m fuel s f InstrSeq.snil ≡ StepResult.Returned fuel s values → types_of values ≡ final
+unfolding step CtrlsOk
+finished_typed m sigs final n bs (record { locals = locals; stack = stack; ctrls = []; call_depth = d }) s fuel values (inl (_, _, _, _, _, _, ctl, _)) h = absurd ctl
+finished_typed m sigs final n bs (record { locals = locals; stack = stack; ctrls = []; call_depth = d }) s fuel values (inr (_, _, typed, _, _)) h =
+    let values_are : reverse stack ≡ values = cc only h in
+    ap types_of (sym values_are) ∙ types_of_reverse stack ∙ ap reverse typed ∙ reverse-reverse final
+finished_typed m sigs final n bs (record { locals = locals; stack = stack; ctrls = record { kind = CtrlKind.block_k _; saved_stack = _; rest_code = _ } ∷ _; call_depth = d }) s fuel values ok h = absurd (cc only h)
+finished_typed m sigs final n bs (record { locals = locals; stack = stack; ctrls = record { kind = CtrlKind.loop_k _ _ _; saved_stack = _; rest_code = _ } ∷ _; call_depth = d }) s fuel values ok h = absurd (cc only h)
+finished_typed m sigs final n bs (record { locals = locals; stack = stack; ctrls = record { kind = CtrlKind.func_k _ _; saved_stack = _; rest_code = _ } ∷ _; call_depth = d }) s fuel values ok h = absurd (cc only h)
+
+-- The end of a block or of a function never traps.
+ends_never_trap : (m : WasmModule) (fuel left : ℕ) (s : Store) (f : Frame) (trap : Trap) → step m fuel s f InstrSeq.snil ≡ StepResult.Trapped left s trap → ⊥
+unfolding step
+ends_never_trap m fuel left s (record { locals = _; stack = _; ctrls = []; call_depth = _ }) trap h = cc only h
+ends_never_trap m fuel left s (record { locals = _; stack = _; ctrls = record { kind = CtrlKind.block_k _; saved_stack = _; rest_code = _ } ∷ _; call_depth = _ }) trap h = cc only h
+ends_never_trap m fuel left s (record { locals = _; stack = _; ctrls = record { kind = CtrlKind.loop_k _ _ _; saved_stack = _; rest_code = _ } ∷ _; call_depth = _ }) trap h = cc only h
+ends_never_trap m fuel left s (record { locals = _; stack = _; ctrls = record { kind = CtrlKind.func_k _ _; saved_stack = _; rest_code = _ } ∷ _; call_depth = _ }) trap h = cc only h
+
+mod _ {m : WasmModule} {at : ℕ → ℕ → InstrSeq × List InstrSeq} {op : WasmOp} {inst : VerifiedInstance} {frames : List ActiveFrame}
+    {ctrls : List RuntimeCtrl} {vstack arena : List ℕ} {s : Store} {f : Frame} {code : InstrSeq} (sigs : List FuncType) (final : List ValType) (funcs : FuncsOk m sigs)
+    (run : HoldsRun m inst at op frames ctrls vstack arena s f code) (gl : GlobalsOk m s)
+    (ok : StateOk m sigs final (length vstack) (bases (reverse ctrls)) f.locals f.stack f.ctrls code)
+    {frames' : List ActiveFrame} {ctrls' : List RuntimeCtrl} {vstack' arena' : List ℕ} where
+
+  -- A step at a control instruction or at the end of a block. `before` is the fuel that it finds, and `typed` what the
+  -- frozen validation knows after it, at the heights `after`.
+  follows : (flow : Flow) (before fuel : ℕ) (after : ℕ × List ℕ) → elim op [ WasmOp.End ↦ fuel | _ ↦ suc fuel ] ≡ before
+      → ((f' : Frame) (code' : InstrSeq) → step m before s f code ≡ StepResult.Running fuel s f' code'
+          → GlobalsOk m s × StateOk m sigs final after.0 after.1 f'.locals f'.stack f'.ctrls code')
+      → (flow ≡ Flow.Trapped TrapCode.CallStackExhausted → before ≡ suc fuel)
+      → SimulatesControl op inst frames ctrls vstack arena frames' ctrls' vstack' arena' flow
+      → (flow ≡ Flow.Next → heights vstack' ctrls' ≡ after)
+      → Follows m at sigs final inst frames' ctrls' vstack' arena' fuel (outcome m before s f code) flow
+  follows Flow.Next before fuel after paid typed deep simulates high =
+      let (label, labels, ctrls_are, accepts) = run_accepts {inst = inst} sigs final funcs run ok in
+      let (f', code', op', goes, run') = simulates m at s f code label labels run ctrls_are accepts in
+      let there = rw paid at (goes fuel) in
+      let (gl', ok') = typed f' code' there in
+      (s, f', code', ((op', run'), gl', subst (λ h. StateOk m sigs final h.0 h.1 f'.locals f'.stack f'.ctrls code') (sym (high refl)) ok'),
+        moves m before fuel s s f f' code code' there)
+  follows Flow.Finished before fuel after paid typed deep simulates high =
+      let (label, labels, ctrls_are, accepts) = run_accepts {inst = inst} sigs final funcs run ok in
+      let (f', values, held, goes, done) = simulates m at s f code label labels run ctrls_are accepts in
+      let there = rw paid at (goes fuel) in
+      let (gl', ok') = typed f' InstrSeq.snil there in
+      let out = moves m before fuel s s f f' code InstrSeq.snil there ∙ returns m fuel fuel s s f' InstrSeq.snil values (done fuel) in
+      let (_, _, _, globals, store) = run in
+      rw out ((globals, store), refl, (values, refl, held, finished_typed m sigs final after.0 after.1 f' s fuel values ok' (done fuel)))
+  follows (Flow.Trapped trap) before fuel after paid typed deep simulates high =
+      let (label, labels, ctrls_are, accepts) = run_accepts {inst = inst} sigs final funcs run ok in
+      let failed = simulates m at s f code label labels fuel run ctrls_are accepts in
+      let trap_is : trap ≡ TrapCode.CallStackExhausted = cc only failed in
+      let there : step m (suc fuel) s f code ≡ StepResult.Trapped fuel s Trap.CallStackExhausted = cc only failed in
+      let (_, _, _, globals, store) = run in
+      rw (deep (ap Flow.Trapped trap_is), traps m (suc fuel) fuel s s f code Trap.CallStackExhausted there, trap_is)
+        ((globals, store), refl, (Trap.CallStackExhausted, refl, refl))
+
+  pub control_follows : (flow : Flow) (ins : Instr) (rest : InstrSeq) (fuel : ℕ) → elim op [ WasmOp.End ↦ fuel | _ ↦ suc fuel ] ≡ suc fuel
+      → code ≡ InstrSeq.scons ins rest → is_plain ins ≡ false
+      → SimulatesControl op inst frames ctrls vstack arena frames' ctrls' vstack' arena' flow
+      → (flow ≡ Flow.Next → heights vstack' ctrls' ≡ control_heights m ins f (length vstack) (bases (reverse ctrls)))
+      → Follows m at sigs final inst frames' ctrls' vstack' arena' fuel (outcome m (suc fuel) s f code) flow
+  control_follows flow ins rest fuel paid code_is control =
+      follows flow (suc fuel) fuel (control_heights m ins f (length vstack) (bases (reverse ctrls))) paid
+        (λ f' code' there. control_moves m sigs final funcs ins rest s s f f' code' (length vstack) (bases (reverse ctrls)) fuel control gl
+          (rw code_is at ok) (rw code_is at there))
+        (λ _. refl)
+
+  ended : (flow : Flow) (fuel : ℕ) → elim op [ WasmOp.End ↦ fuel | _ ↦ suc fuel ] ≡ fuel → code ≡ InstrSeq.snil
+      → (flow ≡ Flow.Trapped TrapCode.CallStackExhausted → fuel ≡ suc fuel)
+      → SimulatesControl op inst frames ctrls vstack arena frames' ctrls' vstack' arena' flow
+      → (flow ≡ Flow.Next → heights vstack' ctrls' ≡ end_heights f.ctrls (bases (reverse ctrls)))
+      → Follows m at sigs final inst frames' ctrls' vstack' arena' fuel (outcome m fuel s f code) flow
+  ended flow fuel paid code_is never simulates =
+      let (_, state, _, _, _) = run in
+      let (cf, cfs, cfs_are) = framed (inside state).runs in
+      follows flow fuel fuel (end_heights f.ctrls (bases (reverse ctrls))) paid
+        (λ f' code' there. end_moves m sigs final funcs s s f f' code' (length vstack) (bases (reverse ctrls)) fuel cf cfs cfs_are gl (rw code_is at ok) (rw code_is at there))
+        never simulates
+
+  pub end_follows : (flow : Flow) (fuel : ℕ) → elim op [ WasmOp.End ↦ fuel | _ ↦ suc fuel ] ≡ fuel → code ≡ InstrSeq.snil
+      → SimulatesControl op inst frames ctrls vstack arena frames' ctrls' vstack' arena' flow
+      → (flow ≡ Flow.Next → heights vstack' ctrls' ≡ end_heights f.ctrls (bases (reverse ctrls)))
+      → Follows m at sigs final inst frames' ctrls' vstack' arena' fuel (outcome m fuel s f code) flow
+  end_follows (Flow.Trapped trap) fuel paid code_is simulates high =
+      let (label, labels, ctrls_are, accepts) = run_accepts {inst = inst} sigs final funcs run ok in
+      let failed = simulates m at s f code label labels fuel run ctrls_are accepts in
+      absurd (ends_never_trap m (suc fuel) fuel s f Trap.CallStackExhausted (rw code_is at (let t : step m (suc fuel) s f code ≡ StepResult.Trapped fuel s Trap.CallStackExhausted = cc only failed in t)))
+  end_follows Flow.Next fuel paid code_is simulates high = ended Flow.Next fuel paid code_is (λ h. absurd (cc only h)) simulates high
+  end_follows Flow.Finished fuel paid code_is simulates high = ended Flow.Finished fuel paid code_is (λ h. absurd (cc only h)) simulates high

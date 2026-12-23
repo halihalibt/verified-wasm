@@ -1,0 +1,239 @@
+-- CMP makes unsigned comparisons by borrow and signed comparisons by SF xor OF.
+-- When signs match, SF xor OF is exactly the borrow. Otherwise it is the
+-- left sign bit. This argument covers wrapped subtraction as well.
+from Prim.Native.Nat use suc, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use borrow
+from Rattle.verified_wasm_core.crate.proofs.X86EncTables use cond_of
+from Rattle.verified_wasm_core.types use x86_enc-CondCode as Code
+from RattleX86Words.Proofs.Bits use bitwise_rules, msb-eq-bit, msb-eq-leb
+from RattleX86Words.Proofs.Words use toNat-sub, toNat-zero
+from VerifiedWasmLemmas.SignedDivision use Signed, minus, plus, signed, toInt_injective
+from VerifiedWasmSpec.Semantics use eval_i32_relop, eval_i64_relop
+from VerifiedWasmSpec.Syntax use I32RelOp, I64RelOp, U32, U64
+from X86.Arith.Scalar use Cond-holds, compareFlags, resultFlags, subFlags
+use X86.Base.Bits
+from X86.Base.Bits use Bits, toNat
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌
+from X86.Init use
+    Bool, Nat, eqBits, eqBool, eqNat, false, refl, subBits, true, ~~~◌, !◌,
+    ◌#◌, ◌!=◌, ◌&&&◌, ◌&&◌, ◌==◌, ◌^^^◌, ◌|||◌, ◌||◌, ◌≡◌, ◌-◌ as sub_bits
+from X86.Proofs.Basics use beq_self, by_cases, eq_of_beq
+from X86.State.Control use Flags
+use X86.Std.BitVec
+use X86.Std.Int
+from X86.Syntax.Operand use Cond
+from native.Bits use test_bit
+from native.Bool use leb
+from native.Nat use mod-eq-sub-mod, mod-eq_of_lt, two-pow-succ
+from std.Bool use cond
+from std.Path use ap, ap₂, sym, ◌∙◌
+
+-- The 32-bit counterpart of SfiMachine.borrow. The high bit of the wrapped
+-- difference participates in the carry expression even in the overflow cases.
+borrow32 : (a b : U32) (f : Flags) → (compareFlags a b f).cf ≡ (toNat a <ᵇ toNat b)
+unfolding subFlags resultFlags BitVec.toNat BitVec.ofNat test_bit
+borrow32 a b _ =
+    let ma : Bits.bit a 31 ≡ leb (2 ^ 31) (toNat a) = sym (msb-eq-bit a) ∙ msb-eq-leb a in
+    let mb : Bits.bit b 31 ≡ leb (2 ^ 31) (toNat b) = sym (msb-eq-bit b) ∙ msb-eq-leb b in
+    let d = sub_bits a b in
+    let md : Bits.bit d 31 ≡ leb (2 ^ 31) ((toNat a + 2 ^ 32 - toNat b) % 2 ^ 32) =
+      sym (msb-eq-bit d) ∙ msb-eq-leb d ∙ ap (leb (2 ^ 31)) (toNat-sub a b) in
+    rw (msb-eq-bit ((~~~ a &&& b) ||| ((~~~ a ||| b) &&& d)))
+      (simp (bitwise_rules, ma, mb, md) (grind_qf only (BitVec.toNat_lt a, BitVec.toNat_lt b)))
+
+-- DivRemMachine.sub_zero's residue argument, now applied to the ZF field.
+equal_mod : (k x y : Nat) → x < k → y < k → ((x + k - y) % k == 0) ≡ (x == y)
+equal_mod k x y hx hy =
+    grind_qf (hx, hy, mod-eq_of_lt {n = x + k - y} {m = k}, mod-eq_of_lt {n = x - y} {m = k},
+      mod-eq-sub-mod {n = x + k - y} {m = k})
+
+zero_flag : {n : Nat} (a b : Bits n) (f : Flags) → (compareFlags a b f).zf ≡ (a == b)
+unfolding subFlags resultFlags
+zero_flag {n} a b _ =
+    rw (toNat-sub a b, toNat-zero n)
+      (equal_mod (2 ^ n) (toNat a) (toNat b) (BitVec.toNat_lt a) (BitVec.toNat_lt b))
+
+-- Signed LE and GT consume ZF as well. Characterize it directly over the
+-- mathematical signed operands, using injectivity for the reverse direction.
+abbrev same_int : Int.Int → Int.Int → Bool
+same_int (Int.ofNat x) (Int.ofNat y) = x == y
+same_int (Int.negSucc x) (Int.negSucc y) = x == y
+same_int _ _ = false
+
+int_refl : (x : Int.Int) → same_int x x ≡ true
+int_refl (Int.ofNat x) = beq_self x
+int_refl (Int.negSucc x) = beq_self x
+
+int_same : (x y : Int.Int) → same_int x y ≡ true → x ≡ y
+int_same (Int.ofNat x) (Int.ofNat y) h = ap Int.ofNat (eq_of_beq x y h)
+int_same (Int.negSucc x) (Int.negSucc y) h = ap Int.negSucc (eq_of_beq x y h)
+int_same (Int.ofNat _) (Int.negSucc _) h = absurd (cc h)
+int_same (Int.negSucc _) (Int.ofNat _) h = absurd (cc h)
+
+signed_zero : (m : Nat) (a b : Bits (suc m)) → (a == b) ≡ same_int (Bits.toInt a) (Bits.toInt b)
+signed_zero m a b =
+    by_cases (same_int (Bits.toInt a) (Bits.toInt b))
+      (λ yes. let equal = toInt_injective m a b (int_same _ _ yes) in
+        rw equal (beq_self b ∙ sym (int_refl (Bits.toInt b))))
+      (λ no. by_cases (a == b)
+        (λ yes. rw (eq_of_beq a b yes) (beq_self b ∙ sym (int_refl (Bits.toInt b))))
+        (λ different. different ∙ sym no))
+
+-- One Boolean identity handles both the sign-changing and sign-preserving
+-- cases, without assuming the signed difference is representable.
+signed_bit : (m : Nat) (a b : Bits (suc m)) (f : Flags) →
+    let g = compareFlags a b f in
+    (g.sf != g.of) ≡ cond (Bits.msb a == Bits.msb b) g.cf (Bits.msb a)
+unfolding subFlags resultFlags
+signed_bit m a b _ =
+    let d = sub_bits a b in
+    rw (msb-eq-bit d, msb-eq-bit ((a ^^^ b) &&& (a ^^^ d)), msb-eq-bit a,
+        msb-eq-bit b, msb-eq-bit ((~~~ a &&& b) ||| ((~~~ a ||| b) &&& d)))
+      (simp bitwise_rules grind_qf)
+
+pub record SignedOrder (g : Flags) (i j : Int.Int) : Type 0 where
+  pub lt : (g.sf != g.of) ≡ Int.blt i j
+  pub ge : (g.sf == g.of) ≡ Int.ble j i
+  pub le : (g.zf || g.sf != g.of) ≡ Int.ble i j
+  pub gt : (! g.zf && g.sf == g.of) ≡ Int.blt j i
+
+-- Reuse the two's-complement decomposition at every nonzero width.
+signed_order : (m : Nat) (a b : Bits (suc m)) (g : Flags) →
+    g.zf ≡ same_int (Bits.toInt a) (Bits.toInt b) →
+    (g.sf != g.of) ≡ cond (Bits.msb a == Bits.msb b) (toNat a <ᵇ toNat b) (Bits.msb a) →
+    SignedOrder g (Bits.toInt a) (Bits.toInt b)
+signed_order m a b g z sign = go (signed m a) (signed m b)
+  where
+    go : Signed m a → Signed m b → SignedOrder g (Bits.toInt a) (Bits.toInt b)
+    go (plus x ha na ia ma _) (plus y hb nb ib mb _) =
+        let equal = z ∙ ap₂ same_int ia ib in
+        let negative = rw (ma, mb) at sign in
+        rw (ia, ib) (record {
+          lt = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+          ge = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+          le = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+          gt = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+        })
+    go (plus x ha na ia ma _) (minus y hb nb ib mb _) =
+        let equal = z ∙ ap₂ same_int ia ib in
+        let negative = rw (ma, mb) at sign in
+        rw (ia, ib) (record {
+          lt = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+          ge = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+          le = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+          gt = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+        })
+    go (minus x ha na ia ma _) (plus y hb nb ib mb _) =
+        let equal = z ∙ ap₂ same_int ia ib in
+        let negative = rw (ma, mb) at sign in
+        rw (ia, ib) (record {
+          lt = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+          ge = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+          le = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+          gt = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+        })
+    go (minus x ha na ia ma _) (minus y hb nb ib mb _) =
+        let equal = z ∙ ap₂ same_int ia ib in
+        let negative = rw (ma, mb) at sign in
+        rw (ia, ib) (record {
+          lt = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+          ge = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+          le = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+          gt = grind_qf only (equal, negative, ha, hb, na, nb, two-pow-succ m);
+        })
+
+module _ (m : Nat) (a b : Bits (suc m)) (f : Flags)
+    (cf : (compareFlags a b f).cf ≡ (toNat a <ᵇ toNat b)) where
+  abbrev g : Flags
+  g = compareFlags a b f
+
+  order : SignedOrder g (Bits.toInt a) (Bits.toInt b)
+  order = signed_order m a b g (zero_flag a b f ∙ signed_zero m a b)
+      (signed_bit m a b f ∙ ap (λ c. cond (Bits.msb a == Bits.msb b) c (Bits.msb a)) cf)
+
+  abbrev result : Cond → Bool
+  result = Cond-holds g
+
+  eq : result Cond.equal ≡ (a == b)
+  unfolding Cond-holds
+  eq = zero_flag a b f
+
+  ne : result Cond.notEqual ≡ (a != b)
+  unfolding Cond-holds
+  ne = rw (zero_flag a b f) refl
+
+  lt_u : result Cond.below ≡ Bits.ult a b
+  unfolding Cond-holds Bits.ult
+  lt_u = grind_qf only cf
+
+  ge_u : result Cond.aboveOrEqual ≡ Bits.ule b a
+  unfolding Cond-holds Bits.ule
+  ge_u = grind_qf only cf
+
+  le_u : result Cond.belowOrEqual ≡ Bits.ule a b
+  unfolding Cond-holds Bits.ule
+  le_u = grind_qf only (cf, zero_flag a b f)
+
+  gt_u : result Cond.above ≡ Bits.ult b a
+  unfolding Cond-holds Bits.ult
+  gt_u = grind_qf only (cf, zero_flag a b f)
+
+  lt_s : result Cond.less ≡ Bits.slt a b
+  unfolding Cond-holds Bits.slt
+  lt_s = order.lt
+
+  ge_s : result Cond.greaterOrEqual ≡ Bits.sle b a
+  unfolding Cond-holds Bits.sle
+  ge_s = order.ge
+
+  le_s : result Cond.lessOrEqual ≡ Bits.sle a b
+  unfolding Cond-holds Bits.sle
+  le_s = order.le
+
+  gt_s : result Cond.greater ≡ Bits.slt b a
+  unfolding Cond-holds Bits.slt
+  gt_s = order.gt
+
+abbrev pub op32 : Code → I32RelOp
+op32 c = elim c [
+  | Code.Eq ↦ I32RelOp.eq | Code.Ne ↦ I32RelOp.ne
+  | Code.Less ↦ I32RelOp.lt_s | Code.Below ↦ I32RelOp.lt_u
+  | Code.Greater ↦ I32RelOp.gt_s | Code.Above ↦ I32RelOp.gt_u
+  | Code.LessEq ↦ I32RelOp.le_s | Code.BelowEq ↦ I32RelOp.le_u
+  | Code.GreaterEq ↦ I32RelOp.ge_s | Code.AboveEq ↦ I32RelOp.ge_u ]
+
+pub holds32 : (c : Code) (a b : U32) (f : Flags) →
+    Bits.ofBool 32 (Cond-holds (compareFlags a b f) (cond_of c)) ≡ eval_i32_relop (op32 c) a b
+unfolding eval_i32_relop
+holds32 Code.Eq a b f = ap (Bits.ofBool 32) (eq 31 a b f (borrow32 a b f))
+holds32 Code.Ne a b f = ap (Bits.ofBool 32) (ne 31 a b f (borrow32 a b f))
+holds32 Code.Less a b f = ap (Bits.ofBool 32) (lt_s 31 a b f (borrow32 a b f))
+holds32 Code.Below a b f = ap (Bits.ofBool 32) (lt_u 31 a b f (borrow32 a b f))
+holds32 Code.Greater a b f = ap (Bits.ofBool 32) (gt_s 31 a b f (borrow32 a b f))
+holds32 Code.Above a b f = ap (Bits.ofBool 32) (gt_u 31 a b f (borrow32 a b f))
+holds32 Code.LessEq a b f = ap (Bits.ofBool 32) (le_s 31 a b f (borrow32 a b f))
+holds32 Code.BelowEq a b f = ap (Bits.ofBool 32) (le_u 31 a b f (borrow32 a b f))
+holds32 Code.GreaterEq a b f = ap (Bits.ofBool 32) (ge_s 31 a b f (borrow32 a b f))
+holds32 Code.AboveEq a b f = ap (Bits.ofBool 32) (ge_u 31 a b f (borrow32 a b f))
+
+abbrev pub op64 : Code → I64RelOp
+op64 c = elim c [
+  | Code.Eq ↦ I64RelOp.eq | Code.Ne ↦ I64RelOp.ne
+  | Code.Less ↦ I64RelOp.lt_s | Code.Below ↦ I64RelOp.lt_u
+  | Code.Greater ↦ I64RelOp.gt_s | Code.Above ↦ I64RelOp.gt_u
+  | Code.LessEq ↦ I64RelOp.le_s | Code.BelowEq ↦ I64RelOp.le_u
+  | Code.GreaterEq ↦ I64RelOp.ge_s | Code.AboveEq ↦ I64RelOp.ge_u ]
+
+pub holds64 : (c : Code) (a b : U64) (f : Flags) →
+    Bits.ofBool 32 (Cond-holds (compareFlags a b f) (cond_of c)) ≡ eval_i64_relop (op64 c) a b
+unfolding eval_i64_relop
+holds64 Code.Eq a b f = ap (Bits.ofBool 32) (eq 63 a b f (borrow a b f))
+holds64 Code.Ne a b f = ap (Bits.ofBool 32) (ne 63 a b f (borrow a b f))
+holds64 Code.Less a b f = ap (Bits.ofBool 32) (lt_s 63 a b f (borrow a b f))
+holds64 Code.Below a b f = ap (Bits.ofBool 32) (lt_u 63 a b f (borrow a b f))
+holds64 Code.Greater a b f = ap (Bits.ofBool 32) (gt_s 63 a b f (borrow a b f))
+holds64 Code.Above a b f = ap (Bits.ofBool 32) (gt_u 63 a b f (borrow a b f))
+holds64 Code.LessEq a b f = ap (Bits.ofBool 32) (le_s 63 a b f (borrow a b f))
+holds64 Code.BelowEq a b f = ap (Bits.ofBool 32) (le_u 63 a b f (borrow a b f))
+holds64 Code.GreaterEq a b f = ap (Bits.ofBool 32) (ge_s 63 a b f (borrow a b f))
+holds64 Code.AboveEq a b f = ap (Bits.ofBool 32) (ge_u 63 a b f (borrow a b f))

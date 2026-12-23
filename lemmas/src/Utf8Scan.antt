@@ -1,0 +1,95 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from VerifiedWasmSpec.Validation use decode_uleb32
+from VerifiedWasmLemmas.UlebPrefix use uleb_prefix_cut
+from X86.Base.Bits use Byte
+from X86.Init use some, ◌#◌
+from native.List use length
+from std.List use map
+from X86.Init use List, [], ◌++◌, ◌∷◌
+from native.Bool use eqb, leb
+from native.List use drop, take, take-append-drop
+from std.Bool use cond, ◌&&◌
+from std.List use foldr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A complete ASCII scalar, an ordinary pending tail, or a lead with a
+-- distinguished first continuation. C0, C1 and F5..FF are invalid.
+abbrev pub utf8_begin : ℕ → ℕ
+utf8_begin b =
+    cond (leb b 127) 0 (
+    cond (leb b 193) 8 (
+    cond (leb b 223) 1 (
+    cond (eqb b 224) 4 (
+    cond (eqb b 237) 5 (
+    cond (leb b 239) 2 (
+    cond (eqb b 240) 6 (
+    cond (leb b 243) 3 (
+    cond (eqb b 244) 7 8))))))))
+
+-- E0 and F0 exclude non-shortest forms, ED excludes surrogates, and F4
+-- permits only the scalar values through U+10FFFF.
+abbrev pub utf8_tail : ℕ → ℕ → ℕ
+utf8_tail state b =
+    cond (leb b 127) 8 (
+    cond (leb 192 b) 8 (
+    cond (eqb state 1) 0 (
+    cond (eqb state 2) 1 (
+    cond (eqb state 3) 2 (
+    cond (eqb state 4 && leb 160 b) 1 (
+    cond (eqb state 5 && leb b 159) 1 (
+    cond (eqb state 6 && leb 144 b) 2 (
+    cond (eqb state 7 && leb b 143) 2 8))))))))
+
+abbrev pub utf8_step : ℕ → ℕ → ℕ
+utf8_step state b = cond (eqb state 0) (utf8_begin b) (utf8_tail state b)
+
+abbrev pub utf8_run : List ℕ → ℕ → ℕ
+utf8_run bytes = foldr (λ b later st. later (utf8_step st b)) (λ st. st) bytes
+
+-- An arbitrary split of the byte sequence preserves the entire incoming
+-- and outgoing state, even in the middle of a multi-byte code point.
+pub run_append : (left right : List ℕ) (st : ℕ)
+    → utf8_run (left ++ right) st ≡ utf8_run right (utf8_run left st)
+run_append [] right st = refl
+run_append (x ∷ xs) right st = run_append xs right (utf8_step st x)
+
+pub run_split : (xs : List ℕ) (cut st : ℕ)
+    → utf8_run (drop cut xs) (utf8_run (take cut xs) st) ≡ utf8_run xs st
+run_split xs cut st =
+    sym (run_append (take cut xs) (drop cut xs) st) ∙
+      ap (λ seq. utf8_run seq st) (take-append-drop cut xs)
+
+-- Two names that end at scalar boundaries remain valid together.
+pub utf8_concat : (left right : List ℕ)
+    → utf8_run left 0 ≡ 0 → utf8_run right 0 ≡ 0 → utf8_run (left ++ right) 0 ≡ 0
+utf8_concat left right first second =
+    run_append left right 0 ∙ ap (utf8_run right) first ∙ second
+
+-- No later byte can repair a malformed prefix.
+pub rejects_from_error : (xs : List ℕ) → utf8_run xs 8 ≡ 8
+rejects_from_error [] = refl
+rejects_from_error (x ∷ xs) =
+    let failed : utf8_step 8 x ≡ 8 = grind_qf in
+    ap (utf8_run xs) failed ∙ rejects_from_error xs
+
+pub rejects_extension : (left right : List ℕ)
+    → utf8_run left 0 ≡ 8 → utf8_run (left ++ right) 0 ≡ 8
+rejects_extension left right failed =
+    run_append left right 0 ∙ ap (utf8_run right) failed ∙ rejects_from_error right
+
+-- An export name occupies a self-delimiting portion of the section.
+-- The descriptor that follows it is arbitrary and can be replaced.
+abbrev pub EncodedName : List Byte → List ℕ → List Byte → Type 0
+EncodedName input octets rest =
+    (decode_uleb32 input ≡ some (length octets, map (λ b. b # 8) octets ++ rest))
+      × (utf8_run octets 0 ≡ 0)
+
+pub name_cut : (input : List Byte) (octets : List ℕ) (rest : List Byte)
+    → EncodedName input octets rest
+    → (header : List Byte) × (input ≡ header ++ (map (λ b. b # 8) octets ++ rest))
+      × (0 < length header) × (length header ≤ 5)
+      × ((tail : List Byte) → EncodedName (header ++ (map (λ b. b # 8) octets ++ tail)) octets tail)
+name_cut input octets rest encoded =
+    let body = map (λ b. b # 8) octets in
+    let (head, origin, lo, hi, stable) = uleb_prefix_cut 5 32 input (length octets) (body ++ rest) encoded.0 in
+    (head, origin, lo, hi, λ tail. (stable (body ++ tail), encoded.1))

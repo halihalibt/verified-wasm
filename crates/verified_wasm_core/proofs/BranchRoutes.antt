@@ -1,0 +1,97 @@
+-- The clause `routes` of `unwind_br`: a branch on the two lists alone, for any labels and operands. The frozen
+-- `unwind_branch` says whether the label is in reach, and that depends only on the kinds of the labels.
+from RattleGenerated.Prelude use ThisTarget
+mod BranchRoutes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Rattle.verified_wasm_core.crate.proofs.ControlBranch use enough_is, first_left, no_label, popped_label, unwound, unwound_at
+from Rattle.verified_wasm_core.crate.proofs.ControlOps {𝓁} use skipped_to
+from Rattle.verified_wasm_core.crate.proofs.RunHeights {𝓁} use next_drop
+from Rattle.verified_wasm_core.types use callframe-LabelKind as LabelKind, callframe-RuntimeCtrl as RuntimeCtrl
+from VerifiedWasmSpec.Semantics use CtrlFrame, CtrlKind, unwind_branch
+from VerifiedWasmSpec.Syntax use InstrSeq
+use X86.Std.List
+from X86.Init use List, Option, [], none, some, ◌++◌, ◌∷◌
+from native.Bool use leb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use map, reverse, reverse-append
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The frame of a label with no operands, locals or code.
+abbrev frame_of : RuntimeCtrl → CtrlFrame
+frame_of label = record {
+    kind = elim label.kind [
+      | LabelKind.Block ↦ CtrlKind.block_k label.arity
+      | LabelKind.Loop ↦ CtrlKind.loop_k label.arity label.results InstrSeq.snil
+      | LabelKind.Func ↦ CtrlKind.func_k label.arity []
+    ]; saved_stack = []; rest_code = InstrSeq.snil }
+
+abbrev Routed : Type 0
+Routed = Option (ℕ × List ℕ × List RuntimeCtrl)
+
+-- What the frozen branch finds, and the label with that number.
+abbrev reached : (depth : ℕ) → List RuntimeCtrl → (RuntimeCtrl → Routed) → Routed
+reached depth labels onward =
+    elim (unwind_branch depth [] (map frame_of labels) []) [
+      | none ↦ none
+      | some _ ↦ elim (get_elem? labels depth) [ none ↦ none | some label ↦ onward label ]
+    ]
+
+abbrev found : Option (RuntimeCtrl × List RuntimeCtrl) → (RuntimeCtrl → Routed) → Routed
+found way onward = elim way [ none ↦ none | some way ↦ onward way.0 ]
+
+reaches : (depth : ℕ) (labels : List RuntimeCtrl) (onward : RuntimeCtrl → Routed) → reached depth labels onward ≡ found (unwound depth labels) onward
+unfolding unwind_branch
+reaches depth [] onward = refl
+reaches zero (record { kind = LabelKind.Func; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) onward = refl
+reaches zero (record { kind = LabelKind.Block; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) onward = refl
+reaches zero (record { kind = LabelKind.Loop; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) onward = refl
+reaches (suc depth) (record { kind = LabelKind.Func; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) onward = refl
+reaches (suc depth) (record { kind = LabelKind.Block; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) onward = reaches depth labels onward
+reaches (suc depth) (record { kind = LabelKind.Loop; arity = _; results = _; stack_base = _; target_pc = _ } ∷ labels) onward = reaches depth labels onward
+
+-- The place, the operands and the labels after a branch to `label`.
+abbrev onward : (stack : List ℕ) (depth : ℕ) → List RuntimeCtrl → RuntimeCtrl → Routed
+onward stack depth labels label =
+    some (label.target_pc, take label.stack_base stack ++ drop (length stack - label.arity) stack,
+      elim label.kind [ LabelKind.Loop ↦ drop depth labels | _ ↦ drop (suc depth) labels ])
+
+pub callframe-unwind_br-returns-then-not-skip_labels-clause-routes : needs.callframe-unwind_br-returns-then-not-skip_labels-clause-routes-goal
+callframe-unwind_br-returns-then-not-skip_labels-clause-routes it _ =
+    let onwards = onward it.args.stack.old it.args.depth (reverse it.args.ctrls.old) in
+    sym (reaches it.args.depth (reverse it.args.ctrls.old) onwards ∙ ap (λ way. found way onwards)
+      (skipped_to it.args.depth it.args.ctrls.old it.borrow-skip_labels.new it.skip_labels.result false it.skip_labels.ensures.value it.if-not-skip_labels.is))
+
+pub callframe-unwind_br-returns-else-pop-clause-routes : needs.callframe-unwind_br-returns-else-pop-clause-routes-goal
+callframe-unwind_br-returns-else-pop-clause-routes it _ =
+    let onwards = onward it.args.stack.old it.args.depth (reverse it.args.ctrls.old) in
+    sym (reaches it.args.depth (reverse it.args.ctrls.old) onwards ∙ ap (λ way. found way onwards)
+      (skipped_to it.args.depth it.args.ctrls.old it.borrow-skip_labels.new it.skip_labels.result true it.skip_labels.ensures.value it.if-not-skip_labels.is
+        ∙ ap (λ l. first_left (some l)) (no_label it.borrow-skip_labels.new (it.pop-label.ensures.some it.in-None.is))))
+
+pub callframe-unwind_br-returns-clause-routes : needs.callframe-unwind_br-returns-clause-routes-goal
+callframe-unwind_br-returns-clause-routes it enough =
+    let depth = it.args.depth in
+    let label = it.in-Some.field-0 in
+    let labels = reverse it.args.ctrls.old in
+    let rest = reverse it.borrow-pop.new in
+    let first : reverse it.borrow-skip_labels.new ≡ label ∷ rest =
+      popped_label it.borrow-skip_labels.new it.borrow-pop.new label (sym it.pop-label.ensures.last ∙ it.in-Some.is) it.pop-label.ensures.rest in
+    let way : unwound depth labels ≡ some (label, rest) =
+      skipped_to depth it.args.ctrls.old it.borrow-skip_labels.new it.skip_labels.result true it.skip_labels.ensures.value it.if-not-skip_labels.is
+        ∙ ap (λ l. first_left (some l)) first in
+    let (there, from_there) = unwound_at depth labels rest label way in
+    let same : reverse it.args.ctrls.new ≡ elim label.kind [ LabelKind.Loop ↦ drop depth labels | _ ↦ drop (suc depth) labels ] =
+      elim it.after-match-kind.branch [
+        | inl way ↦ ap reverse way.push.ensures.value ∙ reverse-append it.borrow-pop.new [ label ] ∙ sym from_there ∙ rw way.in-Loop.is refl
+        | inr way ↦ ap reverse way.end-ctrls ∙ sym (next_drop depth labels rest label from_there)
+            ∙ elim way.in_default.is [ inl w ↦ rw w.is refl | inr w ↦ rw w.is refl ]
+      ] in
+    let room = enough_is (label.stack_base + label.arity) (length it.args.stack.old) (rw there at enough) in
+    let onwards = onward it.args.stack.old depth labels in
+    ap (λ (left : List ℕ). some (label.target_pc, left, reverse it.args.ctrls.new)) (it.slide_down.ensures.value room)
+      ∙ ap (λ (left : List RuntimeCtrl). some (label.target_pc, take label.stack_base it.args.stack.old ++ drop (length it.args.stack.old - label.arity) it.args.stack.old, left)) same
+      ∙ sym (reaches depth labels onwards ∙ ap (λ way. found way onwards) way)

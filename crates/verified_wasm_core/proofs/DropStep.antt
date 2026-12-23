@@ -1,0 +1,152 @@
+-- A successful charge followed by SUB RSI,8 removes precisely one
+-- scratch slot. The discarded bytes are left alone, as are all bytes
+-- elsewhere except the fuel counter written by the tick.
+from RattleGenerated.Prelude use ThisTarget
+mod DropStep {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use drop_in, still_user
+from Rattle.verified_wasm_core.crate.proofs.DivRemSteps use step as step_x86
+from Rattle.verified_wasm_core.crate.proofs.FuelDecode use body, size
+from Rattle.verified_wasm_core.crate.proofs.FuelRun {𝓁} use Paid, continue_paid
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use steps
+from Rattle.verified_wasm_core.crate.proofs.SfiRun use other, same
+from Rattle.verified_wasm_core.specs.FuelStep use Reaches
+from RattleX86Words.Proofs.Words use zext_self
+from VerifiedWasmJitProofs.X86EncoderProofs use DecodesBoth, as_bytes, vendor_pair_decode
+from VerifiedWasmSpec.Semantics use
+    Frame, StepResult, Store, WasmVal, apply_fuel, exec_instr, step
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, U32, U64, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    AllAccessesContained, HasSlotVals, IsUserState64, MemoryAccess, ModelWp, ProgWp, SandboxRegions,
+    X86MachineState, read_u64_mem
+from X86.Arith.Scalar use resultFlags, subFlags
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Size use Size
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, Nat, [], inr, refl, subBits, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌, ◌-◌ as sub_bits
+from X86.Insn.Instr use dispatch
+from X86.Proofs.Bytes use Contents-read_congr
+from X86.Proofs.Encode.Feed use Parser-feed, bits, length_append
+use X86.Proofs.Unfold
+from X86.State.Regs use Gpr, Regs, eqGpr
+use X86.Std.BitVec
+use X86.Std.List
+from X86.Syntax.General use AluOp, Arithmetic, FlagEffect
+from X86.Syntax.Instr use Instr as MachineOp
+from X86.Syntax.Operand use Ndd, Reg, RegMemImm, RmwOperands
+from std.List use reverse, reverse-cons
+from std.Logic use ◌≢◌
+from std.Path use ap, ◌∙◌
+
+abbrev pub discard : List Nat
+discard = [ 0x48, 0x81, 0xEE, 8, 0, 0, 0 ]
+
+abbrev pub sub : MachineOp
+sub = MachineOp.arithmetic (Arithmetic.alu AluOp.sub Size.b64
+    (Ndd.inPlace (RmwOperands.reg (Reg.low Gpr.rsi) (RegMemImm.imm (8 # 64)))) FlagEffect.set)
+
+pub decode_sub : DecodesBoth (as_bytes discard) sub
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_sub = refl
+
+minus_slot : (v : U64) (addr : Nat) → toNat v ≡ addr + 8 → sub_bits v (8 # 64) ≡ Bits.ofNat 64 addr
+unfolding BitVec.sub BitVec.toNat BitVec.ofNat
+minus_slot v addr at_slot = BitVec.ext _ _ (omega only (at_slot, BitVec.toNat_lt v))
+
+pub shrink : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r : Regs) (m : Contents)
+    (post : Regs → Contents → List MemoryAccess → Type 0) (addr : Nat) →
+    toNat (get r.gpr Gpr.rsi) ≡ addr + 8 →
+    let flags = subFlags (get r.gpr Gpr.rsi) (8 # 64) (Bits.ofNat 64 addr) r.flags in
+    post (record r { gpr = set r.gpr Gpr.rsi (Bits.ofNat 64 addr); flags = flags }) m [] →
+    ProgWp sb code (dispatch sub (record { cpu = cpu; start = start }) r) m post
+unfolding ProgWp steps
+shrink sb code cpu start r m post addr at_slot next =
+    rw (zext_self (get r.gpr Gpr.rsi), minus_slot (get r.gpr Gpr.rsi) addr at_slot,
+        zext_self (Bits.ofNat 64 addr)) next
+
+-- Restrict the original, fully materialized stack to the remaining
+-- low-address prefix, transporting its bytes over the disjoint charge.
+retained : (initial paid : Contents) (slot start : Nat) (xs : List WasmVal) (top : WasmVal) →
+    slot + 8 ≤ start →
+    ((x : Nat) → (x < slot) ⊎ (slot + 8 ≤ x) → get paid x ≡ get initial x) →
+    HasSlotVals initial start (xs ++ [ top ]) → HasSlotVals paid start xs
+unfolding read_u64_mem
+retained initial paid slot start [] top apart keep _ = tt
+retained initial paid slot start (x ∷ xs) top apart keep (head, tail) =
+    let same_word : read_u64_mem paid start ≡ read_u64_mem initial start =
+      Contents-read_congr _ _ (List.range' start 8) 64
+        (λ a hit. keep a (inr (grind_qf only (hit, apart)))) in
+    (same_word ∙ head, retained initial paid slot (start + 8) xs top (omega only apart) keep tail)
+
+module _ (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) (top : WasmVal)
+    (sb : SandboxRegions) (before after : List Byte) (field : U32)
+    (entry : X86MachineState) (base n : Nat) where
+  abbrev addr : Nat
+  addr = base + 8 * List.length (reverse f.stack)
+
+  abbrev ctx : Nat
+  ctx = toNat (get entry.regs.gpr Gpr.rbx)
+
+  abbrev slot : Nat
+  slot = ctx + 24
+
+  abbrev src : Frame
+  src = record f { stack = top ∷ f.stack }
+
+  abbrev image : List Byte
+  image = before ++ (body field ++ (as_bytes discard ++ after))
+
+  abbrev Good : X86MachineState → Type 0
+  Good final =
+      let actual = toNat (read_u64_mem final.mem slot) in
+      (step m (suc n) s src (InstrSeq.scons Instr.drop rest) ≡ StepResult.Running actual s f rest)
+      × (actual ≡ n) × IsUserState64 final.regs
+      × (get final.regs.gpr Gpr.rsi ≡ Bits.ofNat 64 addr)
+      × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rsi → get final.regs.gpr r ≡ get entry.regs.gpr r)
+      × HasSlotVals final.mem base (reverse f.stack)
+      × ((p : Nat) → (p < slot) ⊎ (slot + 8 ≤ p) → get final.mem p ≡ get entry.mem p)
+
+  fetch : List.drop (List.length before + 18) image ≡ as_bytes discard ++ after
+  unfolding Bits.toBytes
+  fetch = drop_in before (body field ++ (as_bytes discard ++ after)) 18
+
+  pub run : ctx % 8 ≡ 0 → sb.scratch_base ≤ ctx → ctx + 80 ≤ base →
+      addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+      toNat (get entry.regs.gpr Gpr.rsi) ≡ addr + 8 →
+      HasSlotVals entry.mem base (reverse src.stack) →
+      toNat (read_u64_mem entry.mem slot) ≡ suc n →
+      Reaches sb image (List.length before) (List.length before + 25) entry Good
+  unfolding ModelWp subFlags resultFlags apply_fuel exec_instr
+  run aligned lo apart hi ptr stack positive =
+      let ip = List.length before + 18 in
+      let stop = List.length before + 25 in
+      let target = Bits.ofNat 64 (sb.code_base + stop) in
+      let next = Bits.ofNat 64 (sb.code_base + (ip + 7)) in
+      let arrived : next ≡ target = ap (λ k. Bits.ofNat 64 (sb.code_base + k)) omega in
+      let tail = as_bytes discard ++ after in
+      let inside : stop ≤ List.length image = omega only (length_append before (body field ++ tail),
+        length_append (body field) tail, size field, length_append (as_bytes discard) after) in
+      let post : X86MachineState → List MemoryAccess → Type 0 =
+        λ final acc. AllAccessesContained sb acc × Good final in
+      continue_paid sb before tail field entry stop Good (omega only (size field)) inside aligned lo
+        (omega only (apart, hi)) 1 n positive λ cpu valid fits paid charged rip.
+          let ((user, kept), remaining, outside, metered) = charged in
+          let location = ap toNat (kept Gpr.rsi (λ e. absurd cc)) ∙ ptr in
+          let word = Bits.ofNat 64 addr in
+          let g = set paid.regs.gpr Gpr.rsi word in
+          let flags = subFlags (get paid.regs.gpr Gpr.rsi) (8 # 64) word paid.regs.flags in
+          let prior = retained entry.mem paid.mem slot base (reverse f.stack) top
+            (omega only apart) outside (rw (← reverse-cons top f.stack) stack) in
+          step_x86 cpu sb image paid.regs paid.mem 0 ip stop (as_bytes discard) after sub post
+            (omega only (valid.code_canonical, fits)) decode_sub omega fetch omega inside
+            (omega only inside) rip
+            (shrink sb image cpu paid.regs (record paid.regs { rip = next }) paid.mem
+              (λ r mem trace. ModelWp 0 cpu sb image target (record { regs = r; mem = mem })
+                (λ final more. post final (trace ++ more))) addr location
+              (arrived, (tt, (metered m s src Instr.drop rest, remaining,
+                still_user paid.regs next g flags refl user, same paid.regs.gpr Gpr.rsi word,
+                (λ r ra rs. other paid.regs.gpr Gpr.rsi r word rs ∙ kept r ra), prior, outside))))

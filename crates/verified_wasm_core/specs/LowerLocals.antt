@@ -1,0 +1,98 @@
+-- Local slots grow from RBP towards the first operand. All operands at
+-- this boundary are materialized and represented in reverse list order.
+from Prim.Native.Nat use suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.specs.FuelStep use Metered, Reaches
+from Rattle.verified_wasm_core.types use
+    vstack-JitFuncState as State, vstack-LocalOpKind as Op,
+    jit_divrem-TrapPadKind as Pad, jit_divrem-TrapReloc as Patch
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, StepResult, Store, WasmVal, exec_instr, step
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    HasSlotVals, IsUserState64, SandboxRegions, X86MachineState, encode_wasm_val64, read_u64_mem
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from std.Bool use cond
+from X86.Base.Table use get
+from X86.Init use Bool, List, Nat, Option, [], false, some, true, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from X86.State.Regs use Gpr
+use X86.Std.List
+from std.List use reverse
+from std.Logic use ◌≢◌
+
+abbrev pub LocalExecution : (chunk : List Nat) (origin : Nat) (m : WasmModule) (s : Store)
+    (rest : InstrSeq) (ins : Instr) (input output : Frame) (index : Nat) (word : WasmVal) → Type 0
+LocalExecution chunk origin m s rest ins input output index word =
+    (exec_instr m ins rest s input ≡ InstrOutcome.Next s output rest)
+    × ((sb : SandboxRegions) (before after : List Byte) (trap : Nat) →
+      let start = List.length before in
+      let raw = before ++ (as_bytes chunk ++ after) in
+      let field = start + 10 in
+      let image = List.take field raw ++ (Bits.toBytes (Bits.ofNat 32 (trap + 2 ^ 32 - (field + 4)))
+        ++ List.drop (field + 4) raw) in
+      start ≡ origin → start + List.length chunk < trap → trap < List.length raw → trap < 2 ^ 31 →
+      Metered sb image start (start + 18) trap
+      × ((entry : X86MachineState) (base n : Nat) →
+          let ctx = toNat (get entry.regs.gpr Gpr.rbx) in
+          let slot = ctx + 24 in
+          let bottom = base + 8 * List.length input.locals in
+          let src = bottom + 8 * List.length (reverse input.stack) in
+          let dst = bottom + 8 * List.length (reverse output.stack) in
+          let change = base + 8 * index in
+          ctx % 8 ≡ 0 → sb.scratch_base ≤ ctx → ctx + 80 ≤ base → base % 8 ≡ 0 →
+          src ≤ sb.scratch_base + sb.scratch_cap → dst ≤ sb.scratch_base + sb.scratch_cap →
+          toNat (get entry.regs.gpr Gpr.rbp) ≡ base → toNat (get entry.regs.gpr Gpr.rsi) ≡ src →
+          HasSlotVals entry.mem base input.locals → HasSlotVals entry.mem bottom (reverse input.stack) →
+          toNat (read_u64_mem entry.mem slot) ≡ suc n →
+          Reaches sb image start (start + List.length chunk) entry (λ final.
+            let actual = toNat (read_u64_mem final.mem slot) in
+            (step m (suc n) s input (InstrSeq.scons ins rest) ≡ StepResult.Running actual s output rest)
+            × (actual ≡ n) × IsUserState64 final.regs
+            × (get final.regs.gpr Gpr.rax ≡ encode_wasm_val64 word)
+            × (toNat (get final.regs.gpr Gpr.rsi) ≡ dst)
+            × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rsi → get final.regs.gpr r ≡ get entry.regs.gpr r)
+            × (read_u64_mem final.mem change ≡ encode_wasm_val64 word)
+            × HasSlotVals final.mem base output.locals × HasSlotVals final.mem bottom (reverse output.stack)
+            × ((p : Nat) → (p < slot) ⊎ (slot + 8 ≤ p) → (p < change) ⊎ (change + 8 ≤ p) →
+                get final.mem p ≡ get entry.mem p))))
+
+-- A rejected displacement produces no bytes or relocations. On success
+-- the exact one-field link runs before the first local or operand access.
+abbrev pub SimulatesLocalOpOnX86Model : Op → Nat → List Nat → State → State → Bool → Type 0
+SimulatesLocalOpOnX86Model kind idx chunk old new result =
+    (m : WasmModule) (s : Store) (f : Frame) (rest : InstrSeq) (v : WasmVal) →
+    List.length f.locals ≡ old.num_locals →
+    (x : WasmVal)
+    × (let fits = (idx <ᵇ 268435456) in
+       let incoming = record f { stack = v ∷ f.stack } in
+       let ins : Instr = elim kind [ Op.Get ↦ Instr.local_get idx | Op.Set ↦ Instr.local_set idx | Op.Tee ↦ Instr.local_tee idx ] in
+       let input : Frame = elim kind [ Op.Get ↦ f | Op.Set ↦ incoming | Op.Tee ↦ incoming ] in
+       let output : Frame = elim kind [
+         | Op.Get ↦ record f { stack = x ∷ f.stack }
+         | Op.Set ↦ record f { locals = List.set f.locals idx v }
+         | Op.Tee ↦ record incoming { locals = List.set f.locals idx v }
+       ] in
+       let obs : (InstrOutcome × Option WasmVal × Bool × List Nat × State) =
+         (exec_instr m ins rest s input, List.get? f.locals idx, result, chunk, new) in
+       let d = little_endian 4 (8 * idx) in
+       let bytes : List Nat = [ 0x48, 0x8B, 0x43, 24, 0x48, 0x83, 0xE8, 1, 0x0F, 0x82, 0, 0, 0, 0, 0x48, 0x89, 0x43, 24 ] ++
+         elim kind [
+           | Op.Get ↦ [ 0x48, 0x8B, 0x85 ] ++ (d ++ [ 0x48, 0x89, 0x86, 0, 0, 0, 0, 0x48, 0x81, 0xC6, 8, 0, 0, 0 ])
+           | Op.Set ↦ [ 0x48, 0x81, 0xEE, 8, 0, 0, 0, 0x48, 0x8B, 0x86, 0, 0, 0, 0, 0x48, 0x89, 0x85 ] ++ d
+           | Op.Tee ↦ [ 0x48, 0x8B, 0x86, 0xF8, 0xFF, 0xFF, 0xFF, 0x48, 0x89, 0x85 ] ++ d
+         ] in
+       obs ≡ (InstrOutcome.Next s output rest, some x, fits, cond fits bytes [],
+           cond fits (record old { code = old.code ++ bytes; traps = old.traps ++
+             [ record { patch_pos = List.length old.code + 10; kind = Pad.OutOfFuel } ] }) old))
+    × (idx < 2 ^ 28 → LocalExecution chunk (List.length old.code) m s rest
+        (elim kind [ Op.Get ↦ Instr.local_get idx | Op.Set ↦ Instr.local_set idx | Op.Tee ↦ Instr.local_tee idx ])
+        (elim kind [ Op.Get ↦ f | Op.Set ↦ record f { stack = v ∷ f.stack } | Op.Tee ↦ record f { stack = v ∷ f.stack } ])
+        (elim kind [
+          | Op.Get ↦ record f { stack = x ∷ f.stack }
+          | Op.Set ↦ record f { locals = List.set f.locals idx v }
+          | Op.Tee ↦ record f { locals = List.set f.locals idx v; stack = v ∷ f.stack }
+        ])
+        (elim kind [ Op.Get ↦ List.length f.locals + List.length (reverse f.stack) | Op.Set ↦ idx | Op.Tee ↦ idx ])
+        (elim kind [ Op.Get ↦ x | Op.Set ↦ v | Op.Tee ↦ v ]))

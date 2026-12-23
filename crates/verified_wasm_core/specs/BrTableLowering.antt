@@ -1,0 +1,54 @@
+-- Contract of brick `s3-lower-br-table`: the runs, on `x86-model`, of the jump table that lowers `br_table`.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.types use jit_divrem-JitFuncState as JitFuncState
+from RattleGenerated.Prelude use Bool, cond, true, ◌≡◌
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Semantics use Frame, InstrOutcome, Store, WasmVal, exec_instr
+from VerifiedWasmSpec.Syntax use Instr, InstrSeq, U32, WasmModule
+from VerifiedWasmSpec.X86JitSpec use
+    IsUserState64, SandboxRegions, SimulatesChunkOnModel, X86MachineState, encode_wasm_val64
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Table use get
+from X86.Init use List, eqBits, min, none, some, ◌++◌, ◌∷◌
+from X86.State.Regs use Gpr
+use X86.Std.List
+from std.Logic use ◌≢◌
+
+-- The lowering appends `chunk` and takes the index off the operand stack, as the frozen `drop` takes an operand. If it
+-- refuses, it changes nothing.
+--
+-- The chunk ends with a slot of five bytes for each target and one for the default. Take any image that holds the chunk at
+-- `start`, with the displacement in the slot that the index picks linked to `place`. (The rest of the image, the other
+-- displacements too, is arbitrary.) `place` is any offset from the end of the chunk on and within 2 GiB, and may depend on
+-- the slot and on its label. Every run of the chunk with the index in RAX gets there. It can't fault, it stays in the
+-- sandbox, and it leaves memory and every register but RAX and RCX as they were.
+abbrev pub SimulatesBrTableChunkOnX86Model :
+    (targets : List ℕ) (last : ℕ) (chunk : List ℕ) (old new : JitFuncState) (result : Bool) → Type 0
+SimulatesBrTableChunkOnX86Model targets last chunk old new result =
+    ((m : WasmModule) (s s' : Store) (f f' : Frame) (rest rest' : InstrSeq) (idx : U32) (below : List WasmVal)
+      → exec_instr m Instr.drop rest s (record f { stack = WasmVal.v32 idx ∷ below }) ≡ InstrOutcome.Next s' f' rest'
+      → new ≡ cond result
+          (record {
+            code = old.code ++ chunk;
+            traps = old.traps;
+            sp = old.sp + List.length f'.stack - List.length (WasmVal.v32 idx ∷ below);
+          })
+          old)
+    × ((sb : SandboxRegions) (image : List Byte) (start head slot goal : ℕ) (place : ℕ → ℕ → ℕ) (idx : U32)
+        (entry : X86MachineState)
+      → result ≡ true
+      → head + 5 * (List.length targets + 1) ≡ List.length chunk
+      → slot ≡ min (toNat idx) (List.length targets)
+      → goal ≡ place slot (elim (List.get? targets slot) [ none ↦ last | some l ↦ l ])
+      → List.take head (List.drop start image) ≡ as_bytes (List.take head chunk)
+      → List.take 5 (List.drop (start + head + 5 * slot) image)
+          ≡ as_bytes (List.take 1 (List.drop (head + 5 * slot) chunk))
+            ++ Bits.toBytes (Bits.ofNat 32 (goal + 2 ^ 32 - (start + head + 5 * slot + 5)))
+      → start + List.length chunk ≤ goal → goal ≤ List.length image → goal < 2 ^ 31
+      → SimulatesChunkOnModel sb image
+          (λ st. (st ≡ entry) × (st.regs.rip ≡ Bits.ofNat 64 (sb.code_base + start))
+            × (get st.regs.gpr Gpr.rax ≡ encode_wasm_val64 (WasmVal.v32 idx)))
+          (Bits.ofNat 64 (sb.code_base + goal))
+          (λ final. (final.mem ≡ entry.mem) × IsUserState64 final.regs
+            × ((r : Gpr) → r ≢ Gpr.rax → r ≢ Gpr.rcx → get final.regs.gpr r ≡ get entry.regs.gpr r)))

@@ -1,0 +1,161 @@
+-- The instructions of the jump table on the x86-model: their encodings, and one rule each. The rules follow
+-- `SfiMachine.antt` and `DivRemSteps.antt`, whose jumps this file extends to a target in a register.
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use still_user
+from Rattle.verified_wasm_core.crate.proofs.SfiMachine use borrow, steps
+from RattleX86Words.Proofs.Addresses use canonical_of_low
+from RattleX86Words.Proofs.Words use zext-zext_wider, zext_self
+from VerifiedWasmJitProofs.X86EncoderProofs use
+    DecodesBoth, LowGpr, decode_mov_imm32, vendor_pair_decode, x86_alu64, x86_jcc_rel32, x86_jmp_rel32, x86_mov_imm32
+from VerifiedWasmSpec.Syntax use U32, U64
+from VerifiedWasmSpec.X86JitSpec use IsUserState64, MemoryAccess, ProgWp, RegTable, SandboxRegions
+from X86.Arith.Scalar use Cond-holds, compareFlags
+from X86.Base.Address use Contents
+use X86.Base.Bits
+from X86.Base.Bits use Byte, toNat
+from X86.Base.Prelude use compareNat, ◌<ᵇ◌
+from X86.Base.Size use Size, Size16Up
+from X86.Base.Table use get, set
+from X86.Config.Config use CpuModel
+from X86.Init use List, [], Nat, addBits, false, none, refl, some, true, ◌!=◌, ◌#◌, ◌∷◌, ◌≡◌, ◌+◌ as add_bits
+from X86.Insn.Instr use dispatch
+use X86.Insn.General.Branch as BranchSem
+use X86.Insn.General.Move as MoveSem
+from X86.Proofs.Encode.Address use ofBytes_toBytes
+from X86.Proofs.Encode.Feed use Parser-feed, bits
+use X86.Proofs.Unfold
+use X86.Sem.ControlFlow
+use X86.Sem.Segmentation
+from X86.State.Control use Flags
+from X86.State.Cet use Tracker, eqTracker
+from X86.State.Mode use Regs-cetControl
+from X86.State.Regs use Gpr, Regs, Seg, eqGpr
+use X86.Std.BitVec
+from X86.Syntax.General use AluOp, Arithmetic, Branch, Move, Tracking
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use AddrOrigin, Address, Cond, Reg, RegMem, RegMemImm, Scale, Scale-shift, TwoOperands
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ## The instructions
+
+abbrev pub cmp_count : U32 → Instr
+cmp_count n = Instr.arithmetic (Arithmetic.cmp Size.b64 (TwoOperands.reg (Reg.low Gpr.rax) (RegMemImm.imm (Bits.sext 64 n))))
+
+abbrev pub times_five : Instr
+times_five = Instr.move (Move.lea Size16Up.b64 Gpr.rax (record {
+  seg = Seg.ds; origin = AddrOrigin.regs (some Gpr.rax) (some (record { reg = Gpr.rax; scale = Scale.x4 }));
+  disp = 0 # 64; addressSize = Size16Up.b64;
+}))
+
+abbrev pub table_address : Instr
+table_address = Instr.move (Move.lea Size16Up.b64 Gpr.rcx (record {
+  seg = Seg.ds; origin = AddrOrigin.rip; disp = 5 # 64; addressSize = Size16Up.b64;
+}))
+
+abbrev pub jump_rax : Instr
+jump_rax = Instr.branch (Branch.jmpIndirect Tracking.tracked Size16Up.b64 (RegMem.reg (Reg.low Gpr.rax)))
+
+field_value : (d : U32) → Bits.ofBytes 32 (Bits.toBytes d) ≡ d
+field_value d = ofBytes_toBytes 32 refl 32 d ∙ zext_self d
+
+-- An immediate is read as eight bytes, of which four are there.
+immediate_value : (d : U32) → Bits.zext 32 (Bits.ofBytes 64 (Bits.toBytes d)) ≡ d
+immediate_value d = ap (Bits.zext 32) (ofBytes_toBytes 32 refl 64 d) ∙ zext-zext_wider 32 64 d omega ∙ zext_self d
+
+pub decode_cmp : (n : U32) → DecodesBoth (0x48 # 8 ∷ 0x81 # 8 ∷ 0xF8 # 8 ∷ Bits.toBytes n) (cmp_count n)
+unfolding Bits.toBytes vendor_pair_decode Unfold.all Parser-feed bits
+decode_cmp n =
+    subst (λ x. DecodesBoth (0x48 # 8 ∷ 0x81 # 8 ∷ 0xF8 # 8 ∷ Bits.toBytes n)
+        (Instr.arithmetic (Arithmetic.cmp Size.b64 (TwoOperands.reg (Reg.low Gpr.rax) (RegMemImm.imm x)))))
+      (zext_self (Bits.sext 64 (Bits.ofBytes 32 (Bits.toBytes n))) ∙ ap (Bits.sext 64) (field_value n)) refl
+
+pub decode_times_five : DecodesBoth [ 0x48 # 8, 0x8D # 8, 0x04 # 8, 0x80 # 8 ] times_five
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_times_five = refl
+
+pub decode_table_address : DecodesBoth [ 0x48 # 8, 0x8D # 8, 0x0D # 8, 5 # 8, 0 # 8, 0 # 8, 0 # 8 ] table_address
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_table_address = refl
+
+pub decode_add : DecodesBoth [ 0x48 # 8, 0x01 # 8, 0xC8 # 8 ] (x86_alu64 AluOp.add Gpr.rax Gpr.rcx)
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_add = refl
+
+pub decode_jump_rax : DecodesBoth [ 0xFF # 8, 0xE0 # 8 ] jump_rax
+unfolding vendor_pair_decode Unfold.all Parser-feed bits
+decode_jump_rax = refl
+
+pub decode_below : (d : U32) → DecodesBoth (0x0F # 8 ∷ 0x82 # 8 ∷ Bits.toBytes d) (x86_jcc_rel32 Cond.below (Bits.sext 64 d))
+unfolding Bits.toBytes vendor_pair_decode Unfold.all Parser-feed bits
+decode_below d = subst (λ x. DecodesBoth (0x0F # 8 ∷ 0x82 # 8 ∷ Bits.toBytes d) (x86_jcc_rel32 Cond.below (Bits.sext 64 x))) (field_value d) refl
+
+pub decode_slot : (d : U32) → DecodesBoth (0xE9 # 8 ∷ Bits.toBytes d) (x86_jmp_rel32 (Bits.sext 64 d))
+unfolding Bits.toBytes vendor_pair_decode Unfold.all Parser-feed bits
+decode_slot d = subst (λ x. DecodesBoth (0xE9 # 8 ∷ Bits.toBytes d) (x86_jmp_rel32 (Bits.sext 64 x))) (field_value d) refl
+
+pub decode_load : (v : U32) → DecodesBoth (0xB8 # 8 ∷ Bits.toBytes v) (x86_mov_imm32 Gpr.rax v)
+unfolding Bits.toBytes
+decode_load v = subst (λ x. DecodesBoth (0xB8 # 8 ∷ Bits.toBytes v) (x86_mov_imm32 Gpr.rax x)) (immediate_value v)
+      (decode_mov_imm32 LowGpr.rax _ _ _ _)
+
+-- ## What they do
+
+left_zero : (x : U64) → add_bits (0 # 64) x ≡ x
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+left_zero x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+right_zero : (x : U64) → add_bits x (0 # 64) ≡ x
+unfolding BitVec.add BitVec.ofNat BitVec.toNat
+right_zero x = BitVec.ext _ _ (omega (BitVec.toNat_lt x))
+
+module _ (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (s r : Regs) (m : Contents)
+    (Post : Regs → Contents → List MemoryAccess → Type 0) where
+  abbrev Runs : Instr → Type 0
+  Runs ins = ProgWp sb code (dispatch ins (record { cpu = cpu; start = s }) r) m Post
+
+  -- CF is the unsigned order after the comparison.
+  pub compares : (n : U32) →
+      ((f : Flags) → Cond-holds f Cond.below ≡ (toNat (get r.gpr Gpr.rax) <ᵇ toNat (Bits.sext 64 n)) → f.df ≡ r.flags.df →
+        Post (record r { flags = f }) m []) →
+      Runs (cmp_count n)
+  unfolding ProgWp steps
+  compares n post =
+      rw (zext_self (get r.gpr Gpr.rax))
+        (post (compareFlags (get r.gpr Gpr.rax) (Bits.sext 64 n) r.flags) (borrow (get r.gpr Gpr.rax) (Bits.sext 64 n) r.flags) refl)
+
+  pub loads : (n : U32) → Post (record r { gpr = set r.gpr Gpr.rax (Bits.zext 64 n) }) m [] → Runs (x86_mov_imm32 Gpr.rax n)
+  unfolding ProgWp steps
+  loads n post = post
+
+  pub scales : (v : U64) → add_bits (get r.gpr Gpr.rax) (BitVec.◌<<<◌ (get r.gpr Gpr.rax) 2) ≡ v →
+      Post (record r { gpr = set r.gpr Gpr.rax v }) m [] → Runs times_five
+  unfolding ProgWp steps Scale-shift
+  scales v is post =
+      rw (is, right_zero v, zext_self v, zext_self v, zext_self v, zext_self v) post
+
+  pub locates : (v : U64) → add_bits r.rip (5 # 64) ≡ v →
+      Post (record r { gpr = set r.gpr Gpr.rcx v }) m [] → Runs table_address
+  unfolding ProgWp steps
+  locates v is post = rw (is, zext_self v, zext_self v, zext_self v, zext_self v) post
+
+  pub adds : (v : U64) → add_bits (get r.gpr Gpr.rax) (get r.gpr Gpr.rcx) ≡ v →
+      ((f : Flags) → f.df ≡ r.flags.df → Post (record r { gpr = set r.gpr Gpr.rax v; flags = f }) m []) →
+      Runs (x86_alu64 AluOp.add Gpr.rax Gpr.rcx)
+  unfolding ProgWp steps
+  adds v is post =
+      rw (zext_self (get r.gpr Gpr.rax), zext_self (get r.gpr Gpr.rcx), is, zext_self v) (post _ refl)
+
+  pub jumps_to : (target : U64) → IsUserState64 r → get r.gpr Gpr.rax ≡ target → toNat target < 2 ^ 47 →
+      Post (record r { rip = target }) m [] → Runs jump_rax
+  unfolding ProgWp steps BranchSem.Tracking-apply ControlFlow.waitUnlessSuppressed ControlFlow.setTracker
+  jumps_to target user is near post =
+      let z = zext_self target in
+      let untracked = (still_user r target r.gpr r.flags refl user).no_tracking in
+      let last : Segmentation.lastByte target 1 ≡ target = right_zero target in
+      let c = (Regs-cetControl (record r { rip = target })).tracker != Tracker.suppressed in
+      elim c as (λ b. c ≡ b → Runs jump_rax) [
+        | true ↦ λ listens.
+          rw (is, z, z, user.long_mode, left_zero target, ap (Bits.zext 64) z ∙ z, last, canonical_of_low target near r, listens, untracked) post
+        | false ↦ λ ignores.
+          rw (is, z, z, user.long_mode, left_zero target, ap (Bits.zext 64) z ∙ z, last, canonical_of_low target near r, ignores) post
+      ] refl

@@ -1,0 +1,76 @@
+//! RSI already addresses the free slot. The slot number belongs to the
+//! stack invariant, not to the MOV displacement. With no static height the
+//! caller uses a window based at RSI. Branch resets know the target height.
+use crate::jit_divrem::TrapReloc;
+use crate::jit_fuel::emit_fuel_tick;
+
+ghost { from Rattle.verified_wasm_core.specs.LowerLocals use SimulatesLocalOpOnX86Model };
+ghost { from Rattle.verified_wasm_core.specs.VStack use SimulatesScratchVstackPushOnX86Model };
+
+#[total]
+pub fn emit_vpush_rax(buf: &mut Vec<u8>, slot: u32)
+    ensures {
+        SimulatesScratchVstackPushOnX86Model (8 * slot) (drop (length buf.old) buf.new)
+    }
+{
+    append_scratch_push(buf);
+}
+
+// Share the exact encoding with compound lowerings. The existing instruction
+// simulation remains the contract of the public, slot-indexed entry point.
+#[total]
+pub fn append_scratch_push(buf: &mut Vec<u8>)
+    ensures { buf.new ≡ buf.old ++ [ 0x48, 0x89, 0x86, 0, 0, 0, 0, 0x48, 0x81, 0xC6, 8, 0, 0, 0 ] }
+{
+    // mov [rsi+disp32(0)], rax / add rsi, imm32(8)
+    buf.extend_from_bytes(&[0x48, 0x89, 0x86, 0, 0, 0, 0, 0x48, 0x81, 0xC6, 8, 0, 0, 0]);
+}
+
+// Locals occupy [RBP, RBP + 8*num_locals), preceding the operand stack.
+/// At this boundary all operands are materialized. The register-depth
+/// counter of the arithmetic lowering state is therefore unnecessary.
+pub struct JitFuncState {
+    pub code: Vec<u8>,
+    pub traps: Vec<TrapReloc>,
+    pub num_locals: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LocalOpKind { Get, Set, Tee }
+
+/// A nonnegative displacement must fit the signed 32-bit addressing
+/// field. The validator's limit of 4096 locals lies inside this range.
+#[total]
+pub fn lower_local_op(st: &mut JitFuncState, kind: LocalOpKind, idx: u32) -> bool
+    requires { idx < st.old.num_locals }
+    ensures {
+        SimulatesLocalOpOnX86Model kind idx (drop (length st.old.code) st.new.code) st.old st.new result
+    }
+{
+    if idx >= 268435456 {
+        return false;
+    }
+    let disp = 8 * idx;
+    emit_fuel_tick(&mut st.code, &mut st.traps);
+    match kind {
+        LocalOpKind::Get => {
+            st.code.extend_from_bytes(&[0x48, 0x8B, 0x85]); // mov rax,[rbp+disp32]
+            st.code.extend_from_bytes(&disp.to_le_bytes());
+            append_scratch_push(&mut st.code);
+            return true;
+        }
+        LocalOpKind::Set => {
+            // sub rsi,8 / mov rax,[rsi] / mov [rbp+disp32],rax
+            st.code.extend_from_bytes(&[0x48, 0x81, 0xEE, 8, 0, 0, 0,
+                0x48, 0x8B, 0x86, 0, 0, 0, 0, 0x48, 0x89, 0x85]);
+            st.code.extend_from_bytes(&disp.to_le_bytes());
+            return true;
+        }
+        LocalOpKind::Tee => {
+            // mov rax,[rsi-8] / mov [rbp+disp32],rax
+            st.code.extend_from_bytes(&[0x48, 0x8B, 0x86, 0xF8, 0xFF, 0xFF, 0xFF, 0x48, 0x89, 0x85]);
+            st.code.extend_from_bytes(&disp.to_le_bytes());
+            return true;
+        }
+    }
+}

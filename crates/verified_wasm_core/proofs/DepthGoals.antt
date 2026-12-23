@@ -1,0 +1,94 @@
+-- Connect both outputs of the live Rattle emitter to the linked x86 run.
+from RattleGenerated.Prelude use ThisTarget
+mod DepthGoals {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
+from Prim.Native.Nat use ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.DepthMachine use body, size
+from Rattle.verified_wasm_core.crate.proofs.DepthRun {𝓁} use both
+from Rattle.verified_wasm_core.crate.proofs.DivRemLink use patch, patch_in
+from Rattle.verified_wasm_core.crate.proofs.DivRemLower use rel32
+from Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} use le32_bytes, le32_is_toBytes
+from Rattle.verified_wasm_core.specs.CallDepth use Guard, SimulatesCallDepthGuardOnX86Model
+from Rattle.verified_wasm_core.types use jit_divrem-TrapPadKind as Pad, jit_divrem-TrapReloc as Patch
+from VerifiedWasmJitProofs.X86EncoderProofs use as_bytes
+from VerifiedWasmSpec.Syntax use U32
+from VerifiedWasmSpec.X86JitSpec use SandboxRegions
+use X86.Base.Bits
+from X86.Base.Bits use Byte
+from X86.Init use List, Nat, [], refl, ◌#◌, ◌++◌, ◌∷◌, ◌≡◌
+from X86.Proofs.Encode.Feed use length_append
+use X86.Std.BitVec
+use X86.Std.List
+from std.List use append_assoc
+from std.Path use ap, ◌∙◌
+
+abbrev head : List Nat
+head = [ 0x48, 0x8B, 0x83, 32, 0, 0, 0, 0x48, 0x83, 0xF8, 64, 0x0F, 0x83 ]
+
+abbrev middle : List Nat
+middle = [ 0, 0, 0, 0, 0x48, 0x81, 0xEE ]
+
+abbrev tail : List Nat
+tail = [ 0x48, 0x83, 0xC0, 1, 0x48, 0x89, 0x83, 32, 0, 0, 0 ]
+
+abbrev chunk : Nat → List Nat
+chunk width = head ++ (middle ++ (le32_bytes width ++ tail))
+
+abbrev added : Nat → List Patch
+added start = [ record { patch_pos = start + 13; kind = Pad.CallDepth } ]
+
+drop_prefix : {A : Type 0} (xs ys : List A) → List.drop (List.length xs) (xs ++ ys) ≡ ys
+drop_prefix [] ys = refl
+drop_prefix (x ∷ xs) ys = drop_prefix xs ys
+
+linked : (before after : List Byte) (d : U32) (width : Nat) →
+    patch (List.length before + 13) d (before ++ (as_bytes (chunk width) ++ after))
+      ≡ before ++ (body d (width # 32) ++ after)
+unfolding Bits.toBytes
+linked before after d width =
+    patch_in before (as_bytes (chunk width) ++ after) 13 d
+      ∙ ap (λ octets. before ++ (as_bytes head ++ (Bits.toBytes d ++
+          (as_bytes [ 0x48, 0x81, 0xEE ] ++ (octets ++ (as_bytes tail ++ after))))))
+        (le32_is_toBytes width)
+
+within : (before after : List Byte) (d : U32) (width : Nat) →
+    List.length (before ++ (as_bytes (chunk width) ++ after)) ≡
+      List.length (before ++ (body d (width # 32) ++ after))
+within before after d width =
+    rw (length_append before (as_bytes (chunk width) ++ after),
+        length_append before (body d (width # 32) ++ after), length_append (as_bytes (chunk width)) after,
+        length_append (body d (width # 32)) after, size d (width # 32)) refl
+
+run : (width : Nat) → width ≤ 4096 → (sb : SandboxRegions) (before after : List Byte) (exits : Pad → Nat) →
+    let trap = exits Pad.CallDepth in
+    let field = List.length before + 13 in
+    let code = before ++ (as_bytes (chunk width) ++ after) in
+    List.length before + 35 < trap → trap < List.length code → trap < 2 ^ 31 →
+    Guard sb (patch field (rel32 field trap) code) (List.length before) (List.length before + 35) trap width
+run width bound sb before after exits room inside near =
+    let trap = exits Pad.CallDepth in
+    let d = rel32 (List.length before + 13) trap in
+    rw (linked before after d width)
+      (λ entry. both sb before after d width bound entry trap room (rw (← within before after d width) inside) near refl)
+
+emission : (width : Nat) → width ≤ 4096 → (old new : List Nat) (prev next : List Patch) →
+    new ≡ (((old ++ head) ++ middle) ++ le32_bytes width) ++ tail → next ≡ prev ++ [ record {
+      patch_pos = List.length (old ++ head); kind = Pad.CallDepth } ] →
+    SimulatesCallDepthGuardOnX86Model width (List.drop (List.length old) new) prev next old new
+emission width bound old new prev next code traps =
+    let whole : new ≡ old ++ chunk width =
+      code ∙ append_assoc ((old ++ head) ++ middle) (le32_bytes width) tail
+        ∙ append_assoc (old ++ head) middle (le32_bytes width ++ tail)
+        ∙ append_assoc old head (middle ++ (le32_bytes width ++ tail)) in
+    let new_trap : next ≡ prev ++ added (List.length old) = rw (traps, length_append old head) refl in
+    rw (whole, drop_prefix old (chunk width), new_trap, drop_prefix prev (added (List.length old)))
+      (refl, λ sb before after exits sized room inside near.
+          rw (← sized) (run width bound sb before after exits room inside near))
+
+pub jit_fuel-emit_call_depth_enter-returns : needs.jit_fuel-emit_call_depth_enter-returns-goal
+jit_fuel-emit_call_depth_enter-returns it =
+    emission it.args.frame_bytes it.requires it.args.buf.old it.args.buf.new it.args.patches.old it.args.patches.new
+      (rw (it.extend_from_bytes-4.ensures.value, it.extend_from_bytes-3.ensures.value,
+            it.to_le_bytes.ensures.value, it.extend_from_bytes-2.ensures.value, it.extend_from_bytes.ensures.value) refl)
+      (rw (it.push.ensures.value, it.len.ensures.value, it.extend_from_bytes.ensures.value) refl)

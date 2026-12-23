@@ -1,0 +1,342 @@
+-- Proofs of brick `s1-typecheck-control-calls`, part 10: the tree of an accepted body is the one that the nested grammar makes
+-- from its tokens.
+from RattleGenerated.Prelude use ThisTarget
+mod FuncTree {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.verified_wasm_core.crate.proofs.BodyTree {𝓁} use Token, add_instr, build, ended, nest
+from Rattle.verified_wasm_core.crate.proofs.FuncPlaces {𝓁} use Layout, placed
+from Rattle.verified_wasm_core.crate.proofs.FuncTable {𝓁} use one_only
+from Rattle.verified_wasm_core.crate.proofs.FuncTrail {𝓁} use Closed, after_op, closed_at, inside
+from Rattle.verified_wasm_core.specs.FuncTyping use Goes, IsBlockOf, IsInstr, IsSettled, LaysOut, LaysOutAt
+from Rattle.verified_wasm_core.types use typecheck-WasmInstr as WasmInstr, types-WasmOp as WasmOp
+from VerifiedWasmSpec.Syntax use BlockType, Instr, InstrSeq
+from X86.Init use List, Option, [], none, some, ◌∷◌
+from native.Bool use eqb
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Every body has a trail
+
+unfoldable trail_of : List WasmInstr → ℕ → List (Option ℕ)
+trail_of body zero = [ none ]
+trail_of body (suc p) = elim (get_elem? body p) [ none ↦ [] | some ins ↦ after_op ins.op (trail_of body p) ]
+
+next_place : (pc : ℕ) → suc pc ≡ pc + 1
+next_place pc = omega only
+
+abbrev pub Follows : List WasmInstr → (ℕ → List (Option ℕ)) → Type 0
+Follows body trail = (p : ℕ) (ins : WasmInstr) → get_elem? body p ≡ some ins → trail (p + 1) ≡ after_op ins.op (trail p)
+
+pub the_trail : (body : List WasmInstr) → (trail : ℕ → List (Option ℕ)) × (trail 0 ≡ [ none ]) × Follows body trail
+unfolding trail_of
+the_trail body = (trail_of body, refl, λ p ins found. ap (trail_of body) (sym (next_place p)) ∙ rw found refl)
+
+-- ---- Tokens and operations
+
+no_block : (ins : WasmInstr) (bt : BlockType) (code : InstrSeq) → IsInstr ins (Instr.block bt code) → ⊥
+no_block ins bt code h = grind only h
+no_loop : (ins : WasmInstr) (bt : BlockType) (code : InstrSeq) → IsInstr ins (Instr.loop bt code) → ⊥
+no_loop ins bt code h = grind only h
+no_if : (ins : WasmInstr) (bt : BlockType) (first second : InstrSeq) → IsInstr ins (Instr.if_else bt first second) → ⊥
+no_if ins bt first second h = grind only h
+
+nest_plain : (ins : WasmInstr) (i : Instr) (fuel : ℕ) (more : List Token) → IsInstr ins i → nest (build fuel) i more ≡ add_instr i (build fuel more)
+nest_plain ins (Instr.block bt code) fuel more h = absurd (no_block ins bt code h)
+nest_plain ins (Instr.loop bt code) fuel more h = absurd (no_loop ins bt code h)
+nest_plain ins (Instr.if_else bt first second) fuel more h = absurd (no_if ins bt first second h)
+nest_plain ins _ fuel more h = refl
+
+same_token : (ins : WasmInstr) (i : Instr) (token : Token) → IsInstr ins i → IsSettled ins token → token ≡ inl i
+same_token ins i (inr mark) h s = absurd (grind only (h, s))
+same_token ins i (inl j) h (inl h') = ap inl (one_only ins.op ins.align ins.float j i h' h)
+same_token ins i (inl j) h (inr (bt, bt_is, s)) = absurd (grind only (h, s))
+
+block_token : (ins : WasmInstr) (bt : BlockType) (token : Token) (a b m : ℕ) → ins.op ≡ WasmOp.Block a b m → IsBlockOf ins bt → IsSettled ins token
+    → token ≡ inl (Instr.block bt InstrSeq.snil)
+block_token ins bt (inr mark) a b m is of s = absurd (cc only (rw is at s))
+block_token ins bt (inl i) a b m is of (inl h) = absurd (grind only (is, h))
+block_token ins bt (inl i) a b m is of (inr (bt', of', s)) = cc only (rw is at s, of, of')
+
+loop_token : (ins : WasmInstr) (bt : BlockType) (token : Token) (a b c m : ℕ) → ins.op ≡ WasmOp.Loop a b c m → IsBlockOf ins bt → IsSettled ins token
+    → token ≡ inl (Instr.loop bt InstrSeq.snil)
+loop_token ins bt (inr mark) a b c m is of s = absurd (cc only (rw is at s))
+loop_token ins bt (inl i) a b c m is of (inl h) = absurd (grind only (is, h))
+loop_token ins bt (inl i) a b c m is of (inr (bt', of', s)) = cc only (rw is at s, of, of')
+
+if_token : (ins : WasmInstr) (bt : BlockType) (token : Token) (a b c m : ℕ) → ins.op ≡ WasmOp.If a b c m → IsBlockOf ins bt → IsSettled ins token
+    → token ≡ inl (Instr.if_else bt InstrSeq.snil InstrSeq.snil)
+if_token ins bt (inr mark) a b c m is of s = absurd (cc only (rw is at s))
+if_token ins bt (inl i) a b c m is of (inl h) = absurd (grind only (is, h))
+if_token ins bt (inl i) a b c m is of (inr (bt', of', s)) = cc only (rw is at s, of, of')
+
+else_token : (ins : WasmInstr) (token : Token) (m : ℕ) → ins.op ≡ WasmOp.ElseJump m → IsSettled ins token → token ≡ inr 5
+else_token ins (inr mark) m is s = cc only (rw is at s)
+else_token ins (inl i) m is (inl h) = absurd (grind only (is, h))
+else_token ins (inl i) m is (inr (bt, of, s)) = absurd (cc only (rw is at s))
+
+end_token : (ins : WasmInstr) (token : Token) → ins.op ≡ WasmOp.End → IsSettled ins token → token ≡ inr 11
+end_token ins (inr mark) is s = cc only (rw is at s)
+end_token ins (inl i) is (inl h) = absurd (grind only (is, h))
+end_token ins (inl i) is (inr (bt, of, s)) = absurd (cc only (rw is at s))
+
+-- ---- Places
+
+there : {A : Type 0} (l : List A) (i : ℕ) → suc i ≤ length l → (x : A) × (get_elem? l i ≡ some x)
+there [] i h = absurd (omega only h)
+there (x ∷ l) zero h = (x, refl)
+there (_ ∷ l) (suc i) h = there l i (omega only h)
+
+cut_at : {A : Type 0} (l : List A) (i : ℕ) (x : A) → get_elem? l i ≡ some x → drop i l ≡ x ∷ drop (i + 1) l
+cut_at [] i x is = absurd (cc only is)
+cut_at (y ∷ l) zero x is = ap (λ z. z ∷ l) (cc only is)
+cut_at (y ∷ l) (suc i) x is = cut_at l i x is ∙ ap (λ k. x ∷ drop k (y ∷ l)) (one_more i)
+  where
+    one_more : (i : ℕ) → suc (i + 1) ≡ suc i + 1
+    one_more i = omega only
+
+cut_all : {A : Type 0} (l : List A) (i : ℕ) → length l ≡ i → drop i l ≡ []
+cut_all [] zero is = refl
+cut_all [] (suc i) is = refl
+cut_all (_ ∷ l) zero is = absurd (omega only is)
+cut_all (_ ∷ l) (suc i) is = cut_all l i (omega only is)
+
+present : (body : List WasmInstr) (at : Layout) (pc : ℕ) (op : WasmOp) (code : InstrSeq) (rests : List InstrSeq) → Goes body at pc op code rests
+    → (ins : WasmInstr) × (get_elem? body pc ≡ some ins)
+present body at pc op code rests goes = by (get_elem? body pc) refl
+  where
+    by : (found : Option WasmInstr) → get_elem? body pc ≡ found → (ins : WasmInstr) × (get_elem? body pc ≡ some ins)
+    by none is = absurd (cc only (rw is at goes))
+    by (some ins) is = (ins, is)
+
+-- ---- The tree
+
+-- What is known about an accepted body and its tokens.
+abbrev Known : List WasmInstr → Layout → (ℕ → List (Option ℕ)) → List Token → Type 0
+Known body at trail tokens =
+    LaysOut body at × Follows body trail × ((p : ℕ) → Closed body trail p) × (length tokens ≡ length body)
+    × ((k : ℕ) (ins : WasmInstr) (token : Token) → get_elem? body k ≡ some ins → get_elem? tokens k ≡ some token → IsSettled ins token)
+
+-- From `pc` on, `build` gives the code that the layout has there, up to the marker `last` at the place `e`.
+abbrev Reads : List WasmInstr → Layout → (ℕ → List (Option ℕ)) → List Token → ℕ → InstrSeq → List InstrSeq → Type 0
+Reads body at trail tokens pc code rests =
+    (e : ℕ) × (mark : ℕ) × (last : WasmInstr) × (pc ≤ e) × (get_elem? body e ≡ some last)
+    × ((fuel : ℕ) → length body ≤ pc + fuel → build fuel (drop pc tokens) ≡ some ((code, mark), drop (e + 1) tokens))
+    × (at e ≡ (InstrSeq.snil, rests)) × (trail e ≡ trail pc)
+    × (((mark ≡ 11) × (last.op ≡ WasmOp.End)) ⊎ ((mark ≡ 5) × (m : ℕ) × (last.op ≡ WasmOp.ElseJump m)))
+
+-- Behind the marker of a block, the block around it goes on.
+behind_end : (body : List WasmInstr) (at : Layout) (trail : ℕ → List (Option ℕ)) (tokens : List Token) (e : ℕ) (last : WasmInstr) (rest : InstrSeq)
+    (outer : List InstrSeq) → Known body at trail tokens → get_elem? body e ≡ some last → last.op ≡ WasmOp.End → at e ≡ (InstrSeq.snil, rest ∷ outer)
+    → (next : WasmInstr) × (get_elem? body (e + 1) ≡ some next) × (at (e + 1) ≡ (rest, outer)) × (trail (e + 1) ≡ drop 1 (trail e))
+behind_end body at trail tokens e last rest outer (laid, follows, _, _, _) found is here =
+    let l : LaysOutAt body at e last WasmOp.End = rw is at (laid e last found) in
+    let (rests, goes, on) = l in
+    let (op, goes') = on rest outer (ap (λ p. p.1) (sym (placed body at e _ _ _ goes) ∙ here)) in
+    let (next, found') = present body at (e + 1) op rest outer goes' in
+    (next, found', placed body at (e + 1) op rest outer goes', follows e last found ∙ rw is refl)
+
+-- The marker of a block or of a second branch is an `end`: nothing waits for a second branch there.
+closes : (body : List WasmInstr) (trail : ℕ → List (Option ℕ)) (e mark : ℕ) (last : WasmInstr) (around : List (Option ℕ)) → Closed body trail e
+    → get_elem? body e ≡ some last → trail e ≡ none ∷ around
+    → ((mark ≡ 11) × (last.op ≡ WasmOp.End)) ⊎ ((mark ≡ 5) × (m : ℕ) × (last.op ≡ WasmOp.ElseJump m)) → (mark ≡ 11) × (last.op ≡ WasmOp.End)
+closes body trail e mark last around closed found is (inl h) = h
+closes body trail e mark last around closed found is (inr (_, m, op_is)) = absurd (cc only (rw (op_is, is) at (closed last found)))
+
+built_mark : (tokens : List Token) (pc mark fuel count : ℕ) → get_elem? tokens pc ≡ some (inr mark) → suc pc ≤ count → count ≤ pc + fuel
+    → build fuel (drop pc tokens) ≡ some ((InstrSeq.snil, mark), drop (pc + 1) tokens)
+unfolding build
+built_mark tokens pc mark zero count is long few = absurd (omega only (long, few))
+built_mark tokens pc mark (suc fuel) count is long few = rw (cut_at tokens pc (inr mark) is) refl
+
+built_instr : (tokens : List Token) (pc fuel : ℕ) (i : Instr) → get_elem? tokens pc ≡ some (inl i)
+    → build (suc fuel) (drop pc tokens) ≡ nest (build fuel) i (drop (pc + 1) tokens)
+unfolding build
+built_instr tokens pc fuel i is = rw (cut_at tokens pc (inl i) is) refl
+
+abbrev Goes_on : List WasmInstr → Layout → (ℕ → List (Option ℕ)) → List Token → ℕ → Type 0
+Goes_on body at trail tokens pc =
+    (q : ℕ) (next : WasmInstr) (code : InstrSeq) (rests : List InstrSeq) → pc + 1 ≤ q → get_elem? body q ≡ some next → at q ≡ (code, rests)
+    → Reads body at trail tokens q code rests
+
+-- `block` and `loop`: `wrap` puts the code inside.
+header_reads : (body : List WasmInstr) (at : Layout) (trail : ℕ → List (Option ℕ)) (tokens : List Token) (pc : ℕ) (ins : WasmInstr) (h : Instr)
+    (wrap : InstrSeq → Instr) (inner rest : InstrSeq) (outer : List InstrSeq) (first : WasmOp) → Known body at trail tokens → get_elem? body pc ≡ some ins
+    → Goes_on body at trail tokens pc → get_elem? tokens pc ≡ some (inl h)
+    → ((fuel : ℕ) (more : List Token) → nest (build fuel) h more ≡ ended (λ code after. add_instr (wrap code) (build fuel after)) (build fuel more))
+    → trail (pc + 1) ≡ none ∷ trail pc → Goes body at (pc + 1) first inner (rest ∷ outer)
+    → Reads body at trail tokens pc (InstrSeq.scons (wrap inner) rest) outer
+header_reads body at trail tokens pc ins h wrap inner rest outer first known found go token_is nests opens goes =
+    let long = inside body pc ins found in
+    let (next, next_at) = present body at (pc + 1) first inner (rest ∷ outer) goes in
+    let (e, mark, last, far, last_at, builds, end_at, trail_e, kind) =
+      go (pc + 1) next inner (rest ∷ outer) (omega only) next_at (placed body at (pc + 1) first inner (rest ∷ outer) goes) in
+    let around : trail e ≡ none ∷ trail pc = trail_e ∙ opens in
+    let (mark_is, op_is) = closes body trail e mark last (trail pc) (known.2 e) last_at around kind in
+    let (next', next_at', at', trail') = behind_end body at trail tokens e last rest outer known last_at op_is end_at in
+    let (e', mark', last', far', last_at', builds', end_at', trail_e', kind') = go (e + 1) next' rest outer (omega only far) next_at' at' in
+    (e', mark', last', omega only (far, far'), last_at',
+      λ fuel few. by_fuel fuel few e mark mark_is e' mark' far builds builds', end_at', trail_e' ∙ trail' ∙ ap (drop 1) around, kind')
+  where
+    by_fuel : (fuel : ℕ) → length body ≤ pc + fuel → (e mark : ℕ) → mark ≡ 11 → (e' mark' : ℕ) → pc + 1 ≤ e
+        → ((fuel : ℕ) → length body ≤ (pc + 1) + fuel → build fuel (drop (pc + 1) tokens) ≡ some ((inner, mark), drop (e + 1) tokens))
+        → ((fuel : ℕ) → length body ≤ (e + 1) + fuel → build fuel (drop (e + 1) tokens) ≡ some ((rest, mark'), drop (e' + 1) tokens))
+        → build fuel (drop pc tokens) ≡ some ((InstrSeq.scons (wrap inner) rest, mark'), drop (e' + 1) tokens)
+    by_fuel zero few e mark mark_is e' mark' far builds builds' = absurd (omega only (inside body pc ins found, few))
+    by_fuel (suc fuel) few e mark mark_is e' mark' far builds builds' =
+      built_instr tokens pc fuel h token_is ∙ nests fuel (drop (pc + 1) tokens)
+        ∙ rw (builds fuel (omega only few), mark_is, builds' fuel (omega only (few, far))) refl
+
+-- Any other instruction.
+plain_reads : (body : List WasmInstr) (at : Layout) (trail : ℕ → List (Option ℕ)) (tokens : List Token) (pc : ℕ) (ins : WasmInstr) (i : Instr)
+    (rest : InstrSeq) (outer : List InstrSeq) (op : WasmOp) → get_elem? body pc ≡ some ins → Goes_on body at trail tokens pc
+    → get_elem? tokens pc ≡ some (inl i) → IsInstr ins i → trail (pc + 1) ≡ trail pc → Goes body at (pc + 1) op rest outer
+    → Reads body at trail tokens pc (InstrSeq.scons i rest) outer
+plain_reads body at trail tokens pc ins i rest outer op found go token_is i_is keeps goes =
+    let (next, next_at) = present body at (pc + 1) op rest outer goes in
+    let (e, mark, last, far, last_at, builds, end_at, trail_e, kind) =
+      go (pc + 1) next rest outer (omega only) next_at (placed body at (pc + 1) op rest outer goes) in
+    (e, mark, last, omega only far, last_at, λ fuel few. by_fuel fuel few e mark builds, end_at, trail_e ∙ keeps, kind)
+  where
+    by_fuel : (fuel : ℕ) → length body ≤ pc + fuel → (e mark : ℕ)
+        → ((fuel : ℕ) → length body ≤ (pc + 1) + fuel → build fuel (drop (pc + 1) tokens) ≡ some ((rest, mark), drop (e + 1) tokens))
+        → build fuel (drop pc tokens) ≡ some ((InstrSeq.scons i rest, mark), drop (e + 1) tokens)
+    by_fuel zero few e mark builds = absurd (omega only (inside body pc ins found, few))
+    by_fuel (suc fuel) few e mark builds =
+      built_instr tokens pc fuel i token_is ∙ nest_plain ins i fuel (drop (pc + 1) tokens) i_is ∙ rw (builds fuel (omega only few)) refl
+
+is_true : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+is_true a b h = grind only h
+
+-- An `if`, with one branch or two.
+if_reads : (body : List WasmInstr) (at : Layout) (trail : ℕ → List (Option ℕ)) (tokens : List Token) (pc : ℕ) (ins : WasmInstr) (bt : BlockType)
+    (inner second rest : InstrSeq) (outer : List InstrSeq) (first start : WasmOp) (other : ℕ) → Known body at trail tokens → get_elem? body pc ≡ some ins
+    → Goes_on body at trail tokens pc → get_elem? tokens pc ≡ some (inl (Instr.if_else bt InstrSeq.snil InstrSeq.snil))
+    → trail (pc + 1) ≡ some other ∷ trail pc → Goes body at (pc + 1) first inner (rest ∷ outer) → Goes body at other start second (rest ∷ outer)
+    → Reads body at trail tokens pc (InstrSeq.scons (Instr.if_else bt inner second) rest) outer
+if_reads body at trail tokens pc ins bt inner second rest outer first start other known found go token_is opens goes there' =
+    let (next, next_at) = present body at (pc + 1) first inner (rest ∷ outer) goes in
+    let (e, mark, last, far, last_at, builds, end_at, trail_e, kind) =
+      go (pc + 1) next inner (rest ∷ outer) (omega only) next_at (placed body at (pc + 1) first inner (rest ∷ outer) goes) in
+    by_kind e mark last far last_at builds end_at (trail_e ∙ opens) kind
+  where
+    header : Instr
+    header = Instr.if_else bt InstrSeq.snil InstrSeq.snil
+    Done : Type 0
+    Done = Reads body at trail tokens pc (InstrSeq.scons (Instr.if_else bt inner second) rest) outer
+    Builds : ℕ → ℕ → ℕ → InstrSeq → Type 0
+    Builds q e mark code = (fuel : ℕ) → length body ≤ q + fuel → build fuel (drop q tokens) ≡ some ((code, mark), drop (e + 1) tokens)
+    one_branch : (fuel : ℕ) → length body ≤ pc + fuel → (e mark e' mark' : ℕ) → pc + 1 ≤ e → mark ≡ 11 → second ≡ InstrSeq.snil
+        → Builds (pc + 1) e mark inner → Builds (e + 1) e' mark' rest
+        → build fuel (drop pc tokens) ≡ some ((InstrSeq.scons (Instr.if_else bt inner second) rest, mark'), drop (e' + 1) tokens)
+    one_branch zero few e mark e' mark' far mark_is none_left builds builds' = absurd (omega only (inside body pc ins found, few))
+    one_branch (suc fuel) few e mark e' mark' far mark_is none_left builds builds' =
+      built_instr tokens pc fuel header token_is
+        ∙ rw (builds fuel (omega only few), mark_is, none_left, builds' fuel (omega only (few, far))) refl
+    two_branches : (fuel : ℕ) → length body ≤ pc + fuel → (e mark e' mark' e'' mark'' : ℕ) → pc + 1 ≤ e → e + 1 ≤ e' → mark ≡ 5 → mark' ≡ 11
+        → Builds (pc + 1) e mark inner → Builds (e + 1) e' mark' second → Builds (e' + 1) e'' mark'' rest
+        → build fuel (drop pc tokens) ≡ some ((InstrSeq.scons (Instr.if_else bt inner second) rest, mark''), drop (e'' + 1) tokens)
+    two_branches zero few e mark e' mark' e'' mark'' far far' mark_is mark_is' builds builds' builds'' = absurd (omega only (inside body pc ins found, few))
+    two_branches (suc fuel) few e mark e' mark' e'' mark'' far far' mark_is mark_is' builds builds' builds'' =
+      built_instr tokens pc fuel header token_is
+        ∙ rw (builds fuel (omega only few), mark_is, builds' fuel (omega only (few, far)), mark_is', builds'' fuel (omega only (few, far, far'))) refl
+    by_kind : (e mark : ℕ) (last : WasmInstr) → pc + 1 ≤ e → get_elem? body e ≡ some last → Builds (pc + 1) e mark inner
+        → at e ≡ (InstrSeq.snil, rest ∷ outer) → trail e ≡ some other ∷ trail pc
+        → ((mark ≡ 11) × (last.op ≡ WasmOp.End)) ⊎ ((mark ≡ 5) × (m : ℕ) × (last.op ≡ WasmOp.ElseJump m)) → Done
+    by_kind e mark last far last_at builds end_at around (inl (mark_is, op_is)) =
+      let same : other ≡ e = by_eqb (eqb other e) refl (rw (op_is, around) at (known.2 e last last_at)) in
+      let none_left : second ≡ InstrSeq.snil =
+        ap (λ p. p.0) (sym (placed body at other start second (rest ∷ outer) there') ∙ ap at same ∙ end_at) in
+      let (next', next_at', at', trail') = behind_end body at trail tokens e last rest outer known last_at op_is end_at in
+      let (e', mark', last', far', last_at', builds', end_at', trail_e', kind') = go (e + 1) next' rest outer (omega only far) next_at' at' in
+      (e', mark', last', omega only (far, far'), last_at',
+        λ fuel few. one_branch fuel few e mark e' mark' far mark_is none_left builds builds', end_at', trail_e' ∙ trail' ∙ ap (drop 1) around, kind')
+      where
+        by_eqb : (b : Bool) → eqb other e ≡ b → closed_at WasmOp.End (some other ∷ trail pc) e (length body) ≡ true → other ≡ e
+        by_eqb true is _ = is_true other e is
+        by_eqb false is h = absurd (cc only (rw is at h))
+    by_kind e mark last far last_at builds end_at around (inr (mark_is, m, op_is)) =
+      let same : other ≡ e + 1 = is_true other (e + 1) (rw (op_is, around) at (known.2 e last last_at)) in
+      let goes'' : Goes body at (e + 1) start second (rest ∷ outer) = subst (λ q. Goes body at q start second (rest ∷ outer)) same there' in
+      let (next', next_at') = present body at (e + 1) start second (rest ∷ outer) goes'' in
+      let (e', mark', last', far', last_at', builds', end_at', trail_e', kind') =
+        go (e + 1) next' second (rest ∷ outer) (omega only far) next_at' (placed body at (e + 1) start second (rest ∷ outer) goes'') in
+      let around' : trail e' ≡ none ∷ trail pc = trail_e' ∙ known.1 e last last_at ∙ rw (op_is, around) refl in
+      let (mark_is', op_is') = closes body trail e' mark' last' (trail pc) (known.2 e') last_at' around' kind' in
+      let (next'', next_at'', at'', trail'') = behind_end body at trail tokens e' last' rest outer known last_at' op_is' end_at' in
+      let (e'', mark'', last'', far'', last_at'', builds'', end_at'', trail_e'', kind'') = go (e' + 1) next'' rest outer (omega only (far, far')) next_at'' at'' in
+      (e'', mark'', last'', omega only (far, far', far''), last_at'',
+        λ fuel few. two_branches fuel few e mark e' mark' e'' mark'' far far' mark_is mark_is' builds builds' builds'',
+        end_at'', trail_e'' ∙ trail'' ∙ ap (drop 1) around', kind'')
+
+-- ---- One place
+
+same_left : (body : List WasmInstr) (at : Layout) (trail : ℕ → List (Option ℕ)) (tokens : List Token) (pc : ℕ) (code code' : InstrSeq) (rests rests' : List InstrSeq)
+    → at pc ≡ (code, rests) → at pc ≡ (code', rests') → Reads body at trail tokens pc code rests → Reads body at trail tokens pc code' rests'
+same_left body at trail tokens pc code code' rests rests' is is' reads =
+    let same : (code, rests) ≡ (code', rests') = sym is ∙ is' in
+    subst (λ (p : InstrSeq × List InstrSeq). Reads body at trail tokens pc p.0 p.1) same reads
+
+one_step : (body : List WasmInstr) (at : Layout) (trail : ℕ → List (Option ℕ)) (tokens : List Token) (pc : ℕ) (ins : WasmInstr) (token : Token)
+    (code : InstrSeq) (rests : List InstrSeq) → Known body at trail tokens → get_elem? body pc ≡ some ins → get_elem? tokens pc ≡ some token → IsSettled ins token
+    → Goes_on body at trail tokens pc → at pc ≡ (code, rests) → (op : WasmOp) → ins.op ≡ op → LaysOutAt body at pc ins op
+    → Reads body at trail tokens pc code rests
+one_step body at trail tokens pc ins token code rests known found token_at stands go here (WasmOp.Block arity base mark) is
+    (bt, inner, rest, outer, first, after, of, goes, goes', _, _) =
+  same_left body at trail tokens pc _ code _ rests (placed body at pc _ _ _ goes) here
+    (header_reads body at trail tokens pc ins (Instr.block bt InstrSeq.snil) (Instr.block bt) inner rest outer first known found go
+      (token_at ∙ ap some (block_token ins bt token arity base mark is of stands)) (λ fuel more. refl) (known.1 pc ins found ∙ rw is refl) goes')
+one_step body at trail tokens pc ins token code rests known found token_at stands go here (WasmOp.Loop arity base start mark) is
+    (bt, inner, rest, outer, first, after, of, goes, goes', _, _) =
+  same_left body at trail tokens pc _ code _ rests (placed body at pc _ _ _ goes) here
+    (header_reads body at trail tokens pc ins (Instr.loop bt InstrSeq.snil) (Instr.loop bt) inner rest outer first known found go
+      (token_at ∙ ap some (loop_token ins bt token arity base start mark is of stands)) (λ fuel more. refl) (known.1 pc ins found ∙ rw is refl) goes')
+one_step body at trail tokens pc ins token code rests known found token_at stands go here (WasmOp.If arity base other mark) is
+    (bt, inner, second, rest, outer, first, start, after, of, goes, goes', there', _, _) =
+  same_left body at trail tokens pc _ code _ rests (placed body at pc _ _ _ goes) here
+    (if_reads body at trail tokens pc ins bt inner second rest outer first start other known found go
+      (token_at ∙ ap some (if_token ins bt token arity base other mark is of stands)) (known.1 pc ins found ∙ rw is refl) goes' there')
+one_step body at trail tokens pc ins token code rests known found token_at stands go here (WasmOp.ElseJump mark) is (rests', goes, _) =
+  same_left body at trail tokens pc _ code _ rests (placed body at pc _ _ _ goes) here
+    (pc, 5, ins, omega only, found,
+      λ fuel few. built_mark tokens pc 5 fuel (length body) (token_at ∙ ap some (else_token ins token mark is stands)) (inside body pc ins found) few,
+      placed body at pc _ _ _ goes, refl, inr (refl, mark, is))
+one_step body at trail tokens pc ins token code rests known found token_at stands go here WasmOp.End is (rests', goes, _) =
+  same_left body at trail tokens pc _ code _ rests (placed body at pc _ _ _ goes) here
+    (pc, 11, ins, omega only, found,
+      λ fuel few. built_mark tokens pc 11 fuel (length body) (token_at ∙ ap some (end_token ins token is stands)) (inside body pc ins found) few,
+      placed body at pc _ _ _ goes, refl, inl (refl, is))
+one_step body at trail tokens pc ins token code rests known found token_at stands go here _ is l =
+  let (i, rest, outer, op', i_is, goes, goes') = l in
+  same_left body at trail tokens pc _ code _ rests (placed body at pc _ _ _ goes) here
+    (plain_reads body at trail tokens pc ins i rest outer op' found go (token_at ∙ ap some (same_token ins i token i_is stands)) i_is
+      (known.1 pc ins found ∙ rw is refl) goes')
+
+read_on : (n : ℕ) (body : List WasmInstr) (at : Layout) (trail : ℕ → List (Option ℕ)) (tokens : List Token) (pc : ℕ) (ins : WasmInstr) (code : InstrSeq)
+    (rests : List InstrSeq) → Known body at trail tokens → get_elem? body pc ≡ some ins → length body ≤ pc + n → at pc ≡ (code, rests)
+    → Reads body at trail tokens pc code rests
+read_on zero body at trail tokens pc ins code rests known found few here = absurd (omega only (inside body pc ins found, few))
+read_on (suc n) body at trail tokens pc ins code rests known found few here =
+    let (token, token_at) = there tokens pc (rw (sym known.3) at (inside body pc ins found)) in
+    one_step body at trail tokens pc ins token code rests known found token_at (known.4 pc ins token found token_at)
+      (λ q next code' rests' after next_at here'. read_on n body at trail tokens q next code' rests' known next_at (omega only (after, few)) here')
+      here ins.op refl (known.0 pc ins found)
+
+-- The tree at the first place, from the tokens of the whole body.
+pub whole_tree : (body : List WasmInstr) (at : Layout) (op : WasmOp) (code : InstrSeq) → LaysOut body at → Goes body at 0 op code []
+    → ((trail : ℕ → List (Option ℕ)) → Follows body trail → trail 0 ≡ [ none ] → (p : ℕ) → Closed body trail p)
+    → (tokens : List Token) (fuel : ℕ) → length tokens ≡ length body → length body ≤ fuel
+    → ((k : ℕ) (ins : WasmInstr) (token : Token) → get_elem? body k ≡ some ins → get_elem? tokens k ≡ some token → IsSettled ins token)
+    → build fuel tokens ≡ some ((code, 11), [])
+whole_tree body at op code laid goes closed tokens fuel same few stands =
+    let (trail, starts, follows) = the_trail body in
+    let (ins, found) = present body at 0 op code [] goes in
+    let shut = closed trail follows starts in
+    let (e, mark, last, _, last_at, builds, _, trail_e, kind) =
+      read_on (length body) body at trail tokens 0 ins code [] (laid, follows, shut, same, stands) found (omega only) (placed body at 0 op code [] goes) in
+    let around : trail e ≡ none ∷ [] = trail_e ∙ starts in
+    let (mark_is, op_is) = closes body trail e mark last [] (shut e) last_at around kind in
+    let ends : e + 1 ≡ length body = is_true (e + 1) (length body) (rw (op_is, around) at (shut e last last_at)) in
+    builds fuel (omega only few) ∙ rw (mark_is, cut_all tokens (e + 1) (same ∙ sym ends)) refl
