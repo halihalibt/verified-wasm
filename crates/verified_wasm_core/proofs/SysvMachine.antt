@@ -90,13 +90,24 @@ read_contained _ _ lo hi =
                 (inr (omega only lo, omega only hi),
                   (inr (omega only lo, omega only hi), tt))))))))
 
-translation : (sb : SandboxRegions) (len : Nat) (kind : AccessKind) (la : U64) (addr : Nat) →
+translation_read : (sb : SandboxRegions) (len : Nat) (la : U64) (addr : Nat) →
     toNat la ≡ addr → sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
     flat_translate sb len la
-      (record { kind = kind; privilege = Privilege.user; width = Size32Up.b64 })
+      (record { kind = AccessKind.read; privilege = Privilege.user; width = Size32Up.b64 })
       ≡ Translation.ok addr
 unfolding flat_translate sandbox_allows_access Access-isUser Access-isShadow
-translation sb len kind la addr here lo hi =
+translation_read sb len la addr here lo hi =
+    let inside : ((sb.scratch_base ≤ᵇ addr) && (addr <ᵇ sb.scratch_base + sb.scratch_cap)) ≡ true =
+      grind_qf only (lo, hi) in
+    rw (here, inside, or_true ((sb.mem_base ≤ᵇ addr) && (addr <ᵇ sb.mem_base + sb.mem_cap)))
+
+translation_write : (sb : SandboxRegions) (len : Nat) (la : U64) (addr : Nat) →
+    toNat la ≡ addr → sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
+    flat_translate sb len la
+      (record { kind = AccessKind.write; privilege = Privilege.user; width = Size32Up.b64 })
+      ≡ Translation.ok addr
+unfolding flat_translate sandbox_allows_access Access-isUser Access-isShadow
+translation_write sb len la addr here lo hi =
     let inside : ((sb.scratch_base ≤ᵇ addr) && (addr <ᵇ sb.scratch_base + sb.scratch_cap)) ≡ true =
       grind_qf only (lo, hi) in
     rw (here, inside, or_true ((sb.mem_base ≤ᵇ addr) && (addr <ᵇ sb.mem_base + sb.mem_cap)))
@@ -126,7 +137,46 @@ unfolding ProgWp steps frame_steps
     Physical.locate Physical.locateLines Physical.locateInPage Physical.translate
     Physical.store Physical.storePieces Physical.storePiece Physical.mayRepeat Physical.split
     Physical.tears Physical.tearing Physical.within Physical.Atomicity-isMove
-push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi next = next
+push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi next =
+    let la = Bits.ofNat 64 (rsp0 - 8) in
+    let la_nat : toNat la ≡ rsp0 - 8 =
+      unfold BitVec.ofNat BitVec.toNat in omega only (hi, valid.scratch_canonical) in
+    let low_end : toNat la + (8 - 1) < 2 ^ 47 =
+      omega only (la_nat, hi, valid.scratch_canonical) in
+    let low_start : toNat la < 2 ^ 47 = omega only low_end in
+    let low_last : toNat (Segmentation.lastByte la 8) < 2 ^ 47 =
+      unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
+    let sp_down : Bits.zext 64
+          (Bits.slice (get r.gpr Gpr.rsp + BitVec.neg (8 # 64)) 0 64) ≡ la =
+      rw at_rsp (BitVec.ext _ _
+        (unfold BitVec.add BitVec.neg BitVec.ofNat BitVec.toNat in
+          omega only (hi, valid.scratch_canonical, lo))) in
+    let down_eq : add_bits (Bits.ofNat 64 rsp0) (BitVec.neg (8 # 64)) ≡ la =
+      BitVec.ext _ _
+        (unfold BitVec.add BitVec.neg BitVec.ofNat BitVec.toNat in
+          omega only (hi, valid.scratch_canonical, lo)) in
+    let no_lass = not-lassViolation_of_low r la 8 low_end
+      (record { kind = AccessKind.write; privilege = Privilege.user; width = Size32Up.b64 })
+      refl in
+    let align_off : Access.checksAlignment r ≡ false =
+      unfold Access.checksAlignment in rw (user.no_ac, and-false r.cr0.am) in
+    let page_ok : (min 8 (4096 - toNat la % 4096) == 8) ≡ true =
+      grind_qf only (la_nat, aligned) in
+    let line_ok : (8 ≤ᵇ 64 - toNat la % 64) ≡ true = grind_qf only (la_nat, aligned) in
+    let whole : ((rsp0 - 8) % 8 + 8 ≤ᵇ 8) ≡ true = grind_qf only aligned in
+    rw (user.long_mode, user.no_ignores_tags, sp_down, wrap_same la, zero_add la, wrap_same la,
+        canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,
+        user.user_mode, user.long_mode, no_lass, align_off,
+        page_ok, line_ok, user.user_mode, user.long_mode, wrap_same la,
+        translation_write sb (List.length code) la (rsp0 - 8) la_nat lo
+          (omega only hi),
+        whole, zext_self (get r.gpr src), shift_none (get r.gpr src),
+        append-nil (bytes_to_accesses (Loc-place (List.range' (rsp0 - 8) 8) (get r.gpr src))),
+        user.long_mode, at_rsp,
+        splice_all (Bits.ofNat 64 rsp0)
+          (add_bits (Bits.ofNat 64 rsp0) (BitVec.neg (8 # 64))),
+        down_eq)
+      (tt, next)
 
 -- A slot write leaves every disjoint slot reading as before.
 pub read_elsewhere : (m : Contents) (addr : Nat) (v : U64) (b : Nat) →
@@ -139,7 +189,8 @@ read_elsewhere m addr v b apart =
         (elim apart [ | inl lo ↦ inl (grind_qf only (hit, lo))
                      | inr hi ↦ inr (grind_qf only (hit, hi)) ]))
 
--- Restore a register from the slot at the stack pointer.
+-- Restore a register from the slot at the stack pointer. The stack
+-- pointer moves first, so the destination write lands on top of it.
 pub pop_reg : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r : Regs)
     (m : Contents) (Post : Regs → Contents → List MemoryAccess → Type 0)
     (dst : Gpr) (addr : Nat) (v : U64) →
@@ -147,14 +198,51 @@ pub pop_reg : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r
     get r.gpr Gpr.rsp ≡ Bits.ofNat 64 addr → addr % 8 ≡ 0 →
     sb.scratch_base ≤ addr → addr + 8 ≤ sb.scratch_base + sb.scratch_cap →
     read_u64_mem m addr ≡ v →
-    Post (record r { gpr = set (set r.gpr dst v) Gpr.rsp (Bits.ofNat 64 (addr + 8)) })
+    Post (record r { gpr = set (set r.gpr Gpr.rsp (Bits.ofNat 64 (addr + 8))) dst v })
       m (loc_to_accesses false (List.range' addr 8)) →
     ProgWp sb code (dispatch (x86_pop64 dst) (record { cpu = cpu; start = start }) r) m Post
 unfolding ProgWp steps frame_steps read_u64_mem
     Physical.locate Physical.locateLines Physical.locateInPage Physical.translate
     Physical.load Physical.loadPieces Physical.loadPiece Physical.split Physical.tears
     Physical.tearing Physical.within
-pop_reg sb code cpu start r m post dst addr v valid user at_rsp aligned lo hi slot next = next
+pop_reg sb code cpu start r m post dst addr v valid user at_rsp aligned lo hi slot next =
+    let la = Bits.ofNat 64 addr in
+    let la_nat : toNat la ≡ addr =
+      unfold BitVec.ofNat BitVec.toNat in omega only (hi, valid.scratch_canonical) in
+    let low_end : toNat la + (8 - 1) < 2 ^ 47 =
+      omega only (la_nat, hi, valid.scratch_canonical) in
+    let low_start : toNat la < 2 ^ 47 = omega only low_end in
+    let low_last : toNat (Segmentation.lastByte la 8) < 2 ^ 47 =
+      unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
+    let sp_same : Bits.zext 64 (Bits.slice (get r.gpr Gpr.rsp + (0 # 64)) 0 64) ≡ la =
+      rw at_rsp (ap (λ x. Bits.zext 64 (Bits.slice x 0 64)) (add_zero la) ∙ slice_all la) in
+    let up_eq : add_bits la (8 # 64) ≡ Bits.ofNat 64 (addr + 8) =
+      BitVec.ext _ _
+        (unfold BitVec.add BitVec.ofNat BitVec.toNat in
+          omega only (hi, valid.scratch_canonical)) in
+    let no_lass = not-lassViolation_of_low r la 8 low_end
+      (record { kind = AccessKind.read; privilege = Privilege.user; width = Size32Up.b64 })
+      refl in
+    let align_off : Access.checksAlignment r ≡ false =
+      unfold Access.checksAlignment in rw (user.no_ac, and-false r.cr0.am) in
+    let page_ok : (min 8 (4096 - toNat la % 4096) == 8) ≡ true =
+      grind_qf only (la_nat, aligned) in
+    let line_ok : (8 ≤ᵇ 64 - toNat la % 64) ≡ true = grind_qf only (la_nat, aligned) in
+    let whole : (addr % 8 + 8 ≤ᵇ 8) ≡ true = grind_qf only aligned in
+    let val_simp : ((0 # 64) ||| (Bits.zext 64 v <<< 0)) ≡ v =
+      ap (λ x. (0 # 64) ||| (x <<< 0)) (zext_self v)
+      ∙ ap (λ x. (0 # 64) ||| x) (shift_left_none v) ∙ or_none v in
+    rw (user.no_shadow, user.long_mode, at_rsp, sp_same, user.no_ignores_tags,
+        zero_add la, wrap_same la,
+        canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,
+        user.user_mode, user.long_mode, no_lass, align_off,
+        page_ok, line_ok, user.user_mode, user.long_mode, wrap_same la,
+        translation_read sb (List.length code) la addr la_nat lo hi,
+        whole, slot, val_simp, zext_self v,
+        append-nil (loc_to_accesses false (List.range' addr 8)),
+        user.long_mode, at_rsp, splice_all la (add_bits la (8 # 64)), up_eq,
+        zext_self v)
+      next
 
 -- Consume the return slot and go back to the caller.
 pub ret_rule : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start r : Regs)
@@ -172,4 +260,75 @@ unfolding ProgWp steps read_u64_mem
     Physical.load Physical.loadPieces Physical.loadPiece Physical.split Physical.tears
     Physical.tearing Physical.within
 ret_rule sb code cpu start r m post rsp0 ret_rip valid user at_rsp aligned lo hi slot
-    ret_low next = next
+    ret_low next =
+    let la = Bits.ofNat 64 rsp0 in
+    let la_nat : toNat la ≡ rsp0 =
+      unfold BitVec.ofNat BitVec.toNat in omega only (hi, valid.scratch_canonical) in
+    let low_end : toNat la + (8 - 1) < 2 ^ 47 =
+      omega only (la_nat, hi, valid.scratch_canonical) in
+    let low_start : toNat la < 2 ^ 47 = omega only low_end in
+    let low_last : toNat (Segmentation.lastByte la 8) < 2 ^ 47 =
+      unfold BitVec.add BitVec.ofNat BitVec.toNat in omega only low_end in
+    let sp_same : Bits.zext 64 (Bits.slice (la + (0 # 64)) 0 64) ≡ la =
+      ap (λ x. Bits.zext 64 (Bits.slice x 0 64)) (add_zero la) ∙ slice_all la in
+    let up_eq : add_bits la (8 # 64) ≡ Bits.ofNat 64 (rsp0 + 8) =
+      BitVec.ext _ _
+        (unfold BitVec.add BitVec.ofNat BitVec.toNat in
+          omega only (hi, valid.scratch_canonical)) in
+    let no_lass = not-lassViolation_of_low r la 8 low_end
+      (record { kind = AccessKind.read; privilege = Privilege.user; width = Size32Up.b64 })
+      refl in
+    let align_off : Access.checksAlignment r ≡ false =
+      unfold Access.checksAlignment in rw (user.no_ac, and-false r.cr0.am) in
+    let page_ok : (min 8 (4096 - toNat la % 4096) == 8) ≡ true =
+      grind_qf only (la_nat, aligned) in
+    let line_ok : (8 ≤ᵇ 64 - toNat la % 64) ≡ true = grind_qf only (la_nat, aligned) in
+    let whole : (rsp0 % 8 + 8 ≤ᵇ 8) ≡ true = grind_qf only aligned in
+    let val_simp : ((0 # 64) ||| (Bits.zext 64 ret_rip <<< 0)) ≡ ret_rip =
+      ap (λ x. (0 # 64) ||| (x <<< 0)) (zext_self ret_rip)
+      ∙ ap (λ x. (0 # 64) ||| x) (shift_left_none ret_rip) ∙ or_none ret_rip in
+    let last1 : Segmentation.lastByte ret_rip 1 ≡ ret_rip = add_zero ret_rip in
+    let r_sp1 = record r { gpr = set r.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 + 8)) } in
+    let can_ret = canonical_of_low ret_rip ret_low r_sp1 in
+    let u_sp1 : IsUserState64 r_sp1 =
+      record {
+        long_mode = user.long_mode; user_mode = user.user_mode; df_clear = user.df_clear;
+        no_tf = user.no_tf; no_ac = user.no_ac; no_breakpoints = user.no_breakpoints;
+        no_trap_pending = user.no_trap_pending; no_shadow = user.no_shadow;
+        no_tracking = user.no_tracking; no_uaie = user.no_uaie;
+        no_ignores_tags = user.no_ignores_tags; no_pvi = user.no_pvi;
+        has_sse = user.has_sse; no_em = user.no_em; no_ts = user.no_ts;
+        default_mxcsr = user.default_mxcsr } in
+    let r_ret = record r_sp1 { rip = ret_rip } in
+    let u_ret : IsUserState64 r_ret =
+      record {
+        long_mode = user.long_mode; user_mode = user.user_mode; df_clear = user.df_clear;
+        no_tf = user.no_tf; no_ac = user.no_ac; no_breakpoints = user.no_breakpoints;
+        no_trap_pending = user.no_trap_pending; no_shadow = user.no_shadow;
+        no_tracking = user.no_tracking; no_uaie = user.no_uaie;
+        no_ignores_tags = user.no_ignores_tags; no_pvi = user.no_pvi;
+        has_sse = user.has_sse; no_em = user.no_em; no_ts = user.no_ts;
+        default_mxcsr = user.default_mxcsr } in
+    let z16_0 : Bits.zext 64 (0 # 16) ≡ 0 # 64 =
+      unfold Bits.zext BitVec.setWidth BitVec.ofNat BitVec.toNat in refl in
+    let set_set_rsp :
+        set (set r.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 + 8))) Gpr.rsp
+            (add_bits (Bits.ofNat 64 (rsp0 + 8)) (0 # 64))
+          ≡ set r.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 + 8)) =
+      rw (add_zero (Bits.ofNat 64 (rsp0 + 8)))
+        (unfold get set in refl) in
+    rw (user.no_shadow, user.long_mode, at_rsp, sp_same, user.no_ignores_tags,
+        zero_add la, wrap_same la,
+        canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,
+        user.user_mode, user.long_mode, no_lass, align_off,
+        page_ok, line_ok, user.user_mode, user.long_mode, wrap_same la,
+        translation_read sb (List.length code) la rsp0 la_nat lo hi,
+        whole, slot, val_simp, zext_self ret_rip, wrap_same ret_rip,
+        user.long_mode, at_rsp, splice_all la (add_bits la (8 # 64)), up_eq,
+        zext_self ret_rip, zero_add ret_rip, wrap_same ret_rip, last1, can_ret,
+        u_ret.long_mode, z16_0,
+        splice_all (Bits.ofNat 64 (rsp0 + 8))
+          (add_bits (Bits.ofNat 64 (rsp0 + 8)) (0 # 64)),
+        set_set_rsp,
+        append-nil (loc_to_accesses false (List.range' rsp0 8)))
+      next

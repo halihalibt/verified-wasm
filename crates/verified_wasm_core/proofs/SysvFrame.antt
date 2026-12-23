@@ -8,6 +8,7 @@ from Rattle.verified_wasm_core.crate.proofs.SysvEpilogue use epilogue
 from Rattle.verified_wasm_core.crate.proofs.SysvPrologue use prologue
 from Rattle.verified_wasm_core.crate.proofs.SysvStep use epi_bytes, pro_bytes
 from X86.Init use List, Nat, [], ◌++◌, ◌≡◌, ◌∷◌
+use X86.Std.List
 from std.Path use ◌∙◌
 
 drop_prefix : (xs ys : List Nat) → List.drop (List.length xs) (xs ++ ys) ≡ ys

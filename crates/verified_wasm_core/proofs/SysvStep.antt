@@ -110,7 +110,7 @@ step_to cpu sb code r m k here chunk rest ins stop_rip Q low both filled at_here
     let in_range :
         ((sb.code_base ≤ᵇ Bits.toNat r.rip) &&
           (Bits.toNat r.rip <ᵇ sb.code_base + List.length code)) ≡ true =
-      rw addr (grind_qf only fits) in
+      rw addr (grind_qf only (fits, filled)) in
     let off : Bits.toNat r.rip - sb.code_base ≡ here = omega only addr in
     let apx = r.cr4.osxsave && r.xcr0.apx in
     let parsed =
