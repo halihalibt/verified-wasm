@@ -2,7 +2,7 @@
 -- stack-segment accesses at the current stack pointer; the slot must lie
 -- in the scratch region, which is where the host stack lives. The return
 -- consumes the slot the caller left at the top of that stack.
-from Prim.Native.Nat use ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ◌%◌, ◌/◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.verified_wasm_core.crate.proofs.DivRemArrive use still_user
 from Rattle.verified_wasm_core.crate.proofs.FuelMachine use elsewhere, written
 from Rattle.verified_wasm_core.crate.proofs.SfiMachine use steps
@@ -19,7 +19,7 @@ use X86.Base.Bits
 from X86.Base.Bits use Byte, toNat
 from X86.Base.Size use Size16Up-size, Size32Up-size, bits
 from X86.Base.Prelude use Compare, compareNat, ◌<ᵇ◌, ◌≤ᵇ◌
-from X86.Base.Size use Size32Up
+from X86.Base.Size use Size16Up, Size32Up
 from X86.Base.Table use get, set
 use X86.Base.Table
 from X86.Config.Config use CpuModel
@@ -36,7 +36,7 @@ use X86.Sem.Physical
 use X86.Sem.Segmentation
 use X86.Sem.Stack
 from X86.State.Mode use is64Bit, long64
-from X86.State.Regs use Gpr, Regs, eqGpr
+from X86.State.Regs use Gpr, Regs, eqGpr, segment, ss
 from X86.State.Translation use Access-isShadow, Access-isUser, AccessKind, Privilege, Translation
 use X86.Std.BitVec
 use X86.Std.List
@@ -174,9 +174,18 @@ push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi nex
       grind_qf only (la_nat, aligned) in
     let line_ok : (8 ≤ᵇ 64 - toNat la % 64) ≡ true = grind_qf only (la_nat, aligned) in
     let whole : ((rsp0 - 8) % 8 + 8 ≤ᵇ 8) ≡ true = grind_qf only aligned in
-    rw (user.long_mode, user.no_ignores_tags, sp_down, wrap_same la, zero_add la,
-        wrap_same la,
-        canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,
+    let can1 : Segmentation.canonical r (Bits.zext 64 (Bits.zext
+          (bits (Size32Up-size (if is64Bit long64 then Size32Up.b64 else Size32Up.b32)))
+          (BitVec.add (if is64Bit long64 then Segmentation.longModeBase r ss
+            else (segment r ss).base) la))) ≡ true =
+      canonical_of_low la low_start r in
+    let can2 : Segmentation.canonical r (BitVec.add (Bits.zext 64 (Bits.zext
+          (bits (Size32Up-size (if is64Bit long64 then Size32Up.b64 else Size32Up.b32)))
+          (BitVec.add (if is64Bit long64 then Segmentation.longModeBase r ss
+            else (segment r ss).base) la)))
+          (Bits.ofNat 64 (bits (Size16Up-size Size16Up.b64) / 8 - 1))) ≡ true =
+      canonical_of_low (Segmentation.lastByte la 8) low_last r in
+    rw (user.long_mode, user.no_ignores_tags, sp_down, can1, can2,
         user.user_mode, user.long_mode, no_lass, align_off,
         page_ok, line_ok, user.user_mode, user.long_mode, wrap_same la,
         translation_write sb (List.length code) la (rsp0 - 8) la_nat (omega only lo)
