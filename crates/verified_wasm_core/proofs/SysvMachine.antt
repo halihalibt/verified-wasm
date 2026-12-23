@@ -138,6 +138,7 @@ pub push_reg : (sb : SandboxRegions) (code : List Byte) (cpu : CpuModel) (start 
     ProgWp sb code (dispatch (x86_push64 src) (record { cpu = cpu; start = start }) r) m Post
 unfolding ProgWp steps frame_steps
     Segmentation.checked Segmentation.canonicalRange Segmentation.start Segmentation.longModeBase
+    is64Bit long64 bits Size32Up-size Size16Up-size
     Physical.locate Physical.locateLines Physical.locateInPage Physical.translate
     Physical.store Physical.storePieces Physical.storePiece Physical.mayRepeat Physical.split
     Physical.tears Physical.tearing Physical.within Physical.Atomicity-isMove
@@ -172,8 +173,7 @@ push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi nex
       grind_qf only (la_nat, aligned) in
     let line_ok : (8 ≤ᵇ 64 - toNat la % 64) ≡ true = grind_qf only (la_nat, aligned) in
     let whole : ((rsp0 - 8) % 8 + 8 ≤ᵇ 8) ≡ true = grind_qf only aligned in
-    let mode64 : is64Bit long64 ≡ true = refl in
-    rw (user.long_mode, user.no_ignores_tags, sp_down, mode64, wrap_same la, zero_add la,
+    rw (user.long_mode, user.no_ignores_tags, sp_down, wrap_same la, zero_add la,
         wrap_same la,
         canonical_of_low la low_start r, canonical_of_low (Segmentation.lastByte la 8) low_last r,
         user.user_mode, user.long_mode, no_lass, align_off,

@@ -176,7 +176,8 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
         (pop_reg sb image cpu entry.regs
           (record entry.regs {
             rip = Bits.ofNat 64 (sb.code_base + (List.length before + 1)) })
-          entry.mem _ Gpr.rbp (rsp0 - 16) saved_rbp valid user at_rsp
+          entry.mem _ Gpr.rbp (rsp0 - 16) saved_rbp valid
+          (still_user entry.regs _ entry.regs.gpr entry.regs.flags refl user) at_rsp
           (omega only aligned) (omega only lo) (omega only (lo, hi)) slot_bp
           (step_to cpu sb image r1 entry.mem 1 (List.length before + 1)
             (as_bytes [ 0x5B ]) (as_bytes [ 0xC3 ] ++ after) (x86_pop64 Gpr.rbx) ret_rip
@@ -188,7 +189,8 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
               (record r1 {
                 rip = Bits.ofNat 64 (sb.code_base + (List.length before + 1 + 1)) })
               entry.mem _ Gpr.rbx (rsp0 - 8) saved_rbx valid
-              (still_user entry.regs _ g1 entry.regs.flags refl user)
+              (still_user r1 _ g1 entry.regs.flags refl
+                (still_user entry.regs _ g1 entry.regs.flags refl user))
               (other (set entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 16 + 8))) Gpr.rbp
                   Gpr.rsp saved_rbp (λ e. absurd cc)
               ∙ same entry.regs.gpr Gpr.rsp (Bits.ofNat 64 (rsp0 - 16 + 8))
@@ -205,7 +207,8 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
                   (record r2 {
                     rip = Bits.ofNat 64 (sb.code_base + (List.length before + 2 + 1)) })
                   entry.mem _ rsp0 ret_rip valid
-                  (still_user entry.regs _ g2 entry.regs.flags refl user)
+                  (still_user r2 _ g2 entry.regs.flags refl
+                    (still_user entry.regs _ g2 entry.regs.flags refl user))
                   (other (set g1 Gpr.rsp (Bits.ofNat 64 (rsp0 - 8 + 8))) Gpr.rbx Gpr.rsp
                       saved_rbx (λ e. absurd cc)
                   ∙ same g1 Gpr.rsp (Bits.ofNat 64 (rsp0 - 8 + 8))
