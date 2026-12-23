@@ -223,7 +223,7 @@ directcalls-link_direct_calls-loop-i-preserved known =
                   (omega only (inv.0, known.loop-i-test.is, known.len.ensures.value))) in
             elim (way.loop-j.invariant.6 j q
                 (omega only (below, way.loop-j.invariant.0, way.loop-j-test.is))
-                (get_of_take _ _ _ _ found)) [
+                (get_of_take known.args.call_sites.now known.loop-i.i j q found)) [
               | inl left ↦ inl (omega only (left, known.opcode.is, known.if-p-eq0.is))
               | inr right ↦ inr (omega only (right, known.after.is)) ]
         | inr way ↦ λ j q found.
