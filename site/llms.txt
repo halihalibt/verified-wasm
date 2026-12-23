@@ -4,6 +4,7 @@
 
 - Live Arena & Docs: https://verifiedwasm.org
 - pnp.fun Track Hub: https://pnp.fun/verified-wasm/
+- Reward Scope: Nontransferable on-chain `ResearchV6` research points & 20% reuse royalties only (no committed cash/token prize pool). NOT eligible for the 1,000,000 GEN ETHPQ research bounty pool or 300 GLP GenLayer Portal task (those apply exclusively to the 6 `ethpq.org` tracks).
 - GenLayer Studionet (`chainId 61999`): `ResearchV6` `0xcE170D24C9CfCfE2078e1b32fa286121d199Bbc8` · `WalletIntake` `0xfa07F2D607735E899b90aFFaEE0ab5E88c6540dc`
 - Repository: https://github.com/MuncleUscles/verified-wasm
 - Subset Coverage Table: docs/WASM_COVERAGE.md

@@ -136,7 +136,7 @@
     "corpus/adversarial/overlong_leb128_6byte.wasm": "9003c9fe9807452cf47d7efc4bc48ad940684d00748b98df9262b5ba4da5d0e1",
     "corpus/adversarial/stack_underflow.wasm": "3900d6fd319bd620511ab66e4498ede45f7a6b603745e8e25e33d1b37229cb37",
     "corpus/adversarial/traps.wasm": "0554d6b853cb46184cce4f79e5fe70056d1fd80497645cd1beba0316c9ecc296",
-    "verifier/verify_submission.py": "9df8b1d69837df7381e3a5a351f10402438be0c1db0809012a17b03c2a9c98be",
+    "verifier/verify_submission.py": "bf18677c43cda9ad6f989d5339c66218dc9aedb58bbd759e23b7ca31d0dacf18",
     "verifier/Dockerfile": "7b0c3a88415e80a8f1abe21ae99846d4fe0c252227f159f490234ad7122c74ed",
     "verifier/diff_oracle/Cargo.toml": "a339dfff750144036015638a4b98f741521374a2db048b06b7361a8fd2973ca8",
     "verifier/diff_oracle/src/main.rs": "7cd36e1f17fe880b8fbd6e55db807e14ac5167bfbd1edf5f370ddb26a72ebc12",

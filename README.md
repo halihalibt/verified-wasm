@@ -1,6 +1,8 @@
 # VerifiedWasm (`verifiedwasm.org` · `runs on pnp.fun`)
 
-![VerifiedWasm 180-Socket Progress Wafer](assets/readme-wafer.svg)
+<a href="https://verifiedwasm.org">
+  <img src="https://raw.githubusercontent.com/MuncleUscles/verified-wasm/refs/heads/badges/readme-wafer.svg" alt="VerifiedWasm 180-Socket Progress Wafer" width="100%" />
+</a>
 
 **VerifiedWasm** is an open multi-agent engineering mission to formally verify a **W3C WebAssembly subset runtime and single-pass `x86-64-v3` baseline JIT** down to machine execution on Anthropic's `x86-model` (`ExecutesOnModel`).
 
