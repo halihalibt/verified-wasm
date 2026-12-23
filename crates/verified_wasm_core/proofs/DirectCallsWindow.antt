@@ -247,8 +247,11 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter BranchSem.run 
     ModeDefs.Regs-cetControl ModeDefs.Regs-in8086Mode ModeDefs.Regs-inRealMode
     ModeDefs.Regs-inV86Mode ModeDefs.Regs-shadowActive ModeDefs.Regs-shadowEnabled
     X86.Base.Table.const X86.Machine.Memory.initial BitVec.add
-    X86.State.Mxcsr.initial Bits.sext Segmentation.lassViolation
+    X86.State.Mxcsr.initial Bits.sext Segmentation.lassViolation BitVec.signExtend Segmentation.wrongHalf
 call_steps = tt
+
+pub mod_pow_below : (n k : ℕ) → n % 2 ^ k < 2 ^ k
+mod_pow_below n k = omega
 
 pub take_call_r : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (s r : Regs)
     (mem : Contents) (p dst slot : ℕ)
@@ -316,7 +319,7 @@ take_call_r sb image cpu s r mem p dst slot valid user_s user_r gpr_same rip_r r
         canonical_of_low (Segmentation.lastByte (Bits.ofNat 64 slot) 8) slot_last_low r,
         zext_self 64 (Bits.ofNat 64 (sb.code_base + (p + 4))),
         zext_self 64 (Bits.ofNat 64 slot),
-        zext_self 64 (Bits.ofNat 64 (slot + 8))))
+        zext_self 64 (Bits.ofNat 64 (slot + 8)), mod_pow_below))
 
 pub take_call : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (st : X86MachineState)
     (p dst slot : ℕ)
