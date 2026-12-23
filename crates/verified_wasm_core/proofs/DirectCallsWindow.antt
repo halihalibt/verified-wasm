@@ -316,7 +316,7 @@ take_call_r sb image cpu s r mem p dst slot valid user_s user_r gpr_same rip_r r
         canonical_of_low (Segmentation.lastByte (Bits.ofNat 64 slot) 8) slot_last_low r,
         zext_self 64 (Bits.ofNat 64 (sb.code_base + (p + 4))),
         zext_self 64 (Bits.ofNat 64 slot),
-        zext_self 64 (Bits.ofNat 64 (slot + 8)), BitVec.mod_pow_below 64 (sb.code_base + dst), BitVec.mod_pow_below 64 slot, BitVec.mod_pow_below 64 (slot + 8), BitVec.mod_pow_below 32 (call_word p dst)))
+        zext_self 64 (Bits.ofNat 64 (slot + 8)), BitVec.mod_pow_below 64 (sb.code_base + dst), BitVec.mod_pow_below 64 slot, BitVec.mod_pow_below 64 (slot + 8), BitVec.mod_pow_below 32 (Bits.toNat (call_word p dst))))
 
 pub take_call : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (st : X86MachineState)
     (p dst slot : ℕ)
