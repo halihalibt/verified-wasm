@@ -167,7 +167,7 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
       rsp0 + 8 ≤ sb.scratch_base + sb.scratch_cap →
       get entry.regs.gpr Gpr.rsp ≡ Bits.ofNat 64 rsp0 →
       Runs C 3 (regs_at C 0 entry.regs.gpr entry.regs.flags)
-  unfolding ModelWp
+  unfolding ModelWp set get
   run aligned lo hi at_rsp =
       one C 2 0 1 entry.regs.gpr entry.regs.flags _ first
         (push_reg sb image cpu _
