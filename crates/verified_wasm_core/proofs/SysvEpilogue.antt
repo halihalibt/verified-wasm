@@ -150,15 +150,20 @@ module _ (sb : SandboxRegions) (before after : List Byte) (cpu : CpuModel)
   execute rip aligned lo hi at_rsp slot_bp slot_bx slot_ret ret_low ret_out =
       let apart : (o : Nat) → o ≤ 3 →
           (Bits.ofNat 64 (sb.code_base + (List.length before + o)) == ret_rip) ≡ false =
-        λ o small. elim ret_out
-          [ | inl h ↦ grind_qf only (h, low, fits)
-           | inr h ↦ grind_qf only (h, low, fits, small) ] in
+        λ o small.
+          let nat_eq : toNat (Bits.ofNat 64 (sb.code_base + (List.length before + o))) ≡
+              sb.code_base + (List.length before + o) =
+            unfold BitVec.ofNat BitVec.toNat in omega only (low, fits, small) in
+          elim ret_out
+            [ | inl h ↦ grind_qf only (h, nat_eq, low, fits, small)
+             | inr h ↦ grind_qf only (h, nat_eq, low, fits, small) ] in
       let e1 : rsp0 - 16 + 8 ≡ rsp0 - 8 = omega only lo in
       let e2 : rsp0 - 8 + 8 ≡ rsp0 = omega only lo in
       step_to cpu sb image entry.regs entry.mem 2 (List.length before)
         (as_bytes [ 0x5D ]) (as_bytes [ 0x5B, 0xC3 ] ++ after) (x86_pop64 Gpr.rbp) ret_rip Q0
         low pop_rbp_decodes omega
-        (held 0) (omega only (length_append before (as_bytes epi_bytes ++ after), fits))
+        (ap (λ n. List.drop n image) omega ∙ held 0)
+        (omega only (length_append before (as_bytes epi_bytes ++ after), fits))
         rip (rw rip (apart 0 omega))
         (rw e1 (pop_reg sb image cpu entry.regs
           (record entry.regs {
