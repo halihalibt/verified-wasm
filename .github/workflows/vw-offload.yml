@@ -222,7 +222,7 @@ jobs:
           echo "VW_VERIFIER_RC=$RC" >> "$GITHUB_ENV"
           if [[ $RC -ne 0 ]]; then
             echo "verifier rc=$RC; log tail:"
-            tail -40 "${RUNNER_TEMP}/verifier.log" || true
+            tail -200 "${RUNNER_TEMP}/verifier.log" || true
           fi
           exit $RC
 
