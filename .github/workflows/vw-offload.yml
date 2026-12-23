@@ -52,7 +52,8 @@ jobs:
           set -euo pipefail
           df -h / /dev/shm | head -5
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
-            /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
+            /usr/local/share/boost /opt/hostedtoolcache /usr/share/swift \
+            /usr/local/share/powershell /opt/microsoft /usr/lib/jvm || true
           echo "startup --host_jvm_args=-Xmx2560m" >> "$HOME/.bazelrc"
           sudo mkdir -p /opt/rattle
           sudo chown -R "$USER:$USER" /opt/rattle
@@ -208,9 +209,13 @@ jobs:
           set -uo pipefail
           SALT="0x$(printf '%s' "${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:${{ inputs.brick }}" | sha256sum | cut -c1-16)"
           export VERIFIED_WASM_BAZEL_DISK_CACHE="$HOME/.cache/bazel-disk-cache"
+          rm -rf "$VERIFIED_WASM_BAZEL_DISK_CACHE"
           mkdir -p "$VERIFIED_WASM_BAZEL_DISK_CACHE"
+          df -h / | tail -1; df -i / | tail -1
+          ( while true; do echo "$(date -u +%H:%M:%S) $(df -m / | tail -1) | $(df -i / | tail -1)"; sleep 60; done > "${RUNNER_TEMP}/disk-monitor.log" 2>&1 ) &
+          MON_PID=$!
           START=$(date +%s)
-          python3 verifier/verify_submission.py \
+          python3 -u verifier/verify_submission.py \
             --mode full \
             --metric-backend cachegrind \
             --fuzz-count 10000 \
@@ -219,6 +224,9 @@ jobs:
             --json-out "${RUNNER_TEMP}/report.json" \
             > "${RUNNER_TEMP}/verifier.log" 2>&1
           RC=$?
+          kill $MON_PID 2>/dev/null || true
+          echo "disk monitor (tail):"; tail -30 "${RUNNER_TEMP}/disk-monitor.log" || true
+          df -h / | tail -1; df -i / | tail -1
           echo "VW_VERIFIER_SECONDS=$(( $(date +%s) - START ))" >> "$GITHUB_ENV"
           echo "VW_VERIFIER_RC=$RC" >> "$GITHUB_ENV"
           if [[ $RC -ne 0 ]]; then
