@@ -3,7 +3,6 @@ mod CallDepth {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
-use Rattle.verified_wasm_core.crate.proofs.LeImmProofs {𝓁} as Le
 from Rattle.verified_wasm_core.crate.proofs.DivEnc use drop_prefix
 from Rattle.verified_wasm_core.specs.CallDepth use
     SimulatesCallDepthGuardOnX86Model
@@ -20,7 +19,6 @@ from X86.Init use List, [], ◌#◌, ◌++◌, ◌≡◌, ◌∷◌, refl
 from X86.Syntax.Operand use Cond
 use X86.Std.List
 from std.List use append_assoc
-from std.Path use ap
 
 from Prim.Native.Nat use ◌%◌, ◌/◌
 from VerifiedWasmJitProofs.X86EncoderProofs use disp32_addr
@@ -99,9 +97,14 @@ pub guard_suffix_length :
         ++ [ 0x48, 0x81, 0xEE ] ++ frame_le fb
     → List.length (List.drop (List.length before) after) ≡ 41
 guard_suffix_length before after fb bytes =
-    rw bytes (ap List.length
-      (drop_prefix {𝓁} before
-        (call_depth_guard ++ [ 0x48, 0x81, 0xEE ] ++ frame_le fb)))
+    rw (bytes,
+        append_assoc (before ++ call_depth_guard) [ 0x48, 0x81, 0xEE ]
+          (frame_le fb),
+        append_assoc before call_depth_guard
+          ([ 0x48, 0x81, 0xEE ] ++ frame_le fb),
+        drop_prefix {𝓁} before
+          (call_depth_guard ++ ([ 0x48, 0x81, 0xEE ] ++ frame_le fb)))
+      refl
 
 pub depth_bound_corollary :
     (depth : ℕ) → depth < 64 → depth + 1 ≤ 64
@@ -112,9 +115,9 @@ pub call_depth-emit_call_depth_enter-returns :
 call_depth-emit_call_depth_enter-returns it =
     let bytes : it.args.buf.new ≡ it.args.buf.old ++ call_depth_guard
         ++ [ 0x48, 0x81, 0xEE ] ++ frame_le it.args.frame_bytes =
-        rw (it.extend_from_bytes.ensures.value,
+        rw (it.extend_from_bytes-3.ensures.value,
+            it.to_le_bytes.ensures.value,
             it.extend_from_bytes-2.ensures.value,
-            it.to_le_bytes.ensures.value)
-          (append_assoc it.args.buf.old call_depth_guard
-            ([ 0x48, 0x81, 0xEE ] ++ Le.le32_bytes it.args.frame_bytes)) in
+            it.extend_from_bytes.ensures.value)
+          refl in
     rw bytes refl
