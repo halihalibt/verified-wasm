@@ -27,49 +27,49 @@ unfolding is_nan_f32
 nan_eval bits bound =
     grind_qf only (field32_exp bits bound, field32_mant bits bound)
 
-pub simd_convert-trunc_sat_lane-returns-then-nan :
-    needs.simd_convert-trunc_sat_lane-returns-then-nan-goal
-simd_convert-trunc_sat_lane-returns-then-nan it =
+pub simd_float-trunc_sat_lane-returns-then-nan :
+    needs.simd_float-trunc_sat_lane-returns-then-nan-goal
+simd_float-trunc_sat_lane-returns-then-nan it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
       (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is))
 
-pub simd_convert-trunc_sat_lane-returns-then-bits-ge2147483648 :
-    needs.simd_convert-trunc_sat_lane-returns-then-bits-ge2147483648-goal
-simd_convert-trunc_sat_lane-returns-then-bits-ge2147483648 it =
+pub simd_float-trunc_sat_lane-returns-then-bits-ge2147483648 :
+    needs.simd_float-trunc_sat_lane-returns-then-bits-ge2147483648-goal
+simd_float-trunc_sat_lane-returns-then-bits-ge2147483648 it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
       (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
         it.if-exponent-ge158.is, it.if-bits-ge2147483648.is))
 
-pub simd_convert-trunc_sat_lane-returns-then-exponent-ge158 :
-    needs.simd_convert-trunc_sat_lane-returns-then-exponent-ge158-goal
-simd_convert-trunc_sat_lane-returns-then-exponent-ge158 it =
+pub simd_float-trunc_sat_lane-returns-then-exponent-ge158 :
+    needs.simd_float-trunc_sat_lane-returns-then-exponent-ge158-goal
+simd_float-trunc_sat_lane-returns-then-exponent-ge158 it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
       (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
         it.if-exponent-ge158.is, it.if-bits-ge2147483648.is))
 
-pub simd_convert-trunc_sat_lane-returns-then-exponent-lt127 :
-    needs.simd_convert-trunc_sat_lane-returns-then-exponent-lt127-goal
-simd_convert-trunc_sat_lane-returns-then-exponent-lt127 it =
+pub simd_float-trunc_sat_lane-returns-then-exponent-lt127 :
+    needs.simd_float-trunc_sat_lane-returns-then-exponent-lt127-goal
+simd_float-trunc_sat_lane-returns-then-exponent-lt127 it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
       (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
         it.if-exponent-ge158.is, it.if-exponent-lt127.is))
 
-pub simd_convert-trunc_sat_lane-returns-else-then-bits-ge2147483648 :
-    needs.simd_convert-trunc_sat_lane-returns-else-then-bits-ge2147483648-goal
-simd_convert-trunc_sat_lane-returns-else-then-bits-ge2147483648 it =
+pub simd_float-trunc_sat_lane-returns-else-then-bits-ge2147483648 :
+    needs.simd_float-trunc_sat_lane-returns-else-then-bits-ge2147483648-goal
+simd_float-trunc_sat_lane-returns-else-then-bits-ge2147483648 it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
       (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,
         it.if-exponent-ge158.is, it.if-exponent-lt127.is, it.significand.is,
         it.magnitude.is, it.if-bits-ge2147483648.is, it.ranges.bits))
 
-pub simd_convert-trunc_sat_lane-returns :
-    needs.simd_convert-trunc_sat_lane-returns-goal
-simd_convert-trunc_sat_lane-returns it =
+pub simd_float-trunc_sat_lane-returns :
+    needs.simd_float-trunc_sat_lane-returns-goal
+simd_float-trunc_sat_lane-returns it =
     rw (nan_eval it.args.bits it.ranges.bits, field32_exp it.args.bits it.ranges.bits,
         field32_mant it.args.bits it.ranges.bits)
       (grind_qf only (it.exponent.is, it.fraction.is, it.nan.is, it.if-nan.is,

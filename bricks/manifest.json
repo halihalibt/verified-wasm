@@ -17210,7 +17210,7 @@
         "impl": {
           "status": "proved_swarm",
           "author": "halihalibt",
-          "module": "crates/verified_wasm_core/src/simd_convert.rt"
+          "module": "crates/verified_wasm_core/src/simd_float.rt"
         },
         "optimise": {
           "status": "OPEN_OPTIMISE",

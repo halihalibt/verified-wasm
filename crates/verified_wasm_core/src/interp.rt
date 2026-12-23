@@ -13,7 +13,6 @@ use crate::float_signs::{
 use crate::mem_bulk::{exec_memory_copy, exec_memory_fill};
 use crate::float_det::{f32_div_det, f32_mul_det, f32_sqrt_det, f64_div_det, f64_mul_det, f64_sqrt_det};
 use crate::float_ops::*;
-use crate::simd_convert::*;
 use crate::simd_float::*;
 use crate::simd_lanes::*;
 use crate::simd_small::*;
