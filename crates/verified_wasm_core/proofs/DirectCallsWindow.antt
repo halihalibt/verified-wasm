@@ -241,7 +241,8 @@ unfolding ProgWp dispatch exec ExecUnit.Instr-unit ExecUnit.enter BranchSem.run 
     Prog.bind Prog.request Prog.attempt Prog.mapM Prog.forM Prog.shows ModeDefs.Regs-in64BitMode
     ModeDefs.is64Bit ModeDefs.Regs-addressWidth Size-bytes Size32Up-wrap TransDefs.Access-isUser
     TransDefs.Access-isShadow TransDefs.Access-isFetch get Bits.msb BitVec.toNat BitVec.ofNat
-    ModeDefs.Regs-mode ModeDefs.Regs-inUserMode
+    ModeDefs.Regs-mode ModeDefs.Regs-inUserMode ModeDefs.CodeSize-realMode
+    ModeDefs.CodeSize-v86Mode X86.State.Segment.codeSize
 call_steps = tt
 
 pub take_call_r : (sb : SandboxRegions) (image : List Byte) (cpu : CpuModel) (s r : Regs)
