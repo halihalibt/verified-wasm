@@ -1,8 +1,6 @@
--- Proofs of brick `s1-code-section` (Section 10, Code).
 from RattleGenerated.Prelude use ThisTarget, ◌≡◌
 from std.Path use refl
 mod CodeSection {𝓁} ⦃this_target : ThisTarget⦄ where
-
 use Rattle.verified_wasm_core.crate.needs {𝓁} as needs
 use Rattle.verified_wasm_core.crate.invariants as Model
 from Rattle.verified_wasm_core.crate.invariants use
@@ -29,35 +27,29 @@ from std.Logic use ◌≢◌
 from std.List use append-nil, append_assoc, map, map-append
 from std.Path use ap
 from X86.Init use ◌∷◌
-
 pub copies_map : (n : ℕ) (t : ValType)
     → map live_of (copies_of n t) ≡ copies_live n (live_of t)
 unfolding copies_of copies_live
 copies_map zero t = refl
 copies_map (suc n) t = ap (λ xs. live_of t ∷ xs) (copies_map n t)
-
 pub bytes_length : (raw : List ℕ) (start end : ℕ)
     → start ≤ end → end ≤ length raw
     → length (bytes_of raw start end) ≡ end - start
 unfolding bytes_of
 bytes_length raw start end a b = grind (lengths)
-
 pub bytes_empty : (raw : List ℕ) (start end : ℕ)
     → end ≤ start → bytes_of raw start end ≡ []
 unfolding bytes_of
 bytes_empty raw start end a = grind (lengths, elements)
-
 pub bytes_take : (raw : List ℕ) (start end n : ℕ)
     → n ≤ end - start
     → take n (bytes_of raw start end) ≡ bytes_of raw start (start + n)
 unfolding bytes_of
 bytes_take raw start end n fits = grind (lengths, elements, map-take, take-take)
-
 pub bytes_drop : (raw : List ℕ) (start end n : ℕ)
     → drop n (bytes_of raw start end) ≡ bytes_of raw (start + n) end
 unfolding bytes_of
 bytes_drop raw start end n = grind (lengths, elements, map-drop, drop-take, drop-drop)
-
 pub bytes_get : (raw : List ℕ) (start end i b : ℕ)
     → get_elem? raw (start + i) ≡ some b → start + i < end
     → get_elem? (bytes_of raw start end) i ≡ some (b # 8)
@@ -66,25 +58,21 @@ bytes_get raw start end i b found inside = grind (lengths, elements, found,
     get_elem?-eq-get_or (bytes_of raw start end) (0 # 8),
     get_elem?-eq-get_or raw 0,
     get_or-map_of_lt (take (end - start) (drop start raw)) 0)
-
 pub bytes_next : (raw : List ℕ) (start end b : ℕ)
     → start < end → get_elem? raw start ≡ some b
     → bytes_of raw start end ≡ b # 8 ∷ bytes_of raw (start + 1) end
 bytes_next raw start end b inside found =
     Start.bytes_next raw start end b inside found
-
 pub finish_nil : (y : Option (List Body)) → finish [] y ≡ y
 unfolding finish
 finish_nil None = refl
 finish_nil (Some xs) = refl
-
 pub finish_append : (out : List Body) (body : Body)
     (rest : Option (List Body))
     → finish (out ++ [ body ]) rest ≡ finish out (prepend (Some body) rest)
 unfolding finish prepend
 finish_append out body None = refl
 finish_append out body (Some xs) = grind (append_assoc)
-
 abbrev pub spec_runs : ℕ → ℕ → List Byte → Option (List ValType × List Byte)
 spec_runs = elim [ | zero ↦ λ budget xs. Some ([], xs)
     | suc (n → more) ↦ λ budget xs. elim (decode_uleb32 xs) [ | none ↦ None
@@ -133,7 +121,6 @@ unfolding ExactCodeSection bodies_of framed_of runs_of body_finish finish
 exact_bodies raw start end count pos decoded =
     rw (decoded, finish_nil (bodies_of end count (bytes_of raw pos end)))
       (bodies_eq end count (bytes_of raw pos end))
-
 pub bodies_step : (raw : List ℕ) (end left pos payload size : ℕ)
     → 0 < left → payload + size ≤ end → end ≤ length raw
     → decode_uleb32 (bytes_of raw pos end)
@@ -150,7 +137,6 @@ bodies_step raw end left pos payload size left_pos fits inside decoded =
       bytes_length raw payload end (omega only fits) inside,
       bytes_length raw (payload + size) end fits inside,
       Start.fewer left (omega only left_pos))
-
 pub bodies_none : (raw : List ℕ) (end left pos : ℕ)
     → 0 < left
     → decode_uleb32 (bytes_of raw pos end) ≡ none
@@ -158,7 +144,6 @@ pub bodies_none : (raw : List ℕ) (end left pos : ℕ)
 unfolding bodies_of
 bodies_none raw end left pos left_pos decoded =
     rw (sym (Start.fewer left (omega only left_pos)), decoded)
-
 pub framed_step : (raw : List ℕ) (payload limit groups p : ℕ)
     → decode_uleb32 (bytes_of raw payload limit)
         ≡ some (groups, bytes_of raw p limit)
@@ -166,13 +151,11 @@ pub framed_step : (raw : List ℕ) (payload limit groups p : ℕ)
         ≡ body_finish [] (runs_of groups 4096 (bytes_of raw p limit)) limit
 unfolding framed_of
 framed_step raw payload limit groups p decoded = rw decoded
-
 pub framed_none : (raw : List ℕ) (payload limit : ℕ)
     → decode_uleb32 (bytes_of raw payload limit) ≡ none
     → framed_of (bytes_of raw payload limit) limit ≡ None
 unfolding framed_of
 framed_none raw payload limit decoded = rw decoded
-
 pub scalar_of_byte : (b : ℕ) → b < 256
     → scalar_of (b # 8) ≡ cond (eqb b 127) (Some ValType.i32)
         (cond (eqb b 126) (Some ValType.i64)
@@ -180,7 +163,6 @@ pub scalar_of_byte : (b : ℕ) → b < 256
         (cond (eqb b 124) (Some ValType.f64) None)))
 unfolding scalar_of
 scalar_of_byte b small = rw (Start.byte_value b small)
-
 pub runs_step : (raw : List ℕ) (todo budget p limit rep tag_pos b : ℕ)
     (t : ValType)
     → 0 < todo → tag_pos < limit → rep ≤ budget → b < 256
@@ -199,7 +181,6 @@ runs_step raw todo budget p limit rep tag_pos b t todo_pos inside fits
     small found scalar decoded =
     grind (decoded, scalar, bytes_next raw tag_pos limit b inside found,
       Start.fewer todo (omega only todo_pos))
-
 pub runs_bad : (raw : List ℕ) (todo budget p limit rep tag_pos b : ℕ)
     → 0 < todo → tag_pos < limit → b < 256
     → get_elem? raw tag_pos ≡ some b
@@ -212,7 +193,6 @@ runs_bad raw todo budget p limit rep tag_pos b todo_pos inside small
     found scalar decoded =
     grind (decoded, scalar, bytes_next raw tag_pos limit b inside found,
       Start.fewer todo (omega only todo_pos))
-
 pub runs_empty_tail : (raw : List ℕ) (todo budget p limit rep tag_pos : ℕ)
     → 0 < todo → limit ≤ tag_pos
     → decode_uleb32 (bytes_of raw p limit)
@@ -222,7 +202,6 @@ unfolding runs_of
 runs_empty_tail raw todo budget p limit rep tag_pos todo_pos past decoded =
     grind (decoded, bytes_empty raw tag_pos limit past,
       Start.fewer todo (omega only todo_pos))
-
 pub body_finish_copies : (locals : List (types-ValType))
     (rep : ℕ) (t : ValType) (later : List ValType)
     (expr : List Byte) (stop : ℕ)
@@ -232,7 +211,6 @@ pub body_finish_copies : (locals : List (types-ValType))
 unfolding body_finish
 body_finish_copies locals rep t later expr stop =
     grind (copies_map, map-append, append_assoc)
-
 pub body_finish_done : (raw : List ℕ) (locals : List (types-ValType))
     (p limit : ℕ)
     → p < limit → limit ≤ length raw
@@ -247,7 +225,6 @@ body_finish_done raw locals p limit inside fits found =
       bytes_get raw p limit (limit - p - 1) 11
         (rw (sym index_eq) at found) (omega only inside),
       Start.byte_value 11 (omega), append-nil)
-
 pub body_finish_bad : (raw : List ℕ) (locals : List (types-ValType))
     (p limit b : ℕ)
     → p < limit → limit ≤ length raw → b < 256 → b ≢ 11
@@ -260,7 +237,6 @@ body_finish_bad raw locals p limit b inside fits small bad found =
       bytes_get raw p limit (limit - p - 1) b
         (rw (sym index_eq) at found) (omega only inside),
       Start.byte_value b small, append-nil)
-
 pub body_finish_empty : (raw : List ℕ) (locals : List (types-ValType))
     (p limit : ℕ)
     → limit ≤ p
@@ -268,7 +244,6 @@ pub body_finish_empty : (raw : List ℕ) (locals : List (types-ValType))
 unfolding body_finish
 body_finish_empty raw locals p limit past =
     grind (bytes_empty raw p limit past, append-nil, elements, lengths)
-
 abbrev pub InvariantBundle : Type 1
 InvariantBundle = record {
   Invariants : List ℕ → ℕ → ℕ → ℕ → ℕ → List Body → Type 0
