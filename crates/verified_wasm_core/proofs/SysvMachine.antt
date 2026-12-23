@@ -204,6 +204,7 @@ push_reg sb code cpu start r m post src rsp0 valid user at_rsp aligned lo hi nex
         no_lass in
     rw (user.long_mode, user.no_ignores_tags, sp_down, can1, can2,
         user.user_mode, user.long_mode, no_lass2, align_off,
+        ap (Bits.zext 64) (ap (Bits.zext 64) (zero_add la)) ∙ wrap_same la,
         page_ok, line_ok, user.user_mode, user.long_mode, wrap_same la,
         translation_write sb (List.length code) la (rsp0 - 8) la_nat (omega only lo)
           (omega only (lo, hi)),
